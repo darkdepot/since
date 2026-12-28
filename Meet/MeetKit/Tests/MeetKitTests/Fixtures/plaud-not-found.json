@@ -1,0 +1,9 @@
+{
+  "content": [
+    {
+      "type": "text",
+      "text": "Failed to get transcript: Error: API error: 404 "
+    }
+  ],
+  "isError": true
+}

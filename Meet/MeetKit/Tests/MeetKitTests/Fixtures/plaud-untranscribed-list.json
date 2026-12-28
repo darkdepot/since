@@ -1,0 +1,11 @@
+{
+  "type": "list",
+  "data": [
+    {"id": "of_synthetic_long_1", "name": "Synthetic Long 1", "created_at": "2026-10-01T10:00:00", "serial_number": null, "start_at": "2026-10-01T09:00:00.000000", "duration": 36000000},
+    {"id": "of_synthetic_long_2", "name": "Synthetic Long 2", "created_at": "2026-10-02T10:00:00", "serial_number": null, "start_at": "2026-10-02T09:00:00.000000", "duration": 7200000},
+    {"id": "of_synthetic_short_1", "name": "Synthetic Short 1", "created_at": "2026-10-03T10:00:00", "serial_number": null, "start_at": "2026-10-03T09:00:00.000000", "duration": 30000},
+    {"id": "of_synthetic_short_2", "name": "Synthetic Short 2", "created_at": "2026-10-04T10:00:00", "serial_number": null, "start_at": "2026-10-04T09:00:00.000000", "duration": 180000}
+  ],
+  "page": 1,
+  "page_size": 100
+}

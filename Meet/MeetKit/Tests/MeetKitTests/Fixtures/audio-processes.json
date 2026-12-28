@@ -1,0 +1,19 @@
+[
+  {"pid": 100, "parent": 1, "responsible": 100, "bundleID": "com.apple.avconferenced", "input": false, "output": false},
+  {"pid": 200, "parent": 1, "responsible": 200, "application": "ai.plaud.desktop.plaud", "bundleID": "ai.plaud.desktop.plaud", "input": false, "output": false},
+  {"pid": 300, "parent": 1, "responsible": 300, "application": "com.example.recorder", "bundleID": "com.example.recorder", "input": false, "output": false},
+  {"pid": 400, "parent": 1, "responsible": 400, "application": "com.example.browser", "bundleID": "com.example.browser", "input": false, "output": false},
+  {"pid": 401, "parent": 400, "responsible": 400, "bundleID": "com.example.browser.helper", "input": false, "output": false},
+  {"pid": 402, "parent": 400, "responsible": 400, "application": "com.example.browser.helper", "bundleID": "com.example.browser.helper", "input": false, "output": false},
+  {"pid": 500, "parent": 1, "responsible": 500, "application": "com.example.chat", "bundleID": "com.example.chat", "input": false, "output": false},
+  {"pid": 501, "parent": 500, "responsible": 500, "application": "com.example.chat.helper.Renderer", "bundleID": "com.example.chat.helper.Renderer", "input": false, "output": false},
+  {"pid": 502, "parent": 500, "responsible": 500, "bundleID": "com.example.chat.helper", "input": false, "output": false},
+  {"pid": 503, "parent": 500, "responsible": 500, "application": "com.example.chat.helper", "bundleID": "com.example.chat.helper", "input": false, "output": false},
+  {"pid": 600, "parent": 1, "responsible": 600, "application": "com.electron.wispr-flow"},
+  {"pid": 601, "parent": 600, "responsible": 600, "application": "com.electron.wispr-flow.accessibility-mac-app", "bundleID": "com.electron.wispr-flow.accessibility-mac-app", "input": false, "output": false},
+  {"pid": 602, "parent": 600, "responsible": 600, "bundleID": "com.electron.wispr-flow.helper", "input": false, "output": false},
+  {"pid": 603, "parent": 600, "responsible": 600, "application": "com.electron.wispr-flow.helper", "bundleID": "com.electron.wispr-flow.helper", "input": false, "output": false},
+  {"pid": 700, "parent": 1, "responsible": 700, "application": "com.example.viewer"},
+  {"pid": 701, "parent": 1, "responsible": 700, "application": "com.apple.WebKit.GPU", "bundleID": "com.apple.WebKit.GPU", "input": false, "output": false},
+  {"pid": 800, "parent": 1, "responsible": 800, "application": "io.darkdepot.meet", "bundleID": "io.darkdepot.meet", "input": false, "output": false}
+]

@@ -1,0 +1,1448 @@
+import Darwin
+import Foundation
+import GRDB
+import os
+import XCTest
+import WhisprCore
+@testable import WhisprMeetings
+@testable import MeetKit
+
+@MainActor final class RecordingEditTests: XCTestCase {
+    var retainedDatabases: [MeetDatabase] = []
+    func testMarkerKeepsTheOldCardReadableAndRejectsOwnerAndAgentWrites() async throws {
+        let db = try MeetDatabase(url: nil)
+        let source = UUID(), target = UUID(), op = UUID()
+        let card = RecordingNote.id(source)
+        try await db.beginRecording(source, for: nil, at: Date())
+        try await db.attachRecording(source)
+        try await db.updateRecording(source, status: .ready, seconds: 8, text: "original")
+        let promise = try db.createPromise(.init(title: "Sketch", direction: .owe, personName: "Blue Finch", cardID: card)).promise.id
+        try await db.markRecordingEdit(op, source: source, second: target)
+        try await db.attachRecording(target, recoveredStart: Date())
+        try await db.updateRecording(source, status: .ready, seconds: 4, text: "partial")
+        XCTAssertNil(try db.note(RecordingNote.id(target)))
+        XCTAssertEqual(try db.note(card)?.transcript, "original")
+        XCTAssertThrowsError(try db.updateCard(card, title: "Changed"))
+        XCTAssertThrowsError(try db.notesModel.setBody("Changed", for: card))
+        XCTAssertThrowsError(try db.addPromiseComment(promise, body: "Changed", by: .agent("Dot"))) {
+            XCTAssertTrue($0.localizedDescription.contains("Try again"))
+        }
+        do {
+            try await db.setSummary(id: card, markdown: "Edited by agent")
+            XCTFail("Summary changed during split")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
+        try await db.clearRecordingEdit(op)
+        XCTAssertEqual(try db.addPromiseComment(promise, body: "After").body, "After")
+        try await db.setSummary(id: card, markdown: "After")
+        XCTAssertEqual(try db.summary(card)?.body, "After")
+    }
+}
+
+extension RecordingEditTests {
+    static let start = Date(timeIntervalSince1970: 1_760_000_000)
+    static let clock = Date(timeIntervalSince1970: 2_000_000_000)
+    private static let marker = "OldCobaltSummary"
+    private static let sample = Task { () throws -> (UUID, [String: Data]) in
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        defer { try? fm.removeItem(at: root) }
+        let directory = root.appending(path: "Whispr")
+        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: directory))
+        let recorder = try await store.createRecording()
+        let id = recorder.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await recorder.accept(Array(repeating: ch == .mic ? 80 : -80, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await recorder.close(endUS: 1_000_000)
+        let key = try await store.analysisRun(for: id).key
+        let run = key.runID.uuidString
+        try store.disk.db.write { db in
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,1000000)", arguments: [run])
+            for (n, word) in ["AmberPine", "MangoHill", "TealForest", "RubyShore"].enumerated() {
+                let time = 100_000 + 200_000 * n
+                try db.execute(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)",
+                               arguments: [run, n, word, time, time + 80_000])
+                try db.execute(sql: "INSERT INTO turns VALUES (?,?,'remote',?,?,7,?,0,1)",
+                               arguments: [run, "remote-\(n)", time, time + 80_000, word])
+            }
+        }
+        try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
+        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        try await db.beginRecording(id, for: nil, at: start)
+        try await db.attachRecording(id)
+        let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()
+        try await db.updateRecording(id, status: .ready, seconds: 1, text: text)
+        try await db.setSummary(id: RecordingNote.id(id), markdown: marker)
+        try db.writer.close()
+        try await store.close()
+        var files = [String: Data]()
+        for path in try fm.subpathsOfDirectory(atPath: root.path) where path.hasSuffix(".sqlite") || path.hasSuffix(".wav") {
+            files[path] = try Data(contentsOf: root.appending(path: path))
+        }
+        return (id, files)
+    }
+
+    struct Fixture {
+        let root: URL
+        let id: UUID
+        let db: MeetDatabase
+        let store: MeetingStore
+        let controller: MeetingRecording
+        let agent: MeetMCPServer
+        var card: UUID { RecordingNote.id(id) }
+
+        @MainActor init(root: URL, id: UUID, failAt: WritePoint? = nil, probe: WriteProbe? = nil) async throws {
+            self.root = root
+            self.id = id
+            let file = root.appending(path: "meet.sqlite")
+            db = try MeetDatabase(url: file)
+            let effectiveProbe: WriteProbe = probe ?? { _, event in
+                if event == failAt { throw MeetingAudioError.unavailable }
+            }
+            store = try await MeetingStore.open(in: LocalCallsDirectory(root: root.appending(path: "Whispr")),
+                                                 outputs: PlaybackOutputs(), probe: effectiveProbe)
+            let settings = RecordingSettings(root: root.appending(path: "Whispr"),
+                                             preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
+                                             models: SpeechModels(inspect: { [] }, prepare: { _ in }))
+            controller = MeetingRecording(database: db, settings: settings)
+            agent = MeetMCPServer(url: file, socketDirectory: root)
+        }
+
+        @MainActor func launch() async throws -> Task<Void, Never> {
+            let task = Task { await controller.run(store: store) }
+            try await RecordingEditTests.wait { controller.canStart || controller.libraryUnavailable }
+            XCTAssertTrue(controller.canStart, controller.problem ?? "")
+            return task
+        }
+
+        func close() async throws {
+            try await store.close()
+            try db.writer.close()
+        }
+
+        func read(_ count: Int) throws -> String {
+            let cards = try XCTUnwrap(agent.call("list_meetings", [:])["meetings"] as? [[String: Any]])
+            XCTAssertEqual(cards.count, count)
+            return try cards.map { row in
+                let reference = try XCTUnwrap(row["id"] as? String)
+                let result = try agent.call("get_transcript", ["meeting": reference])
+                return try MCPJSON.string(result)
+            }.joined()
+        }
+    }
+
+    func fixture(failAt: WritePoint? = nil) async throws -> Fixture {
+        let (id, files) = try await Self.sample.value
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        for (name, bytes) in files {
+            let file = root.appending(path: name)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: file)
+        }
+        return try await Fixture(root: root, id: id, failAt: failAt)
+    }
+
+    static func wait(_ condition: () throws -> Bool) async throws {
+        let deadline = ContinuousClock.now + .seconds(10)
+        while try !condition() {
+            guard ContinuousClock.now < deadline else { throw MeetReadError.invalid("Timeout waiting for state") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testSplitPersistsPeopleAndLeavesAllUnquotedContentOnOriginalCard() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let card = f.card, db = f.db
+        try db.updateCard(card, title: "First call")
+        try db.notesModel.setBody("One\nTwo\nThree", for: card)
+        try await db.addLink(meeting: card.uuidString, url: "https://example.invalid/forest")
+        try db.createDocument(meeting: card.uuidString, title: "Sketch", body: "Green")
+        _ = try db.createPromise(.init(title: "Prepare a sketch", direction: .owe, personName: "Blue Finch", cardID: card))
+        let space = try db.createSpace(name: "Green")
+        _ = try db.assignSpace(space.id, toCard: card, by: .owner)
+        let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
+        let next = RecordingNote.id(second)
+        XCTAssertEqual(try db.notes().count, 2)
+        XCTAssertEqual(try db.notesModel.body(for: card), "One\nTwo\nThree")
+        XCTAssertEqual(try db.links(for: card).count, 1)
+        XCTAssertEqual(try db.links(for: next).count, 0)
+        XCTAssertEqual(try db.cardSpace(card)?.spaceID, space.id)
+        XCTAssertNil(try db.cardSpace(next))
+        XCTAssertTrue(try db.meetingSnapshot().links.isEmpty)
+        XCTAssertEqual(try db.note(next)?.title, "Call")
+        XCTAssertEqual(try db.note(next)?.date, Self.start.addingTimeInterval(0.5))
+        XCTAssertTrue(try db.summaries().isEmpty)
+        let detail = try MCPJSON.string(f.agent.call("get_meeting", ["meeting": card.uuidString]))
+        XCTAssertTrue(detail.contains("First call") && detail.contains("Sketch") && detail.contains("Prepare a sketch"))
+        let text = try f.read(2)
+        XCTAssertTrue(text.contains("Blue Finch"))
+        XCTAssertFalse(text.contains(".wav") || text.contains("localcalls.sqlite"))
+        XCTAssertEqual(try db.search("TealForest").map(\.id), [next])
+        let firstRun = try await f.store.analysisRun(for: f.id)
+        let secondRun = try await f.store.analysisRun(for: second)
+        let before = try await f.store.review(firstRun.key), after = try await f.store.review(secondRun.key)
+        let old = try XCTUnwrap(before.groupNames[7]), new = try XCTUnwrap(after.groupNames[7])
+        let map = try await db.writer.read { try Data.fetchOne($0, sql: "SELECT people FROM recordingEdits") }
+        XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(map)), [old.id: new.id])
+        let third = try await f.controller.editRecording(second, .split(at: 200_000))
+        XCTAssertEqual(try db.search("RubyShore").map(\.id), [RecordingNote.id(third)])
+        XCTAssertTrue(try f.read(3).contains("AmberPine"))
+    }
+}
+
+extension RecordingEditTests {
+    func testSilentTrimAndLastSpeechReturnPreserveTheRightSummaryAndAnchors() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let db = f.db, controller = f.controller
+        let old = try XCTUnwrap(db.summary(f.card))
+        let silence = try await controller.editRecording(f.id, .trim(.after, at: 900_000), now: Self.clock)
+        XCTAssertEqual(try db.summary(f.card), old)
+        let first = try await controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        let last = try await controller.editRecording(f.id, .trim(.after, at: 400_000), now: Self.clock)
+        XCTAssertNil(try db.summary(f.card))
+        let note = try XCTUnwrap(db.note(f.card))
+        XCTAssertEqual(note.date, Self.start.addingTimeInterval(0.3))
+        XCTAssertEqual(PromiseTranscriptIndex(transcript: note.transcript)?.locate(at: 0, quote: "MangoHill")?.quoteFound, true)
+        XCTAssertTrue(try db.appSearch("AmberPine").isEmpty)
+        XCTAssertTrue(try db.search("RubyShore").isEmpty)
+        let active = try f.read(1)
+        XCTAssertTrue(active.contains("MangoHill"))
+        XCTAssertFalse(active.contains("AmberPine") || active.contains("RubyShore"))
+        XCTAssertFalse(try MCPJSON.string(f.agent.call("get_meeting", ["meeting": f.card.uuidString])).contains(Self.marker))
+        let results = try f.agent.call("list_meetings", ["query": "AmberPine"])
+        XCTAssertEqual((results["meetings"] as? [[String: Any]])?.count, 0)
+        try await controller.editRecording(f.id, .restore(first), now: Self.clock)
+        XCTAssertNil(try db.summary(f.card))
+        XCTAssertEqual(try db.note(f.card)?.date, Self.start)
+        try await controller.editRecording(f.id, .restore(last), now: Self.clock)
+        XCTAssertEqual(try db.summary(f.card), old)
+        try await controller.editRecording(f.id, .restore(silence), now: Self.clock)
+        XCTAssertEqual(try db.summary(f.card), old)
+        XCTAssertTrue(try f.read(1).contains("RubyShore"))
+        let again = try await controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        let updated = try await db.setSummary(id: f.card, markdown: "Fresh")
+        try await controller.editRecording(f.id, .restore(again), now: Self.clock)
+        XCTAssertEqual(try db.summary(f.card), updated)
+    }
+
+    func testReprocessingAndSplitWithoutSpeechLeaveEverythingUnchanged() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try f.read(1)
+        do {
+            try await f.controller.editRecording(f.id, .split(at: 50_000))
+            XCTFail("No words before this point")
+        } catch { XCTAssertEqual(f.controller.problem, MeetingRecording.rejectedEdit) }
+        _ = try await f.store.createTrial(for: f.id, mode: .offline)
+        for action in [MeetingRecording.RecordingEdit.split(at: 500_000), .trim(.before, at: 300_000), .restore(UUID())] {
+            do {
+                try await f.controller.editRecording(f.id, action)
+                XCTFail("Queued trial was ignored")
+            } catch { XCTAssertEqual(error.localizedDescription, MeetingRecording.processingReason) }
+        }
+        XCTAssertEqual(try f.read(1), before)
+        XCTAssertEqual(try f.db.summary(f.card)?.body, Self.marker)
+        XCTAssertFalse(try f.db.editLocked(f.card))
+    }
+
+    func testAgentHasNoAudioOrEditTool() {
+        let names = MeetMCPServer.tools.compactMap { $0["name"] as? String }
+        XCTAssertTrue(names.contains("get_transcript"))
+        XCTAssertFalse(names.contains { name in ["split", "trim", "restore", "audio", "piece"].contains { name.contains($0) } })
+    }
+}
+
+extension RecordingEditTests {
+    func testSplitAfterHeadTrimUsesTheRebasedWordTime() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        try await f.controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        let run = try await f.store.analysisRun(for: f.id)
+        let turns = try await f.store.sourceTurns(run.key)
+        let cut = try XCTUnwrap(turns.first { $0.text == "TealForest" }).span.startUS
+        XCTAssertEqual(cut, 200_000)
+        let second = try await f.controller.editRecording(f.id, .split(at: cut))
+        let origin = try await f.store.recordingEditPosition(second)
+        XCTAssertEqual(origin.startUS, 500_000)
+        XCTAssertEqual(try f.db.note(f.card)?.date, Self.start.addingTimeInterval(0.3))
+        let note = try XCTUnwrap(f.db.note(RecordingNote.id(second)))
+        XCTAssertEqual(note.date, Self.start.addingTimeInterval(0.5))
+        XCTAssertTrue(note.transcript.contains("TealForest"))
+    }
+
+    func testUnavailableLibraryShowsCommittedFeedAndKeepsMarkerUntilRecovery() async throws {
+        let f = try await fixture()
+        let other = try XCTUnwrap(f.db.save(recording: syntheticRecord("independent", "2026-11-03T08:00:00"),
+                                            transcript: "Other meeting"))
+        let next = UUID()
+        try await f.db.markRecordingEdit(UUID(), source: f.id, second: next)
+        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(f.db),
+                              preferences: MemoryFeedPreferences(.distantPast), recordings: f.controller)
+        XCTAssertFalse(model.feedLoaded)
+        // The fixture already holds the catalog lease, so the first attempt fails.
+        await f.controller.run()
+        XCTAssertTrue(f.controller.libraryUnavailable)
+        try await Self.wait { model.feedLoaded }
+        XCTAssertEqual(Set(model.feedItems.map(\.id)), [f.card, other.id])
+        XCTAssertThrowsError(try f.db.updateCard(f.card, title: "Blocked"))
+        try f.db.updateCard(other.id, title: "Available")
+        let retry = Task { await f.controller.run(store: f.store) }
+        defer { retry.cancel() }
+        try await Self.wait { f.controller.canStart }
+        XCTAssertFalse(try f.db.editLocked(f.card))
+        XCTAssertFalse(try f.db.editLocked(RecordingNote.id(next)))
+        try f.db.updateCard(f.card, title: "After recovery")
+    }
+
+    func testRestartBeforeEngineCommitReleasesBothCards() async throws {
+        for point: WritePoint? in [nil, .splitPrepared] {
+            let f = try await fixture(failAt: point)
+            let op = UUID(), second = UUID()
+            let before = try f.read(1)
+            try await f.db.markRecordingEdit(op, source: f.id, second: second)
+            XCTAssertEqual(try f.read(1), before)
+            if point != nil {
+                do {
+                    _ = try await f.store.splitRecording(f.id, at: 500_000, into: second, operation: op)
+                    XCTFail("Expected an interrupted preparation")
+                } catch { XCTAssertEqual(error as? MeetingAudioError, .unavailable) }
+                XCTAssertEqual(try f.read(1), before)
+            }
+            try await f.close()
+            let fresh = try await Fixture(root: f.root, id: f.id)
+            let task = try await fresh.launch()
+            XCTAssertEqual(try fresh.read(1), before)
+            XCTAssertFalse(try fresh.db.editLocked(f.card))
+            XCTAssertFalse(try fresh.db.editLocked(RecordingNote.id(second)))
+            task.cancel()
+            await task.value
+            try await fresh.close()
+        }
+    }
+
+    func testPendingMeetAndInterruptedCleanupNeverPublishHalfASplit() async throws {
+        for stage in 0...2 {
+            let f = try await fixture(failAt: stage == 2 ? .splitCleanup : nil)
+            let before = try f.read(1)
+            let second = UUID(), op = UUID()
+            try await f.db.markRecordingEdit(op, source: f.id, second: second)
+            let edit = try await f.store.splitRecording(f.id, at: 500_000, into: second, operation: op)
+            try await f.controller.reconcile(second, in: f.store)
+            try await f.controller.reconcile(f.id, in: f.store)
+            XCTAssertEqual(try f.read(1), before)
+            XCTAssertNil(try f.db.note(RecordingNote.id(second)))
+            XCTAssertThrowsError(try f.db.updateCard(f.card, title: "Changed"))
+            do {
+                _ = try await f.db.notesModel.appendNotes(f.card, text: "Agent edit")
+                XCTFail("Unexpected write")
+            } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
+            if stage > 0 {
+                try await f.db.applyRecordingEdit(edit, in: f.store)
+                // A reconciliation started before the marker may arrive after it is gone.
+                try await f.db.updateRecording(f.id, status: .ready, seconds: 1, text: "Stale", revision: 0)
+                XCTAssertTrue(try XCTUnwrap(f.db.note(f.card)).transcript.contains("AmberPine"))
+                XCTAssertTrue(try f.read(2).contains("TealForest"))
+                try await f.db.applyRecordingEdit(edit, in: f.store)
+            }
+            if stage == 2 {
+                do {
+                    try await f.store.finishSplit(op, meetCommitted: true)
+                    XCTFail("Expected interrupted cleanup")
+                } catch { XCTAssertEqual(error as? MeetingAudioError, .unavailable) }
+                XCTAssertTrue(try f.read(2).contains("AmberPine"))
+            }
+            try await f.close()
+            let fresh = try await Fixture(root: f.root, id: f.id)
+            let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(fresh.db),
+                                  preferences: MemoryFeedPreferences(.distantPast), recordings: fresh.controller)
+            let task = try await fresh.launch()
+            try await Self.wait { model.feedLoaded }
+            XCTAssertEqual(Set(model.feedItems.map(\.id)), [f.card, RecordingNote.id(second)])
+            XCTAssertTrue(try fresh.read(2).contains("TealForest"))
+            let pending = try await fresh.store.pendingSplit()
+            XCTAssertNil(pending)
+            let mapping = try await fresh.db.writer.read { try Data.fetchAll($0, sql: "SELECT people FROM recordingEdits") }
+            XCTAssertEqual(mapping.count, 1)
+            XCTAssertEqual(try JSONDecoder().decode([String: String].self, from: XCTUnwrap(mapping.first)), edit.people)
+            task.cancel()
+            await task.value
+            try await fresh.close()
+        }
+    }
+
+    func testReopenFinishesPendingTrimAndRestoreExactlyOnce() async throws {
+        let f = try await fixture()
+        let cut = UUID(), restore = UUID()
+        try await f.db.markRecordingEdit(cut, source: f.id, second: nil)
+        let edit = try await f.store.trimRecording(f.id, .before, at: 300_000, operation: cut, now: Self.clock)
+        XCTAssertTrue(try f.read(1).contains("AmberPine"))
+        try await f.close()
+
+        let trimmed = try await Fixture(root: f.root, id: f.id)
+        let task = try await trimmed.launch()
+        XCTAssertFalse(try trimmed.read(1).contains("AmberPine"))
+        XCTAssertEqual(try trimmed.db.note(f.card)?.date, Self.start.addingTimeInterval(0.3))
+        XCTAssertNil(try trimmed.db.summary(f.card))
+        task.cancel()
+        await task.value
+        try await trimmed.db.markRecordingEdit(restore, source: f.id, second: nil, startUS: 300_000)
+        _ = try await trimmed.store.restorePiece(edit.meetingID, to: f.id, operation: restore, now: Self.clock)
+        XCTAssertFalse(try trimmed.read(1).contains("AmberPine"))
+        try await trimmed.close()
+
+        let restored = try await Fixture(root: f.root, id: f.id)
+        let resumed = try await restored.launch()
+        defer { resumed.cancel() }
+        XCTAssertTrue(try restored.read(1).contains("AmberPine"))
+        XCTAssertEqual(try restored.db.note(f.card)?.date, Self.start)
+        XCTAssertEqual(try restored.db.summary(f.card)?.body, Self.marker)
+    }
+
+    /// A full disk stops Meet after the engine saved the split; the edit says it finishes later, and it does on reopen.
+    func testFullDiskAfterTheEngineSavedASplitFinishesItOnReopen() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        // The second card needs a megabyte Meet's database can't grow by, as on a full disk.
+        try await f.db.writer.writeWithoutTransaction { db in
+            try db.execute(sql: """
+                CREATE TABLE fixturePad(bytes BLOB);
+                CREATE TRIGGER fixture_full AFTER INSERT ON notes BEGIN INSERT INTO fixturePad VALUES (zeroblob(1000000)); END;
+                """)
+            let pages = try Int.fetchOne(db, sql: "PRAGMA page_count") ?? 0
+            try db.execute(sql: "PRAGMA max_page_count = \(pages + 50)")
+        }
+        do {
+            try await f.controller.editRecording(f.id, .split(at: 500_000))
+            XCTFail("The full disk stops the split in Meet")
+        } catch is MeetingRecording.EditFinishesLater {}
+        XCTAssertEqual(f.controller.problem, MeetingRecording.editFinishesLater)
+        XCTAssertEqual(try f.db.notes().count, 1)
+        try await f.db.writer.writeWithoutTransaction { try $0.execute(sql: "DROP TRIGGER fixture_full") }
+        task.cancel()
+        await task.value
+        try await f.close()
+
+        let reopened = try await Fixture(root: f.root, id: f.id)
+        let resumed = try await reopened.launch()
+        defer { resumed.cancel() }
+        XCTAssertEqual(try reopened.db.notes().count, 2, "Reopening Meet finishes the saved split")
+    }
+
+    func testActualMeetConstraintRollsBackEngineAndAllowsRetry() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try f.read(1)
+        try await f.db.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER refuse_card BEFORE INSERT ON notes
+                BEGIN SELECT RAISE(ABORT, 'Fixture card rejected'); END
+                """)
+        }
+        do {
+            try await f.controller.editRecording(f.id, .split(at: 500_000))
+            XCTFail("The second card was refused")
+        } catch { XCTAssertEqual(f.controller.problem, MeetingRecording.rejectedEdit) }
+        XCTAssertEqual(try f.read(1), before)
+        XCTAssertEqual(try f.db.summary(f.card)?.body, Self.marker)
+        XCTAssertFalse(try f.db.editLocked(f.card))
+        let ids = try await f.store.closedMeetingIDs()
+        XCTAssertEqual(ids, [f.id])
+        let audio = try await f.store.samples(f.id, channel: .remote, range: Span(0, 1_000_000)!)
+        XCTAssertEqual(audio, Array(repeating: -80, count: 24_000))
+        try await f.db.writer.write { try $0.execute(sql: "DROP TRIGGER refuse_card") }
+        try await f.controller.editRecording(f.id, .split(at: 500_000))
+        XCTAssertTrue(try f.read(2).contains("Blue Finch"))
+    }
+}
+
+extension RecordingEditTests {
+    private func backup(_ f: Fixture) throws -> URL {
+        let url = f.root.appending(path: "meet.sqlite.before-v25-recording-edits-" + UUID().uuidString)
+        let copy = try DatabaseQueue(path: url.path)
+        try f.db.writer.backup(to: copy)
+        try copy.close()
+        return url
+    }
+
+    private func assertErased(_ words: [String], in files: [URL]) throws {
+        for file in files {
+            for path in [file.path, file.path + "-wal"] where FileManager.default.fileExists(atPath: path) {
+                let data = try Data(contentsOf: URL(fileURLWithPath: path))
+                for word in words {
+                    XCTAssertNil(data.range(of: Data(word.utf8)), "Retained \(word) in \(file.lastPathComponent)")
+                    XCTAssertNil(data.range(of: Data(word.lowercased().utf8)), "Retained FTS entry for \(word)")
+                }
+            }
+        }
+    }
+
+    func testExpiryScrubsOldIDsWithoutRevivingSummaryOnLastReturn() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try backup(f)
+        let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
+        let card = RecordingNote.id(second)
+        try await f.db.setSummary(id: card, markdown: "OldHarborSummary")
+        let after = try backup(f)
+        let removed = try await f.controller.editRecording(second, .trim(.after, at: 200_000), now: Self.clock)
+        let later = Self.clock.addingTimeInterval(100)
+        let kept = try await f.controller.editRecording(second, .trim(.before, at: 100_000), now: later)
+        let trimmed = try backup(f)
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        let pieces = try await f.store.cutPieces(second, now: deadline)
+        XCTAssertEqual(pieces.map(\.id), [kept])
+        XCTAssertNotEqual(removed, kept)
+        for copyURL in [before, after] {
+            let copy = try DatabaseQueue(path: copyURL.path)
+            let transcripts = try await copy.read { try String.fetchAll($0, sql: "SELECT transcript FROM notes") }.joined(separator: "\n")
+            XCTAssertTrue(transcripts.contains("TealForest"), "Live piece erased prematurely from \(copyURL.lastPathComponent)")
+            try copy.close()
+        }
+        try assertErased(["TealForest", "RubyShore"], in: [trimmed])
+        try await f.controller.editRecording(second, .restore(kept), now: deadline)
+        XCTAssertNil(try f.db.summary(card))
+        let text = try f.read(2)
+        XCTAssertTrue(text.contains("TealForest") && text.contains("AmberPine"))
+        XCTAssertFalse(text.contains("RubyShore"))
+        try assertErased(["RubyShore", "OldHarborSummary", Self.marker],
+                         in: [before, after, trimmed, XCTUnwrap(f.db.fileURL)])
+    }
+
+    /// Copies from before a split that was later undone, and from between the split and the undo,
+    /// lose exactly what the owner deleted afterwards and keep the rest.
+    func testBackupCleanupAfterAnUndoneSplitErasesTheDeletedAndKeepsTheRest() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try backup(f)
+        let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
+        let between = try backup(f)
+        try await f.controller.editRecording(second, .undoSplit)
+        // The cut ends the recording inside the former second part.
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 600_000), now: Self.clock)
+        try await f.controller.expireRecordingPieces(in: f.store, now: Self.clock.addingTimeInterval(30 * 86_400))
+        try assertErased(["RubyShore"], in: [before, between, XCTUnwrap(f.db.fileURL)])
+        for url in [before, between] {
+            let copy = try DatabaseQueue(path: url.path)
+            let kept = try await copy.read { try String.fetchAll($0, sql: "SELECT transcript FROM notes") }.joined()
+            try copy.close()
+            for word in ["AmberPine", "MangoHill", "TealForest"] {
+                XCTAssertTrue(kept.contains(word), "Lost \(word) from \(url.lastPathComponent): \(kept)")
+            }
+        }
+        try await f.controller.delete(f.id)
+        try assertErased(["AmberPine", "MangoHill", "TealForest", Self.marker], in: [before, between, XCTUnwrap(f.db.fileURL)])
+    }
+
+    func testExpiringOnePiecePreservesOtherLivePieceInBackupUntilItsOwnExpiry() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try backup(f)
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        let later = Self.clock.addingTimeInterval(100)
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: later)
+        let firstDeadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: firstDeadline)
+        try assertErased(["AmberPine", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let midCopy = try DatabaseQueue(path: before.path)
+        let midText = try await midCopy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        XCTAssertTrue(try XCTUnwrap(midText).contains("RubyShore"))
+        XCTAssertTrue(try XCTUnwrap(midText).contains("MangoHill"))
+        try midCopy.close()
+        let secondDeadline = later.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: secondDeadline)
+        try assertErased(["AmberPine", "RubyShore", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let finalCopy = try DatabaseQueue(path: before.path)
+        let finalText = try await finalCopy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        XCTAssertTrue(try XCTUnwrap(finalText).contains("MangoHill"))
+        try finalCopy.close()
+    }
+
+    func testNewSummaryReturnsAfterLaterTrimEvenWhenEarlierSpeechExpired() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        let freshSummary = try await f.db.setSummary(id: f.card, markdown: "PostExpirySummary")
+        let secondPiece = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: deadline)
+        XCTAssertNil(try f.db.summary(f.card))
+        try await f.controller.editRecording(f.id, .restore(secondPiece), now: deadline)
+        XCTAssertEqual(try f.db.summary(f.card), freshSummary)
+    }
+
+    func testSplitAfterPartialRestoreUsesSourceTimelineStart() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let first = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        try await f.controller.editRecording(f.id, .restore(first), now: Self.clock)
+        // Remaining source intervals are [0, 200ms] and [400ms, 1000ms].
+        // Cutting at 300ms of current audio splits at 500ms on the original timeline.
+        XCTAssertEqual(try f.db.note(f.card)?.date, Self.start)
+        let second = try await f.controller.editRecording(f.id, .split(at: 300_000))
+        let note = try XCTUnwrap(f.db.note(RecordingNote.id(second)))
+        XCTAssertEqual(note.date, Self.start.addingTimeInterval(0.5))
+        XCTAssertTrue(note.transcript.contains("TealForest"))
+    }
+
+    func testPendingMeetEditHidesUncommittedReviewFromTranscriptLoader() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let op = UUID()
+        try await f.db.markRecordingEdit(op, source: f.id, second: nil)
+        let edit = try await f.store.trimRecording(f.id, .before, at: 300_000, operation: op, now: Self.clock)
+        do {
+            _ = try await f.controller.transcript(for: f.id)
+            XCTFail("Uncommitted engine review should not be returned while Meet lock is held")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
+        try await f.db.applyRecordingEdit(edit, in: f.store)
+        try await f.store.finishSplit(op, meetCommitted: true)
+        let loaded = try await f.controller.transcript(for: f.id)
+        let text = loaded.lines.map(\.turn.text).joined(separator: " ")
+        XCTAssertFalse(text.contains("AmberPine"))
+        XCTAssertTrue(text.contains("MangoHill"))
+    }
+
+    func testStaleTranscriptCannotAssignNameAfterHeadTrim() async throws {
+        let f = try await fixture()
+        try await f.store.disk.db.write { db in
+            let run = try XCTUnwrap(String.fetchOne(db, sql: "SELECT id FROM runs"))
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,8)", arguments: [run])
+            try db.execute(sql: "UPDATE turns SET speaker=8 WHERE run=? AND id!='remote-0'", arguments: [run])
+        }
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let stale = try await f.controller.transcript(for: f.id)
+        XCTAssertEqual(stale.lines.count, 2)
+        XCTAssertEqual(stale.lines[0].turn.id, "remote-0")
+        XCTAssertEqual(stale.lines[0].turn.text, "AmberPine")
+        XCTAssertEqual(stale.lines[1].turn.id, "remote-1")
+        XCTAssertTrue(stale.lines[1].turn.text.hasPrefix("MangoHill"))
+        let person = try f.db.createSpeaker(named: "Cedar Wren")
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        do {
+            try await f.controller.edit(.assign(person.id, to: .turn("remote-0")), in: stale)
+            XCTFail("Stale transcript must not assign a speaker to the shifted turn")
+        } catch { XCTAssertEqual(error as? MeetingAudioError, .invalidAssignment) }
+        let fresh = try await f.controller.transcript(for: f.id)
+        XCTAssertEqual(fresh.lines.count, 1)
+        XCTAssertEqual(fresh.lines[0].turn.id, "remote-0")
+        XCTAssertTrue(fresh.lines[0].turn.text.hasPrefix("MangoHill"))
+        XCTAssertEqual(fresh.lines[0].name, "Speaker 8")
+        try await f.controller.edit(.assign(person.id, to: .turn("remote-0")), in: fresh)
+        let updated = try await f.controller.transcript(for: f.id)
+        XCTAssertEqual(updated.lines[0].name, "Cedar Wren")
+    }
+
+    func testContinuationIsDeferredWhileTrimCleanupIsPending() async throws {
+        let f = try await fixture(failAt: .splitCleanup)
+        let task = try await f.launch()
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 300_000), now: Self.clock)
+        XCTAssertEqual(f.controller.problem, "The edit was saved. Reopen Since to finish cleaning up the recording.")
+        let continuation = try await f.store.createRecording()
+        let part = continuation.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await continuation.accept(Array(repeating: ch == .mic ? 123 : -123, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await continuation.close(endUS: 1_000_000)
+        do {
+            try await f.store.appendRecording(part, to: f.id, at: 700_000)
+            XCTFail("Continuation must wait while trim cleanup is still pending")
+        } catch { XCTAssertEqual(error as? MeetingAudioError, .busy) }
+        let beforeReopenIDs = try await f.store.closedMeetingIDs()
+        XCTAssertTrue(beforeReopenIDs.contains(part))
+        task.cancel()
+        await task.value
+        try await f.close()
+
+        let fresh = try await Fixture(root: f.root, id: f.id)
+        let resumed = try await fresh.launch()
+        resumed.cancel()
+        await resumed.value
+        try await fresh.store.appendRecording(part, to: f.id, at: 700_000)
+        let head = try await fresh.store.samples(f.id, channel: .remote, range: Span(0, 700_000)!)
+        let tail = try await fresh.store.samples(f.id, channel: .remote, range: Span(700_000, 1_700_000)!)
+        XCTAssertEqual(head, Array(repeating: -80, count: 16_800))
+        XCTAssertEqual(tail, Array(repeating: -123, count: 24_000))
+    }
+
+    func testBackupPreservesSpeakerAttributionAndOrderWhenHeadPieceOutlivesTail() async throws {
+        let f = try await fixture()
+        try await f.store.disk.db.write { db in
+            let run = try XCTUnwrap(String.fetchOne(db, sql: "SELECT id FROM runs"))
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,8),(?,9)", arguments: [run, run])
+            try db.execute(sql: "UPDATE turns SET speaker=8 WHERE run=? AND id='remote-1'", arguments: [run])
+            try db.execute(sql: "UPDATE turns SET speaker=9 WHERE run=? AND id IN ('remote-2','remote-3')", arguments: [run])
+        }
+        let key = try await f.store.analysisRun(for: f.id).key
+        try await f.store.assign(.new("Alice Birch"), to: .group(7), in: key)
+        try await f.store.assign(.new("Bob Cedar"), to: .group(8), in: key)
+        try await f.store.assign(.new("Carol Dune"), to: .group(9), in: key)
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try backup(f)
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: Self.clock)
+        let later = Self.clock.addingTimeInterval(100)
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: later)
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        try assertErased(["TealForest", "RubyShore", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let rawTranscript = try await copy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        let transcript = try XCTUnwrap(rawTranscript)
+        try copy.close()
+        let utterances = try XCTUnwrap(TranscriptUtterance.parse(transcript))
+        XCTAssertEqual(utterances.map(\.speaker), ["Alice Birch", "Bob Cedar"])
+        XCTAssertEqual(utterances.map(\.content), ["AmberPine", "MangoHill"])
+    }
+
+    func testDeletingFirstPartWhileSplitCleanupPendingDefersBackupErasureUntilReopen() async throws {
+        let f = try await fixture()
+        let firstLaunch = try await f.launch()
+        let before = try backup(f)
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 600_000), now: Self.clock)
+        firstLaunch.cancel()
+        await firstLaunch.value
+        try await f.close()
+
+        let failing = try await Fixture(root: f.root, id: f.id, failAt: .splitCleanup)
+        let secondLaunch = try await failing.launch()
+        let second = try await failing.controller.editRecording(f.id, .split(at: 400_000))
+        XCTAssertEqual(failing.controller.problem, "The edit was saved. Reopen Since to finish cleaning up the recording.")
+        do {
+            try await failing.controller.delete(f.id)
+            XCTFail("Deletion should stay pending while split cleanup has not finished")
+        } catch MeetingRecording.DeletionError.cleanupPending {}
+        let pendingErasures = try await failing.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") }
+        XCTAssertEqual(pendingErasures, 1)
+        secondLaunch.cancel()
+        await secondLaunch.value
+        try await failing.close()
+
+        let recovered = try await Fixture(root: f.root, id: f.id)
+        let thirdLaunch = try await recovered.launch()
+        defer { thirdLaunch.cancel() }
+        try assertErased(["AmberPine", "MangoHill", Self.marker], in: [before, XCTUnwrap(recovered.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let rawTranscript = try await copy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        let transcript = try XCTUnwrap(rawTranscript)
+        try copy.close()
+        XCTAssertTrue(transcript.contains("TealForest"))
+        XCTAssertTrue(transcript.contains("RubyShore"), "Live hidden piece of second part must survive in backup")
+        let pieces = try await recovered.store.cutPieces(second, now: Self.clock)
+        XCTAssertEqual(pieces.count, 1)
+    }
+
+    func testPendingEditOnOneRecordingDoesNotBlockTranscriptForAnother() async throws {
+        let f = try await fixture()
+        let recorder = try await f.store.createRecording()
+        let other = recorder.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await recorder.accept(Array(repeating: ch == .mic ? 40 : -40, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await recorder.close(endUS: 1_000_000)
+        let otherKey = try await f.store.analysisRun(for: other).key
+        try await f.store.disk.db.write { db in
+            let run = otherKey.runID.uuidString
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,1)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,1,0,1000000)", arguments: [run])
+            try db.execute(sql: "INSERT INTO words VALUES (?,'remote',0,'PineValley',100000,180000)", arguments: [run])
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-0','remote',100000,180000,1,'PineValley',0,1)", arguments: [run])
+        }
+        try await f.db.beginRecording(other, for: nil, at: Self.start.addingTimeInterval(60))
+        try await f.db.attachRecording(other)
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let op = UUID()
+        try await f.db.markRecordingEdit(op, source: f.id, second: nil)
+        _ = try await f.store.trimRecording(f.id, .before, at: 300_000, operation: op, now: Self.clock)
+        do {
+            _ = try await f.controller.transcript(for: f.id)
+            XCTFail("Locked recording should reject transcript loading")
+        } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
+        let unrelated = try await f.controller.transcript(for: other)
+        XCTAssertEqual(unrelated.lines.first?.turn.text, "PineValley")
+    }
+
+    func testUnavailableCopyDoesNotBlockErasureAndIsCleanedOnReopen() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        let blocked = try backup(f), healthy = try backup(f)
+        let alias = f.root.appending(path: "link")
+        try FileManager.default.linkItem(at: blocked, to: alias)
+        do {
+            try await f.controller.delete(f.id)
+            XCTFail("The copy has a second link")
+        } catch MeetingRecording.DeletionError.cleanupPending {}
+        try assertErased(["AmberPine", Self.marker], in: [healthy, XCTUnwrap(f.db.fileURL)])
+        let jobs = try await f.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") }
+        XCTAssertEqual(jobs, 1)
+        task.cancel()
+        await task.value
+        try await f.close()
+        try FileManager.default.removeItem(at: alias)
+        let fresh = try await Fixture(root: f.root, id: f.id)
+        let resumed = try await fresh.launch()
+        defer { resumed.cancel() }
+        try assertErased(["AmberPine", Self.marker], in: [blocked])
+        let pending = try await fresh.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") }
+        XCTAssertEqual(pending, 0)
+    }
+
+    func testDeletePartWithHiddenSpeechErasesCopiesAndKeepsSibling() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let before = try backup(f)
+        let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
+        let after = try backup(f)
+        try await f.controller.editRecording(second, .trim(.after, at: 200_000), now: Self.clock)
+        try await f.db.setSummary(id: RecordingNote.id(second), markdown: "NewCoveSummary")
+        let trimmed = try backup(f)
+        try await f.controller.delete(second)
+        try assertErased(["TealForest", "RubyShore", Self.marker, "NewCoveSummary"],
+                         in: [before, after, trimmed, XCTUnwrap(f.db.fileURL)])
+        XCTAssertTrue(try f.read(1).contains("AmberPine"))
+        let copy = try MeetDatabase(readOnlyAt: before)
+        XCTAssertTrue(try XCTUnwrap(copy.note(f.card)).transcript.contains("AmberPine"))
+        let ids = try await f.store.closedMeetingIDs()
+        XCTAssertEqual(ids, [f.id])
+    }
+}
+
+extension RecordingEditTests {
+    func testEightyFiveMinutesReachBothFeedCardsInTwoSeconds() async throws {
+        let f = try await fixture()
+        let disk = f.store.disk, id = f.id
+        // Keep all 3,400 real paths and checks. Share one sealed WAV per small batch
+        // so two inodes don't carry thousands of links as the files move between folders.
+        try await disk.db.write { db in
+            try db.execute(sql: """
+                DELETE FROM parts;
+                UPDATE tracks SET confirmed=5100000000;
+                UPDATE activity SET endUS=5100000000;
+                DELETE FROM words;
+                DELETE FROM turns;
+                """)
+            let run = try XCTUnwrap(String.fetchOne(db, sql: "SELECT id FROM runs"))
+            let insert = try db.makeStatement(sql: "INSERT INTO parts VALUES (?,?,?,?,?,?)")
+            for ch in [Channel.mic, .remote] {
+                let folder = disk.folder(id, ch)
+                try FileManager.default.removeItem(at: folder.appending(path: "\(ch.rawValue)-0-0.wav"))
+                let part = try PartFile.seal(samples: Array(repeating: ch == .mic ? 80 : -80, count: 72_000),
+                                             channel: ch, number: 0, start: 0, directory: folder, probe: { _, _ in })
+                var template = part.file
+                for n in 0..<1_700 {
+                    let time = Int64(n) * 3_000_000
+                    if n != 0 {
+                        let path = folder.appending(path: "\(ch.rawValue)-\(n)-\(time).wav")
+                        if n.isMultiple(of: 32) {
+                            try FileManager.default.copyItem(at: part.file, to: path)
+                            template = path
+                        } else if Darwin.link(template.path, path.path) != 0 {
+                            throw CocoaError(.fileWriteUnknown)
+                        }
+                    }
+                    try insert.execute(arguments: [id.uuidString, ch.rawValue, n, time, part.sampleCount, part.sha256])
+                }
+            }
+            let word = try db.makeStatement(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)")
+            let turn = try db.makeStatement(sql: "INSERT INTO turns VALUES (?,?,'remote',?,?,7,?,0,1)")
+            for n in 0..<1_700 {
+                let time = Int64(n) * 3_000_000
+                let text = n == 847 ? "BoundaryMeadow" : "Orchard\(n)"
+                try word.execute(arguments: [run, n, text, time, time + 500_000])
+                try turn.execute(arguments: [run, "remote-\(n)", time, time + 500_000, text])
+            }
+        }
+        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(f.db),
+                              preferences: MemoryFeedPreferences(.distantPast), recordings: f.controller)
+        let task = try await f.launch()
+        defer { task.cancel() }
+        try await Self.wait { model.feedItems.count == 1 && model.feedItems.first?.recording?.durationSeconds == 5100 }
+        let begin = ContinuousClock.now
+        let split = Task { try await f.controller.editRecording(id, .split(at: 2_541_000_000)) }
+        try await Self.wait { model.feedItems.count == 2 }
+        let elapsed = begin.duration(to: .now)
+        let next = try await split.value
+        print("Recording split 85 min to two feed cards: \(elapsed)")
+        XCTAssertLessThanOrEqual(elapsed, .seconds(2))
+        XCTAssertEqual(try f.db.note(f.card)?.durationSeconds, 2541)
+        let second = try XCTUnwrap(f.db.note(RecordingNote.id(next)))
+        XCTAssertEqual(second.date, Self.start.addingTimeInterval(2541))
+        XCTAssertEqual(second.durationSeconds, 2559)
+        XCTAssertEqual(PromiseTranscriptIndex(transcript: second.transcript)?.locate(at: 0, quote: "BoundaryMeadow")?.seconds, 0)
+    }
+}
+
+extension RecordingEditTests {
+    func testDeletingFirstPartCleansV24CopyAndRetainsTheSecondPart() async throws {
+        let f = try await fixture()
+        let legacy = f.root.appending(path: "meet.sqlite.before-v25-recording-edits-" + UUID().uuidString)
+        let copy = try DatabaseQueue(path: legacy.path)
+        try MeetDatabase.migrator.migrate(copy, upTo: "v24-recording-continuations")
+        let original = try XCTUnwrap(f.db.note(f.card))
+        let oldSummary = try XCTUnwrap(f.db.summary(f.card))
+        try await copy.write { db in
+            try db.execute(sql: "INSERT INTO notes(id,plaudID,title,start,transcript) VALUES (?,?,?,?,?)",
+                           arguments: [original.id.uuidString, original.plaudID, original.title, original.start, original.transcript])
+            try MeetDatabase.store(oldSummary, in: db)
+        }
+        try copy.close()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
+        let recent = try backup(f)
+        try await f.controller.delete(f.id)
+        try assertErased(["AmberPine", "MangoHill", Self.marker], in: [legacy, recent, XCTUnwrap(f.db.fileURL)])
+        XCTAssertTrue(try f.read(1).contains("RubyShore"))
+        XCTAssertEqual(try f.db.search("TealForest").map(\.id), [RecordingNote.id(second)])
+        let previous = try DatabaseQueue(path: legacy.path)
+        let text = try await previous.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        XCTAssertTrue(try XCTUnwrap(text).contains("RubyShore"))
+        try previous.close()
+    }
+
+    func testFailedExpiryOfOnePieceStillErasesOtherPieceInMeetAndRetriesAutomatically() async throws {
+        let base = try await fixture()
+        try await base.close()
+        struct ProbeState {
+            var folderBPath: String?
+            var pieceBDone = false
+            var holdPieceA = true
+            var extraFailsAfterRelease = 1
+        }
+        let probeState = OSAllocatedUnfairLock(initialState: ProbeState())
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            guard point == .splitFileRemoved else { return }
+            let shouldFail = probeState.withLock { state -> Bool in
+                guard let folderBPath = state.folderBPath else { return false }
+                if FileManager.default.fileExists(atPath: folderBPath) {
+                    // PieceA reached .splitFileRemoved while pieceB's folder is still on disk: fail pieceA.
+                    return true
+                }
+                if !state.pieceBDone {
+                    // PieceB just removed its own folder: let pieceB finish cleanly.
+                    state.pieceBDone = true
+                    return false
+                }
+                if state.holdPieceA { return true }
+                if state.extraFailsAfterRelease > 0 {
+                    // Fail pieceA one more time in the live schedulePieceExpiry retry loop to prove it keeps retrying.
+                    state.extraFailsAfterRelease -= 1
+                    return true
+                }
+                return false
+            }
+            if shouldFail { throw MeetingAudioError.unavailable }
+        }
+        f.controller.expiryRetryDelay = .milliseconds(50)
+
+        // Add a second recording with its own speech and summary in Meet.
+        let recorder = try await f.store.createRecording()
+        let secondID = recorder.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await recorder.accept(Array(repeating: ch == .mic ? 50 : -50, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await recorder.close(endUS: 1_000_000)
+        let secondKey = try await f.store.analysisRun(for: secondID).key
+        try await f.store.disk.db.write { db in
+            let run = secondKey.runID.uuidString
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,1000000)", arguments: [run])
+            for (n, word) in ["SilverBrook", "CopperRidge"].enumerated() {
+                let time = 100_000 + 400_000 * n
+                try db.execute(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)",
+                               arguments: [run, n, word, time, time + 80_000])
+                try db.execute(sql: "INSERT INTO turns VALUES (?,?,'remote',?,?,7,?,0,1)",
+                               arguments: [run, "remote-\(n)", time, time + 80_000, word])
+            }
+        }
+        try await f.db.beginRecording(secondID, for: nil, at: Self.start.addingTimeInterval(600))
+        try await f.db.attachRecording(secondID)
+        let secondText = try await RecordingTranscript(review: f.store.review(secondKey), names: [:]).text()
+        try await f.db.updateRecording(secondID, status: .ready, seconds: 1, text: secondText)
+        let secondSummary = "SecondCobaltSummary"
+        try await f.db.setSummary(id: RecordingNote.id(secondID), markdown: secondSummary)
+
+        let before = try backup(f)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        // Trim both pieces so they expire shortly after both edits complete, driven solely by schedulePieceExpiry.
+        let soon = Date().addingTimeInterval(-30 * 86_400 + 0.3)
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: soon)
+        let pieceB = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: soon.addingTimeInterval(0.01))
+        let folderB = f.store.disk.pieceFolder(secondID, pieceB).path
+        probeState.withLock { $0.folderBPath = folderB }
+
+        // First, pieceB must finish erasing in Meet (and backups) while pieceA is still held failing.
+        try await Self.wait {
+            try f.db.writer.read { db in
+                let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceB.uuidString])
+                let pendingB = try Int.fetchOne(db, sql: "SELECT 1 FROM recordingErasures WHERE piece=?",
+                                                arguments: [pieceB.uuidString])
+                return stateB == "erased" && pendingB == nil
+            }
+        }
+        try assertErased(["SilverBrook", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        let stateAWhileHeld = try await f.db.writer.read {
+            try String.fetchOne($0, sql: "SELECT state FROM recordingPieces WHERE piece=?", arguments: [pieceA.uuidString])
+        }
+        XCTAssertEqual(stateAWhileHeld, "hidden")
+        let pendingWhileHeld = try await f.store.pendingExpiredPieces()
+        XCTAssertEqual(pendingWhileHeld, [pieceA])
+
+        // Release pieceA; without reopening or triggering any new edit, schedulePieceExpiry must survive one more failure and finish pieceA in both DBs.
+        probeState.withLock { $0.holdPieceA = false }
+        try await Self.wait {
+            let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+            let meetDone = try f.db.writer.read { db in
+                let pieceState = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                     arguments: [pieceA.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return pieceState == "erased" && erasures == 0
+            }
+            return engineEmpty && meetDone
+        }
+        let finalProbe = probeState.withLock { ($0.pieceBDone, $0.extraFailsAfterRelease) }
+        XCTAssertTrue(finalProbe.0)
+        XCTAssertEqual(finalProbe.1, 0)
+        try assertErased(["AmberPine", Self.marker, "SilverBrook", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        try await f.close()
+    }
+
+    func testFailedExpiryOnSameMeetingDoesNotBlockBackupErasureOfSiblingOrOtherMeeting() async throws {
+        let base = try await fixture()
+        try await base.close()
+        struct ProbeState {
+            var failFirst = false
+        }
+        let probeState = OSAllocatedUnfairLock(initialState: ProbeState())
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            guard point == .splitFileRemoved else { return }
+            let shouldFail = probeState.withLock { state -> Bool in
+                guard state.failFirst else { return false }
+                state.failFirst = false
+                return true
+            }
+            if shouldFail { throw MeetingAudioError.unavailable }
+        }
+
+        // Second meeting with its own speech and summary.
+        let recorder = try await f.store.createRecording()
+        let secondID = recorder.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await recorder.accept(Array(repeating: ch == .mic ? 50 : -50, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await recorder.close(endUS: 1_000_000)
+        let secondKey = try await f.store.analysisRun(for: secondID).key
+        try await f.store.disk.db.write { db in
+            let run = secondKey.runID.uuidString
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,1000000)", arguments: [run])
+            for (n, word) in ["IvoryCreek", "GraniteBay"].enumerated() {
+                let time = 100_000 + 400_000 * n
+                try db.execute(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)",
+                               arguments: [run, n, word, time, time + 80_000])
+                try db.execute(sql: "INSERT INTO turns VALUES (?,?,'remote',?,?,7,?,0,1)",
+                               arguments: [run, "remote-\(n)", time, time + 80_000, word])
+            }
+        }
+        try await f.db.beginRecording(secondID, for: nil, at: Self.start.addingTimeInterval(600))
+        try await f.db.attachRecording(secondID)
+        let secondText = try await RecordingTranscript(review: f.store.review(secondKey), names: [:]).text()
+        try await f.db.updateRecording(secondID, status: .ready, seconds: 1, text: secondText)
+        let secondSummary = "OtherMeetingSummary"
+        try await f.db.setSummary(id: RecordingNote.id(secondID), markdown: secondSummary)
+
+        let before = try backup(f)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        // Meeting 1 gets two speech pieces A ("AmberPine") and B ("RubyShore"), plus a later live piece D ("TealForest")?
+        // First test the exact two-expired-siblings case (A fails, B succeeds on same meeting) + C on second meeting.
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: Self.clock.addingTimeInterval(10))
+        let pieceC = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Self.clock.addingTimeInterval(20))
+
+        // First sweep: pieceA fails, sibling pieceB on the same meeting succeeds -> pieceB must be erased from Meet DB, WAL, and backup immediately.
+        let deadlineAB = Self.clock.addingTimeInterval(30 * 86_400 + 10)
+        probeState.withLock { $0.failFirst = true }
+        do {
+            try await f.controller.expireRecordingPieces(in: f.store, now: deadlineAB)
+            XCTFail("Expected pieceA failure")
+        } catch {
+            XCTAssertEqual(error as? MeetingAudioError, .unavailable)
+        }
+        try assertErased(["RubyShore", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let erasuresAfterAB = try await f.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") }
+        XCTAssertEqual(erasuresAfterAB, 0)
+        let statesAfterAB = try await f.db.writer.read { db in
+            Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT piece,state FROM recordingPieces").map {
+                ($0["piece"] as String, $0["state"] as String)
+            })
+        }
+        XCTAssertEqual(statesAfterAB[pieceA.uuidString], "hidden")
+        XCTAssertEqual(statesAfterAB[pieceB.uuidString], "erased")
+
+        // Second sweep: pieceA still fails while meeting 1 ALSO has a live hidden piece D ("MangoHill" stays active, wait: trim a live piece on meeting 2? No, trim pieceC expires now).
+        // Add a live hidden piece on meeting 1 is blocked (meeting 1 has pending expire), so test pieceC expiring while pieceA keeps failing.
+        let deadlineC = Self.clock.addingTimeInterval(30 * 86_400 + 20)
+        probeState.withLock { $0.failFirst = true }
+        do {
+            try await f.controller.expireRecordingPieces(in: f.store, now: deadlineC)
+            XCTFail("Expected pieceA failure")
+        } catch {
+            XCTAssertEqual(error as? MeetingAudioError, .unavailable)
+        }
+        try assertErased(["IvoryCreek", secondSummary, "RubyShore", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let stateCAfter = try await f.db.writer.read {
+            try String.fetchOne($0, sql: "SELECT state FROM recordingPieces WHERE piece=?", arguments: [pieceC.uuidString])
+        }
+        XCTAssertEqual(stateCAfter, "erased")
+
+        // Clear fault: pieceA finishes cleanly in both DBs and backups.
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadlineC)
+        try assertErased(["AmberPine", "RubyShore", Self.marker, "IvoryCreek", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        let finalJournal = try await f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") }
+        XCTAssertEqual(finalJournal, 0)
+        try await f.close()
+    }
+
+    func testDeferredErasureOnMeetingWithLivePieceDoesNotBlockOtherMeetingBackupCleanup() async throws {
+        let base = try await fixture()
+        try await base.close()
+        struct ProbeState {
+            var failFirst = false
+        }
+        let probeState = OSAllocatedUnfairLock(initialState: ProbeState())
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            guard point == .splitFileRemoved else { return }
+            let shouldFail = probeState.withLock { state -> Bool in
+                guard state.failFirst else { return false }
+                state.failFirst = false
+                return true
+            }
+            if shouldFail { throw MeetingAudioError.unavailable }
+        }
+
+        let recorder = try await f.store.createRecording()
+        let secondID = recorder.id
+        for ch in [Channel.mic, .remote] {
+            _ = try await recorder.accept(Array(repeating: ch == .mic ? 50 : -50, count: 24_000), channel: ch, startUS: 0)
+        }
+        _ = try await recorder.close(endUS: 1_000_000)
+        let secondKey = try await f.store.analysisRun(for: secondID).key
+        try await f.store.disk.db.write { db in
+            let run = secondKey.runID.uuidString
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,1000000)", arguments: [run])
+            for (n, word) in ["MapleGlade", "BirchHollow"].enumerated() {
+                let time = 100_000 + 400_000 * n
+                try db.execute(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)",
+                               arguments: [run, n, word, time, time + 80_000])
+                try db.execute(sql: "INSERT INTO turns VALUES (?,?,'remote',?,?,7,?,0,1)",
+                               arguments: [run, "remote-\(n)", time, time + 80_000, word])
+            }
+        }
+        try await f.db.beginRecording(secondID, for: nil, at: Self.start.addingTimeInterval(600))
+        try await f.db.attachRecording(secondID)
+        let secondText = try await RecordingTranscript(review: f.store.review(secondKey), names: [:]).text()
+        try await f.db.updateRecording(secondID, status: .ready, seconds: 1, text: secondText)
+        let secondSummary = "SecondLiveSummary"
+        try await f.db.setSummary(id: RecordingNote.id(secondID), markdown: secondSummary)
+
+        let before = try backup(f)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        // Meeting 1 gets expired A ("AmberPine"), expired B ("RubyShore"), and LIVE piece D ("TealForest", expires later).
+        // Meeting 2 gets expired C ("MapleGlade").
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 450_000), now: Self.clock.addingTimeInterval(10))
+        let pieceD = try await f.controller.editRecording(f.id, .trim(.after, at: 250_000), now: Self.clock.addingTimeInterval(1_000))
+        _ = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Self.clock.addingTimeInterval(10))
+
+        // Sweep: A fails, B and C succeed in engine.
+        // Because meeting 1 has live piece D, (M1, B) is deferred to preserve D, while (M2, C) MUST be erased from backups immediately.
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400 + 10)
+        probeState.withLock { $0.failFirst = true }
+        do {
+            try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+            XCTFail("Expected busy/unavailable error while pieceA is pending")
+        } catch {}
+
+        try assertErased(["MapleGlade", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        let remainingErasures = try await f.db.writer.read {
+            try String.fetchAll($0, sql: "SELECT piece FROM recordingErasures")
+        }
+        XCTAssertEqual(remainingErasures, [pieceB.uuidString])
+
+        // Once pieceA clears, both A and deferred B are erased from backups while live piece D survives intact in backup!
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        try assertErased(["AmberPine", "RubyShore", Self.marker, "MapleGlade", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let backupTranscript = try await copy.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copy.close()
+        XCTAssertTrue(try XCTUnwrap(backupTranscript).contains("TealForest"), "Live piece D must survive in backup")
+        let livePieces = try await f.store.cutPieces(f.id, now: deadline).map(\.id)
+        XCTAssertEqual(livePieces, [pieceD])
+        try await f.close()
+    }
+
+    func testConfirmedSplitCleanupFailureRecoversInSameSessionWithoutReopen() async throws {
+        let shouldFail = OSAllocatedUnfairLock(initialState: false)
+        let (id, files) = try await Self.sample.value
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        for (name, bytes) in files {
+            let file = root.appending(path: name)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: file)
+        }
+        let f = try await Fixture(root: root, id: id) { _, point in
+            if point == .splitCleanup, shouldFail.withLock({ $0 }) {
+                throw MeetingAudioError.unavailable
+            }
+        }
+        f.controller.expiryRetryDelay = .milliseconds(50)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        // Fail cleanup after Meet commits the split; both transcripts remain readable and pendingSplit shows leftover.
+        shouldFail.withLock { $0 = true }
+        let second = try await f.controller.editRecording(f.id, .split(at: 400_000))
+        let pending = try await f.store.pendingSplit()
+        XCTAssertEqual(pending?.source, f.id)
+        XCTAssertEqual(pending?.meetingID, second)
+        XCTAssertEqual(pending?.meetCommitted, true)
+        let firstTranscript = try await f.controller.transcript(for: f.id)
+        let secondTranscript = try await f.controller.transcript(for: second)
+        XCTAssertTrue(firstTranscript.lines.map(\.turn.text).joined(separator: " ").contains("AmberPine"))
+        XCTAssertTrue(secondTranscript.lines.map(\.turn.text).joined(separator: " ").contains("TealForest"))
+
+        // Once the transient fault clears, Meet's retry loop cleans up automatically without reopening.
+        shouldFail.withLock { $0 = false }
+        try await Self.wait {
+            try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+        }
+        let cleared = try await f.store.pendingSplit()
+        XCTAssertNil(cleared)
+
+        // Next split also fails cleanup once; once cleared, immediate follow-up editRecording and delete recover inline.
+        shouldFail.withLock { $0 = true }
+        let secondChild = try await f.controller.editRecording(second, .split(at: 200_000))
+        let pendingSecond = try await f.store.pendingSplit()
+        XCTAssertEqual(pendingSecond?.meetCommitted, true)
+
+        shouldFail.withLock { $0 = false }
+        let firstChild = try await f.controller.editRecording(f.id, .split(at: 200_000))
+        let afterFollowUp = try await f.store.pendingSplit()
+        XCTAssertNil(afterFollowUp)
+
+        for meeting in [f.id, firstChild, second, secondChild] {
+            try await f.controller.delete(meeting)
+        }
+        let finalJournal = try await f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") }
+        XCTAssertEqual(finalJournal, 0)
+        try await f.close()
+    }
+
+    func testDeferredDeletionDuringFailedSplitCleanupCompletesAutomaticallyAfterRetryWithoutReopen() async throws {
+        let shouldFail = OSAllocatedUnfairLock(initialState: false)
+        let (id, files) = try await Self.sample.value
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        for (name, bytes) in files {
+            let file = root.appending(path: name)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try bytes.write(to: file)
+        }
+        let f = try await Fixture(root: root, id: id) { _, point in
+            if point == .splitCleanup, shouldFail.withLock({ $0 }) {
+                throw MeetingAudioError.unavailable
+            }
+        }
+        f.controller.expiryRetryDelay = .milliseconds(50)
+        let before = try backup(f)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        // Split fails cleanup; user deletes first part while cleanup is still failing.
+        shouldFail.withLock { $0 = true }
+        let second = try await f.controller.editRecording(f.id, .split(at: 400_000))
+        do {
+            try await f.controller.delete(f.id)
+            XCTFail("Deletion should stay pending while split cleanup is failing")
+        } catch MeetingRecording.DeletionError.cleanupPending {}
+        let closedBefore = try await f.store.closedMeetingIDs()
+        XCTAssertTrue(closedBefore.contains(f.id))
+
+        // Once the fault clears, the retry loop completes split cleanup, engine deletion, AND backup erasure without reopen.
+        shouldFail.withLock { $0 = false }
+        try await Self.wait {
+            let journalEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+            let erasuresEmpty = try f.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") == 0 }
+            let engineGone = !fm.fileExists(atPath: f.store.disk.folder(f.id).path)
+            return journalEmpty && erasuresEmpty && engineGone
+        }
+        let closedAfter = try await f.store.closedMeetingIDs()
+        XCTAssertFalse(closedAfter.contains(f.id))
+        XCTAssertTrue(closedAfter.contains(second))
+        let pendingDeletes = try await f.store.pendingMeetingDeletions()
+        XCTAssertTrue(pendingDeletes.isEmpty)
+        try assertErased(["AmberPine", "MangoHill", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let rawTranscript = try await copy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        try copy.close()
+        XCTAssertTrue(try XCTUnwrap(rawTranscript).contains("TealForest"))
+        try await f.close()
+    }
+
+    func testBackupPreservesManualSpeakerAcrossAllWordsOfCutPiece() async throws {
+        let f = try await fixture()
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let initial = try await f.controller.transcript(for: f.id)
+        XCTAssertEqual(initial.lines.count, 1)
+        XCTAssertEqual(initial.lines[0].turn.id, "remote-0")
+        let coral = try f.db.createSpeaker(named: "Coral Reed")
+        try await f.controller.edit(.assign(coral.id, to: .turn("remote-0")), in: initial)
+        let before = try backup(f)
+        let later = Self.clock.addingTimeInterval(100)
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: later)
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        try assertErased(["AmberPine", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let rawTranscript = try await copy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        try copy.close()
+        let transcript = try XCTUnwrap(rawTranscript)
+        let utterances = try XCTUnwrap(TranscriptUtterance.parse(transcript))
+        XCTAssertFalse(utterances.isEmpty)
+        let joined = utterances.map(\.content).joined(separator: " ")
+        XCTAssertTrue(joined.contains("MangoHill") && joined.contains("TealForest") && joined.contains("RubyShore"), transcript)
+        XCTAssertFalse(joined.contains("AmberPine"), transcript)
+        for word in ["MangoHill", "TealForest", "RubyShore"] {
+            let owner = utterances.first { $0.content.contains(word) }?.speaker
+            XCTAssertEqual(owner, "Coral Reed", "Expected \(word) to be attributed to Coral Reed, got \(String(describing: owner)) in:\n\(transcript)")
+        }
+        XCTAssertFalse(utterances.contains { $0.speaker == "Blue Finch" }, transcript)
+        try await f.close()
+    }
+
+    func testBackupKeepsManualSpeakerOnlyForAssignedWordsInCutPiece() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
+        addTeardownBlock { try? fm.removeItem(at: root) }
+        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root.appending(path: "Whispr")))
+        let recorder = try await store.createRecording()
+        let id = recorder.id
+        for ch in [Channel.mic, .remote] {
+            for sec in 0..<4 {
+                _ = try await recorder.accept(Array(repeating: ch == .mic ? 80 : -80, count: 24_000),
+                                              channel: ch, startUS: Int64(sec) * 1_000_000)
+            }
+        }
+        _ = try await recorder.close(endUS: 4_000_000)
+        let key = try await store.analysisRun(for: id).key
+        let run = key.runID.uuidString
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,4000000)", arguments: [run])
+            let words: [(Int, String, Int64, Int64)] = [
+                (0, "AmberPine", 100_000, 180_000),
+                (1, "MangoHill", 300_000, 380_000),
+                (2, "TealForest", 500_000, 580_000),
+                (3, "CobaltWave", 620_000, 700_000),
+                (4, "RubyShore", 2_400_000, 2_480_000),
+                (5, "IvoryPeak", 2_600_000, 2_680_000)
+            ]
+            for (ordinal, word, startUS, endUS) in words {
+                try db.execute(sql: "INSERT INTO words VALUES (?,'remote',?,?,?,?)",
+                               arguments: [run, ordinal, word, startUS, endUS])
+            }
+            // Source turn remote-2 spans a 1.7s pause: TranscriptLines splits it so TealForest/CobaltWave
+            // join the first merged line while RubyShore/IvoryPeak form a second merged line.
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-0','remote',100000,180000,7,'AmberPine',0,1)", arguments: [run])
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-1','remote',300000,380000,7,'MangoHill',0,1)", arguments: [run])
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-2','remote',500000,2480000,7,'TealForest CobaltWave RubyShore',0,1)", arguments: [run])
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-5','remote',2600000,2680000,7,'IvoryPeak',0,1)", arguments: [run])
+        }
+        try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
+        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        try await db.beginRecording(id, for: nil, at: Self.start)
+        try await db.attachRecording(id)
+        let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()
+        try await db.updateRecording(id, status: .ready, seconds: 4, text: text)
+        try await db.setSummary(id: RecordingNote.id(id), markdown: Self.marker)
+        try db.writer.close()
+        try await store.close()
+
+        let f = try await Fixture(root: root, id: id)
+        let task = try await f.launch()
+        defer { task.cancel() }
+        let initial = try await f.controller.transcript(for: f.id)
+        XCTAssertEqual(initial.lines.count, 2)
+        XCTAssertEqual(initial.lines[0].turn.id, "remote-0")
+        XCTAssertEqual(initial.lines[1].turn.id, "remote-4")
+        let coral = try f.db.createSpeaker(named: "Coral Reed")
+        try await f.controller.edit(.assign(coral.id, to: .turn("remote-0")), in: initial)
+        let before = try backup(f)
+        let later = Self.clock.addingTimeInterval(100)
+        _ = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: later)
+        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
+        let deadline = Self.clock.addingTimeInterval(30 * 86_400)
+        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        try assertErased(["AmberPine", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        let copy = try DatabaseQueue(path: before.path)
+        let rawTranscript = try await copy.read { try String.fetchOne($0, sql: "SELECT transcript FROM notes") }
+        try copy.close()
+        let transcript = try XCTUnwrap(rawTranscript)
+        let utterances = try XCTUnwrap(TranscriptUtterance.parse(transcript))
+        for word in ["MangoHill", "TealForest", "CobaltWave"] {
+            let owner = utterances.first { $0.content.contains(word) }?.speaker
+            XCTAssertEqual(owner, "Coral Reed", "Expected \(word) to keep manual speaker Coral Reed in:\n\(transcript)")
+        }
+        for word in ["RubyShore", "IvoryPeak"] {
+            let owner = utterances.first { $0.content.contains(word) }?.speaker
+            XCTAssertEqual(owner, "Blue Finch", "Expected \(word) to keep group speaker Blue Finch in:\n\(transcript)")
+        }
+        let positions = ["MangoHill", "TealForest", "CobaltWave", "RubyShore", "IvoryPeak"].compactMap {
+            transcript.range(of: $0)?.lowerBound
+        }
+        XCTAssertEqual(positions.count, 5, transcript)
+        XCTAssertEqual(positions, positions.sorted(), "Expected chronological word order in:\n\(transcript)")
+        try await f.close()
+    }
+}

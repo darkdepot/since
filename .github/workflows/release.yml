@@ -1,0 +1,112 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Build, notarize, and publish Since
+    if: github.ref_type == 'tag'
+    runs-on: xcode-27
+    environment: release
+    timeout-minutes: 60
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Verify release is newer than latest published release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          ./script/release.sh \
+            --check-latest \
+            --tag "$RELEASE_TAG" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --repo "$GITHUB_REPOSITORY"
+
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+
+      - name: Build, sign, notarize, and generate appcast
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEVELOPER_ID_CERTIFICATE_P12_BASE64: ${{ secrets.DEVELOPER_ID_CERTIFICATE_P12_BASE64 }}
+          DEVELOPER_ID_CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APP_STORE_CONNECT_API_KEY_P8_BASE64: ${{ secrets.APP_STORE_CONNECT_API_KEY_P8_BASE64 }}
+          APP_STORE_CONNECT_API_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ID }}
+          APP_STORE_CONNECT_API_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_ISSUER_ID }}
+          SPARKLE_PRIVATE_ED_KEY: ${{ secrets.SPARKLE_PRIVATE_ED_KEY }}
+          SPARKLE_PUBLIC_ED_KEY: ${{ secrets.SPARKLE_PUBLIC_ED_KEY }}
+        run: |
+          ./script/release.sh \
+            --tag "$RELEASE_TAG" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --repo "$GITHUB_REPOSITORY" \
+            --output-dir "${RUNNER_TEMP}/since-release-out"
+
+      - name: Create draft release with assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          out_dir="${RUNNER_TEMP}/since-release-out"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release for ${RELEASE_TAG} already exists; delete an incomplete draft or bump to a new version tag." >&2
+            exit 1
+          fi
+          gh release create "$RELEASE_TAG" \
+            --draft \
+            --verify-tag \
+            --title "Since ${RELEASE_TAG}" \
+            --generate-notes \
+            "${out_dir}/Since.zip" \
+            "${out_dir}/appcast.xml"
+
+          gh release view "$RELEASE_TAG" --json isDraft,assets | python3 -c '
+          import json, sys
+          data = json.load(sys.stdin)
+          if not data.get("isDraft"):
+              sys.stderr.write("Expected release to remain a draft before final publish.\n")
+              sys.exit(1)
+          assets = {a["name"]: a.get("size", 0) for a in data.get("assets", [])}
+          for required in ("Since.zip", "appcast.xml"):
+              if assets.get(required, 0) <= 0:
+                  sys.stderr.write(f"Draft release missing non-empty asset: {required}\n")
+                  sys.exit(1)
+          '
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          ./script/release.sh \
+            --check-latest \
+            --tag "$RELEASE_TAG" \
+            --build-number "$GITHUB_RUN_NUMBER" \
+            --repo "$GITHUB_REPOSITORY"
+          gh release edit "$RELEASE_TAG" --draft=false --latest

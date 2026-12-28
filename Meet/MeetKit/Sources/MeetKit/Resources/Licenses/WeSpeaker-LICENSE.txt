@@ -1,0 +1,12 @@
+WeSpeaker ResNet34-LM Core ML Speaker Embedding Model (wespeaker_v2.mlmodelc)
+
+License: Creative Commons Attribution 4.0 International (CC BY 4.0)
+https://creativecommons.org/licenses/by/4.0/
+
+Attribution:
+- WeSpeaker (https://github.com/wenet-e2e/wespeaker) — original ResNet34-LM speaker embedding model
+- pyannote (https://huggingface.co/pyannote/wespeaker-voxceleb-resnet34-LM) — packaging and distribution
+- Fluid Inference (https://huggingface.co/FluidInference/speaker-diarization-coreml, revision 7eab74f3463c736418d0eb10296261ae581146c9) — Core ML conversion
+
+Indication of Changes:
+This bundle (wespeaker_v2.mlmodelc) is a modified copy of the original WeSpeaker ResNet34-LM model converted to Core ML by Fluid Inference for on-device execution on Apple Silicon.

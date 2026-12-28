@@ -1,0 +1,4137 @@
+[
+  {
+    "name": "calendar",
+    "category": "Meetings",
+    "tags": [
+      "day",
+      "date",
+      "month",
+      "year",
+      "timestamp",
+      "event",
+      "birthday",
+      "birthdate"
+    ]
+  },
+  {
+    "name": "calendar-days",
+    "category": "Meetings",
+    "tags": [
+      "day",
+      "date",
+      "month",
+      "year",
+      "timestamp",
+      "event",
+      "birthday",
+      "birthdate"
+    ]
+  },
+  {
+    "name": "calendar-check",
+    "category": "Meetings",
+    "tags": [
+      "day",
+      "date",
+      "month",
+      "year",
+      "timestamp",
+      "event",
+      "birthday",
+      "birthdate",
+      "checkmark",
+      "done",
+      "completed",
+      "finished",
+      "successful",
+      "confirmed",
+      "verified",
+      "validated",
+      "approved",
+      "accepted",
+      "correct",
+      "valid",
+      "ticked",
+      "task",
+      "todo",
+      "subscribe",
+      "schedule"
+    ]
+  },
+  {
+    "name": "calendar-clock",
+    "category": "Meetings",
+    "tags": [
+      "day",
+      "date",
+      "month",
+      "year",
+      "timestamp",
+      "event",
+      "birthday",
+      "birthdate",
+      "clock",
+      "time",
+      "hour",
+      "minute",
+      "second",
+      "timer",
+      "duration",
+      "interval",
+      "frequency",
+      "schedule",
+      "deadline",
+      "pending",
+      "delayed",
+      "watch",
+      "history"
+    ]
+  },
+  {
+    "name": "calendar-plus",
+    "category": "Meetings",
+    "tags": [
+      "day",
+      "date",
+      "month",
+      "year",
+      "timestamp",
+      "event",
+      "birthday",
+      "birthdate",
+      "plus",
+      "add",
+      "new",
+      "create",
+      "+",
+      "increase",
+      "increment",
+      "extra",
+      "insert",
+      "addition",
+      "added",
+      "subscribe"
+    ]
+  },
+  {
+    "name": "clock",
+    "category": "Meetings",
+    "tags": [
+      "clock",
+      "time",
+      "hour",
+      "minute",
+      "second",
+      "timestamp",
+      "timer",
+      "duration",
+      "interval",
+      "frequency",
+      "schedule",
+      "deadline",
+      "pending",
+      "delayed",
+      "watch",
+      "history",
+      "alarm"
+    ]
+  },
+  {
+    "name": "timer",
+    "category": "Meetings",
+    "tags": [
+      "clock",
+      "time",
+      "hour",
+      "minute",
+      "second",
+      "timestamp",
+      "timer",
+      "duration",
+      "interval",
+      "frequency",
+      "schedule",
+      "deadline",
+      "pending",
+      "delayed",
+      "watch",
+      "history",
+      "stopwatch"
+    ]
+  },
+  {
+    "name": "users",
+    "category": "Meetings",
+    "tags": [
+      "user",
+      "people",
+      "identity",
+      "individual",
+      "personal",
+      "person",
+      "account",
+      "contact",
+      "profile",
+      "member",
+      "client",
+      "participant",
+      "guest",
+      "group"
+    ]
+  },
+  {
+    "name": "user",
+    "category": "Meetings",
+    "tags": [
+      "user",
+      "people",
+      "identity",
+      "individual",
+      "personal",
+      "person",
+      "account",
+      "contact",
+      "profile",
+      "member",
+      "client",
+      "participant",
+      "guest"
+    ]
+  },
+  {
+    "name": "user-round",
+    "category": "Meetings",
+    "tags": [
+      "user",
+      "people",
+      "identity",
+      "individual",
+      "personal",
+      "person",
+      "account",
+      "contact",
+      "profile",
+      "member",
+      "client",
+      "participant",
+      "guest"
+    ]
+  },
+  {
+    "name": "user-plus",
+    "category": "Meetings",
+    "tags": [
+      "user",
+      "people",
+      "identity",
+      "individual",
+      "personal",
+      "person",
+      "account",
+      "contact",
+      "profile",
+      "member",
+      "client",
+      "participant",
+      "guest",
+      "plus",
+      "add",
+      "new",
+      "create",
+      "+",
+      "increase",
+      "increment",
+      "extra",
+      "insert",
+      "addition",
+      "added",
+      "follow",
+      "subscribe"
+    ]
+  },
+  {
+    "name": "contact",
+    "category": "Meetings",
+    "tags": [
+      "user",
+      "person",
+      "family",
+      "friend",
+      "acquaintance",
+      "listing",
+      "networking"
+    ]
+  },
+  {
+    "name": "handshake",
+    "category": "Meetings",
+    "tags": [
+      "agreement",
+      "partnership",
+      "deal",
+      "business",
+      "assistance",
+      "cooperation",
+      "friendship",
+      "union",
+      "terms"
+    ]
+  },
+  {
+    "name": "presentation",
+    "category": "Meetings",
+    "tags": [
+      "screen",
+      "whiteboard",
+      "marker pens",
+      "markers",
+      "blackboard",
+      "chalk",
+      "easel",
+      "school",
+      "learning",
+      "lesson",
+      "office",
+      "meeting",
+      "project",
+      "planning"
+    ]
+  },
+  {
+    "name": "video",
+    "category": "Meetings",
+    "tags": [
+      "camera",
+      "movie",
+      "film",
+      "recording",
+      "motion picture",
+      "camcorder",
+      "reel"
+    ]
+  },
+  {
+    "name": "camera",
+    "category": "Meetings",
+    "tags": [
+      "photography",
+      "lens",
+      "focus",
+      "capture",
+      "shot",
+      "visual",
+      "image",
+      "device",
+      "equipment",
+      "photo",
+      "webcam",
+      "video"
+    ]
+  },
+  {
+    "name": "mic",
+    "category": "Meetings",
+    "tags": [
+      "record",
+      "sound",
+      "listen",
+      "radio",
+      "podcast",
+      "microphone"
+    ]
+  },
+  {
+    "name": "mic-off",
+    "category": "Meetings",
+    "tags": [
+      "record",
+      "sound",
+      "listen",
+      "radio",
+      "podcast",
+      "microphone",
+      "off",
+      "disable",
+      "hide",
+      "restricted",
+      "turn off",
+      "block",
+      "/",
+      "cancel",
+      "cancelled",
+      "disabled",
+      "inactive",
+      "unavailable",
+      "deactivated",
+      "slash",
+      "blocked",
+      "ban",
+      "prohibited",
+      "forbidden",
+      "disallowed",
+      "hidden",
+      "invisible",
+      "strikethrough",
+      "crossed out",
+      "diagonal line",
+      "mute"
+    ]
+  },
+  {
+    "name": "headphones",
+    "category": "Meetings",
+    "tags": [
+      "music",
+      "audio",
+      "sound"
+    ]
+  },
+  {
+    "name": "audio-lines",
+    "category": "Meetings",
+    "tags": [
+      "graphic equaliser",
+      "sound",
+      "noise",
+      "listen",
+      "hearing",
+      "hertz",
+      "frequency",
+      "wavelength",
+      "vibrate",
+      "sine",
+      "synthesizer",
+      "synthesiser",
+      "levels",
+      "track",
+      "music",
+      "playback",
+      "radio",
+      "broadcast",
+      "airwaves",
+      "voice",
+      "vocals",
+      "singer",
+      "song"
+    ]
+  },
+  {
+    "name": "message-circle",
+    "category": "Meetings",
+    "tags": [
+      "comment",
+      "chat",
+      "conversation",
+      "dialog",
+      "feedback",
+      "speech bubble"
+    ]
+  },
+  {
+    "name": "messages-square",
+    "category": "Meetings",
+    "tags": [
+      "comment",
+      "chat",
+      "conversation",
+      "dialog",
+      "feedback",
+      "speech bubbles",
+      "copy",
+      "multiple",
+      "discussion",
+      "interview",
+      "debate"
+    ]
+  },
+  {
+    "name": "message-square",
+    "category": "Meetings",
+    "tags": [
+      "comment",
+      "chat",
+      "conversation",
+      "dialog",
+      "feedback",
+      "speech bubble"
+    ]
+  },
+  {
+    "name": "phone",
+    "category": "Meetings",
+    "tags": [
+      "call"
+    ]
+  },
+  {
+    "name": "phone-call",
+    "category": "Meetings",
+    "tags": [
+      "ring"
+    ]
+  },
+  {
+    "name": "mail",
+    "category": "Meetings",
+    "tags": [
+      "email",
+      "message",
+      "letter",
+      "unread"
+    ]
+  },
+  {
+    "name": "inbox",
+    "category": "Meetings",
+    "tags": [
+      "email"
+    ]
+  },
+  {
+    "name": "send",
+    "category": "Meetings",
+    "tags": [
+      "email",
+      "message",
+      "mail",
+      "paper airplane",
+      "paper aeroplane",
+      "submit"
+    ]
+  },
+  {
+    "name": "bell",
+    "category": "Meetings",
+    "tags": [
+      "alarm",
+      "notification",
+      "sound",
+      "reminder"
+    ]
+  },
+  {
+    "name": "megaphone",
+    "category": "Meetings",
+    "tags": [
+      "advertisement",
+      "announcement",
+      "attention",
+      "alert",
+      "loudspeaker",
+      "megaphone",
+      "notification"
+    ]
+  },
+  {
+    "name": "speech",
+    "category": "Meetings",
+    "tags": [
+      "disability",
+      "disabled",
+      "dda",
+      "human",
+      "accessibility",
+      "people",
+      "sound"
+    ]
+  },
+  {
+    "name": "book-open",
+    "category": "Meetings",
+    "tags": [
+      "reading",
+      "paperback",
+      "booklet",
+      "magazine",
+      "leaflet",
+      "pamphlet",
+      "tome",
+      "library",
+      "writing",
+      "written",
+      "writer",
+      "author",
+      "story",
+      "script",
+      "fiction",
+      "novel",
+      "information",
+      "knowledge",
+      "education",
+      "high school",
+      "university",
+      "college",
+      "academy",
+      "student",
+      "study",
+      "learning",
+      "homework",
+      "research",
+      "documentation",
+      "pages",
+      "screenplay",
+      "revealed",
+      "blank",
+      "plain"
+    ]
+  },
+  {
+    "name": "check",
+    "category": "Meetings",
+    "tags": [
+      "checkmark",
+      "done",
+      "completed",
+      "finished",
+      "successful",
+      "confirmed",
+      "verified",
+      "validated",
+      "approved",
+      "accepted",
+      "correct",
+      "valid",
+      "ticked",
+      "task",
+      "todo"
+    ]
+  },
+  {
+    "name": "check-check",
+    "category": "Meetings",
+    "tags": [
+      "checkmark",
+      "done",
+      "completed",
+      "finished",
+      "successful",
+      "confirmed",
+      "verified",
+      "validated",
+      "approved",
+      "accepted",
+      "correct",
+      "valid",
+      "ticked",
+      "task",
+      "todo",
+      "received",
+      "double"
+    ]
+  },
+  {
+    "name": "circle-check",
+    "category": "Meetings",
+    "tags": [
+      "checkmark",
+      "done",
+      "completed",
+      "finished",
+      "successful",
+      "confirmed",
+      "verified",
+      "validated",
+      "approved",
+      "accepted",
+      "correct",
+      "valid",
+      "ticked",
+      "task",
+      "todo"
+    ]
+  },
+  {
+    "name": "circle-question-mark",
+    "category": "Meetings",
+    "tags": [
+      "help",
+      "guide",
+      "tutorial",
+      "manual",
+      "unknown",
+      "unidentified",
+      "unspecified",
+      "uncertain",
+      "undetermined",
+      "missing",
+      "to be determined",
+      "mystery",
+      "question",
+      "question mark",
+      "?"
+    ]
+  },
+  {
+    "name": "circle-alert",
+    "category": "Meetings",
+    "tags": [
+      "alert",
+      "warning",
+      "danger",
+      "caution",
+      "notice",
+      "error",
+      "risk",
+      "concern",
+      "hazard",
+      "exclamation mark",
+      "exclamation point",
+      "!"
+    ]
+  },
+  {
+    "name": "info",
+    "category": "Meetings",
+    "tags": [
+      "alphabet",
+      "character",
+      "text",
+      "font",
+      "typography",
+      "about",
+      "advice",
+      "clue",
+      "details",
+      "help",
+      "hint",
+      "indicator",
+      "information",
+      "knowledge",
+      "notice",
+      "status",
+      "support",
+      "tooltip"
+    ]
+  },
+  {
+    "name": "circle-play",
+    "category": "Meetings",
+    "tags": [
+      "start",
+      "run",
+      "running",
+      "execute",
+      "launch",
+      "resume",
+      "preview",
+      "begin",
+      "continue",
+      "proceed",
+      "activate",
+      "trigger",
+      "initiate",
+      "music"
+    ]
+  },
+  {
+    "name": "pencil",
+    "category": "Meetings",
+    "tags": [
+      "edit",
+      "modify",
+      "update",
+      "revise",
+      "amend",
+      "create",
+      "change",
+      "write",
+      "writer",
+      "writing",
+      "pencil",
+      "compose",
+      "draft",
+      "author",
+      "annotate",
+      "comment",
+      "note",
+      "draw",
+      "sketch",
+      "doodle",
+      "rename",
+      "customize",
+      "rubber",
+      "stationery",
+      "artist"
+    ]
+  },
+  {
+    "name": "briefcase",
+    "category": "Work & finance",
+    "tags": [
+      "work",
+      "bag",
+      "baggage",
+      "folder"
+    ]
+  },
+  {
+    "name": "building",
+    "category": "Work & finance",
+    "tags": [
+      "organisation",
+      "organization"
+    ]
+  },
+  {
+    "name": "building-complex",
+    "category": "Work & finance",
+    "tags": [
+      "organisation",
+      "organization",
+      "business",
+      "company",
+      "enterprise",
+      "skyscraper",
+      "city"
+    ]
+  },
+  {
+    "name": "landmark",
+    "category": "Work & finance",
+    "tags": [
+      "bank",
+      "building",
+      "capitol",
+      "finance",
+      "money",
+      "museum",
+      "art gallery",
+      "hall",
+      "institute",
+      "pediment",
+      "portico",
+      "doric",
+      "columns",
+      "pillars",
+      "classical",
+      "architecture",
+      "government",
+      "institution",
+      "monument",
+      "site",
+      "history",
+      "historic",
+      "library",
+      "temple",
+      "ancient",
+      "structure"
+    ]
+  },
+  {
+    "name": "factory",
+    "category": "Work & finance",
+    "tags": [
+      "building",
+      "business",
+      "energy",
+      "industry",
+      "manufacture",
+      "sector"
+    ]
+  },
+  {
+    "name": "store",
+    "category": "Work & finance",
+    "tags": [
+      "shop",
+      "supermarket",
+      "stand",
+      "boutique",
+      "building"
+    ]
+  },
+  {
+    "name": "shopping-bag",
+    "category": "Work & finance",
+    "tags": [
+      "ecommerce",
+      "cart",
+      "purchase",
+      "store"
+    ]
+  },
+  {
+    "name": "shopping-cart",
+    "category": "Work & finance",
+    "tags": [
+      "trolley",
+      "cart",
+      "basket",
+      "e-commerce",
+      "store",
+      "purchase",
+      "products",
+      "items",
+      "ingredients"
+    ]
+  },
+  {
+    "name": "wallet",
+    "category": "Work & finance",
+    "tags": [
+      "money",
+      "finance",
+      "pocket"
+    ]
+  },
+  {
+    "name": "credit-card",
+    "category": "Work & finance",
+    "tags": [
+      "bank",
+      "purchase",
+      "payment",
+      "cc"
+    ]
+  },
+  {
+    "name": "banknote",
+    "category": "Work & finance",
+    "tags": [
+      "currency",
+      "money",
+      "payment",
+      "bill",
+      "cash",
+      "funds",
+      "transaction",
+      "finance"
+    ]
+  },
+  {
+    "name": "coins",
+    "category": "Work & finance",
+    "tags": [
+      "digit",
+      "number",
+      "numeral",
+      "numeric",
+      "numerical",
+      "money",
+      "cash",
+      "finance",
+      "gamble"
+    ]
+  },
+  {
+    "name": "dollar-sign",
+    "category": "Work & finance",
+    "tags": [
+      "currency",
+      "money",
+      "cash",
+      "banknote",
+      "funds",
+      "finance",
+      "payment",
+      "balance",
+      "transaction",
+      "bill",
+      "invoice",
+      "receipt",
+      "fee",
+      "subscription",
+      "price",
+      "cost",
+      "amount",
+      "revenue",
+      "income",
+      "expense",
+      "banking",
+      "exchange",
+      "financial",
+      "economy",
+      "pricing",
+      "prices",
+      "monetization"
+    ]
+  },
+  {
+    "name": "euro",
+    "category": "Work & finance",
+    "tags": [
+      "currency",
+      "money",
+      "cash",
+      "banknote",
+      "funds",
+      "finance",
+      "payment",
+      "balance",
+      "transaction",
+      "bill",
+      "invoice",
+      "receipt",
+      "fee",
+      "subscription",
+      "price",
+      "cost",
+      "amount",
+      "revenue",
+      "income",
+      "expense",
+      "banking",
+      "exchange",
+      "financial",
+      "economy",
+      "pricing",
+      "prices",
+      "monetization"
+    ]
+  },
+  {
+    "name": "receipt",
+    "category": "Work & finance",
+    "tags": [
+      "bill",
+      "voucher",
+      "slip",
+      "check",
+      "counterfoil",
+      "currency",
+      "dollar",
+      "usd",
+      "$"
+    ]
+  },
+  {
+    "name": "receipt-text",
+    "category": "Work & finance",
+    "tags": [
+      "bill",
+      "voucher",
+      "slip",
+      "check",
+      "counterfoil",
+      "currency",
+      "dollar",
+      "usd",
+      "$",
+      "details",
+      "small print",
+      "terms",
+      "conditions",
+      "contract"
+    ]
+  },
+  {
+    "name": "chart-column",
+    "category": "Work & finance",
+    "tags": [
+      "diagram",
+      "graph",
+      "visualization",
+      "data",
+      "analytics",
+      "analysis",
+      "statistics",
+      "presentation",
+      "reporting",
+      "data visualisation",
+      "visualisation",
+      "categorical",
+      "comparison"
+    ]
+  },
+  {
+    "name": "chart-pie",
+    "category": "Work & finance",
+    "tags": [
+      "diagram",
+      "graph",
+      "visualization",
+      "data",
+      "analytics",
+      "analysis",
+      "statistics",
+      "presentation",
+      "reporting",
+      "data visualisation",
+      "visualisation"
+    ]
+  },
+  {
+    "name": "chart-line",
+    "category": "Work & finance",
+    "tags": [
+      "diagram",
+      "graph",
+      "visualization",
+      "data",
+      "analytics",
+      "analysis",
+      "statistics",
+      "presentation",
+      "reporting",
+      "data visualisation",
+      "visualisation"
+    ]
+  },
+  {
+    "name": "trending-up",
+    "category": "Work & finance",
+    "tags": [
+      "diagram",
+      "graph",
+      "visualization",
+      "data",
+      "analytics",
+      "analysis",
+      "statistics",
+      "presentation",
+      "reporting",
+      "data visualisation",
+      "visualisation",
+      "direction",
+      "movement",
+      "vertical",
+      "upward",
+      "upwards",
+      "north",
+      "ascend",
+      "page up"
+    ]
+  },
+  {
+    "name": "target",
+    "category": "Work & finance",
+    "tags": [
+      "logo",
+      "bullseye",
+      "deadline",
+      "projects",
+      "overview",
+      "work",
+      "productivity"
+    ]
+  },
+  {
+    "name": "goal",
+    "category": "Work & finance",
+    "tags": [
+      "flag",
+      "bullseye"
+    ]
+  },
+  {
+    "name": "rocket",
+    "category": "Work & finance",
+    "tags": [
+      "release",
+      "boost",
+      "launch",
+      "space",
+      "version"
+    ]
+  },
+  {
+    "name": "lightbulb",
+    "category": "Work & finance",
+    "tags": [
+      "idea",
+      "bright",
+      "lights"
+    ]
+  },
+  {
+    "name": "brain",
+    "category": "Work & finance",
+    "tags": [
+      "medical",
+      "mind",
+      "mental",
+      "intellect",
+      "cerebral",
+      "consciousness",
+      "genius",
+      "artificial intelligence",
+      "ai",
+      "think",
+      "thought",
+      "insight",
+      "intelligent",
+      "smart",
+      "deep learning",
+      "machine learning",
+      "computing"
+    ]
+  },
+  {
+    "name": "network",
+    "category": "Work & finance",
+    "tags": [
+      "network",
+      "nodes",
+      "edges",
+      "links",
+      "connections",
+      "relationships",
+      "structure",
+      "topology",
+      "tree"
+    ]
+  },
+  {
+    "name": "workflow",
+    "category": "Work & finance",
+    "tags": [
+      "network",
+      "nodes",
+      "edges",
+      "links",
+      "connections",
+      "relationships",
+      "structure",
+      "topology",
+      "action",
+      "continuous integration",
+      "ci",
+      "automation",
+      "devops",
+      "node",
+      "connection"
+    ]
+  },
+  {
+    "name": "git-branch",
+    "category": "Work & finance",
+    "tags": [
+      "code",
+      "version control",
+      "vcs",
+      "repository"
+    ]
+  },
+  {
+    "name": "code",
+    "category": "Work & finance",
+    "tags": [
+      "coding",
+      "programming",
+      "development",
+      "source",
+      "html",
+      "xml"
+    ]
+  },
+  {
+    "name": "terminal",
+    "category": "Work & finance",
+    "tags": [
+      "code",
+      "command line",
+      "prompt",
+      "shell"
+    ]
+  },
+  {
+    "name": "database",
+    "category": "Work & finance",
+    "tags": [
+      "storage",
+      "memory",
+      "container",
+      "tin",
+      "pot",
+      "bytes",
+      "servers",
+      "sql",
+      "db",
+      "query",
+      "sqlite",
+      "mysql",
+      "backup",
+      "export",
+      "import",
+      "dump",
+      "restore",
+      "migration",
+      "schema",
+      "records",
+      "tables",
+      "snapshot",
+      "archive",
+      "server",
+      "attachment",
+      "artifact",
+      "log",
+      "relational",
+      "dataset",
+      "dbms",
+      "structured data",
+      "data source",
+      "data"
+    ]
+  },
+  {
+    "name": "server",
+    "category": "Work & finance",
+    "tags": [
+      "cloud",
+      "storage"
+    ]
+  },
+  {
+    "name": "hard-drive",
+    "category": "Work & finance",
+    "tags": [
+      "computer",
+      "server",
+      "memory",
+      "data",
+      "ssd",
+      "disk",
+      "hard disk",
+      "storage",
+      "hardware",
+      "backup",
+      "media"
+    ]
+  },
+  {
+    "name": "laptop",
+    "category": "Work & finance",
+    "tags": [
+      "computer",
+      "screen",
+      "remote"
+    ]
+  },
+  {
+    "name": "monitor",
+    "category": "Work & finance",
+    "tags": [
+      "tv",
+      "computer",
+      "desktop",
+      "screen",
+      "display",
+      "external display",
+      "screen sharing",
+      "virtual machine",
+      "vm"
+    ]
+  },
+  {
+    "name": "smartphone",
+    "category": "Work & finance",
+    "tags": [
+      "phone",
+      "cellphone",
+      "device",
+      "mobile",
+      "screen",
+      "display",
+      "touchscreen",
+      "portable",
+      "responsive"
+    ]
+  },
+  {
+    "name": "globe",
+    "category": "Work & finance",
+    "tags": [
+      "world",
+      "browser",
+      "language",
+      "translate",
+      "location",
+      "country",
+      "coverage",
+      "publish",
+      "connection",
+      "global",
+      "earth",
+      "globe",
+      "internet",
+      "planet",
+      "network"
+    ]
+  },
+  {
+    "name": "search",
+    "category": "Work & finance",
+    "tags": [
+      "search",
+      "magnifier",
+      "scan",
+      "scanning",
+      "browsing",
+      "finding",
+      "find",
+      "lookup",
+      "query",
+      "locate",
+      "explore",
+      "discover",
+      "browse",
+      "inspect",
+      "examine",
+      "investigate",
+      "magnifying glass",
+      "lens",
+      "zoom",
+      "enlarge"
+    ]
+  },
+  {
+    "name": "settings",
+    "category": "Work & finance",
+    "tags": [
+      "cog",
+      "cogwheel",
+      "gear",
+      "pinion",
+      "sprocket",
+      "settings",
+      "configuration",
+      "preferences",
+      "options",
+      "customization",
+      "controls",
+      "control panel",
+      "edit",
+      "tools"
+    ]
+  },
+  {
+    "name": "settings-2",
+    "category": "Work & finance",
+    "tags": [
+      "cog",
+      "cogwheel",
+      "gear",
+      "pinion",
+      "sprocket",
+      "settings",
+      "configuration",
+      "preferences",
+      "options",
+      "customization",
+      "controls",
+      "control panel",
+      "edit",
+      "tools",
+      "slider"
+    ]
+  },
+  {
+    "name": "sliders-horizontal",
+    "category": "Work & finance",
+    "tags": [
+      "settings",
+      "filters",
+      "controls"
+    ]
+  },
+  {
+    "name": "lock",
+    "category": "Work & finance",
+    "tags": [
+      "lock",
+      "padlock",
+      "private",
+      "privacy",
+      "protection",
+      "password",
+      "secure",
+      "security",
+      "safety",
+      "protected",
+      "restricted",
+      "encrypted",
+      "authorization",
+      "read-only",
+      "blocked",
+      "locked",
+      "admin"
+    ]
+  },
+  {
+    "name": "lock-open",
+    "category": "Work & finance",
+    "tags": [
+      "lock",
+      "padlock",
+      "private",
+      "privacy",
+      "protection",
+      "password",
+      "secure",
+      "security",
+      "safety",
+      "protected",
+      "restricted",
+      "encrypted",
+      "authorization",
+      "read-only",
+      "blocked",
+      "locked",
+      "admin"
+    ]
+  },
+  {
+    "name": "key",
+    "category": "Work & finance",
+    "tags": [
+      "key",
+      "password",
+      "security",
+      "secure",
+      "keychain",
+      "key ring",
+      "access",
+      "credentials",
+      "unlocked",
+      "permission",
+      "authentication",
+      "authorization",
+      "passkey",
+      "secret",
+      "token",
+      "API key",
+      "encryption",
+      "protection",
+      "protected",
+      "privacy",
+      "private",
+      "public",
+      "license",
+      "ownership",
+      "login",
+      "fob"
+    ]
+  },
+  {
+    "name": "shield",
+    "category": "Work & finance",
+    "tags": [
+      "shield",
+      "privacy",
+      "safeguard",
+      "security",
+      "cybersecurity",
+      "secure",
+      "safety",
+      "protection",
+      "protected",
+      "guard",
+      "guardian",
+      "defense",
+      "defence",
+      "defender",
+      "prevention",
+      "armored",
+      "armoured",
+      "block",
+      "threat",
+      "antivirus",
+      "vigilance",
+      "vigilant",
+      "detection",
+      "scan",
+      "find",
+      "strength",
+      "strong",
+      "tough",
+      "invincible",
+      "invincibility",
+      "invulnerable",
+      "undamaged",
+      "audit",
+      "admin",
+      "verification",
+      "crest",
+      "bravery",
+      "knight",
+      "foot soldier",
+      "infantry",
+      "trooper",
+      "pawn",
+      "battle",
+      "war",
+      "military",
+      "army",
+      "cadet",
+      "scout"
+    ]
+  },
+  {
+    "name": "shield-check",
+    "category": "Work & finance",
+    "tags": [
+      "shield",
+      "privacy",
+      "safeguard",
+      "security",
+      "cybersecurity",
+      "secure",
+      "safety",
+      "protection",
+      "protected",
+      "guard",
+      "guardian",
+      "defense",
+      "defence",
+      "defender",
+      "prevention",
+      "armored",
+      "armoured",
+      "block",
+      "threat",
+      "antivirus",
+      "vigilance",
+      "vigilant",
+      "detection",
+      "scan",
+      "find",
+      "strength",
+      "strong",
+      "tough",
+      "invincible",
+      "invincibility",
+      "invulnerable",
+      "undamaged",
+      "audit",
+      "admin",
+      "verification",
+      "crest",
+      "bravery",
+      "knight",
+      "foot soldier",
+      "infantry",
+      "trooper",
+      "pawn",
+      "battle",
+      "war",
+      "military",
+      "army",
+      "cadet",
+      "scout",
+      "checkmark",
+      "done",
+      "completed",
+      "finished",
+      "successful",
+      "confirmed",
+      "verified",
+      "validated",
+      "approved",
+      "accepted",
+      "correct",
+      "valid",
+      "ticked",
+      "task",
+      "todo",
+      "secured",
+      "guarded",
+      "defended",
+      "blocked",
+      "prevented",
+      "active",
+      "activated",
+      "enabled",
+      "scanned",
+      "found",
+      "audited",
+      "certification",
+      "certified",
+      "tested",
+      "passed",
+      "qualified",
+      "cleared",
+      "cleaned",
+      "disinfected",
+      "uninfected",
+      "checked"
+    ]
+  },
+  {
+    "name": "scale",
+    "category": "Work & finance",
+    "tags": [
+      "balance",
+      "legal",
+      "license",
+      "right",
+      "rule",
+      "law",
+      "justice",
+      "weight",
+      "measure",
+      "compare",
+      "judge",
+      "fair",
+      "ethics",
+      "decision"
+    ]
+  },
+  {
+    "name": "calculator",
+    "category": "Work & finance",
+    "tags": [
+      "count",
+      "calculating machine"
+    ]
+  },
+  {
+    "name": "percent",
+    "category": "Work & finance",
+    "tags": [
+      "discount",
+      "sale",
+      "offer",
+      "deal",
+      "markdown",
+      "savings",
+      "reduction",
+      "rate",
+      "interest",
+      "tax",
+      "ratio",
+      "fraction",
+      "proportion",
+      "percentage",
+      "%",
+      "marketing",
+      "reduced",
+      "price tag",
+      "modulo",
+      "modulus",
+      "remainder"
+    ]
+  },
+  {
+    "name": "file-text",
+    "category": "Work & finance",
+    "tags": [
+      "document",
+      "data",
+      "txt",
+      "pdf"
+    ]
+  },
+  {
+    "name": "folder",
+    "category": "Work & finance",
+    "tags": [
+      "directory"
+    ]
+  },
+  {
+    "name": "archive",
+    "category": "Work & finance",
+    "tags": [
+      "index",
+      "backup",
+      "box",
+      "storage",
+      "records"
+    ]
+  },
+  {
+    "name": "paperclip",
+    "category": "Work & finance",
+    "tags": [
+      "attachment",
+      "file"
+    ]
+  },
+  {
+    "name": "link",
+    "category": "Work & finance",
+    "tags": [
+      "chain",
+      "url"
+    ]
+  },
+  {
+    "name": "house",
+    "category": "Objects",
+    "tags": [
+      "home",
+      "living",
+      "building",
+      "residence",
+      "architecture"
+    ]
+  },
+  {
+    "name": "lamp-desk",
+    "category": "Objects",
+    "tags": [
+      "lighting",
+      "household",
+      "home",
+      "furniture",
+      "office",
+      "desk"
+    ]
+  },
+  {
+    "name": "sofa",
+    "category": "Objects",
+    "tags": [
+      "armchair",
+      "furniture",
+      "leisure",
+      "lounge",
+      "loveseat",
+      "couch"
+    ]
+  },
+  {
+    "name": "armchair",
+    "category": "Objects",
+    "tags": [
+      "sofa",
+      "furniture",
+      "leisure",
+      "lounge",
+      "loveseat",
+      "couch"
+    ]
+  },
+  {
+    "name": "bed",
+    "category": "Objects",
+    "tags": [
+      "sleep",
+      "hotel",
+      "furniture"
+    ]
+  },
+  {
+    "name": "cooking-pot",
+    "category": "Objects",
+    "tags": [
+      "pod",
+      "cooking",
+      "recipe",
+      "food",
+      "kitchen",
+      "chef",
+      "restaurant",
+      "dinner",
+      "lunch",
+      "breakfast",
+      "meal",
+      "eat"
+    ]
+  },
+  {
+    "name": "utensils",
+    "category": "Objects",
+    "tags": [
+      "fork",
+      "knife",
+      "cutlery",
+      "flatware",
+      "tableware",
+      "silverware",
+      "food",
+      "restaurant",
+      "meal",
+      "breakfast",
+      "dinner",
+      "supper"
+    ]
+  },
+  {
+    "name": "coffee",
+    "category": "Objects",
+    "tags": [
+      "drink",
+      "cup",
+      "mug",
+      "tea",
+      "cafe",
+      "hot",
+      "beverage"
+    ]
+  },
+  {
+    "name": "wine",
+    "category": "Objects",
+    "tags": [
+      "alcohol",
+      "beverage",
+      "bar",
+      "drink",
+      "glass",
+      "sommelier",
+      "vineyard",
+      "winery"
+    ]
+  },
+  {
+    "name": "beer",
+    "category": "Objects",
+    "tags": [
+      "alcohol",
+      "bar",
+      "beverage",
+      "brewery",
+      "drink"
+    ]
+  },
+  {
+    "name": "glass-water",
+    "category": "Objects",
+    "tags": [
+      "beverage",
+      "drink",
+      "glass",
+      "water"
+    ]
+  },
+  {
+    "name": "pizza",
+    "category": "Objects",
+    "tags": [
+      "pie",
+      "quiche",
+      "food"
+    ]
+  },
+  {
+    "name": "cake",
+    "category": "Objects",
+    "tags": [
+      "birthday",
+      "birthdate",
+      "celebration",
+      "party",
+      "surprise",
+      "gateaux",
+      "dessert",
+      "fondant",
+      "icing sugar",
+      "sweet",
+      "baking",
+      "candles",
+      "wish"
+    ]
+  },
+  {
+    "name": "gift",
+    "category": "Objects",
+    "tags": [
+      "present",
+      "box",
+      "birthday",
+      "party"
+    ]
+  },
+  {
+    "name": "package",
+    "category": "Objects",
+    "tags": [
+      "box",
+      "container",
+      "storage",
+      "sealed",
+      "delivery",
+      "undelivered",
+      "unopened",
+      "packed",
+      "archive",
+      "zip",
+      "module"
+    ]
+  },
+  {
+    "name": "box",
+    "category": "Objects",
+    "tags": [
+      "cube",
+      "package",
+      "container",
+      "storage",
+      "geometry",
+      "3d",
+      "isometric"
+    ]
+  },
+  {
+    "name": "scissors",
+    "category": "Objects",
+    "tags": [
+      "cut",
+      "snip",
+      "chop",
+      "stationery",
+      "crafts"
+    ]
+  },
+  {
+    "name": "ruler",
+    "category": "Objects",
+    "tags": [
+      "measurements",
+      "centimeters",
+      "cm",
+      "millimeters",
+      "mm",
+      "metre",
+      "foot",
+      "feet",
+      "inches",
+      "units",
+      "size",
+      "length",
+      "width",
+      "height",
+      "dimensions",
+      "depth",
+      "breadth",
+      "extent",
+      "stationery"
+    ]
+  },
+  {
+    "name": "wrench",
+    "category": "Objects",
+    "tags": [
+      "account",
+      "settings",
+      "spanner",
+      "diy",
+      "toolbox",
+      "build",
+      "construction"
+    ]
+  },
+  {
+    "name": "hammer",
+    "category": "Objects",
+    "tags": [
+      "mallet",
+      "nails",
+      "diy",
+      "toolbox",
+      "build",
+      "construction"
+    ]
+  },
+  {
+    "name": "screw",
+    "category": "Objects",
+    "tags": [
+      "fastener",
+      "hardware",
+      "bolt",
+      "screwdriver",
+      "repair",
+      "assembly",
+      "diy",
+      "flathead"
+    ]
+  },
+  {
+    "name": "paintbrush",
+    "category": "Objects",
+    "tags": [
+      "brush",
+      "paintbrush",
+      "design",
+      "color",
+      "colour",
+      "decoration",
+      "diy"
+    ]
+  },
+  {
+    "name": "palette",
+    "category": "Objects",
+    "tags": [
+      "colors",
+      "colours",
+      "theme",
+      "scheme",
+      "paint",
+      "watercolor",
+      "watercolour",
+      "artist"
+    ]
+  },
+  {
+    "name": "pen-tool",
+    "category": "Objects",
+    "tags": [
+      "vector",
+      "drawing",
+      "path"
+    ]
+  },
+  {
+    "name": "brush",
+    "category": "Objects",
+    "tags": [
+      "clean",
+      "sweep",
+      "refactor",
+      "remove",
+      "draw",
+      "paint",
+      "color",
+      "artist"
+    ]
+  },
+  {
+    "name": "eraser",
+    "category": "Objects",
+    "tags": [
+      "minus",
+      "remove",
+      "delete",
+      "cancel",
+      "erase",
+      "subtract",
+      "reduce",
+      "clear",
+      "exclude",
+      "-",
+      "pencil",
+      "drawing",
+      "undo",
+      "trash"
+    ]
+  },
+  {
+    "name": "book",
+    "category": "Objects",
+    "tags": [
+      "reading",
+      "paperback",
+      "booklet",
+      "magazine",
+      "leaflet",
+      "pamphlet",
+      "tome",
+      "library",
+      "writing",
+      "written",
+      "writer",
+      "author",
+      "story",
+      "script",
+      "fiction",
+      "novel",
+      "information",
+      "knowledge",
+      "education",
+      "high school",
+      "university",
+      "college",
+      "academy",
+      "student",
+      "study",
+      "learning",
+      "homework",
+      "research",
+      "documentation"
+    ]
+  },
+  {
+    "name": "bookmark",
+    "category": "Objects",
+    "tags": [
+      "save",
+      "favorite",
+      "favourite",
+      "mark",
+      "label",
+      "attachment",
+      "file",
+      "stick",
+      "pin",
+      "read",
+      "clip",
+      "marker",
+      "tag"
+    ]
+  },
+  {
+    "name": "newspaper",
+    "category": "Objects",
+    "tags": [
+      "news",
+      "feed",
+      "home",
+      "magazine",
+      "article",
+      "headline"
+    ]
+  },
+  {
+    "name": "scroll-text",
+    "category": "Objects",
+    "tags": [
+      "paper",
+      "log",
+      "scripture",
+      "document",
+      "notes",
+      "parchment",
+      "list",
+      "long",
+      "script",
+      "story",
+      "code",
+      "coding"
+    ]
+  },
+  {
+    "name": "file",
+    "category": "Objects",
+    "tags": [
+      "document"
+    ]
+  },
+  {
+    "name": "image",
+    "category": "Objects",
+    "tags": [
+      "picture",
+      "photo"
+    ]
+  },
+  {
+    "name": "guitar",
+    "category": "Objects",
+    "tags": [
+      "acoustic",
+      "instrument",
+      "strings",
+      "riff",
+      "rock",
+      "band",
+      "country",
+      "concert",
+      "performance",
+      "play",
+      "lead",
+      "loud",
+      "music",
+      "audio",
+      "sound",
+      "noise"
+    ]
+  },
+  {
+    "name": "file-music",
+    "category": "Objects",
+    "tags": [
+      "document",
+      "audio",
+      "sound",
+      "noise",
+      "track",
+      "digital",
+      "recording",
+      "playback",
+      "piano",
+      "keyboard",
+      "keys",
+      "notes",
+      "chord",
+      "midi",
+      "octave"
+    ]
+  },
+  {
+    "name": "disc-3",
+    "category": "Objects",
+    "tags": [
+      "album",
+      "music",
+      "songs",
+      "format",
+      "cd",
+      "dvd",
+      "vinyl",
+      "sleeve",
+      "cover",
+      "platinum",
+      "compilation",
+      "ep",
+      "recording",
+      "playback",
+      "spin",
+      "rotate",
+      "rpm",
+      "dj",
+      "record"
+    ]
+  },
+  {
+    "name": "plug",
+    "category": "Objects",
+    "tags": [
+      "electricity",
+      "energy",
+      "electronics",
+      "socket",
+      "outlet",
+      "power",
+      "voltage",
+      "current",
+      "charger"
+    ]
+  },
+  {
+    "name": "battery",
+    "category": "Objects",
+    "tags": [
+      "power",
+      "electricity",
+      "energy",
+      "accumulator",
+      "charge"
+    ]
+  },
+  {
+    "name": "printer",
+    "category": "Objects",
+    "tags": [
+      "fax",
+      "office",
+      "device"
+    ]
+  },
+  {
+    "name": "keyboard",
+    "category": "Objects",
+    "tags": [
+      "layout",
+      "spell",
+      "settings",
+      "mouse"
+    ]
+  },
+  {
+    "name": "mouse",
+    "category": "Objects",
+    "tags": [
+      "device",
+      "scroll",
+      "click"
+    ]
+  },
+  {
+    "name": "watch",
+    "category": "Objects",
+    "tags": [
+      "clock",
+      "time",
+      "hour",
+      "minute",
+      "second",
+      "timestamp",
+      "timer",
+      "duration",
+      "interval",
+      "frequency",
+      "schedule",
+      "deadline",
+      "pending",
+      "delayed",
+      "watch",
+      "history"
+    ]
+  },
+  {
+    "name": "umbrella",
+    "category": "Objects",
+    "tags": [
+      "rain",
+      "weather"
+    ]
+  },
+  {
+    "name": "shirt",
+    "category": "Objects",
+    "tags": [
+      "t-shirt",
+      "shopping",
+      "store",
+      "clothing",
+      "clothes"
+    ]
+  },
+  {
+    "name": "crown",
+    "category": "Objects",
+    "tags": [
+      "diadem",
+      "tiara",
+      "circlet",
+      "corona",
+      "king",
+      "ruler",
+      "winner",
+      "favorite",
+      "favourite"
+    ]
+  },
+  {
+    "name": "gem",
+    "category": "Objects",
+    "tags": [
+      "diamond",
+      "crystal",
+      "ruby",
+      "jewellery",
+      "price",
+      "special",
+      "present",
+      "gift",
+      "ring",
+      "wedding",
+      "proposal",
+      "marriage",
+      "rubygems"
+    ]
+  },
+  {
+    "name": "diamond",
+    "category": "Objects",
+    "tags": [
+      "square",
+      "rectangle",
+      "oblique",
+      "rhombus",
+      "shape",
+      "suit",
+      "playing",
+      "cards"
+    ]
+  },
+  {
+    "name": "panel-left",
+    "category": "Objects",
+    "tags": [
+      "position",
+      "placement",
+      "left",
+      "left edge",
+      "leftmost",
+      "left side",
+      "horizontal",
+      "inline",
+      "x",
+      "x-axis",
+      "primary",
+      "drawer"
+    ]
+  },
+  {
+    "name": "chevron-left",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "horizontal",
+      "leftward",
+      "leftwards",
+      "west",
+      "navigation",
+      "preceding",
+      "back",
+      "backward",
+      "backwards",
+      "prior",
+      "previous page",
+      "previous",
+      "less than",
+      "fewer",
+      "menu",
+      "<"
+    ]
+  },
+  {
+    "name": "chevron-right",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "horizontal",
+      "rightward",
+      "rightwards",
+      "east",
+      "navigation",
+      "following",
+      "forward",
+      "forwards",
+      "subsequent",
+      "next page",
+      "next",
+      "more than",
+      "greater",
+      "menu",
+      "code",
+      "coding",
+      "command line",
+      "terminal",
+      "prompt",
+      "shell",
+      ">"
+    ]
+  },
+  {
+    "name": "chevrons-up-down",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "vertical",
+      "upward",
+      "upwards",
+      "north",
+      "ascend",
+      "page up",
+      "downward",
+      "downwards",
+      "south",
+      "descend",
+      "page down",
+      "expand",
+      "unfold"
+    ]
+  },
+  {
+    "name": "arrow-up",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "vertical",
+      "upward",
+      "upwards",
+      "north",
+      "ascend",
+      "page up",
+      "navigation",
+      "preceding",
+      "back",
+      "backward",
+      "backwards",
+      "prior",
+      "previous page",
+      "forward"
+    ]
+  },
+  {
+    "name": "arrow-down",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "vertical",
+      "downward",
+      "downwards",
+      "south",
+      "descend",
+      "page down",
+      "navigation",
+      "following",
+      "forward",
+      "forwards",
+      "subsequent",
+      "next page",
+      "backwards",
+      "reverse"
+    ]
+  },
+  {
+    "name": "trash-2",
+    "category": "Objects",
+    "tags": [
+      "minus",
+      "remove",
+      "delete",
+      "cancel",
+      "erase",
+      "subtract",
+      "reduce",
+      "clear",
+      "exclude",
+      "-",
+      "empty",
+      "deletion",
+      "cleanup",
+      "junk",
+      "garbage",
+      "bin",
+      "waste",
+      "recycle",
+      "discard",
+      "rubbish"
+    ]
+  },
+  {
+    "name": "copy",
+    "category": "Objects",
+    "tags": [
+      "clone",
+      "duplicate",
+      "multiple"
+    ]
+  },
+  {
+    "name": "ellipsis",
+    "category": "Objects",
+    "tags": [
+      "et cetera",
+      "etc",
+      "loader",
+      "loading",
+      "progress",
+      "pending",
+      "throbber",
+      "menu",
+      "options",
+      "operator",
+      "code",
+      "coding",
+      "spread",
+      "rest",
+      "more",
+      "further",
+      "extra",
+      "overflow",
+      "dots",
+      "…",
+      "..."
+    ]
+  },
+  {
+    "name": "corner-down-left",
+    "category": "Objects",
+    "tags": [
+      "direction",
+      "movement",
+      "vertical",
+      "downward",
+      "downwards",
+      "south",
+      "descend",
+      "page down",
+      "horizontal",
+      "leftward",
+      "leftwards",
+      "west",
+      "arrow",
+      "return"
+    ]
+  },
+  {
+    "name": "loader-circle",
+    "category": "Objects",
+    "tags": [
+      "loading",
+      "wait",
+      "busy",
+      "progress",
+      "spinner",
+      "spinning",
+      "throbber",
+      "circle"
+    ]
+  },
+  {
+    "name": "x",
+    "category": "Objects",
+    "tags": [
+      "alphabet",
+      "character",
+      "text",
+      "font",
+      "typography",
+      "x",
+      "remove",
+      "delete",
+      "cancel",
+      "clear",
+      "close",
+      "discard",
+      "dismiss",
+      "erase",
+      "abort",
+      "reject",
+      "canceled",
+      "cancelled",
+      "cancellation",
+      "cross",
+      "times",
+      "ex",
+      "×",
+      "math",
+      "multiply",
+      "multiplication"
+    ]
+  },
+  {
+    "name": "triangle-alert",
+    "category": "Objects",
+    "tags": [
+      "alert",
+      "warning",
+      "danger",
+      "caution",
+      "notice",
+      "error",
+      "risk",
+      "concern",
+      "hazard",
+      "exclamation mark",
+      "exclamation point",
+      "!",
+      "linter"
+    ]
+  },
+  {
+    "name": "sun",
+    "category": "Nature & travel",
+    "tags": [
+      "brightness",
+      "weather",
+      "light",
+      "summer"
+    ]
+  },
+  {
+    "name": "moon",
+    "category": "Nature & travel",
+    "tags": [
+      "dark",
+      "night"
+    ]
+  },
+  {
+    "name": "cloud",
+    "category": "Nature & travel",
+    "tags": [
+      "weather"
+    ]
+  },
+  {
+    "name": "cloud-sun",
+    "category": "Nature & travel",
+    "tags": [
+      "weather",
+      "partly"
+    ]
+  },
+  {
+    "name": "cloud-rain",
+    "category": "Nature & travel",
+    "tags": [
+      "weather",
+      "rainfall"
+    ]
+  },
+  {
+    "name": "cloud-lightning",
+    "category": "Nature & travel",
+    "tags": [
+      "weather",
+      "bolt"
+    ]
+  },
+  {
+    "name": "snowflake",
+    "category": "Nature & travel",
+    "tags": [
+      "cold",
+      "weather",
+      "freeze",
+      "snow",
+      "winter"
+    ]
+  },
+  {
+    "name": "rainbow",
+    "category": "Nature & travel",
+    "tags": [
+      "colors",
+      "colours",
+      "spectrum",
+      "light",
+      "prism",
+      "arc",
+      "clear",
+      "sunshine"
+    ]
+  },
+  {
+    "name": "wind",
+    "category": "Nature & travel",
+    "tags": [
+      "weather",
+      "air",
+      "blow"
+    ]
+  },
+  {
+    "name": "flame",
+    "category": "Nature & travel",
+    "tags": [
+      "heat",
+      "burn",
+      "light",
+      "glow",
+      "ignite",
+      "passion",
+      "ember",
+      "fire",
+      "lit",
+      "burning",
+      "spark",
+      "embers",
+      "smoke",
+      "firefighter",
+      "fireman",
+      "department",
+      "brigade",
+      "station",
+      "emergency"
+    ]
+  },
+  {
+    "name": "droplet",
+    "category": "Nature & travel",
+    "tags": [
+      "water",
+      "weather",
+      "liquid",
+      "fluid",
+      "wet",
+      "moisture",
+      "damp",
+      "bead",
+      "globule"
+    ]
+  },
+  {
+    "name": "waves-horizontal",
+    "category": "Nature & travel",
+    "tags": [
+      "water",
+      "sea",
+      "sound",
+      "hertz",
+      "wavelength",
+      "vibrate",
+      "ocean",
+      "swimming",
+      "frequency"
+    ]
+  },
+  {
+    "name": "leaf",
+    "category": "Nature & travel",
+    "tags": [
+      "sustainability",
+      "nature",
+      "energy",
+      "plant",
+      "autumn"
+    ]
+  },
+  {
+    "name": "tree-pine",
+    "category": "Nature & travel",
+    "tags": [
+      "tree",
+      "pine",
+      "forest",
+      "park",
+      "nature"
+    ]
+  },
+  {
+    "name": "trees",
+    "category": "Nature & travel",
+    "tags": [
+      "tree",
+      "forest",
+      "park",
+      "nature"
+    ]
+  },
+  {
+    "name": "flower",
+    "category": "Nature & travel",
+    "tags": [
+      "sustainability",
+      "nature",
+      "plant",
+      "spring"
+    ]
+  },
+  {
+    "name": "flower-2",
+    "category": "Nature & travel",
+    "tags": [
+      "sustainability",
+      "nature",
+      "plant",
+      "spring"
+    ]
+  },
+  {
+    "name": "sprout",
+    "category": "Nature & travel",
+    "tags": [
+      "eco",
+      "green",
+      "growth",
+      "leaf",
+      "nature",
+      "plant",
+      "seed",
+      "spring",
+      "sustainability"
+    ]
+  },
+  {
+    "name": "mountain",
+    "category": "Nature & travel",
+    "tags": [
+      "climb",
+      "hike",
+      "rock"
+    ]
+  },
+  {
+    "name": "mountain-snow",
+    "category": "Nature & travel",
+    "tags": [
+      "alpine",
+      "climb",
+      "snow"
+    ]
+  },
+  {
+    "name": "earth",
+    "category": "Nature & travel",
+    "tags": [
+      "world",
+      "browser",
+      "language",
+      "translate",
+      "globe"
+    ]
+  },
+  {
+    "name": "map",
+    "category": "Nature & travel",
+    "tags": [
+      "location",
+      "navigation",
+      "travel"
+    ]
+  },
+  {
+    "name": "map-pin",
+    "category": "Nature & travel",
+    "tags": [
+      "location",
+      "waypoint",
+      "marker",
+      "drop"
+    ]
+  },
+  {
+    "name": "compass",
+    "category": "Nature & travel",
+    "tags": [
+      "direction",
+      "north",
+      "east",
+      "south",
+      "west",
+      "browser"
+    ]
+  },
+  {
+    "name": "route",
+    "category": "Nature & travel",
+    "tags": [
+      "path",
+      "journey",
+      "planner",
+      "points",
+      "stops",
+      "stations"
+    ]
+  },
+  {
+    "name": "navigation",
+    "category": "Nature & travel",
+    "tags": [
+      "location",
+      "travel"
+    ]
+  },
+  {
+    "name": "plane",
+    "category": "Nature & travel",
+    "tags": [
+      "plane",
+      "trip",
+      "airplane"
+    ]
+  },
+  {
+    "name": "train-front",
+    "category": "Nature & travel",
+    "tags": [
+      "railway",
+      "metro",
+      "subway",
+      "underground",
+      "high-speed",
+      "bullet",
+      "fast",
+      "track",
+      "line"
+    ]
+  },
+  {
+    "name": "bus",
+    "category": "Nature & travel",
+    "tags": [
+      "bus",
+      "vehicle",
+      "transport",
+      "trip",
+      "coach",
+      "road"
+    ]
+  },
+  {
+    "name": "car",
+    "category": "Nature & travel",
+    "tags": [
+      "vehicle",
+      "drive",
+      "trip",
+      "journey"
+    ]
+  },
+  {
+    "name": "bike",
+    "category": "Nature & travel",
+    "tags": [
+      "bicycle",
+      "transport",
+      "trip"
+    ]
+  },
+  {
+    "name": "ship",
+    "category": "Nature & travel",
+    "tags": [
+      "boat",
+      "knots",
+      "nautical mile",
+      "maritime",
+      "sailing",
+      "yacht",
+      "cruise",
+      "ocean liner",
+      "tanker",
+      "vessel",
+      "navy",
+      "trip",
+      "releases"
+    ]
+  },
+  {
+    "name": "sailboat",
+    "category": "Nature & travel",
+    "tags": [
+      "ship",
+      "boat",
+      "harbor",
+      "harbour",
+      "dock"
+    ]
+  },
+  {
+    "name": "tent",
+    "category": "Nature & travel",
+    "tags": [
+      "tipi",
+      "teepee",
+      "wigwam",
+      "lodge",
+      "camping",
+      "campsite",
+      "holiday",
+      "retreat",
+      "nomadic",
+      "native american",
+      "indian",
+      "wilderness",
+      "outdoors"
+    ]
+  },
+  {
+    "name": "luggage",
+    "category": "Nature & travel",
+    "tags": [
+      "baggage",
+      "luggage",
+      "travel",
+      "suitcase"
+    ]
+  },
+  {
+    "name": "backpack",
+    "category": "Nature & travel",
+    "tags": [
+      "bag",
+      "hiking",
+      "travel",
+      "camping",
+      "school",
+      "childhood"
+    ]
+  },
+  {
+    "name": "ticket",
+    "category": "Nature & travel",
+    "tags": [
+      "entry",
+      "pass",
+      "voucher",
+      "event",
+      "concert",
+      "show",
+      "perforated",
+      "dashed"
+    ]
+  },
+  {
+    "name": "hotel",
+    "category": "Nature & travel",
+    "tags": [
+      "building",
+      "hostel",
+      "motel",
+      "inn"
+    ]
+  },
+  {
+    "name": "flag",
+    "category": "Nature & travel",
+    "tags": [
+      "report",
+      "marker",
+      "notification",
+      "warning",
+      "milestone",
+      "goal",
+      "notice",
+      "signal",
+      "attention",
+      "banner"
+    ]
+  },
+  {
+    "name": "anchor",
+    "category": "Nature & travel",
+    "tags": [
+      "ship"
+    ]
+  },
+  {
+    "name": "footprints",
+    "category": "Nature & travel",
+    "tags": [
+      "steps",
+      "walking",
+      "foot",
+      "feet",
+      "trail",
+      "shoe"
+    ]
+  },
+  {
+    "name": "bird",
+    "category": "Nature & travel",
+    "tags": [
+      "peace",
+      "freedom",
+      "wing",
+      "avian",
+      "tweet"
+    ]
+  },
+  {
+    "name": "cat",
+    "category": "Nature & travel",
+    "tags": [
+      "animal",
+      "pet",
+      "kitten",
+      "feline"
+    ]
+  },
+  {
+    "name": "dog",
+    "category": "Nature & travel",
+    "tags": [
+      "animal",
+      "pet",
+      "puppy",
+      "hound",
+      "canine"
+    ]
+  },
+  {
+    "name": "fish",
+    "category": "Nature & travel",
+    "tags": [
+      "dish",
+      "restaurant",
+      "course",
+      "meal",
+      "seafood",
+      "pet",
+      "sea",
+      "marine"
+    ]
+  },
+  {
+    "name": "rabbit",
+    "category": "Nature & travel",
+    "tags": [
+      "animal",
+      "rodent",
+      "pet",
+      "pest",
+      "bunny",
+      "hare",
+      "fast",
+      "speed",
+      "hop"
+    ]
+  },
+  {
+    "name": "turtle",
+    "category": "Nature & travel",
+    "tags": [
+      "animal",
+      "pet",
+      "tortoise",
+      "slow",
+      "speed"
+    ]
+  },
+  {
+    "name": "bug",
+    "category": "Nature & travel",
+    "tags": [
+      "issue",
+      "error",
+      "defect",
+      "testing",
+      "troubleshoot",
+      "problem",
+      "report",
+      "debug",
+      "code",
+      "insect",
+      "beetle"
+    ]
+  },
+  {
+    "name": "feather",
+    "category": "Nature & travel",
+    "tags": [
+      "quill",
+      "plume",
+      "writing",
+      "author",
+      "literature",
+      "poetry",
+      "manuscript",
+      "bird",
+      "plumage",
+      "lightweight",
+      "soft"
+    ]
+  },
+  {
+    "name": "paw-print",
+    "category": "Nature & travel",
+    "tags": [
+      "pets",
+      "vets",
+      "veterinarian",
+      "domesticated",
+      "cat",
+      "dog",
+      "bear"
+    ]
+  },
+  {
+    "name": "shell",
+    "category": "Nature & travel",
+    "tags": [
+      "beach",
+      "sand",
+      "holiday",
+      "sea life",
+      "fossil",
+      "ammonite",
+      "biology",
+      "ocean",
+      "terminal",
+      "command line",
+      "session",
+      "bash",
+      "zsh",
+      "roll",
+      "wrap",
+      "chewing gum",
+      "bubble gum",
+      "sweet",
+      "sugar",
+      "hosepipe",
+      "carpet",
+      "string",
+      "spiral",
+      "spinner",
+      "hypnotise",
+      "hypnosis"
+    ]
+  },
+  {
+    "name": "activity",
+    "category": "Activity",
+    "tags": [
+      "pulse",
+      "action",
+      "motion",
+      "movement",
+      "exercise",
+      "fitness",
+      "healthcare",
+      "heart rate monitor",
+      "vital signs",
+      "vitals",
+      "emergency room",
+      "er",
+      "intensive care",
+      "hospital",
+      "defibrillator",
+      "earthquake",
+      "seismic",
+      "magnitude",
+      "richter scale",
+      "aftershock",
+      "tremor",
+      "shockwave",
+      "audio",
+      "waveform",
+      "synthesizer",
+      "synthesiser",
+      "music"
+    ]
+  },
+  {
+    "name": "heart",
+    "category": "Activity",
+    "tags": [
+      "favorite",
+      "favourite",
+      "like",
+      "love",
+      "save",
+      "wishlist",
+      "reaction",
+      "health",
+      "emotion",
+      "suit",
+      "playing",
+      "cards"
+    ]
+  },
+  {
+    "name": "heart-pulse",
+    "category": "Activity",
+    "tags": [
+      "heartbeat",
+      "pulse",
+      "health",
+      "medical",
+      "blood pressure",
+      "cardiac",
+      "systole",
+      "diastole"
+    ]
+  },
+  {
+    "name": "dumbbell",
+    "category": "Activity",
+    "tags": [
+      "barbell",
+      "weight",
+      "workout",
+      "gym"
+    ]
+  },
+  {
+    "name": "trophy",
+    "category": "Activity",
+    "tags": [
+      "prize",
+      "sports",
+      "winner",
+      "achievement",
+      "award",
+      "champion",
+      "celebration",
+      "victory",
+      "competition",
+      "tournament",
+      "leaderboard",
+      "ranking",
+      "success",
+      "reward",
+      "cup",
+      "first",
+      "gold"
+    ]
+  },
+  {
+    "name": "medal",
+    "category": "Activity",
+    "tags": [
+      "prize",
+      "sports",
+      "winner",
+      "trophy",
+      "award",
+      "achievement"
+    ]
+  },
+  {
+    "name": "award",
+    "category": "Activity",
+    "tags": [
+      "achievement",
+      "badge",
+      "rosette",
+      "prize",
+      "winner"
+    ]
+  },
+  {
+    "name": "star",
+    "category": "Activity",
+    "tags": [
+      "starred",
+      "featured",
+      "favorite",
+      "favourite",
+      "save",
+      "wishlist",
+      "bookmark",
+      "highlight",
+      "important",
+      "priority",
+      "rating",
+      "review",
+      "score",
+      "quality",
+      "award",
+      "achievement",
+      "excellence",
+      "like"
+    ]
+  },
+  {
+    "name": "sparkles",
+    "category": "Activity",
+    "tags": [
+      "sparkle",
+      "magic",
+      "ai",
+      "stars",
+      "glitter",
+      "shimmer",
+      "twinkle",
+      "shine",
+      "shiny",
+      "enchantment",
+      "polish",
+      "sanitize",
+      "artificial intelligence",
+      "smart",
+      "assistant",
+      "automation",
+      "generate",
+      "enhancement",
+      "effect",
+      "filter",
+      "night"
+    ]
+  },
+  {
+    "name": "zap",
+    "category": "Activity",
+    "tags": [
+      "flash",
+      "camera",
+      "lightning",
+      "electricity",
+      "energy",
+      "power",
+      "quick"
+    ]
+  },
+  {
+    "name": "infinity",
+    "category": "Activity",
+    "tags": [
+      "unlimited",
+      "forever",
+      "loop",
+      "math"
+    ]
+  },
+  {
+    "name": "face-slightly-smiling",
+    "category": "Activity",
+    "tags": [
+      "smile",
+      "happy",
+      "happiness",
+      "good",
+      "positive",
+      "friendly",
+      "patronizing",
+      "passive aggressive",
+      "ironic",
+      "emoji",
+      "emotion"
+    ]
+  },
+  {
+    "name": "face-grinning",
+    "category": "Activity",
+    "tags": [
+      "happy",
+      "happiness",
+      "good",
+      "laugh",
+      "broad smile",
+      "pleasure",
+      "good cheer",
+      "humour",
+      "funny",
+      "emoji",
+      "emotion"
+    ]
+  },
+  {
+    "name": "face-slightly-frowning",
+    "category": "Activity",
+    "tags": [
+      "emoji",
+      "bad",
+      "sadness",
+      "emotion",
+      "concern",
+      "disappointment"
+    ]
+  },
+  {
+    "name": "gamepad-2",
+    "category": "Activity",
+    "tags": [
+      "console"
+    ]
+  },
+  {
+    "name": "dice-5",
+    "category": "Activity",
+    "tags": [
+      "dice",
+      "random",
+      "tabletop",
+      "5",
+      "board",
+      "game"
+    ]
+  },
+  {
+    "name": "puzzle",
+    "category": "Activity",
+    "tags": [
+      "component",
+      "module",
+      "part",
+      "piece"
+    ]
+  },
+  {
+    "name": "drum",
+    "category": "Activity",
+    "tags": [
+      "drummer",
+      "kit",
+      "sticks",
+      "instrument",
+      "beat",
+      "bang",
+      "bass",
+      "backing track",
+      "band",
+      "play",
+      "performance",
+      "concert",
+      "march",
+      "music",
+      "audio",
+      "sound",
+      "noise",
+      "loud"
+    ]
+  },
+  {
+    "name": "volleyball",
+    "category": "Activity",
+    "tags": [
+      "beach",
+      "sand",
+      "net",
+      "holiday",
+      "vacation",
+      "summer",
+      "soccer",
+      "football",
+      "futbol",
+      "kick",
+      "pitch",
+      "goal",
+      "score",
+      "bounce",
+      "leather",
+      "wool",
+      "yarn",
+      "knitting",
+      "sewing",
+      "thread",
+      "embroidery",
+      "textile"
+    ]
+  },
+  {
+    "name": "rugby-ball",
+    "category": "Activity",
+    "tags": [
+      "rugby",
+      "football",
+      "ball",
+      "goal",
+      "sport"
+    ]
+  },
+  {
+    "name": "accessibility",
+    "category": "Activity",
+    "tags": [
+      "disability",
+      "disabled",
+      "dda",
+      "wheelchair"
+    ]
+  },
+  {
+    "name": "person-standing",
+    "category": "Activity",
+    "tags": [
+      "people",
+      "human",
+      "accessibility",
+      "stick figure"
+    ]
+  },
+  {
+    "name": "hand",
+    "category": "Activity",
+    "tags": [
+      "wave",
+      "move",
+      "mouse",
+      "grab"
+    ]
+  },
+  {
+    "name": "thumbs-up",
+    "category": "Activity",
+    "tags": [
+      "like",
+      "good",
+      "emotion"
+    ]
+  },
+  {
+    "name": "thumbs-down",
+    "category": "Activity",
+    "tags": [
+      "dislike",
+      "bad",
+      "emotion"
+    ]
+  },
+  {
+    "name": "move",
+    "category": "Activity",
+    "tags": [
+      "arrows"
+    ]
+  },
+  {
+    "name": "play",
+    "category": "Activity",
+    "tags": [
+      "start",
+      "run",
+      "running",
+      "execute",
+      "launch",
+      "resume",
+      "preview",
+      "begin",
+      "continue",
+      "proceed",
+      "activate",
+      "trigger",
+      "initiate",
+      "music",
+      "audio",
+      "video"
+    ]
+  },
+  {
+    "name": "pause",
+    "category": "Activity",
+    "tags": [
+      "suspend",
+      "hold",
+      "halt",
+      "wait",
+      "freeze",
+      "stop",
+      "break",
+      "interruption",
+      "music"
+    ]
+  },
+  {
+    "name": "skip-forward",
+    "category": "Activity",
+    "tags": [
+      "arrow",
+      "skip",
+      "next",
+      "music"
+    ]
+  },
+  {
+    "name": "repeat",
+    "category": "Activity",
+    "tags": [
+      "loop",
+      "arrows"
+    ]
+  },
+  {
+    "name": "shuffle",
+    "category": "Activity",
+    "tags": [
+      "music",
+      "random",
+      "reorder"
+    ]
+  },
+  {
+    "name": "volume-2",
+    "category": "Activity",
+    "tags": [
+      "music",
+      "sound",
+      "mute",
+      "speaker"
+    ]
+  },
+  {
+    "name": "eye",
+    "category": "Activity",
+    "tags": [
+      "view",
+      "watch",
+      "see",
+      "show",
+      "expose",
+      "reveal",
+      "display",
+      "visible",
+      "visibility",
+      "vision",
+      "preview",
+      "read"
+    ]
+  },
+  {
+    "name": "eye-off",
+    "category": "Activity",
+    "tags": [
+      "view",
+      "watch",
+      "see",
+      "show",
+      "expose",
+      "reveal",
+      "display",
+      "visible",
+      "visibility",
+      "vision",
+      "preview",
+      "read",
+      "off",
+      "disable",
+      "hide",
+      "restricted",
+      "turn off",
+      "block",
+      "/",
+      "cancel",
+      "cancelled",
+      "disabled",
+      "inactive",
+      "unavailable",
+      "deactivated",
+      "slash",
+      "blocked",
+      "ban",
+      "prohibited",
+      "forbidden",
+      "disallowed",
+      "hidden",
+      "invisible",
+      "strikethrough",
+      "crossed out",
+      "diagonal line",
+      "conceal",
+      "mask"
+    ]
+  },
+  {
+    "name": "focus",
+    "category": "Activity",
+    "tags": [
+      "camera",
+      "lens",
+      "photo",
+      "dashed"
+    ]
+  },
+  {
+    "name": "scan",
+    "category": "Activity",
+    "tags": [
+      "qr-code",
+      "barcode",
+      "checkout",
+      "augmented reality",
+      "ar",
+      "target",
+      "surveillance",
+      "camera",
+      "lens",
+      "focus",
+      "frame",
+      "select",
+      "box",
+      "boundary",
+      "bounds",
+      "area",
+      "square",
+      "dashed"
+    ]
+  },
+  {
+    "name": "qr-code",
+    "category": "Activity",
+    "tags": [
+      "barcode",
+      "scan",
+      "link",
+      "url",
+      "information",
+      "digital"
+    ]
+  },
+  {
+    "name": "scan-line",
+    "category": "Activity",
+    "tags": [
+      "qr-code",
+      "barcode",
+      "checkout",
+      "augmented reality",
+      "ar",
+      "target",
+      "surveillance",
+      "camera",
+      "lens",
+      "focus",
+      "frame",
+      "select",
+      "box",
+      "boundary",
+      "bounds",
+      "area",
+      "square",
+      "dashed",
+      "till",
+      "cart",
+      "transaction",
+      "purchase",
+      "buy",
+      "product",
+      "packaging",
+      "retail",
+      "consumer"
+    ]
+  },
+  {
+    "name": "circle-dot",
+    "category": "Activity",
+    "tags": [
+      "pending",
+      "progress",
+      "issue",
+      "code",
+      "coding",
+      "version control",
+      "choices",
+      "multiple choice",
+      "choose",
+      "album",
+      "music",
+      "songs",
+      "format",
+      "cd",
+      "dvd",
+      "vinyl",
+      "sleeve",
+      "cover",
+      "platinum",
+      "compilation",
+      "ep",
+      "recording",
+      "playback",
+      "spin",
+      "rotate",
+      "rpm",
+      "dj"
+    ]
+  },
+  {
+    "name": "circle",
+    "category": "Activity",
+    "tags": [
+      "off",
+      "zero",
+      "record",
+      "shape"
+    ]
+  },
+  {
+    "name": "square",
+    "category": "Activity",
+    "tags": [
+      "stop",
+      "playback",
+      "music",
+      "audio",
+      "video",
+      "rectangle",
+      "aspect ratio",
+      "1:1",
+      "shape"
+    ]
+  },
+  {
+    "name": "triangle",
+    "category": "Activity",
+    "tags": [
+      "equilateral",
+      "delta",
+      "shape",
+      "pyramid",
+      "hierarchy"
+    ]
+  },
+  {
+    "name": "hexagon",
+    "category": "Activity",
+    "tags": [
+      "shape",
+      "node.js",
+      "logo"
+    ]
+  },
+  {
+    "name": "octagon",
+    "category": "Activity",
+    "tags": [
+      "stop",
+      "shape"
+    ]
+  },
+  {
+    "name": "cross",
+    "category": "Activity",
+    "tags": [
+      "healthcare",
+      "first aid"
+    ]
+  },
+  {
+    "name": "plus",
+    "category": "Activity",
+    "tags": [
+      "plus",
+      "add",
+      "new",
+      "create",
+      "+",
+      "increase",
+      "increment",
+      "extra",
+      "insert",
+      "addition",
+      "added",
+      "positive",
+      "calculate",
+      "toolbar",
+      "crosshair",
+      "aim",
+      "target",
+      "scope",
+      "sight",
+      "reticule",
+      "maximum",
+      "upgrade"
+    ]
+  },
+  {
+    "name": "minus",
+    "category": "Activity",
+    "tags": [
+      "minus",
+      "remove",
+      "delete",
+      "cancel",
+      "erase",
+      "subtract",
+      "reduce",
+      "clear",
+      "exclude",
+      "-",
+      "decrease",
+      "decrement",
+      "negative",
+      "calculate",
+      "line",
+      "divider",
+      "separator",
+      "horizontal rule",
+      "hr",
+      "html",
+      "markup",
+      "markdown",
+      "---",
+      "toolbar",
+      "operator",
+      "code",
+      "coding",
+      "minimum",
+      "downgrade"
+    ]
+  },
+  {
+    "name": "equal",
+    "category": "Activity",
+    "tags": [
+      "calculate",
+      "math",
+      "operator",
+      "assignment",
+      "code",
+      "="
+    ]
+  },
+  {
+    "name": "rotate-cw",
+    "category": "Activity",
+    "tags": [
+      "arrow",
+      "right",
+      "clockwise",
+      "refresh",
+      "reload",
+      "rerun",
+      "redo"
+    ]
+  },
+  {
+    "name": "refresh-cw",
+    "category": "Activity",
+    "tags": [
+      "synchronize",
+      "synchronise",
+      "refresh",
+      "reload",
+      "update",
+      "reconnect",
+      "retry",
+      "renew",
+      "rerun",
+      "repeat",
+      "cycle",
+      "rotate",
+      "arrows",
+      "circular"
+    ]
+  },
+  {
+    "name": "upload",
+    "category": "Activity",
+    "tags": [
+      "file"
+    ]
+  },
+  {
+    "name": "download",
+    "category": "Activity",
+    "tags": [
+      "import",
+      "export",
+      "save",
+      "pull"
+    ]
+  }
+]
