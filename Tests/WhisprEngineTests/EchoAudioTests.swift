@@ -156,3 +156,151 @@ func echoCleanerRunsPinnedLocalModelOnGeneratedAudio() async throws {
         #expect(abs(sample - mac[frame + offset]) <= 1.0 / 32768)
     }
 }
+
+@Test func echoCleanerZerosAlmostSilenceBeyondMarginAndKeepsSpeechEdgesAndBypass() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let rate = 16_000
+    let frame = 320 // 20 ms
+    let total = 4 * rate // 4.0 s: [0, 3.0) cleaned, [3.0, 4.0) bypass (past remote.end)
+    let minus80: Float = 0.0001 // -80 dBFS (~3.28 LSB in PCM16, non-zero)
+    let minus60: Float = 0.001  // -60 dBFS (at threshold)
+    let minus50: Float = 0.0031622776 // -50 dBFS (speech)
+
+    var micSamples = [Float](repeating: minus80, count: total)
+    // Speech at [1.0s, 1.4s) -> frames 50..<70. 200 ms edges are [0.8s, 1.0s) and [1.4s, 1.6s).
+    for i in (50 * frame)..<(70 * frame) { micSamples[i] = minus50 }
+    // Exact -60 dBFS plateau far from speech at [2.2s, 2.6s) -> frames 110..<130.
+    for i in (110 * frame)..<(130 * frame) { micSamples[i] = minus60 }
+
+    func writeFloatWAV(_ samples: [Float]) throws -> URL {
+        let url = dir.appending(path: UUID().uuidString + ".wav")
+        let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)!
+        let writer = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(samples.count))!
+        buffer.floatChannelData![0].update(from: samples, count: samples.count)
+        buffer.frameLength = buffer.frameCapacity
+        try writer.write(from: buffer)
+        return url
+    }
+
+    let micURL = try writeFloatWAV(micSamples)
+    let macURL = try writeFloatWAV([Float](repeating: 0.05, count: 3 * rate))
+    let audio = EchoAudio(
+        mic: EchoAudio.Track(file: micURL, end: total, gaps: []),
+        remote: EchoAudio.Track(file: macURL, end: 3 * rate, gaps: []),
+        rebuilds: [],
+        micEndUS: 4_000_000
+    )
+    let cleaner = EchoCleaner { mic, _ in mic }
+    let outURL = try await cleaner.write(audio, interval: Span(0, 4_000_000)!, leadUS: 0, in: dir)
+    let output = EchoAudio.Track(file: outURL, end: total, gaps: [])
+    let quantized: (Float) -> Float = { Float((Double($0) * 32_768).rounded()) / 32_768 }
+
+    // [0.0s, 0.8s): > 200 ms before speech -> all zeros.
+    #expect(try output.read(0..<(40 * frame)).allSatisfy { $0 == 0 })
+    // [0.8s, 1.0s): 200 ms pre-roll edge -> matches cleaner output (non-zero -80 dBFS).
+    let preEdge = try output.read((40 * frame)..<(50 * frame))
+    #expect(preEdge.allSatisfy { abs($0 - quantized(minus80)) <= 1.0 / 32_768 && $0 != 0 })
+    // [1.0s, 1.4s): -50 dBFS speech -> matches cleaner output.
+    let speech = try output.read((50 * frame)..<(70 * frame))
+    #expect(speech.allSatisfy { abs($0 - quantized(minus50)) <= 1.0 / 32_768 })
+    // [1.4s, 1.6s): 200 ms post-roll edge -> matches cleaner output (non-zero -80 dBFS).
+    let postEdge = try output.read((70 * frame)..<(80 * frame))
+    #expect(postEdge.allSatisfy { abs($0 - quantized(minus80)) <= 1.0 / 32_768 && $0 != 0 })
+    // [1.6s, 2.2s): > 200 ms after speech (-80 dBFS) -> all zeros.
+    #expect(try output.read((80 * frame)..<(110 * frame)).allSatisfy { $0 == 0 })
+    // [2.2s, 2.6s): exact -60 dBFS far from speech -> all zeros.
+    #expect(try output.read((110 * frame)..<(130 * frame)).allSatisfy { $0 == 0 })
+    // [2.6s, 3.0s): -80 dBFS far from speech -> all zeros.
+    #expect(try output.read((130 * frame)..<(150 * frame)).allSatisfy { $0 == 0 })
+    // [3.0s, 4.0s): bypass region (cleanup not applied) -> -80 dBFS NOT zeroed.
+    let bypass = try output.read((3 * rate)..<(4 * rate))
+    #expect(bypass.allSatisfy { abs($0 - quantized(minus80)) <= 1.0 / 32_768 && $0 != 0 })
+}
+
+@Test func echoCleanerSilenceGatePreservesMarginAcrossSixtySecondChunkBoundary() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let rate = 16_000
+    let frame = 320 // 20 ms
+    let total = 62 * rate
+    let minus80: Float = 0.0001
+    let minus50: Float = 0.0031622776
+    var micSamples = [Float](repeating: minus80, count: total)
+    // Loud frame right at [60.0s, 60.02s) (start of second 60s chunk):
+    // must keep 200 ms pre-roll [59.8s, 60.0s) in chunk 1 AND 200 ms post-roll [60.02s, 60.22s) in chunk 2.
+    for i in (60 * rate)..<(60 * rate + frame) { micSamples[i] = minus50 }
+
+    let micURL = dir.appending(path: "mic.wav")
+    let macURL = dir.appending(path: "mac.wav")
+    let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)!
+    for (url, samples) in [(micURL, micSamples), (macURL, [Float](repeating: 0.05, count: total))] {
+        let writer = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(samples.count))!
+        buffer.floatChannelData![0].update(from: samples, count: samples.count)
+        buffer.frameLength = buffer.frameCapacity
+        try writer.write(from: buffer)
+    }
+    let audio = EchoAudio(
+        mic: EchoAudio.Track(file: micURL, end: total, gaps: []),
+        remote: EchoAudio.Track(file: macURL, end: total, gaps: []),
+        rebuilds: [],
+        micEndUS: 62_000_000
+    )
+    let cleaner = EchoCleaner { mic, _ in mic }
+    let outURL = try await cleaner.write(audio, interval: Span(0, 62_000_000)!, leadUS: 0, in: dir)
+    let output = EchoAudio.Track(file: outURL, end: total, gaps: [])
+
+    #expect(try output.read(0..<(60 * rate - 10 * frame)).allSatisfy { $0 == 0 })
+    #expect(try output.read((60 * rate - 10 * frame)..<(60 * rate)).allSatisfy { $0 != 0 })
+    #expect(try output.read((60 * rate + frame)..<(60 * rate + 11 * frame)).allSatisfy { $0 != 0 })
+    #expect(try output.read((60 * rate + 11 * frame)..<total).allSatisfy { $0 == 0 })
+}
+
+@Test func echoCleanerSilenceGatePreservesMarginAcrossShortMacGap() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let rate = 16_000
+    let frame = 320 // 20 ms
+    let total = 5 * rate
+    let minus80: Float = 0.0001
+    let minus50: Float = 0.0031622776
+    var micSamples = [Float](repeating: minus80, count: total)
+    // Post-roll test: loud frame [1.98s, 2.00s) (frame 99), short Mac gap [2.00s, 2.04s) (frames 100..<102).
+    // Frames 102..<110 ([2.04s, 2.20s)) stay within 200 ms of frame 99 and must NOT be zeroed.
+    for i in (99 * frame)..<(100 * frame) { micSamples[i] = minus50 }
+    // Pre-roll test: short Mac gap [3.00s, 3.04s) (frames 150..<152), loud frame [3.04s, 3.06s) (frame 152).
+    // Frames 142..<150 ([2.84s, 3.00s)) stay within 200 ms before frame 152 and must NOT be zeroed.
+    for i in (152 * frame)..<(153 * frame) { micSamples[i] = minus50 }
+
+    let micURL = dir.appending(path: "mic.wav")
+    let macURL = dir.appending(path: "mac.wav")
+    let format = AVAudioFormat(standardFormatWithSampleRate: Double(rate), channels: 1)!
+    for (url, samples) in [(micURL, micSamples), (macURL, [Float](repeating: 0.05, count: total))] {
+        let writer = try AVAudioFile(forWriting: url, settings: format.settings)
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(samples.count))!
+        buffer.floatChannelData![0].update(from: samples, count: samples.count)
+        buffer.frameLength = buffer.frameCapacity
+        try writer.write(from: buffer)
+    }
+    let audio = EchoAudio(
+        mic: EchoAudio.Track(file: micURL, end: total, gaps: []),
+        remote: EchoAudio.Track(file: macURL, end: total, gaps: [(100 * frame)..<(102 * frame), (150 * frame)..<(152 * frame)]),
+        rebuilds: [],
+        micEndUS: 5_000_000
+    )
+    let cleaner = EchoCleaner { mic, _ in mic }
+    let outURL = try await cleaner.write(audio, interval: Span(0, 5_000_000)!, leadUS: 0, in: dir)
+    let output = EchoAudio.Track(file: outURL, end: total, gaps: [])
+
+    // Post-roll across [2.00s, 2.04s) Mac gap:
+    #expect(try output.read((102 * frame)..<(110 * frame)).allSatisfy { $0 != 0 })
+    #expect(try output.read((110 * frame)..<(142 * frame)).allSatisfy { $0 == 0 })
+    // Pre-roll across [3.00s, 3.04s) Mac gap:
+    #expect(try output.read((142 * frame)..<(150 * frame)).allSatisfy { $0 != 0 })
+    #expect(try output.read((163 * frame)..<total).allSatisfy { $0 == 0 })
+}

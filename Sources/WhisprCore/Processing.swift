@@ -208,7 +208,7 @@ public enum EchoProcessing {
     public static let marker = marker(quietMic: quietMic)
 
     package static func marker(quietMic: Bool) -> String {
-        "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16" + (quietMic ? " quiet=mic" : "")
+        "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3" + (quietMic ? " quiet=mic" : "")
     }
 
     package static func needsMicrophoneCleanup(_ previous: String?, quietMic: Bool = quietMic) -> Bool {

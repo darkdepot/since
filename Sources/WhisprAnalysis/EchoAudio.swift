@@ -147,6 +147,104 @@ package struct EchoAudio: Sendable {
 }
 
 package struct EchoCleaner: Sendable {
+    package static let silenceThresholdDBFS: Double = -60
+
+    private struct SilenceGate {
+        static let frameSamples = 320 // 20 ms at 16 kHz
+        static let marginFrames = 10 // 200 ms before and after loud frames
+        static let powerLimit: Double = {
+            let linear = Double(Float(pow(10.0, EchoCleaner.silenceThresholdDBFS / 20.0)))
+            return linear * linear
+        }()
+
+        private struct Frame {
+            var samples: [Float]
+            var cleaned: [Bool]
+        }
+
+        private var pendingSamples: [Float] = []
+        private var pendingCleaned: [Bool] = []
+        private var buffered: [Frame] = []
+        private var framesSinceLoud = marginFrames + 1
+
+        private static func isLoud(_ samples: [Float]) -> Bool {
+            let excess = samples.reduce(0.0) { sum, sample in
+                sum + (Double(sample) * Double(sample) - powerLimit)
+            }
+            return excess > 0
+        }
+
+        private static func appendMuted(_ frame: Frame, to out: inout [Float]) {
+            for index in frame.samples.indices {
+                out.append(frame.cleaned[index] ? 0 : frame.samples[index])
+            }
+        }
+
+        private mutating func consume(_ frame: Frame, into out: inout [Float]) {
+            if Self.isLoud(frame.samples) {
+                for kept in buffered { out.append(contentsOf: kept.samples) }
+                buffered.removeAll(keepingCapacity: true)
+                out.append(contentsOf: frame.samples)
+                framesSinceLoud = 0
+            } else {
+                framesSinceLoud += 1
+                if framesSinceLoud <= Self.marginFrames {
+                    out.append(contentsOf: frame.samples)
+                } else {
+                    buffered.append(frame)
+                    if buffered.count > Self.marginFrames {
+                        Self.appendMuted(buffered.removeFirst(), to: &out)
+                    }
+                }
+            }
+        }
+
+        mutating func push(_ samples: [Float], bypass: Bool, write: ([Float]) throws -> Void) throws {
+            guard !samples.isEmpty else { return }
+            let isCleaned = !bypass
+            var out: [Float] = []
+            out.reserveCapacity(samples.count)
+            var cursor = 0
+            if !pendingSamples.isEmpty {
+                let need = min(Self.frameSamples - pendingSamples.count, samples.count)
+                pendingSamples.append(contentsOf: samples[0..<need])
+                pendingCleaned.append(contentsOf: repeatElement(isCleaned, count: need))
+                cursor = need
+                if pendingSamples.count == Self.frameSamples {
+                    consume(Frame(samples: pendingSamples, cleaned: pendingCleaned), into: &out)
+                    pendingSamples.removeAll(keepingCapacity: true)
+                    pendingCleaned.removeAll(keepingCapacity: true)
+                }
+            }
+            while cursor + Self.frameSamples <= samples.count {
+                let slice = Array(samples[cursor..<(cursor + Self.frameSamples)])
+                let mask = [Bool](repeating: isCleaned, count: Self.frameSamples)
+                consume(Frame(samples: slice, cleaned: mask), into: &out)
+                cursor += Self.frameSamples
+            }
+            if cursor < samples.count {
+                let rest = samples.count - cursor
+                pendingSamples.append(contentsOf: samples[cursor..<samples.count])
+                pendingCleaned.append(contentsOf: repeatElement(isCleaned, count: rest))
+            }
+            if !out.isEmpty { try write(out) }
+        }
+
+        mutating func flush(write: ([Float]) throws -> Void) throws {
+            var out: [Float] = []
+            if !pendingSamples.isEmpty {
+                let frame = Frame(samples: pendingSamples, cleaned: pendingCleaned)
+                pendingSamples.removeAll(keepingCapacity: true)
+                pendingCleaned.removeAll(keepingCapacity: true)
+                consume(frame, into: &out)
+            }
+            for dropped in buffered { Self.appendMuted(dropped, to: &out) }
+            buffered.removeAll(keepingCapacity: true)
+            framesSinceLoud = Self.marginFrames + 1
+            if !out.isEmpty { try write(out) }
+        }
+    }
+
     let enhance: @Sendable ([Float], [Float]) async throws -> [Float]
 
     package init(kit: ModelKit) throws {
@@ -208,6 +306,7 @@ package struct EchoCleaner: Sendable {
         let pcm16 = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
         let file = try AVAudioFile(forWriting: url, settings: pcm16.settings)
         func append(_ samples: [Float]) throws {
+            guard !samples.isEmpty else { return }
             let count = AVAudioFrameCount(samples.count)
             guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: count),
                   let target = buffer.floatChannelData?[0] else { throw MeetingAudioError.invalidWAV }
@@ -215,6 +314,7 @@ package struct EchoCleaner: Sendable {
             buffer.frameLength = count
             try file.write(from: buffer)
         }
+        var gate = SilenceGate()
         do {
             for i in stride(from: 0, to: chunks.count, by: 2) {
                 let first = chunks[i]
@@ -222,10 +322,11 @@ package struct EchoCleaner: Sendable {
                 if i + 1 < chunks.count {
                     let second = chunks[i + 1]
                     async let right = process(second)
-                    try await append(left)
-                    try await append(right)
-                } else { try await append(left) }
+                    try await gate.push(left, bypass: first.bypass, write: append)
+                    try await gate.push(right, bypass: second.bypass, write: append)
+                } else { try await gate.push(left, bypass: first.bypass, write: append) }
             }
+            try gate.flush(write: append)
             return url
         } catch {
             try? FileManager.default.removeItem(at: url)

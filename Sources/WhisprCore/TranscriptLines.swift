@@ -79,7 +79,7 @@ package struct TranscriptLines: Equatable, Sendable {
         var end: Int64 { token.span.endUS }
     }
 
-    private static func words(_ input: [NumberedWord], channel: Channel, turns: [Turn]) -> [Word] {
+    private static func words(_ input: [NumberedWord], channel: Channel, turns: [Turn], excluding: Set<Int> = []) -> [Word] {
         var starts: [Int: Speaker] = [:]
         let prefix = channel.rawValue + "-"
         for turn in turns where turn.channel == channel && turn.id.hasPrefix(prefix) {
@@ -95,7 +95,7 @@ package struct TranscriptLines: Equatable, Sendable {
                 sourceStart = number
                 speaker = sourceSpeaker
             }
-            guard let speaker else { continue }
+            guard let speaker, !excluding.contains(number) else { continue }
             let spelling = word.text.lowercased().filter { $0.isLetter || $0.isNumber }
             let filler = spelling.isEmpty || spelling.wholeMatch(of: fillerPattern) != nil
             let author: Author = switch speaker {
@@ -291,7 +291,10 @@ package struct TranscriptLines: Equatable, Sendable {
 
     package static func build(turns: [Turn], microphone: [NumberedWord], remote: [NumberedWord],
                               corrections: [Correction] = [], boundaries: [Int64] = []) -> Self {
-        let mic = words(microphone, channel: .mic, turns: turns)
+        let orderedMic = microphone.sorted { $0.number < $1.number }
+        let repeated = Transcript.repeatedMicrophoneIndices(microphone: orderedMic.map(\.word), mac: remote.map(\.word))
+        let excludedMic = Set(repeated.map { orderedMic[$0].number })
+        let mic = words(orderedMic, channel: .mic, turns: turns, excluding: excludedMic)
         var edits = RemoteEdits(turns: turns, remote: remote)
         let selected = corrections.map { edits.apply($0) }
         let mac = edits.words
