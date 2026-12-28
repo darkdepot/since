@@ -209,7 +209,7 @@ private func syntheticRecording(_ store: MeetingStore, gap: Bool, quietRemote: B
 @Test func defaultCleanupUsesOnlyTheRecognizedCopy() {
     #expect(EchoProcessing.enabled)
     #expect(!EchoProcessing.quietMic)
-    #expect(EchoProcessing.marker == "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16")
+    #expect(EchoProcessing.marker == "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3")
 }
 
 @Test func migrationFromNinePreservesLegacyRawWordsWithoutEcho() async throws {
@@ -357,4 +357,121 @@ func publicationChecksInheritedMarkerForPresence(marker: String) async throws {
     #expect(split.whole.duplicates == 2 && split.whole.remoteWords == 3 && split.whole.share == 2.0 / 3)
     let silence = EchoWordCounts(raw: [], remote: remote, cleaned: [], switchUS: 4_000_000)
     #expect(silence.split?.after.remoteWords == 0 && silence.split?.after.share == nil)
+}
+
+@Test(arguments: [false, true])
+func processingRemovesRepeatedRemotePhraseFromOwnerTurnsWhilePreservingRawCopyAndAudio(cleaningFails: Bool) async throws {
+    let f = ReviewFixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+    let key = try await syntheticRecording(store, gap: false)
+    let parts = try await store.recording(key.meetingID).tracks.flatMap(\.parts)
+    let originalAudio = try parts.map { try Data(contentsOf: $0.file) }
+
+    func w(_ text: String, _ startUS: Int64, _ endUS: Int64) -> TimedWord {
+        TimedWord(text: text, span: Span(startUS, endUS)!)
+    }
+    let ownerBefore = w("слушаю", 2_000_000, 2_100_000)
+    let echoPhrase = [
+        w("Тёплый,", 2_300_000, 2_450_000),
+        w("синий", 2_500_000, 2_650_000),
+        w("парус!", 2_700_000, 2_850_000)
+    ]
+    let ownerAfter = w("хорошо", 3_100_000, 3_250_000)
+    let remoteWords = [
+        w("теплый", 2_320_000, 2_460_000),
+        w("синий", 2_520_000, 2_660_000),
+        w("парус", 2_720_000, 2_860_000)
+    ]
+    let micWords = [ownerBefore] + echoPhrase + [ownerAfter]
+
+    let queue = ProcessingQueue(store: store, makeCleaner: {
+        EchoCleaner { mic, _ in
+            if cleaningFails { throw ProcessingError.failed }
+            return mic
+        }
+    }, transcribe: { track, _ in
+        (track.channel == .remote ? remoteWords : micWords, 0)
+    }, diarize: { _, _, _ in [Activity(group: 1, span: Span(2_300_000, 2_900_000)!)] })
+    try await queue.process(meeting: key.meetingID)
+
+    let run = try await store.analysisRun(key)
+    #expect(run.status == .complete)
+    #expect(run.echo == (cleaningFails ? nil : EchoProcessing.marker))
+
+    // AC1 + AC3 + AC4: repeated 3-word phrase is gone from owner turns/lines, owner words remain intact.
+    let turns = try await store.transcript(key)
+    let meTurns = turns.filter { $0.channel == .mic }
+    #expect(meTurns.map(\.text) == ["слушаю", "хорошо"])
+    #expect(meTurns.map(\.span) == [ownerBefore.span, ownerAfter.span])
+    let sourceMe = try await store.sourceTurns(key).filter { $0.channel == .mic }
+    #expect(sourceMe.map(\.text) == ["слушаю", "хорошо"])
+    let reviewMe = try await store.review(key).meeting.turns.filter { $0.channel == .mic }
+    #expect(reviewMe.map(\.text) == ["слушаю", "хорошо"])
+
+    // AC5: saved raw `mic`, `micCopy` and recorded audio are preserved unchanged.
+    #expect(try await store.rawMicrophone(key).map(\.text) == micWords.map(\.text))
+    #expect(try await store.rawMicrophone(key).map(\.span) == micWords.map(\.span))
+    let expectedCopy = cleaningFails ? [] : micWords.map(\.text)
+    #expect(try await store.microphoneCopy(key).map(\.text) == expectedCopy)
+    #expect(try parts.map { try Data(contentsOf: $0.file) } == originalAudio)
+    try await store.close()
+}
+
+@Test func legacyPerOutputMarkerReprocessesMicrophoneAndAppliesFix() async throws {
+    let oldMarker = "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16"
+    #expect(EchoProcessing.marker != oldMarker)
+    #expect(EchoProcessing.needsMicrophoneCleanup(oldMarker))
+    #expect(!EchoProcessing.needsMicrophoneCleanup(EchoProcessing.marker))
+
+    let f = ReviewFixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+    let base = try await syntheticRecording(store, gap: false)
+    func w(_ text: String, _ startUS: Int64, _ endUS: Int64) -> TimedWord {
+        TimedWord(text: text, span: Span(startUS, endUS)!)
+    }
+    let echoPhrase = [
+        w("тихий", 2_300_000, 2_450_000),
+        w("снежный", 2_500_000, 2_650_000),
+        w("берег", 2_700_000, 2_850_000)
+    ]
+    let owner = w("верно", 3_100_000, 3_250_000)
+    let baseQueue = ProcessingQueue(store: store, makeCleaner: { EchoCleaner { mic, _ in mic } }, transcribe: { track, _ in
+        (track.channel == .remote ? echoPhrase : echoPhrase + [owner], 0)
+    }, diarize: { _, _, _ in [] })
+    try await baseQueue.process(meeting: base.meetingID)
+    try await store.disk.db.write { db in
+        try db.execute(sql: "UPDATE runs SET echo=? WHERE id=?", arguments: [oldMarker, base.runID.uuidString])
+    }
+
+    let trial = try await store.createTrial(for: base.meetingID, mode: .offline, cleanEcho: true)
+    let queued = try await store.analysisRun(trial)
+    #expect(queued.step == .microphone && queued.echo == nil)
+
+    let cleanCalls = OSAllocatedUnfairLock(initialState: 0)
+    let trialQueue = ProcessingQueue(store: store, makeCleaner: {
+        EchoCleaner { mic, _ in
+            cleanCalls.withLock { $0 += 1 }
+            return mic
+        }
+    }, transcribe: { track, _ in
+        #expect(track.channel == .mic)
+        return (echoPhrase + [owner], 0)
+    }, diarize: { _, _, _ in [] })
+    try await trialQueue.processTrial(trial)
+
+    let completed = try await store.analysisRun(trial)
+    #expect(completed.status == .complete && completed.echo == EchoProcessing.marker)
+    #expect(cleanCalls.withLock { $0 } > 0)
+    let meTurns = try await store.transcript(trial).filter { $0.channel == .mic }
+    #expect(meTurns.map(\.text) == ["верно"])
+    #expect(meTurns.map(\.span) == [owner.span])
+    // Splitting a meeting whose leading 3 mic words were filtered (first mic turn is mic-3) must succeed.
+    let split = try await store.splitAnalysis(base.meetingID, at: 3_000_000)
+    let leftKey = try await store.analysisRun(for: base.meetingID).key
+    let rightKey = try await store.analysisRun(for: split.meetingID).key
+    #expect(try await store.transcript(leftKey).filter { $0.channel == .mic }.isEmpty)
+    #expect(try await store.transcript(rightKey).filter { $0.channel == .mic }.map(\.text) == ["верно"])
+    try await store.close()
 }

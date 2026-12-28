@@ -131,6 +131,8 @@ extension MeetingStore {
                         INSERT INTO voiceGroups(run,speaker) SELECT ?,1
                         WHERE NOT EXISTS (SELECT 1 FROM voiceGroups WHERE run=?)
                         """, arguments: [id, id])
+                    // Replace preliminary microphone turns saved before remote words were available.
+                    try db.execute(sql: "DELETE FROM turns WHERE run=? AND channel='mic'", arguments: [id])
                     try Self.storeTurns(db, id, turns)
                     if !voiceNames.isEmpty {
                         let insert = try db.makeStatement(sql: """

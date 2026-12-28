@@ -13,10 +13,10 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  check:
-    name: Build and test
+  whispr:
+    name: Test Whispr engine
     runs-on: xcode-27
-    timeout-minutes: 45
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -32,8 +32,78 @@ jobs:
       - name: Test Whispr engine
         run: swift test
 
-      - name: Test MeetKit
-        run: swift test --package-path Meet/MeetKit
+  meetkit-a-m:
+    name: Test MeetKit (A-M)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Test MeetKit (A-M)
+        run: swift test --package-path Meet/MeetKit --filter '^[^.]+\.[A-M]'
+
+  meetkit-n-r:
+    name: Test MeetKit (N-R)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Test MeetKit (N-R)
+        run: swift test --package-path Meet/MeetKit --filter '^[^.]+\.[N-R]'
+
+  meetkit-rest:
+    name: Test MeetKit (other)
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          swift --version
+
+      - name: Test MeetKit (other)
+        run: swift test --package-path Meet/MeetKit --skip '^[^.]+\.[A-M]' --skip '^[^.]+\.[N-R]'
+
+  build-unsigned:
+    name: Build Since without signing
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select Xcode 27.3
+        run: |
+          sudo xcode-select -s /Applications/Xcode_27.3.app/Contents/Developer
+          xcodebuild -version
+          swift --version
 
       - name: Build Since without signing
         run: |
@@ -42,3 +112,40 @@ jobs:
             --tag v0.0.0 \
             --build-number "${GITHUB_RUN_NUMBER:-1}" \
             --output-dir "${RUNNER_TEMP}/since-ci-out"
+
+  ci:
+    name: CI
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs:
+      - whispr
+      - meetkit-a-m
+      - meetkit-n-r
+      - meetkit-rest
+      - build-unsigned
+    if: ${{ always() }}
+    steps:
+      - name: Verify all CI jobs succeeded
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+
+          needs = json.loads(os.environ["NEEDS_JSON"])
+          expected = {"whispr", "meetkit-a-m", "meetkit-n-r", "meetkit-rest", "build-unsigned"}
+          missing = sorted(expected - set(needs))
+          failed = {
+              name: info.get("result")
+              for name, info in needs.items()
+              if not isinstance(info, dict) or info.get("result") != "success"
+          }
+          if missing:
+              sys.stderr.write(f"CI summary missing required job result(s): {', '.join(missing)}\n")
+              sys.exit(1)
+          if failed:
+              for name, result in sorted(failed.items()):
+                  sys.stderr.write(f"CI job {name} did not succeed: {result}\n")
+              sys.exit(1)
+          print(f"All {len(expected)} CI jobs succeeded.")
+          PY

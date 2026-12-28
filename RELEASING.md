@@ -23,7 +23,7 @@ All build, signing, notarization, packaging, and Sparkle appcast steps live in `
 
 ## How to cut a release
 
-1. Confirm `CI` (`.github/workflows/ci.yml`) is green on `main`.
+1. Confirm the `CI` summary job (`.github/workflows/ci.yml`) is green on `main`; the `Release` workflow enforces this automatically and stops before accessing release secrets if the tagged commit has no successful `ci.yml` run on `main`.
 2. Create and push an annotated semantic version tag (`vMAJOR.MINOR.PATCH`):
 
 ```sh
@@ -33,7 +33,7 @@ git tag -a v1.0.0 -m "Since v1.0.0"
 git push origin v1.0.0
 ```
 
-3. The `Release` workflow runs on `xcode-27` with Xcode 27.3 explicitly selected:
+3. The `Release` workflow first verifies that `ci.yml` passed on `main` for the tagged commit, then runs on `xcode-27` with Xcode 27.3 explicitly selected:
    - Validates the tag format (`v1.0.0` -> `CFBundleShortVersionString=1.0.0`), the monotonically increasing build number (`CFBundleVersion=$GITHUB_RUN_NUMBER`), and all required secrets before building.
    - Imports the Developer ID certificate into a temporary keychain (always deleted on exit), archives Release `Since.app` (`arm64`), and embeds `SUFeedURL=https://github.com/darkdepot/since/releases/latest/download/appcast.xml` and `SUPublicEDKey`.
    - Verifies code signatures across `Since.app`, every bundled helper in `Contents/Helpers`, and `Sparkle.framework`, submits a zip to Apple `notarytool --wait`, staples the notarization ticket to `Since.app`, and re-zips `Since.zip` after stapling.

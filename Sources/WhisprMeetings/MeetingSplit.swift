@@ -172,7 +172,7 @@ extension MeetingStore {
             else { throw MeetingAudioError.invalidAssignment }
             return n
         } + [words.count]
-        guard starts.first == 0 else { throw MeetingAudioError.invalidAssignment }
+        guard channel == .mic || starts.first == 0 else { throw MeetingAudioError.invalidAssignment }
         let boundary = words.prefix { $0.word.span.startUS < cut }.count
         try db.execute(sql: "DELETE FROM turns WHERE run=? AND channel=?", arguments: [run, ch])
         let insert = try db.makeStatement(sql: """

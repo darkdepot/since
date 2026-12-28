@@ -269,3 +269,96 @@ private func display(_ mac: [TimedWord], _ mic: [TimedWord] = [], turns: [Turn] 
     #expect(result.lines.map(\.text) == ["готово", "да почти всё", "отлично тогда начинаем", "ага"])
     #expect(result.hidden.isEmpty)
 }
+
+@Test func repeatedRemotePhrasesAreRemovedFromOwnerTurnsWhileShortReorderedShiftedAndAdjacentOwnerWordsStay() {
+    func w(_ text: String, _ startUS: Int64, _ endUS: Int64) -> TimedWord {
+        TimedWord(text: text, span: Span(startUS, endUS)!)
+    }
+
+    // AC1 + AC3: 3-word repeated phrase (with case, punctuation, ё/е differences)
+    // flanked immediately by owner's words before and after.
+    let before = w("слушаю", 1_800_000, 1_950_000)
+    let after = w("понял", 2_650_000, 2_800_000)
+    let repeatedMic = [
+        before,
+        w("Ёлка,", 2_000_000, 2_150_000),
+        w("СИНИЙ!", 2_200_000, 2_350_000),
+        w("мост.", 2_400_000, 2_600_000),
+        after
+    ]
+    let remotePhrase = [
+        w("елка", 2_050_000, 2_180_000),
+        w("синий", 2_250_000, 2_380_000),
+        w("мост", 2_450_000, 2_580_000)
+    ]
+    let turns = Transcript.turns(microphone: repeatedMic, mac: remotePhrase, activity: [Activity(group: 1, span: Span(2_000_000, 2_600_000)!)])
+    let meTurns = turns.filter { $0.channel == .mic }
+    #expect(meTurns.map(\.text) == ["слушаю понял"])
+    let lines = TranscriptLines.build(turns: turns, microphone: numbered(repeatedMic), remote: numbered(remotePhrase))
+    let meLines = lines.lines.filter { $0.channel == .mic }
+    #expect(meLines.map(\.text) == ["слушаю", "понял"])
+    #expect(meLines.map(\.span) == [before.span, after.span])
+
+    // Exact 0.5s boundary (500_000 us) is still a repeat; 500_001 us is NOT.
+    let atBoundaryMic = [
+        w("камень", 1_500_000, 1_600_000),
+        w("берег", 1_700_000, 1_800_000),
+        w("ветер", 1_900_000, 2_000_000)
+    ]
+    let atBoundaryMac = [
+        w("камень", 1_000_000, 1_100_000),
+        w("берег", 1_200_000, 1_300_000),
+        w("ветер", 1_400_000, 1_500_000)
+    ]
+    #expect(Transcript.turns(microphone: atBoundaryMic, mac: atBoundaryMac, activity: []).filter { $0.channel == .mic }.isEmpty)
+    #expect(display(atBoundaryMac, atBoundaryMic).lines.filter { $0.channel == .mic }.isEmpty)
+
+    let beyondBoundaryMic = [
+        w("камень", 1_500_001, 1_600_000),
+        w("берег", 1_700_001, 1_800_000),
+        w("ветер", 1_900_001, 2_000_000)
+    ]
+    #expect(Transcript.turns(microphone: beyondBoundaryMic, mac: atBoundaryMac, activity: []).filter { $0.channel == .mic }.map(\.text) == ["камень берег ветер"])
+    #expect(display(atBoundaryMac, beyondBoundaryMic).lines.filter { $0.channel == .mic }.map(\.text) == ["камень берег ветер"])
+
+    // AC2: single matching word ("да") and two matching words stay.
+    let singleYesMic = [w("да", 2_050_000, 2_180_000)]
+    let singleYesMac = [w("да", 2_050_000, 2_180_000), w("ветер", 2_300_000, 2_450_000), w("стих", 2_500_000, 2_650_000)]
+    #expect(Transcript.turns(microphone: singleYesMic, mac: singleYesMac, activity: []).filter { $0.channel == .mic }.map(\.text) == ["да"])
+    #expect(display(singleYesMac, singleYesMic).lines.filter { $0.channel == .mic }.map(\.text) == ["да"])
+
+    let twoWordsMic = [w("елка", 2_050_000, 2_180_000), w("синий", 2_250_000, 2_380_000)]
+    #expect(Transcript.turns(microphone: twoWordsMic, mac: remotePhrase, activity: []).filter { $0.channel == .mic }.map(\.text) == ["елка синий"])
+    #expect(display(remotePhrase, twoWordsMic).lines.filter { $0.channel == .mic }.map(\.text) == ["елка синий"])
+
+    // AC2: same 3 words in a different order stay.
+    let reorderedMic = [
+        w("мост", 2_050_000, 2_180_000),
+        w("синий", 2_250_000, 2_380_000),
+        w("елка", 2_450_000, 2_580_000)
+    ]
+    #expect(Transcript.turns(microphone: reorderedMic, mac: remotePhrase, activity: []).filter { $0.channel == .mic }.map(\.text) == ["мост синий елка"])
+    #expect(display(remotePhrase, reorderedMic).lines.filter { $0.channel == .mic }.map(\.text) == ["мост синий елка"])
+
+    // Owner repeating one word 3 times while remote said it once stays.
+    let tripleYesMic = [w("да", 2_000_000, 2_100_000), w("да", 2_120_000, 2_220_000), w("да", 2_240_000, 2_340_000)]
+    #expect(Transcript.turns(microphone: tripleYesMic, mac: [w("да", 2_050_000, 2_150_000)], activity: []).filter { $0.channel == .mic }.map(\.text) == ["да да да"])
+}
+
+@Test func removedLeadingEchoPhrasePreservesSourceTurnOrdinalsAndOwnerWords() {
+    let mic = [
+        word("покажу", 0, 100), word("вам", 200, 300), word("карту", 400, 500),
+        word("отменяем", 800, 900), word("запуск", 1400, 1500), word("синего", 1600, 1700),
+        word("зонда", 1800, 1900), word("да", 4000, 4100)
+    ]
+    let mac = [
+        word("покажу", 0, 100), word("вам", 200, 300), word("карту", 400, 500),
+        word("завтра", 1200, 1300)
+    ]
+    let turns = Transcript.turns(microphone: mic, mac: mac, activity: [])
+    #expect(turns.filter { $0.channel == .mic }.map(\.id) == ["mic-3", "mic-7"])
+    let display = TranscriptLines.build(turns: turns, microphone: numbered(mic), remote: numbered(mac))
+    let meLines = display.lines.filter { $0.channel == .mic }
+    #expect(meLines.map(\.text) == ["отменяем запуск синего зонда", "да"])
+    #expect(meLines.map(\.words) == [[3, 4, 5, 6], [7]])
+}
