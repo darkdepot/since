@@ -22,17 +22,19 @@ import PDFKit
                 let preparation = NoteIconPickerPreparation(searchSource: { query in
                     if query == typedQuery { blocker.wait() }
                     return .init(query: query, icons: icons, emojis: [smile, fire], iconHint: IconCatalog.defaultIconSearchHint)
-                }, emojiSource: { ["😀", "🔥"] })
+                }, emojiSource: { ["😀", "🔥"] }, atlasSource: { nil })
                 await preparation.prepareEmojis()
                 await preparation.updateQuery(completedQuery)
                 let before = MeetNoteIconPicker(recents: recents, tab: tab, query: completedQuery, preparation: preparation)
                 let expectedBody = try bodyPixels(before)
+                await drainRenderedViewTasks()
                 let pending = Task { await preparation.updateQuery(typedQuery) }
                 await fulfillment(of: [started], timeout: 3)
                 let during = MeetNoteIconPicker(recents: recents, tab: tab, query: typedQuery, preparation: preparation)
                 let actualBody = try? bodyPixels(during)
                 blocker.release()
                 await pending.value
+                await drainRenderedViewTasks()
                 await preparation.updateQuery(typedQuery)
                 XCTAssertTrue(actualBody == expectedBody, "Typing must preserve the completed grid, its labels and grouping, without a spinner")
                 XCTAssertEqual(preparation.state.query, typedQuery, "The new snapshot must replace the old one after completion")
@@ -50,7 +52,7 @@ import PDFKit
             let preparation = NoteIconPickerPreparation(searchSource: { query in
                 if query == "next" { blocker.wait() }
                 return .init(query: query, icons: [], emojis: [], iconHint: "Previous prepared hint")
-            }, emojiSource: { [] })
+            }, emojiSource: { [] }, atlasSource: { nil })
             await preparation.prepareEmojis()
             await preparation.updateQuery("zzqx")
             let pending = Task { await preparation.updateQuery("next") }
@@ -59,6 +61,7 @@ import PDFKit
                                                      query: "next", preparation: preparation))
             blocker.release()
             await pending.value
+            await drainRenderedViewTasks()
             await preparation.updateQuery("next")
             XCTAssertTrue(text?.contains(tab == .icons ? "No icons for “zzqx”" : "No emoji for “zzqx”") == true,
                           "Empty-state text must use the completed snapshot's query")
@@ -71,7 +74,8 @@ import PDFKit
         let preparation = NoteIconPickerPreparation(searchSource: { query in
             calls.record(query)
             return .init(query: query, icons: [], emojis: [], iconHint: "Prepared English hint")
-        })
+        }, emojiSource: { [] }, atlasSource: { nil })
+        await preparation.prepareEmojis()
         await preparation.updateQuery("квитанция")
         let suite = "test-picker-hint-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -80,6 +84,7 @@ import PDFKit
         for _ in 0..<3 {
             XCTAssertTrue(try pdfText(picker).contains("Prepared English hint"), "The real picker must render the prepared hint")
         }
+        await drainRenderedViewTasks()
         await preparation.updateQuery("квитанция")
         XCTAssertEqual(calls.values, ["квитанция"], "Repeated rendering and unchanged query must not repeat catalog work")
         await preparation.updateQuery("zzqx")
@@ -151,7 +156,9 @@ import PDFKit
         let suite = "test-picker-loading-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis)
+        let preparation = NoteIconPickerPreparation(emojiSource: { [] }, atlasSource: { nil })
+        defer { preparation.cancel() }
+        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis, preparation: preparation)
         let renderer = ImageRenderer(content: picker.environment(\.meetNativeControls, false)
             .environment(\.colorScheme, .dark).frame(width: 412, height: 672))
         renderer.scale = 1
@@ -168,16 +175,36 @@ import PDFKit
         XCTAssertGreaterThan(ink, 5, "The emoji body must show a visible loading glyph before IDs are prepared")
     }
 
+    /// Lets SwiftUI `.task` blocks enqueued by `ImageRenderer` settle before the
+    /// test mutates `preparation` to a new query, so an older render task cannot
+    /// cancel or overwrite the next query's generation.
+    private func drainRenderedViewTasks() async {
+        RunLoop.main.run(mode: .default, before: Date())
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+        await Task.yield()
+    }
+
     private func bodyPixels<V: View>(_ view: V) throws -> [UInt8] {
-        let renderer = ImageRenderer(content: view.environment(\.meetNativeControls, false)
-            .environment(\.colorScheme, .dark).frame(width: 412, height: 672, alignment: .top))
-        renderer.scale = 1
-        let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
+        let width = 412, height = 672
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        let colorSpace = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+        let context = try XCTUnwrap(CGContext(data: &bytes, width: width, height: height, bitsPerComponent: 8,
+                                              bytesPerRow: width * 4, space: colorSpace,
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        try XCTUnwrap(NSAppearance(named: .darkAqua)).performAsCurrentDrawingAppearance {
+            let renderer = ImageRenderer(content: view.environment(\.meetNativeControls, false)
+                .environment(\.colorScheme, .dark).frame(width: CGFloat(width), height: CGFloat(height), alignment: .top))
+            renderer.scale = 1
+            renderer.render { _, render in render(context) }
+        }
         var pixels: [UInt8] = []
+        pixels.reserveCapacity((400 - 140) * (398 - 14) * 3)
         // Exclude the editable search field and compare actual rendered grid/labels.
         for y in 140..<400 { for x in 14..<398 {
-            let pixel = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
-            pixels.append(contentsOf: [pixel.redComponent, pixel.greenComponent, pixel.blueComponent].map { UInt8(($0 * 255).rounded()) })
+            let offset = (y * width + x) * 4
+            pixels.append(contentsOf: [bytes[offset], bytes[offset + 1], bytes[offset + 2]])
         } }
         return pixels
     }

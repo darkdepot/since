@@ -12,6 +12,14 @@ import Darwin
     private final class KeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
     private let now = calendarDate("2026-11-18T08:00:00Z")
 
+    /// Disables wall-clock autosave timers so open-document tests control
+    /// exactly when unsaved input becomes a stored revision.
+    private func controlledNotesModel(in db: MeetDatabase) -> NotesModel {
+        let model = NotesModel(database: db, now: Date.init) { _, _ in {} }
+        db.notesModel = model
+        return model
+    }
+
     private struct Rig {
         let db: MeetDatabase
         let server: MeetMCPServer
@@ -205,7 +213,7 @@ import Darwin
     // MARK: The open document
 
     func testPatchInTheOpenDocumentKeepsCaretIsOneUndoStepAndMarksSaved() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "open", title: "Open")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Prep", body: "# Prep\n- question one\n- question two")
@@ -242,7 +250,7 @@ import Darwin
     }
 
     func testTwoCommandsInARowAndNotesAppendWhileTheDocumentIsOpen() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "twice", title: "Twice")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "a\nb")
@@ -261,7 +269,7 @@ import Darwin
     }
 
     func testCommandWaitsForIMEAndRefusesWithEditingAfterTheTimeout() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "ime", title: "IME")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "Owner\n")
@@ -287,7 +295,7 @@ import Darwin
     }
 
     func testDocumentDeletedDuringTheWaitReturnsNotFoundAndEngineRefusalAfterCommitReloads() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "delete", title: "Delete")
         let rig = try rig(db); defer { rig.stop() }
         let doomed = try db.createDocument(meeting: note.id.uuidString, title: "Doomed", body: "Owner ")
