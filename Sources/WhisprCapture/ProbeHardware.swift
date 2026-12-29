@@ -70,12 +70,15 @@ public struct AudioProcessActivity: Sendable, Equatable {
     /// Empty when Core Audio has no bundle identifier for this process.
     public let bundleID: String
     public let isRunningInput: Bool
+    public let isRunningOutput: Bool
 
-    public init(pid: pid_t, parentPID: pid_t?, bundleID: String, isRunningInput: Bool) {
+    public init(pid: pid_t, parentPID: pid_t?, bundleID: String,
+                isRunningInput: Bool, isRunningOutput: Bool = false) {
         self.pid = pid
         self.parentPID = parentPID
         self.bundleID = bundleID
         self.isRunningInput = isRunningInput
+        self.isRunningOutput = isRunningOutput
     }
 
     /// Reads a snapshot without starting a recording or requesting audio access.
@@ -83,12 +86,30 @@ public struct AudioProcessActivity: Sendable, Equatable {
     public static func read() throws -> [Self] {
         let system = AudioObjectID(kAudioObjectSystemObject)
         return try read(processes: { try objects(system, kAudioHardwarePropertyProcessObjectList) }) { object in
-            let pid = try property(object, kAudioProcessPropertyPID, pid_t(0))
-            let bundle = try property(object, kAudioProcessPropertyBundleID, Unmanaged<CFString>?.none)
-            let bundleID = bundle?.takeRetainedValue() as String? ?? ""
-            return Self(pid: pid, parentPID: parentPID(of: pid), bundleID: bundleID,
-                        isRunningInput: try property(object, kAudioProcessPropertyIsRunningInput, UInt32(0)) != 0)
+            try readProcess(
+                object,
+                pid: { try property($0, kAudioProcessPropertyPID, pid_t(0)) },
+                bundleID: { try property($0, kAudioProcessPropertyBundleID, Unmanaged<CFString>?.none)?.takeRetainedValue() as String? ?? "" },
+                isRunningInput: { try property($0, kAudioProcessPropertyIsRunningInput, UInt32(0)) != 0 },
+                isRunningOutput: { try property($0, kAudioProcessPropertyIsRunningOutput, UInt32(0)) != 0 }
+            )
         }
+    }
+
+    static func readProcess(
+        _ object: AudioObjectID,
+        pid: (AudioObjectID) throws -> pid_t,
+        bundleID: (AudioObjectID) throws -> String,
+        parentPID: (pid_t) -> pid_t? = AudioProcessActivity.parentPID(of:),
+        isRunningInput: (AudioObjectID) throws -> Bool,
+        isRunningOutput: (AudioObjectID) throws -> Bool
+    ) throws -> Self {
+        let processID = try pid(object)
+        let bundle = try bundleID(object)
+        let input = try isRunningInput(object)
+        let output = (try? isRunningOutput(object)) ?? false
+        return Self(pid: processID, parentPID: parentPID(processID), bundleID: bundle,
+                    isRunningInput: input, isRunningOutput: output)
     }
 
     static func read(processes: () throws -> [AudioObjectID],

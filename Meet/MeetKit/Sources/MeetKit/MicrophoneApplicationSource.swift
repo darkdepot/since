@@ -2,17 +2,17 @@ import AppKit
 import WhisprCapture
 
 enum MicrophoneSample: Equatable, Sendable {
-    case applications(Set<MicrophoneApplication>)
+    case applications(Set<MicrophoneApplication>, output: Set<MicrophoneApplication> = [])
     case unavailable
 }
 
 /// One off-main poll per second shared by the call hint and recording consumers.
 actor MicrophoneApplicationSource {
-    private let read: @Sendable () throws -> Set<MicrophoneApplication>
+    private let read: @Sendable () throws -> MicrophoneApplicationResolver.Activity
     private var subscribers: [UUID: AsyncStream<MicrophoneSample>.Continuation] = [:]
     private var polling: Task<Void, Never>?
 
-    init(read: @escaping @Sendable () throws -> Set<MicrophoneApplication> = { try currentApplications() }) {
+    init(read: @escaping @Sendable () throws -> MicrophoneApplicationResolver.Activity = { try currentActivity() }) {
         self.read = read
     }
 
@@ -28,8 +28,10 @@ actor MicrophoneApplicationSource {
                 while !Task.isCancelled {
                     let deadline = ContinuousClock.now + .seconds(1)
                     let sample: MicrophoneSample
-                    do { sample = .applications(try read()) }
-                    catch { sample = .unavailable }
+                    do {
+                        let activity = try read()
+                        sample = .applications(activity.input, output: activity.output)
+                    } catch { sample = .unavailable }
                     for sink in subscribers.values { sink.yield(sample) }
                     do { try await Task.sleep(until: deadline, clock: .continuous) }
                     catch { break }
@@ -47,9 +49,9 @@ actor MicrophoneApplicationSource {
         }
     }
 
-    private static func currentApplications() throws -> Set<MicrophoneApplication> {
+    private static func currentActivity() throws -> MicrophoneApplicationResolver.Activity {
         let processes = try AudioProcessActivity.read()
-        guard processes.contains(where: \.isRunningInput) else { return [] }
+        guard processes.contains(where: { $0.isRunningInput || $0.isRunningOutput }) else { return .init() }
 
         var apps: [pid_t: MicrophoneApplication] = [:]
         for app in NSWorkspace.shared.runningApplications {
@@ -60,7 +62,7 @@ actor MicrophoneApplicationSource {
         let resolver = MicrophoneApplicationResolver(
             apps: apps, responsible: { responsiblePID?($0) }, parent: AudioProcessActivity.parentPID(of:)
         )
-        return resolver.applications(using: processes)
+        return resolver.activity(using: processes)
     }
 
     // RTLD_DEFAULT. A missing symbol leaves parent traversal and service rules available.

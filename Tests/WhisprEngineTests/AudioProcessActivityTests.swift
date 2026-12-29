@@ -34,3 +34,41 @@ import Testing
         #expect(lists == (status == kAudioHardwareBadObjectError ? 2 : 1))
     }
 }
+
+@Test func outputOnlyProcessIsCapturedInTheSameSnapshot() throws {
+    let current = try AudioProcessActivity.read(processes: { [10, 11] }) { object in
+        try AudioProcessActivity.readProcess(
+            object,
+            pid: { pid_t($0) },
+            bundleID: { $0 == 10 ? "com.hnc.Discord.helper" : "com.example.idle" },
+            parentPID: { $0 == 10 ? 42 : 1 },
+            isRunningInput: { _ in false },
+            isRunningOutput: { $0 == 10 }
+        )
+    }
+    #expect(current == [
+        AudioProcessActivity(pid: 10, parentPID: 42, bundleID: "com.hnc.Discord.helper",
+                             isRunningInput: false, isRunningOutput: true),
+        AudioProcessActivity(pid: 11, parentPID: 1, bundleID: "com.example.idle",
+                             isRunningInput: false, isRunningOutput: false)
+    ])
+}
+
+@Test func outputReadFailureFallsBackToFalseWithoutBreakingInput() throws {
+    for status in [kAudioHardwareUnknownPropertyError, kAudioHardwareUnspecifiedError, kAudioHardwareBadObjectError] {
+        let current = try AudioProcessActivity.read(processes: { [20] }) { object in
+            try AudioProcessActivity.readProcess(
+                object,
+                pid: { pid_t($0) },
+                bundleID: { _ in "com.hnc.Discord" },
+                parentPID: { _ in 1 },
+                isRunningInput: { _ in true },
+                isRunningOutput: { _ in throw ProbeFailure("output", status) }
+            )
+        }
+        #expect(current == [
+            AudioProcessActivity(pid: 20, parentPID: 1, bundleID: "com.hnc.Discord",
+                                 isRunningInput: true, isRunningOutput: false)
+        ])
+    }
+}
