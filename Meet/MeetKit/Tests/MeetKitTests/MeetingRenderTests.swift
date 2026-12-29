@@ -3,6 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 import CryptoKit
+import GRDB
 @testable import MeetKit
 
 @MainActor final class MeetingRenderTests: XCTestCase {
@@ -86,7 +87,8 @@ import CryptoKit
             // The label joins through the shared `MeetSpoken`; the drawing is unchanged.
             // No 420 pt title cap; person, company and space pages draw this row with a summary under
             // the title and their own people; PageEdges336Tests checks the home row is unchanged otherwise.
-            ("struct MeetNoteRow: View {", "struct MeetGroupLabel", "b98769c499be8db75b0f8497ce813f892da70ae5381fab23128b8c5dd60c7f77")
+            // Stable accessibility identifier for UI verification; the drawing is unchanged.
+            ("struct MeetNoteRow: View {", "struct MeetGroupLabel", "f8092afa0bbc6f62fa7c9f521fc2a78fe3bf032cd95c6c941c4728f499521f77")
         ] {
             let lower = try XCTUnwrap(rows.range(of: start)?.lowerBound)
             let upper = try XCTUnwrap(rows.range(of: end)?.lowerBound)
@@ -138,6 +140,123 @@ import CryptoKit
         XCTAssertNil(empty.frames["sidebar-recording"])
         XCTAssertNil(empty.frames["sidebar-participants"])
         XCTAssertNotNil(empty.frames["sidebar-event"])
+    }
+    func testNoteSidebarRendersOwnAndPlaudRecordingsWithOwnFirstInBothThemes() throws {
+        let ownID = UUID(), plaudID = UUID()
+        let event = CalendarEvent(calendarItemExternalID: "Sync", calendarID: "a", title: "Weekly Sync", start: now, end: now.addingTimeInterval(3600), attendees: ["Ellen Parker"])
+        for viewingOwn in [true, false] {
+            var opened: [UUID] = []
+            let recordings = [
+                MeetSidebarRecording(id: ownID, recordedHere: true, length: "36 min", isCurrent: viewingOwn),
+                MeetSidebarRecording(id: plaudID, recordedHere: false, length: "48 min", isCurrent: !viewingOwn)
+            ]
+            for scheme in [ColorScheme.light, .dark] {
+                let sidebarView = MeetNoteSidebar(date: "Nov 10 · 10:00 – 11:00", meeting: MeetMeeting(event: event),
+                                                  recordings: recordings, openRecording: { opened.append($0) }, participants: ["Ellen Parker"])
+                let shot = try measured(sidebarView, scheme)
+                let block = try bounds("sidebar-recording", shot)
+                let first = try bounds("sidebar-recording-0", shot)
+                let second = try bounds("sidebar-recording-1", shot)
+                XCTAssertEqual(block.height, 64, accuracy: 0.01)
+                XCTAssertLessThan(first.minY, second.minY, "Own recording must appear above Plaud")
+                let (text, png) = try render(sidebarView.environment(\.colorScheme, scheme), "sidebar-dual-\(viewingOwn)-\(scheme)")
+                XCTAssertGreaterThan(png.count, 100)
+                let ownRange = try XCTUnwrap(text.range(of: "This Mac · 36 min"), text)
+                let plaudRange = try XCTUnwrap(text.range(of: "Plaud · 48 min"), text)
+                XCTAssertLessThan(ownRange.lowerBound, plaudRange.lowerBound, "Own recording must be shown first: \(text)")
+            }
+            XCTAssertTrue(opened.isEmpty)
+        }
+    }
+    func testNoteSidebarRecordingRowPressSwitchesBetweenOwnAndPlaudRecordings() async throws {
+        struct SidebarRecordingHost: View {
+            var model: MeetModel
+            var onFrames: ([String: CGRect]) -> Void
+            var body: some View {
+                Group {
+                    if let note = model.selectedNote {
+                        NotePageScreen(model: model, note: note).sidebar
+                    }
+                }
+                .padding(16)
+                .frame(width: 440, height: 420, alignment: .topLeading)
+                .environment(\.meetNativeControls, true)
+                .environment(\.meetMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                    GeometryReader { proxy in
+                        let _ = { onFrames(anchors.mapValues { proxy[$0] }) }()
+                        Color.clear
+                    }
+                }
+            }
+        }
+        let db = try MeetDatabase(url: nil)
+        let event = CalendarEvent(calendarItemExternalID: "s427-sync", calendarID: "work", calendarTitle: "Work",
+                                  title: "Weekly Sync", start: now.addingTimeInterval(-7200), end: now.addingTimeInterval(-3600),
+                                  attendees: ["Ellen Parker"])
+        let meeting = MeetMeeting(event: event)
+        let recordingID = UUID()
+        let ownID = RecordingNote.id(recordingID)
+        try await db.writer.write { raw in
+            try MeetDatabase.store(meeting, in: raw, profileColor: .blue)
+            try raw.execute(sql: """
+                INSERT INTO notes (id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
+                VALUES (?, ?, ?, ?, ?, 'ready', ?, ?)
+                """, arguments: [ownID.uuidString, RecordingNote.source(recordingID), "Local Sync",
+                                 MeetDatabase.timestamp(event.start), 2160, "Local transcript", MeetDatabase.hash("Local transcript")])
+            try MeetDatabase.ensureProfile(ownID, color: .blue, in: raw)
+        }
+        try await db.link(noteID: ownID, to: event, kind: .manual)
+        let plaudRecording = try PlaudRecording(id: "s427-plaud-sidebar", name: "Plaud Sync", start: event.start, duration: 2880)
+        let plaudNote = try XCTUnwrap(db.save(recording: plaudRecording, transcript: "Plaud transcript"))
+        try await db.link(noteID: plaudNote.id, to: event, kind: .auto)
+
+        let model = MeetModel(source: ImportSource([[]]), database: db,
+                              preferences: MemoryFeedPreferences(now.addingTimeInterval(-86_400 * 30)),
+                              timeZone: .gmt, now: { self.now })
+        await eventually { model.feedItems.map(\.id) == [ownID] }
+        model.selectedID = ownID
+        XCTAssertEqual(model.selectedNote?.id, ownID)
+
+        var frames: [String: CGRect] = [:]
+        let (window, host) = MeetUITestHelpers.makeWindow(
+            rootView: SidebarRecordingHost(model: model, onFrames: { frames = $0 }),
+            width: 440,
+            height: 420
+        )
+        defer { MeetUITestHelpers.tearDownWindow(window) }
+        window.makeKeyAndOrderFront(nil)
+        await MeetUITestHelpers.settle(host)
+
+        func click(_ frame: CGRect) async throws {
+            let location = NSPoint(x: frame.midX, y: host.bounds.height - frame.midY)
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: location, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseUp ? 0 : 1
+                ))
+                NSApp.sendEvent(event)
+            }
+            await MeetUITestHelpers.settle(host)
+        }
+
+        // Viewing own recording: clicking the current own row stays on own; clicking the Plaud row opens Plaud.
+        let ownFrame = try XCTUnwrap(frames["sidebar-recording-0"], "Missing own recording row frame")
+        let plaudFrame = try XCTUnwrap(frames["sidebar-recording-1"], "Missing Plaud recording row frame")
+        try await click(ownFrame)
+        XCTAssertEqual(model.selectedID, ownID)
+        try await click(plaudFrame)
+        await eventually { model.selectedID == plaudNote.id && model.selectedNote?.id == plaudNote.id }
+        await MeetUITestHelpers.settle(host)
+
+        // Now viewing Plaud recording: clicking Plaud stays on Plaud; clicking own row switches back to own.
+        let updatedOwnFrame = try XCTUnwrap(frames["sidebar-recording-0"], "Missing own recording row frame on Plaud page")
+        let updatedPlaudFrame = try XCTUnwrap(frames["sidebar-recording-1"], "Missing Plaud recording row frame on Plaud page")
+        try await click(updatedPlaudFrame)
+        XCTAssertEqual(model.selectedID, plaudNote.id)
+        try await click(updatedOwnFrame)
+        await eventually { model.selectedID == ownID && model.selectedNote?.id == ownID }
     }
     func testChipsGalleryIsGroupedAndModifiedComponentsUseTokens() throws {
         let chips = Set(MeetComponentSamples.chipSamples.map(\.id))

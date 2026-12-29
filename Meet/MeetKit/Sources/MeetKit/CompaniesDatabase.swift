@@ -354,13 +354,12 @@ extension MeetDatabase {
     /// Creates a company (manual) with a name and/or domains; links people of those domains.
     @discardableResult
     public func createCompany(name: String, description: String = "", domains: [String] = [], logo: Data? = nil,
-                              at date: Date = Date()) throws -> CompanyRecord {
+                              at date: Date = Date(), id: UUID = UUID()) throws -> CompanyRecord {
         let name = try Self.text(name, "name", limit: CompanyFieldLimit.name)
         let description = try Self.text(description, "description", limit: CompanyFieldLimit.description)
         let domains = try Self.validatedDomains(domains)
         guard !name.isEmpty || !domains.isEmpty else { throw CompanyError.invalid("Pass name or at least one domain in domains.") }
         return try writer.write { db in
-            let id = UUID()
             if !name.isEmpty { try Self.ensureNameFree(name, for: id, in: db) }
             for domain in domains { try Self.ensureFree(domain, for: id, in: db) }
             let stamp = Self.timestamp(date)

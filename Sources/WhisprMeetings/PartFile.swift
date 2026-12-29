@@ -69,6 +69,10 @@ package enum PartFile {
     }
 
     package static func inspect(_ url: URL, channel: Channel) throws -> AudioPart {
+        try inspectWithSamples(url, channel: channel).part
+    }
+
+    package static func inspectWithSamples(_ url: URL, channel: Channel) throws -> (part: AudioPart, samples: [Int16]) {
         let fields = url.deletingPathExtension().lastPathComponent.split(separator: "-")
         guard fields.count == 3, let number = Int(fields[1]), number >= 0,
               let us = Int64(fields[2]), (0...PCMClock.maximumUS).contains(us),
@@ -92,7 +96,33 @@ package enum PartFile {
         let count = (size - 44) / 2
         guard data.count == size, data.prefix(44) == header(samples: count),
               PCMClock.time(try PCMClock.frame(us)) == us else { throw MeetingAudioError.invalidWAV }
-        return AudioPart(number: number, startUS: us, sampleCount: count, file: url, sha256: digest(data))
+        let samples = [Int16](unsafeUninitializedCapacity: count) { buffer, initialized in
+            data.copyBytes(to: UnsafeMutableRawBufferPointer(buffer), from: 44..<size)
+            initialized = count
+        }
+        let part = AudioPart(number: number, startUS: us, sampleCount: count, file: url, sha256: digest(data))
+        return (part, samples)
+    }
+
+    package static func digestFile(_ url: URL) throws -> String {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard fd >= 0 else {
+            if errno == ENOENT { throw CocoaError(.fileReadNoSuchFile) }
+            if errno == ELOOP { throw MeetingAudioError.invalidPackedAudio }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        defer { Darwin.close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw MeetingAudioError.unavailable }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw MeetingAudioError.invalidPackedAudio }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        var hasher = SHA256()
+        while let chunk = try handle.read(upToCount: 65_536), !chunk.isEmpty {
+            hasher.update(data: chunk)
+        }
+        let hex = Array("0123456789abcdef".utf8)
+        let bytes = hasher.finalize().flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }
+        return String(decoding: bytes, as: UTF8.self)
     }
 
     /// Reuse the recorder's PCM format and integrity checks for a clipped part.

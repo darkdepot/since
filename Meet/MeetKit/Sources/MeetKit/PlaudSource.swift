@@ -308,18 +308,19 @@ public enum PlaudError: Error, LocalizedError, Sendable, Equatable {
         }
     }
 
-    /// Plain-English copy for Settings › Plaud when the Plaud tool is missing or mismatched.
+    /// Plain-English copy for Settings › Integrations when the Plaud tool is missing or mismatched.
     public static let toolSetupMessage = "Since needs the Plaud tool on this Mac. Install it, then check again."
 
     /// Plain-English copy for Settings › General › Sync and tooltips when the Plaud tool cannot run.
-    public static let toolSyncFailureMessage = "Since needs the Plaud tool on this Mac. Open Settings › Plaud."
+    public static let toolSyncFailureMessage = "Since needs the Plaud tool on this Mac. Open Settings › Integrations."
 
-    /// Previous Meet-branded messages retained so persisted Plaud failures remain recognized.
+    /// Previous messages retained so persisted Plaud failures remain recognized.
     static let legacyToolSetupMessage = "Meet needs the Plaud tool on this Mac. Install it, then check again."
     static let legacyToolSyncFailureMessage = "Meet needs the Plaud tool on this Mac. Open Settings › Plaud."
+    static let legacySinceToolSyncFailureMessage = "Since needs the Plaud tool on this Mac. Open Settings › Plaud."
     static let legacyRateLimitedMessage = "Plaud is limiting how often Meet can ask. Meet will try again in a few minutes."
 
-    /// Exact runtime requirement shown on a separate secondary line in Settings › Plaud.
+    /// Exact runtime requirement shown on a separate secondary line in Settings › Integrations.
     public var setupRequirement: String? {
         switch self {
         case .nodeMissing: "Requires Node.js 20 or later and @plaud-ai/mcp@\(PlaudRuntime.mcpVersion)."

@@ -70,6 +70,7 @@ package struct VoiceFingerprintWork: Sendable {
     package let inputHash: String
     package let intervals: [Span]
     package let parts: [AudioPart]
+    package let packedAudio: PackedAudio?
 }
 
 package struct StoredVoiceFingerprint: Equatable, Sendable {
@@ -117,7 +118,8 @@ extension MeetingStore {
                     let key = VoiceFingerprintKey(run: voice.run, voice: voice.voice)
                     let hash = VoiceMemory.inputHash(intervals: voice.intervals, parts: voice.parts)
                     desired[key] = VoiceFingerprintWork(key: key, meeting: voice.meeting, inputHash: hash,
-                                                        intervals: voice.intervals, parts: voice.parts)
+                                                        intervals: voice.intervals, parts: voice.parts,
+                                                        packedAudio: voice.packedAudio)
                 }
                 for voice in try Self.rejectedVoices(db, audioRoot: disk.root)
                     where !VoiceChunks.fingerprint(voice.intervals).isEmpty {
@@ -125,7 +127,8 @@ extension MeetingStore {
                     guard desired[key] == nil else { continue }
                     let hash = VoiceMemory.inputHash(intervals: voice.intervals, parts: voice.parts)
                     desired[key] = VoiceFingerprintWork(key: key, meeting: voice.meeting, inputHash: hash,
-                                                        intervals: voice.intervals, parts: voice.parts)
+                                                        intervals: voice.intervals, parts: voice.parts,
+                                                        packedAudio: voice.packedAudio)
                 }
                 let rows = try Row.fetchAll(db, sql: """
                     SELECT vf.run, vf.voice, vf.modelVersion, vf.inputHash, r.meeting
@@ -311,7 +314,7 @@ extension MeetingStore {
     }
 
     private static func touchVoiceMemoryInputs(_ db: Database) throws -> Int {
-        for table in ["assignments", "people", "runs", "meetings", "syntheticVoiceMeetings", "activity", "parts", "recordingRanges", "splitJournal", "voiceRejections"] {
+        for table in ["assignments", "people", "runs", "meetings", "syntheticVoiceMeetings", "activity", "parts", "packedAudio", "recordingRanges", "splitJournal", "voiceRejections"] {
             _ = try Int.fetchOne(db, sql: "SELECT 1 FROM \(table) LIMIT 1")
         }
         return 0

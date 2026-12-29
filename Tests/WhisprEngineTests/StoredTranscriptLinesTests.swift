@@ -107,13 +107,13 @@ private func seedLines(_ store: MeetingStore, mic: [TimedWord] = [], remote: [Ti
     let before = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path))
     let store = try await MeetingStore.open(in: f.directory)
     let added = Set(try FileManager.default.contentsOfDirectory(atPath: dir.path)).subtracting(before)
-    try #require(added.count == 10)
+    try #require(added.count == 12)
     let copy = try DatabaseQueue(path: dir.appending(path: #require(added.first { $0.hasPrefix("before-13-") })).path)
     let v13 = try DatabaseQueue(path: dir.appending(path: #require(added.first { $0.hasPrefix("before-14-") })).path)
     let v14 = try DatabaseQueue(path: dir.appending(path: #require(added.first { $0.hasPrefix("before-15-") })).path)
     let v15 = try DatabaseQueue(path: dir.appending(path: #require(added.first { $0.hasPrefix("before-16-") })).path)
     let v16 = try DatabaseQueue(path: dir.appending(path: #require(added.first { $0.hasPrefix("before-17-") })).path)
-    for (queue, version) in [(copy, 12), (v13, 13), (v14, 14), (v15, 15), (v16, 16), (store.disk.db, 22)] {
+    for (queue, version) in [(copy, 12), (v13, 13), (v14, 14), (v15, 15), (v16, 16), (store.disk.db, 24)] {
         try await queue.read { db throws -> Void in
             #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == version)
             #expect(try db.columns(in: "assignments").contains { $0.name == "lastWord" } == (version >= 13))

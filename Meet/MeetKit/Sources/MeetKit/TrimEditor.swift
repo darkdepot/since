@@ -37,6 +37,8 @@ enum TrimSourceState: Equatable, Sendable {
     case loading
     /// The engine has no such recording.
     case missing
+    /// Synced from another Mac: trim and split stay hidden until K2 (U13).
+    case received
     case loaded(RecordingEditSource)
 }
 
@@ -52,12 +54,13 @@ enum TrimRules {
     static let listenUS: Int64 = 5_000_000
 
     /// Requires an own recording on this Mac with its audio, recording and processing finished,
-    /// not being recorded now; voice references have no entry. `continuing`: why a «Continue» of this
-    /// meeting blocks it (recorded now or still being joined).
+    /// not being recorded now; voice references and synced received recordings have no entry.
+    /// `continuing`: why a «Continue» of this meeting blocks it (recorded now or still being joined).
     static func availability(recording: MeetNoteSummary?, recordingID: UUID?, source: TrimSourceState?,
                              continuing: String?, libraryReady: Bool, editing: Bool) -> TrimAvailability {
         guard let recording else { return .hidden }
         guard recordingID != nil else { return .unavailable(foreignReason) }
+        if case .received = source { return .hidden }
         if case .loaded(let facts) = source, facts.voiceReference { return .hidden }
         if let continuing { return .unavailable(continuing) }
         if recording.transcriptStatus == .recording { return .unavailable(recordingReason) }
@@ -66,6 +69,7 @@ enum TrimRules {
         switch source {
         case nil, .loading?: return .unavailable(nil)
         case .missing?: return .unavailable(audioMissingReason)
+        case .received?: return .hidden
         case .loaded(let facts)?:
             guard facts.ready else { return .unavailable(MeetingRecording.processingReason) }
             guard facts.audioOnDisk else { return .unavailable(audioMissingReason) }

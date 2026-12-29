@@ -187,7 +187,9 @@ import SwiftUI
         let source = ImportSource([[bad, good]])
         await source.setTranscript(good.id, [syntheticTranscript()])
         await source.failTranscript(bad.id, .unreadableTranscript)
-        let model = MeetModel(source: source, database: db, preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
+        let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
+        prefs.plaudEnabled = true
+        let model = MeetModel(source: source, database: db, preferences: prefs,
                               timeZone: .gmt, now: { self.now })
         await model.sync(manual: true)
         XCTAssertEqual(model.unreadableRecordings.map(\.id), [bad.id])

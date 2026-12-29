@@ -78,6 +78,7 @@ import PDFKit
         let source = MutablePlaud298Source(authResult: .success(.notSignedIn), signInError: .notSignedIn)
         let db = try MeetDatabase(url: nil)
         let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
+        prefs.plaudEnabled = true
         let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
         await model.start()
@@ -141,8 +142,10 @@ import PDFKit
 
         // 1) Never connected, first Connect Plaud fails with a network error.
         let source = MutablePlaud298Source(authResult: .success(.notSignedIn), signInError: .network)
+        let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
+        firstPrefs.plaudEnabled = true
         let model = MeetModel(source: source, database: db,
-                              preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
+                              preferences: firstPrefs,
                               timeZone: .gmt, now: { self.now })
         await model.start()
         await model.connect()
@@ -222,6 +225,7 @@ import PDFKit
             let source = MutablePlaud298Source(authResult: .failure(error), signInError: error)
             let db = try MeetDatabase(url: nil)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
+            prefs.plaudEnabled = true
             let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
             await model.start()
@@ -275,8 +279,10 @@ import PDFKit
         // Transition 1: toolMissing -> still missing -> installed (notSignedIn)
         let sourceA = MutablePlaud298Source(authResult: .failure(.toolMissing))
         let dbA = try MeetDatabase(url: nil)
+        let prefsA = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
+        prefsA.plaudEnabled = true
         let modelA = MeetModel(source: sourceA, database: dbA,
-                               preferences: DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400)),
+                               preferences: prefsA,
                                timeZone: .gmt, now: { self.now })
         await modelA.start()
         XCTAssertEqual(modelA.plaudToolIssue, .toolMissing)
@@ -304,8 +310,10 @@ import PDFKit
         // Transition 2: nodeMissing -> installed and already signed in -> connected + synced.
         let sourceB = MutablePlaud298Source(authResult: .failure(.nodeMissing))
         let dbB = try MeetDatabase(url: nil)
+        let prefsB = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
+        prefsB.plaudEnabled = true
         let modelB = MeetModel(source: sourceB, database: dbB,
-                               preferences: DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400)),
+                               preferences: prefsB,
                                timeZone: .gmt, now: { self.now })
         await modelB.start()
         XCTAssertEqual(modelB.plaudToolIssue, .nodeMissing)
@@ -359,7 +367,7 @@ import PDFKit
             for scheme in [ColorScheme.light, .dark] {
                 let general = try renderText(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700), scheme: scheme)
                 XCTAssertTrue(general.contains("Last sync failed "), "\(error) \(scheme): \(general)")
-                XCTAssertTrue(general.contains("Since needs the Plaud tool on this Mac. Open Settings › Plaud."), "\(error) \(scheme): \(general)")
+                XCTAssertTrue(general.contains("Since needs the Plaud tool on this Mac. Open Settings › Integrations."), "\(error) \(scheme): \(general)")
                 XCTAssertFalse(general.contains("@plaud-ai/mcp"), "Must not expose package name for \(error) \(scheme): \(general)")
                 XCTAssertFalse(general.localizedCaseInsensitiveContains("globally"), "\(error) \(scheme): \(general)")
             }
@@ -371,7 +379,7 @@ import PDFKit
             now: now
         )
         XCTAssertTrue(legacyText.hasPrefix("Last sync failed "))
-        XCTAssertTrue(legacyText.contains("Since needs the Plaud tool on this Mac. Open Settings › Plaud."))
+        XCTAssertTrue(legacyText.contains("Since needs the Plaud tool on this Mac. Open Settings › Integrations."))
         XCTAssertFalse(legacyText.contains("@plaud-ai/mcp"))
 
         // 3) Try again is drawn with the shared small secondary MeetButton (32 pt capsule with background/border),
@@ -430,6 +438,7 @@ import PDFKit
             await source.setAuth(connected ? .signedIn : .notSignedIn)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
             prefs.hasConnected = connected
+            prefs.plaudEnabled = true
             let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             if connected { await model.sync(manual: true) } else { await model.start() }
 

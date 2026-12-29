@@ -222,6 +222,7 @@ struct NotesEditorAttachment: NSViewRepresentable {
                         self.editor = editor
                         applyActive()
                         editor.setAccessibilityLabel(accessibilityName)
+                        editor.setAccessibilityIdentifier(accessibilityName == "Document" ? "meeting-document-editor" : "meeting-notes-editor")
                         Self.disableSubstitutions(editor)
                         editor.insertionPointColor = NotesEditorStyle.color(.accentDefault)
                         editor.isEditable = model.canAttach(owner: owner, id: id, document: document)

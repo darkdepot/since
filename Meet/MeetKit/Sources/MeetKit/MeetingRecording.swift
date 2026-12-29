@@ -287,7 +287,14 @@ extension CallRecording: MeetingCapture {
                               store: MeetingStore) async throws -> RecordingContinuation? {
         let original: UUID
         guard explicit != nil || meeting != nil else { return nil }
-        let available = Set(try await store.closedMeetingIDs(excludingSynthetic: true))
+        let received = try await database.receivedSyncRecordingIDs()
+        let closed = try await store.closedMeetingIDs(excludingSynthetic: true)
+        var available = Set<UUID>()
+        for candidate in closed where !received.contains(candidate) {
+            if try await store.hasLocalMeetingFolder(candidate) {
+                available.insert(candidate)
+            }
+        }
         if let explicit {
             guard available.contains(explicit) else { throw MeetingAudioError.missingMeeting }
             original = explicit
@@ -626,7 +633,8 @@ extension CallRecording: MeetingCapture {
             // Completed deletions retain their tombstones, but have no work left in the store.
             let pendingDeletes = try await opened.pendingMeetingDeletions()
             let deleted = try await database.deletedRecordingIDs()
-            if !(await finishDeletions(deleted.intersection(ids + pendingDeletes), using: processor, store: opened)) {
+            let deletion = await finishDeletions(deleted.intersection(ids + pendingDeletes), using: processor, store: opened)
+            if !deletion.complete {
                 problem = Self.cleanupWarning
             }
             let (events, sink) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
@@ -750,11 +758,14 @@ extension CallRecording: MeetingCapture {
         guard try await store.recording(id).outcome != .recording else { throw MeetingAudioError.recordingInProgress }
         try await database.commitNoteDeletion(note, at: date)
         if stoppedCall?.original == id { stoppedCall = nil }
-        let complete = await finishDeletions([id], using: scheduler, store: store)
+        let deletion = await finishDeletions([id], using: scheduler, store: store)
         deleting.remove(id)
-        if !complete {
+        if !deletion.complete {
             schedulePieceExpiry(in: store)
             throw DeletionError.cleanupPending
+        }
+        if deletion.waitingForTranscript {
+            schedulePieceExpiry(in: store)
         }
     }
 
@@ -777,11 +788,12 @@ extension CallRecording: MeetingCapture {
         let pendingDeletes = try await store.pendingMeetingDeletions()
         try await database.commitMeetingReset(recordings: ids)
         stoppedCall = nil
-        guard await finishDeletions(ids.union(pendingDeletes), using: scheduler, store: store) else { throw DeletionError.cleanupPending }
+        guard await finishDeletions(ids.union(pendingDeletes), using: scheduler, store: store).complete else { throw DeletionError.cleanupPending }
     }
 
-    private func finishDeletions(_ ids: Set<UUID>, using processor: ProcessingScheduler, store: MeetingStore) async -> Bool {
+    private func finishDeletions(_ ids: Set<UUID>, using processor: ProcessingScheduler, store: MeetingStore) async -> (complete: Bool, waitingForTranscript: Bool) {
         var complete = true
+        var waitingForTranscript = false
         for id in ids {
             pending.remove(id)
             failedUpdates.remove(id)
@@ -791,9 +803,14 @@ extension CallRecording: MeetingCapture {
             do { try await processor.delete(meeting: id) }
             catch { complete = false }
         }
-        do { try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled) }
-        catch { complete = false }
-        return complete
+        do {
+            if !(try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled)) {
+                waitingForTranscript = true
+            }
+        } catch {
+            complete = false
+        }
+        return (complete, waitingForTranscript)
     }
 
     func reconcile(_ id: UUID, in store: MeetingStore) async throws {
@@ -999,6 +1016,9 @@ extension MeetingRecording {
     func editRecording(_ id: UUID, _ action: RecordingEdit, basis: (revision: Int64, key: ReviewKey)? = nil,
                        now: Date = Date()) async throws -> UUID {
         guard let store else { throw MeetingAudioError.unavailable }
+        guard try await !database.isReceivedSyncMeeting(RecordingNote.id(id)) else {
+            throw MeetReadError.invalid(TrimRules.foreignReason)
+        }
         guard !resetting, !deleting.contains(id), !editingSpeaker, !editingRecording else {
             throw MeetReadError.invalid(MeetDatabase.editInProgress)
         }
@@ -1146,7 +1166,7 @@ extension MeetingRecording {
         if let engineError { throw engineError }
     }
 
-    private func schedulePieceExpiry(in store: MeetingStore) {
+    func schedulePieceExpiry(in store: MeetingStore) {
         pieceExpiry?.cancel()
         pieceExpiry = Task { [weak self, database] in
             var retryAfterFailure = false

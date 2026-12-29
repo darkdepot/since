@@ -4,6 +4,8 @@ SDKROOT = macosx
 SWIFT_VERSION = 5.0
 MARKETING_VERSION = 1.0.0
 CURRENT_PROJECT_VERSION = 1
+// Optional git commit SHA passed at build time (empty in ordinary local/Release builds).
+SINCE_BUILD_COMMIT =
 // Release builds supply these via xcodebuild or a local signing xcconfig.
 // Empty by default so local and Debug builds keep auto-updates disabled.
 // In xcconfig files, write https:/$()/... because // starts a comment.

@@ -41,6 +41,7 @@ public actor ProcessingQueue {
     private let makeCleaner: (@Sendable () throws -> EchoCleaner)?
     private let beginPhase: (@Sendable (String) -> Void)?
     private let beginActivity: @Sendable () -> RecordingActivity
+    private let onPackedVerify: (@Sendable (URL) -> Void)?
     private var active = false
 
     public init(store: MeetingStore, kit: ModelKit, cleanEcho: Bool = EchoProcessing.enabled,
@@ -58,6 +59,7 @@ public actor ProcessingQueue {
         self.quietMic = quietMic
         self.voiceNamingEnabled = voiceNamingEnabled
         self.beginPhase = beginPhase
+        self.onPackedVerify = nil
         if cleanEcho { makeCleaner = { try EchoCleaner(kit: kit) } } else { makeCleaner = nil }
         self.store = store
         makeTranscriber = {
@@ -82,13 +84,15 @@ public actor ProcessingQueue {
          transcribe: @escaping @Sendable (AudioTrack, DerivedAudio) async throws -> ([TimedWord], Int64),
          diarize: @escaping @Sendable (AudioTrack, DerivedAudio, DiarizationMode) async throws -> [Activity],
          embedVoice: (@Sendable ([Int16]) throws -> [Float]?)? = nil,
-         voiceNamingEnabled: Bool = false) {
+         voiceNamingEnabled: Bool = false,
+         onPackedVerify: (@Sendable (URL) -> Void)? = nil) {
         self.store = store
         self.quietMic = quietMic
         self.voiceNamingEnabled = voiceNamingEnabled
         self.beginPhase = nil
         self.beginActivity = activity
         self.makeCleaner = makeCleaner
+        self.onPackedVerify = onPackedVerify
         makeTranscriber = { transcribe }
         self.diarize = diarize
         if let embedVoice {
@@ -147,12 +151,22 @@ public actor ProcessingQueue {
             guard !(try await store.hasActiveRecording()) else { return }
         }
         let embed = try await embedProvider()
+        var currentSource: (meeting: UUID, source: MeetingStore.RemoteSampleSource)?
         for work in pending {
             try Task.checkCancellation()
             if yieldToRecording {
                 guard !(try await store.hasActiveRecording()) else { return }
             }
-            guard let computed = try Self.computeVoiceFingerprint(intervals: work.intervals, parts: work.parts, embed: embed) else { continue }
+            let source: MeetingStore.RemoteSampleSource
+            if let existing = currentSource, existing.meeting == work.meeting {
+                source = existing.source
+            } else {
+                source = MeetingStore.RemoteSampleSource(parts: work.parts, packed: work.packedAudio,
+                                                         onPackedVerify: onPackedVerify)
+                currentSource = (work.meeting, source)
+            }
+            guard let computed = try Self.computeVoiceFingerprint(intervals: work.intervals, source: source,
+                                                                  embed: embed) else { continue }
             try Task.checkCancellation()
             _ = try await store.saveVoiceFingerprint(work, modelVersion: modelVersion,
                                                      mixed: computed.mixed, vector: computed.vector,
@@ -172,6 +186,7 @@ public actor ProcessingQueue {
         guard !eligible.isEmpty else { return [:] }
         let remoteParts = recording.tracks.first(where: { $0.channel == .remote })?.parts ?? []
         guard !remoteParts.isEmpty else { return [:] }
+        let remotePacked = try await store.packedAudio(for: recording.id, channel: .remote)
         var cachedEmbed: (@Sendable ([Int16]) throws -> [Float]?)?
         func loadEmbed() async throws -> (@Sendable ([Int16]) throws -> [Float]?) {
             if let cachedEmbed { return cachedEmbed }
@@ -186,10 +201,13 @@ public actor ProcessingQueue {
             guard !memory.isEmpty else { return [:] }
             let rejections = try await store.voiceRejections()
             let embed = try await loadEmbed()
+            let source = MeetingStore.RemoteSampleSource(parts: remoteParts, packed: remotePacked,
+                                                         onPackedVerify: onPackedVerify)
             var names: [Int: String] = [:]
             for (voice, intervals) in eligible {
                 try Task.checkCancellation()
-                guard let computed = try Self.computeVoiceFingerprint(intervals: intervals, parts: remoteParts, embed: embed),
+                guard let computed = try Self.computeVoiceFingerprint(intervals: intervals, source: source,
+                                                                      embed: embed),
                       !computed.mixed,
                       let person = VoiceMatching.match(computed.vector, memory: memory, rejections: rejections) else { continue }
                 names[voice] = person
@@ -205,20 +223,20 @@ public actor ProcessingQueue {
 
     private static func computeVoiceFingerprint(
         intervals: [Span],
-        parts: [AudioPart],
+        source: MeetingStore.RemoteSampleSource,
         embed: @Sendable ([Int16]) throws -> [Float]?
     ) throws -> (vector: [Float], mixed: Bool)? {
         var mixVectors: [[Float]] = []
         for span in VoiceChunks.mix(intervals) {
             try Task.checkCancellation()
-            let read = MeetingStore.remoteSamples(parts, spans: [span])
+            let read = source.samples(in: [span])
             if let vector = try embed(read.samples) { mixVectors.append(vector) }
         }
         var pieces: [[Float]] = []
         var heard = 0
         for spans in VoiceChunks.fingerprint(intervals) {
             try Task.checkCancellation()
-            let read = MeetingStore.remoteSamples(parts, spans: spans)
+            let read = source.samples(in: spans)
             heard += read.samples.count
             if let vector = try embed(read.samples) { pieces.append(vector) }
         }

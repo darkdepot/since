@@ -107,10 +107,17 @@ public final class MeetDatabase: Sendable {
             }
         } else { writer = try DatabaseQueue() }
         let migrator = Self.migrator
+        let needsMigration: Bool
         if let url, !wasCreated {
+            needsMigration = try writer.read { !(try migrator.hasCompletedMigrations($0)) }
             try Self.backUpBeforeMigration(writer, at: url, migrator: migrator)
+        } else {
+            needsMigration = false
         }
         try migrator.migrate(writer)
+        if url != nil, needsMigration {
+            _ = try? writer.writeWithoutTransaction { _ = try $0.checkpoint(.truncate) }
+        }
     }
 
     /// No data writes or migrations. SQLite may create/update WAL coordination sidecars.
@@ -524,7 +531,18 @@ public final class MeetDatabase: Sendable {
         registerRecordingEdits(&migrator)
         registerPromiseQuoteSources(&migrator)
         registerContinuationPieces(&migrator)
+        registerSyncMeetingsMigration(&migrator)
+        registerFTSSecureDeleteMigration(&migrator)
         return migrator
+    }
+
+    private static func registerFTSSecureDeleteMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v30-fts-secure-delete") { db in
+            for table in ["notes_fts", "noteText_fts", "noteBodies_fts"] {
+                try db.execute(sql: "INSERT INTO \(table)(\(table), rank) VALUES ('secure-delete', 1)")
+                try db.execute(sql: "INSERT INTO \(table)(\(table)) VALUES ('rebuild')")
+            }
+        }
     }
 
     public static let plaudNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meetnotes")
@@ -619,6 +637,7 @@ public final class MeetDatabase: Sendable {
                 try Self.rebuildSearchIndex(in: db)
             }
         }
+        await truncateWALIfPossible()
     }
     /// A full reset is distinct from changing the PLAUD account. Keep the deletion
     /// markers even if the process stops before the first engine call.
@@ -635,6 +654,10 @@ public final class MeetDatabase: Sendable {
                     INSERT OR IGNORE INTO deletedPlaudIDs (id, plaudID, deletedAt)
                     SELECT id, plaudID, ? FROM notes WHERE plaudID GLOB 'whispr:*'
                     """, arguments: [date])
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO syncResetTombstones (plaudID)
+                    SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB 'whispr:*'
+                    """)
                 for source in try String.fetchAll(db, sql: "SELECT plaudID FROM notes WHERE plaudID GLOB 'whispr:*'") {
                     if let id = RecordingNote.recordingID(source) { try Self.eraseRecordingHistory(id.uuidString, at: resetDate, in: db) }
                 }
@@ -642,6 +665,7 @@ public final class MeetDatabase: Sendable {
                 try db.execute(sql: """
                     DELETE FROM recordingIntents;
                     DELETE FROM noteMeetings;
+                    DELETE FROM syncMeetings;
                     DELETE FROM notes;
                     DELETE FROM meetings;
                     DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB 'whispr:*';
@@ -649,6 +673,12 @@ public final class MeetDatabase: Sendable {
                 try Self.rebuildSearchIndex(in: db)
             }
         }
+        await truncateWALIfPossible()
+    }
+
+    private func truncateWALIfPossible() async {
+        guard fileURL != nil else { return }
+        _ = try? await writer.writeWithoutTransaction { _ = try $0.checkpoint(.truncate) }
     }
 
     public func rebuildSearchIndex() throws { try writer.write(Self.rebuildSearchIndex) }
@@ -678,8 +708,10 @@ public final class MeetDatabase: Sendable {
                 }
             }
             let ids = try String.fetchAll(db, sql: "SELECT id FROM notes WHERE plaudID = ?", arguments: [note.plaudID]).compactMap(UUID.init(uuidString:))
+            let canonicalID = Self.noteID(for: note.plaudID).uuidString
             try db.execute(sql: "INSERT OR IGNORE INTO deletedPlaudIDs (id, plaudID, deletedAt) VALUES (?, ?, ?)",
-                           arguments: [Self.noteID(for: note.plaudID).uuidString, note.plaudID, Self.timestamp(date)])
+                           arguments: [canonicalID, note.plaudID, Self.timestamp(date)])
+            try db.execute(sql: "DELETE FROM syncResetTombstones WHERE plaudID = ?", arguments: [note.plaudID])
             for id in Set(ids + [note.id]) {
                 if note.plaudID.hasPrefix(RecordingNote.prefix),
                    let raw = try String.fetchOne(db, sql: "SELECT meetingID FROM noteMeetings WHERE noteID = ?", arguments: [id.uuidString]),
@@ -691,11 +723,13 @@ public final class MeetDatabase: Sendable {
                 }
                 try texts.erase(id)
             }
+            try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID IN (?, ?) OR noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, canonicalID, note.plaudID])
             try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.plaudID])
             try db.execute(sql: "DELETE FROM noteTitles WHERE id = ? OR id IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, note.plaudID])
             try db.execute(sql: "DELETE FROM notes WHERE plaudID = ?", arguments: [note.plaudID])
           }
         }
+        await truncateWALIfPossible()
     }
     @MainActor public func observeNotes(onError: @escaping @MainActor @Sendable (Error) -> Void,
                                         onChange: @escaping @MainActor @Sendable ([MeetNoteSummary]) -> Void) -> AnyDatabaseCancellable {

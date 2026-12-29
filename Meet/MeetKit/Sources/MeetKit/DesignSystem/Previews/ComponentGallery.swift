@@ -136,7 +136,7 @@ enum MeetComponentSamples {
         }
         samples.append(.init("Section Header", "default", width: MeetGalleryMetrics.navigationCanvasWidth, height: MeetGalleryMetrics.sectionHeaderCanvasHeight) { MeetSectionHeader(title: "Spaces") })
         for state in [MeetControlState.normal, .hover, .active, .focus] {
-            samples.append(.init("Settings Nav Item", state.rawValue, width: MeetGalleryMetrics.navigationCanvasWidth, height: MeetSize.controlSm, state: state) { MeetSettingsNavItem(title: "Plaud", icon: .objectWaveform) })
+            samples.append(.init("Settings Nav Item", state.rawValue, width: MeetGalleryMetrics.navigationCanvasWidth, height: MeetSize.controlSm, state: state) { MeetSettingsNavItem(title: "Integrations", icon: .objectWaveform) })
         }
         samples.append(.init("Settings Nav Item", "back", width: MeetGalleryMetrics.navigationCanvasWidth, height: MeetSize.controlSm) { MeetSettingsNavItem(title: "Back to app", icon: .navBack, back: true) })
         for state in [MeetControlState.normal, .hover, .focus] {

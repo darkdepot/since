@@ -11,14 +11,30 @@ struct ResolvedMeetings: Sendable {
     /// Meeting id -> the one card that shows it (a recording's card has the recording id);
     /// meetings with several recordings are left out, as `MeetingCardResolver` finds them ambiguous.
     let cardsByMeeting: [UUID: MeetingCard]
+    /// Meeting id -> all recordings linked to that calendar meeting, own recordings first.
+    let recordingsByMeeting: [UUID: [MeetingCard]]
     init(snapshot: MeetingSnapshot) {
         self.snapshot = snapshot
         cards = MeetingCardResolver(snapshot: snapshot).cards
         // A recording and its meeting can share no id; the first card for an id wins.
         cardsByID = Dictionary(cards.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var byMeeting: [UUID: MeetingCard?] = [:]
-        for card in cards { if let meeting = card.meeting?.id { byMeeting[meeting] = byMeeting[meeting] == nil ? .some(card) : .some(nil) } }
+        var byMeetingRecordings: [UUID: [MeetingCard]] = [:]
+        for card in cards {
+            if let meeting = card.meeting?.id {
+                byMeeting[meeting] = byMeeting[meeting] == nil ? .some(card) : .some(nil)
+                if card.recording != nil { byMeetingRecordings[meeting, default: []].append(card) }
+            }
+        }
         cardsByMeeting = byMeeting.compactMapValues { $0 }
+        recordingsByMeeting = byMeetingRecordings.mapValues { list in
+            list.sorted { a, b in
+                let ownA = a.recording?.recordingID != nil, ownB = b.recording?.recordingID != nil
+                if ownA != ownB { return ownA }
+                let dateA = a.recording?.date ?? a.date, dateB = b.recording?.date ?? b.date
+                return dateA == dateB ? a.id.uuidString < b.id.uuidString : dateA < dateB
+            }
+        }
         var titles = snapshot.titles.filter { !$0.value.isEmpty }
         var firstLink: [UUID: UUID] = [:]
         let stored = Set(snapshot.meetings.map(\.id))
@@ -67,12 +83,26 @@ extension MeetDatabase {
         try fetchMeetingSnapshot(db, matching: nil)
     }
     /// Restrict candidate loading for UUID resolution; the shared resolver still
-    /// owns recording priority, calendar aliases and ambiguity rules.
+    /// owns recording priority, secondary classification, calendar aliases and ambiguity rules.
     static func fetchMeetingSnapshot(_ db: Database, matching id: UUID?) throws -> MeetingSnapshot {
         guard let id else { return try snapshot(db, meetings: "", links: "", notes: "", []) }
-        return try snapshot(db, meetings: " WHERE id = ? OR id IN (SELECT meetingID FROM noteMeetings WHERE noteID = ?)",
-                            links: " WHERE noteID = ? OR meetingID = ?",
-                            notes: " AND notes.id IN (SELECT ? UNION SELECT noteID FROM noteMeetings WHERE meetingID = ?)", [id.uuidString, id.uuidString])
+        return try snapshot(db,
+                            meetings: " WHERE id = ?1 OR id IN (SELECT meetingID FROM noteMeetings WHERE noteID = ?1)",
+                            links: " WHERE noteID = ?1 OR meetingID = ?1 OR meetingID IN (SELECT meetingID FROM noteMeetings WHERE noteID = ?1)",
+                            notes: " AND notes.id IN (SELECT ?1 UNION SELECT noteID FROM noteMeetings WHERE meetingID = ?1 OR meetingID IN (SELECT meetingID FROM noteMeetings WHERE noteID = ?1))",
+                            [id.uuidString])
+    }
+    /// Load these cards together with sibling recordings of their calendar meetings so
+    /// secondary-recording classification matches the full snapshot.
+    static func fetchMeetingSnapshot(_ db: Database, matching ids: Set<UUID>) throws -> MeetingSnapshot {
+        guard !ids.isEmpty else { return MeetingSnapshot(notes: [], meetings: [], links: []) }
+        if ids.count == 1, let only = ids.first { return try fetchMeetingSnapshot(db, matching: only) }
+        let encoded = String(decoding: try JSONEncoder().encode(ids.map(\.uuidString).sorted()), as: UTF8.self)
+        return try snapshot(db,
+                            meetings: " WHERE id IN (SELECT value FROM json_each(?1)) OR id IN (SELECT meetingID FROM noteMeetings WHERE noteID IN (SELECT value FROM json_each(?1)))",
+                            links: " WHERE noteID IN (SELECT value FROM json_each(?1)) OR meetingID IN (SELECT value FROM json_each(?1)) OR meetingID IN (SELECT meetingID FROM noteMeetings WHERE noteID IN (SELECT value FROM json_each(?1)))",
+                            notes: " AND notes.id IN (SELECT value FROM json_each(?1) UNION SELECT noteID FROM noteMeetings WHERE meetingID IN (SELECT value FROM json_each(?1)) OR meetingID IN (SELECT meetingID FROM noteMeetings WHERE noteID IN (SELECT value FROM json_each(?1))))",
+                            [encoded])
     }
     /// Only these meetings and the recordings linked to them: a person page reads its own
     /// cards without resolving the whole history.

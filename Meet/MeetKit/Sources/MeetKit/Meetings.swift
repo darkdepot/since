@@ -68,6 +68,9 @@ public struct NoteFeedItem: Identifiable, Equatable, Sendable {
     public var id: UUID { recording?.id ?? meeting!.id }
     public let recording: MeetNoteSummary?
     public let meeting: MeetMeeting?
+    /// A Plaud recording of a calendar meeting that also has a local recording.
+    /// Hidden from lists and counts, while still reachable by exact id, search, promises and the meeting page.
+    public let isSecondaryRecording: Bool
     private let profile: NoteProfile?
     private let meetingProfile: NoteProfile?
     private let manualTitle: String?
@@ -85,10 +88,10 @@ public struct NoteFeedItem: Identifiable, Equatable, Sendable {
     /// Card id -> that text, for the cards of `cards` that share their meeting with another.
     static func recordingDetails(_ cards: [NoteFeedItem]) -> [UUID: String] {
         var counts: [UUID: Int] = [:]
-        for card in cards where card.recording != nil { if let meeting = card.meeting?.id { counts[meeting, default: 0] += 1 } }
+        for card in cards where card.recording != nil && !card.isSecondaryRecording { if let meeting = card.meeting?.id { counts[meeting, default: 0] += 1 } }
         guard counts.values.contains(where: { $0 > 1 }) else { return [:] }
         var result: [UUID: String] = [:]
-        for card in cards {
+        for card in cards where !card.isSecondaryRecording {
             guard let recording = card.recording, let meeting = card.meeting?.id, (counts[meeting] ?? 0) > 1 else { continue }
             result[card.id] = length(recording.durationSeconds)
         }
@@ -96,10 +99,10 @@ public struct NoteFeedItem: Identifiable, Equatable, Sendable {
     }
     static func length(_ seconds: Int) -> String { MeetDuration.text(Double(seconds)) }
     init(recording: MeetNoteSummary?, meeting: MeetMeeting?, profile: NoteProfile? = nil,
-         meetingProfile: NoteProfile? = nil, manualTitle: String? = nil) {
+         meetingProfile: NoteProfile? = nil, manualTitle: String? = nil, isSecondaryRecording: Bool = false) {
         precondition(recording != nil || meeting != nil)
-        self.recording = recording; self.meeting = meeting; self.profile = profile
-        self.meetingProfile = meetingProfile; self.manualTitle = manualTitle
+        self.recording = recording; self.meeting = meeting; self.isSecondaryRecording = isSecondaryRecording
+        self.profile = profile; self.meetingProfile = meetingProfile; self.manualTitle = manualTitle
     }
 }
 public enum MeetingRules {
@@ -174,6 +177,7 @@ public enum MeetingRules {
     static func feed(cards: [NoteFeedItem], disabledIDs: Set<String>, firstLaunch: Date?, now: Date, timeZone: TimeZone) -> [NoteFeedItem] {
         let firstDay = firstLaunch.map { calendar(timeZone).startOfDay(for: $0) }
         return cards.filter { card in
+            if card.isSecondaryRecording { return false }
             if card.recording != nil { return true }
             guard let meeting = card.meeting else { return false }
             return !disabledIDs.contains(meeting.calendarID) && meeting.endDate <= now && (firstDay.map { meeting.date >= $0 } ?? true)

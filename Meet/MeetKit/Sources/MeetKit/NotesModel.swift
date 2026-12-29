@@ -410,9 +410,9 @@ private struct CardTextChanges: Sendable {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
     /// Also used by callers with no editor. Never writes through the engine binding.
-    public func setBody(_ body: String, for id: UUID) throws {
+    public func setBody(_ body: String, for id: UUID, at date: Date? = nil) throws {
         precondition(cardID != id, "Open Notes must be edited through text storage")
-        try write(body, for: id)
+        try write(body, kind: .notes, for: id, at: date)
     }
     /// The only agent write API. Identity changes and appends share admission so
     /// a suspended identity transaction cannot append under a stale meeting id.
@@ -754,8 +754,8 @@ private struct CardTextChanges: Sendable {
     private func write(_ body: String, for id: UUID) throws {
         try write(body, kind: .notes, for: id)
     }
-    private func write(_ body: String, kind: NotesTextKind, for id: UUID) throws {
-        let date = now(), agentRevision = agentDocumentRevisions[id]
+    private func write(_ body: String, kind: NotesTextKind, for id: UUID, at explicitDate: Date? = nil) throws {
+        let date = explicitDate ?? now(), agentRevision = agentDocumentRevisions[id]
         try database.writer.write { try Self.persist(body, kind: kind, for: id, at: date, agentRevision: agentRevision, in: $0) }
     }
     /// The owner's own text: document versions are throttled (see VersionPolicy).

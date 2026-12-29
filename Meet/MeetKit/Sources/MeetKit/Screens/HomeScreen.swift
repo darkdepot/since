@@ -21,6 +21,7 @@ struct HomeScreen: View {
             if model.feedLoaded {
                 MeetEmptyPlacement {
                     MeetEmptyState(
+                        detail: MeetEmptyState.emptyMeetingsDetail(plaudEnabled: model.plaudEnabled),
                         button: model.recordings?.canRequestRecording == true ? "New recording" : nil,
                         action: { model.record() }
                     )
@@ -51,6 +52,7 @@ private struct HomeFeedList: View {
                                time: { [model] in model.formatted($0, "HH:mm") }) { [model] in model.selectedID = $0 }
             }
         }
+        .accessibilityIdentifier("meetings-feed")
     }
 }
 /// One day of the feed. Equatable on what it shows, so the many MeetModel changes that do

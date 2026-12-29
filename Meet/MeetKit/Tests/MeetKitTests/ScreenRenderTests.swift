@@ -180,10 +180,10 @@ import WhisprMeetings
         await model.waitForNotes { $0.count == 9 }; model.selectedID = note.id
         try capture(MeetView(model: model), name: "note-processing", height: 900)
         model.selectedID = nil
-        try capture(MeetView(model: model, initialSettings: .plaud), name: "18-settings-plaud", height: 900)
+        try capture(MeetView(model: model, initialSettings: .integrations), name: "18-settings-plaud", height: 900)
         try capture(MeetView(model: model, initialSettings: .storage), name: "storage-existing-behavior", height: 900)
         await source.setFailure(.timeout); await model.sync(manual: true)
-        try capture(MeetView(model: model, initialSettings: .plaud), name: "24-plaud-sync-error", height: 900)
+        try capture(MeetView(model: model, initialSettings: .integrations), name: "24-plaud-sync-error", height: 900)
         // Native popovers are separate windows. Capture the actual picker content separately;
         // its anchoring/dismissal is deliberately left to the host preview/manual check.
         let sample = try XCTUnwrap(MeetComponentSamples.all.first { $0.family == "Date Range Picker" })
@@ -205,7 +205,7 @@ import WhisprMeetings
         try capture(MeetView(model: model, navigation: navigation), name: "minimum-home", width: 960, height: 640)
         navigation.toggleOnHome()
         try capture(MeetView(model: model, navigation: navigation), name: "minimum-home-hidden", width: 960, height: 640)
-        try capture(MeetView(model: model, initialSettings: .plaud), name: "minimum-settings", width: 960, height: 640)
+        try capture(MeetView(model: model, initialSettings: .integrations), name: "minimum-settings", width: 960, height: 640)
         model.selectedID = note.id
         try capture(MeetView(model: model), name: "minimum-note", width: 960, height: 640)
     }
@@ -223,7 +223,7 @@ import WhisprMeetings
         XCTAssertEqual(model.progress?.completed, 23)
         XCTAssertEqual(model.progress?.total, 58)
         try assertSyncButton(model, disabled: true)
-        try capture(MeetView(model: model, initialSettings: .plaud), name: "25-import-in-progress", height: 900)
+        try capture(MeetView(model: model, initialSettings: .integrations), name: "25-import-in-progress", height: 900)
         model.cancelImport()
         for _ in 0..<100 where model.busy { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(model.busy)

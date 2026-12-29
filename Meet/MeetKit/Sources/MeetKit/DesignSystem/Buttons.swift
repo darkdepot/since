@@ -217,6 +217,7 @@ struct MeetTabs: View {
             ForEach(NoteTab.allCases.filter { $0 != .promises || promisesCount != nil }, id: \.self) { tab in
                 MeetTab(title: tab.rawValue, detail: tab == .promises ? promisesCount.flatMap { $0 > 0 ? "\($0)" : nil } : nil,
                         selected: selection == tab) { selection = tab }
+                    .accessibilityIdentifier("note-tab-\(tab.rawValue.lowercased())")
                     .disabled(tab == .notes && !notesEnabled)
             }
         }

@@ -51,9 +51,15 @@ final class MeetingDatabase: Sendable {
     // Memory-only state for the flock lease; never held across SQLite I/O.
     private let leaseState = OSAllocatedUnfairLock(initialState: LeaseState())
     private let lease: FileHandle
+    struct ActivePackTemporary: Hashable, Sendable {
+        let meeting: UUID
+        let name: String
+    }
+
     let recoveredOnOpen = OSAllocatedUnfairLock(initialState: [StoredRecording]())
     /// Interrupted recordings whose files recovery couldn't read. They stay `recording` until a later open.
     let skippedOnOpen = OSAllocatedUnfairLock(initialState: Set<UUID>())
+    let activePackTemporaries = OSAllocatedUnfairLock(initialState: Set<ActivePackTemporary>())
     private let queuedDeadline = OSAllocatedUnfairLock<SuspendingClock.Instant?>(initialState: nil)
     private let busy = OSAllocatedUnfairLock(initialState: false)
     private let registering = OSAllocatedUnfairLock(initialState: Set<Channel>())
@@ -187,7 +193,16 @@ final class MeetingDatabase: Sendable {
               id TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
               cutUS INTEGER NOT NULL, outcome TEXT NOT NULL, files BLOB NOT NULL, people BLOB, unreadable BLOB,
               state TEXT NOT NULL CHECK(state IN ('prepared','pending-meet','done')));
-            """, Self.cutSchema, Self.voiceMemorySchema, Self.voiceNamesSchema, Self.voiceRejectionsSchema]
+            """, Self.cutSchema, Self.voiceMemorySchema, Self.voiceNamesSchema, Self.voiceRejectionsSchema, """
+            CREATE TABLE recordingJoins_v23(
+              part TEXT PRIMARY KEY NOT NULL,
+              run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              offsetUS INTEGER NOT NULL CHECK(offsetUS >= 0));
+            INSERT INTO recordingJoins_v23(part, run, offsetUS) SELECT part, run, offsetUS FROM recordingJoins;
+            DROP TABLE recordingJoins;
+            ALTER TABLE recordingJoins_v23 RENAME TO recordingJoins;
+            CREATE INDEX recordingJoinsRun ON recordingJoins(run);
+            """, Self.packedAudioSchema]
         let version = try db.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }
         guard migrations.indices.contains(version) || version == migrations.count else {
             throw MeetingAudioError.incompatibleSchema
@@ -252,6 +267,20 @@ final class MeetingDatabase: Sendable {
           UNIQUE(run, voice, externalID));
         CREATE INDEX voiceRejectionsRun ON voiceRejections(run, id);
         CREATE INDEX voiceRejectionsPerson ON voiceRejections(externalID);
+        """
+
+    static let packedAudioSchema = """
+        CREATE TABLE packedAudio(
+          meeting TEXT NOT NULL,
+          channel TEXT NOT NULL CHECK(channel IN ('mic','remote')),
+          sha256 TEXT NOT NULL,
+          frames INTEGER NOT NULL CHECK(frames >= 0),
+          verifiedAt REAL,
+          state TEXT NOT NULL CHECK(state IN ('remote','ready','removing','removed')),
+          keepOriginal INTEGER NOT NULL DEFAULT 0 CHECK(keepOriginal IN (0,1)),
+          unreadableParts TEXT,
+          PRIMARY KEY(meeting, channel),
+          FOREIGN KEY(meeting, channel) REFERENCES tracks(meeting, channel));
         """
 
     func cleanIncompleteBackups() throws {
@@ -328,6 +357,97 @@ final class MeetingDatabase: Sendable {
 
     func folder(_ id: UUID) -> URL { root.appending(path: "Meetings").appending(path: id.uuidString) }
     func folder(_ id: UUID, _ ch: Channel) -> URL { folder(id).appending(path: ch.rawValue) }
+    func packedFile(_ id: UUID, _ ch: Channel) -> URL { Self.packedFile(root: root, meeting: id, channel: ch) }
+
+    /// Compares two folder URLs by standardized path so differing `directoryHint` trailing slashes match.
+    package static func sameFolder(_ a: URL, _ b: URL) -> Bool {
+        a.standardizedFileURL.path == b.standardizedFileURL.path
+    }
+
+    static func packedFile(root: URL, meeting: UUID, channel: Channel) -> URL {
+        root.appending(path: "Meetings").appending(path: meeting.uuidString).appending(path: "\(channel.rawValue).m4a")
+    }
+
+    static func packedAudio(_ db: Database, meeting: UUID, channel: Channel, root: URL) throws -> PackedAudio? {
+        guard try db.tableExists("packedAudio") else { return nil }
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT sha256, frames, verifiedAt, state, keepOriginal, unreadableParts
+            FROM packedAudio WHERE meeting=? AND channel=?
+            """, arguments: [meeting.uuidString, channel.rawValue]) else { return nil }
+        guard let state = PackedAudioState(rawValue: row["state"]) else { throw MeetingAudioError.unavailable }
+        let unreadable: Set<Int>
+        if let raw: String = row["unreadableParts"], !raw.isEmpty {
+            unreadable = Set(try JSONDecoder().decode([Int].self, from: Data(raw.utf8)))
+        } else {
+            unreadable = []
+        }
+        return PackedAudio(
+            meeting: meeting,
+            channel: channel,
+            file: packedFile(root: root, meeting: meeting, channel: channel),
+            sha256: row["sha256"],
+            frames: row["frames"],
+            verifiedAt: row["verifiedAt"],
+            state: state,
+            keepOriginal: row["keepOriginal"],
+            unreadableParts: unreadable
+        )
+    }
+
+    func packedAudio(_ id: UUID, _ ch: Channel) throws -> PackedAudio? {
+        try db.read { try Self.packedAudio($0, meeting: id, channel: ch, root: root) }
+    }
+
+    func removePackedAudioFiles(_ id: UUID) throws {
+        let fm = FileManager.default
+        var removed = false
+        for ch in [Channel.mic, .remote] {
+            let file = packedFile(id, ch)
+            do {
+                try fm.removeItem(at: file)
+                removed = true
+            } catch CocoaError.fileNoSuchFile {}
+        }
+        if removed, try Self.hasDirectory(folder(id)) {
+            try PartFile.syncDirectory(folder(id))
+        }
+    }
+
+    /// Matches only hidden temporary m4a files created by `packTrack` for `channel`.
+    static func isTemporaryPackedFile(_ name: String, channel: Channel) -> Bool {
+        let prefix = ".\(channel.rawValue)-"
+        let suffix = ".tmp.m4a"
+        guard name.hasPrefix(prefix), name.hasSuffix(suffix) else { return false }
+        let start = name.index(name.startIndex, offsetBy: prefix.count)
+        let end = name.index(name.endIndex, offsetBy: -suffix.count)
+        guard start < end else { return false }
+        return UUID(uuidString: String(name[start..<end])) != nil
+    }
+
+    /// Removes leftover temporary `.tmp.m4a` files from interrupted compressions of `channel` in `meetingDir`.
+    /// Leaves active in-flight temporaries, symlinks, directories, WAVs, other channels, and final `.m4a` files untouched.
+    func cleanStalePackedTemporaries(in meetingDir: URL, meeting: UUID, channel: Channel) throws {
+        let entries = try FileManager.default.contentsOfDirectory(
+            at: meetingDir,
+            includingPropertiesForKeys: nil,
+            options: []
+        )
+        let active = activePackTemporaries.withLock { $0 }
+        var removed = false
+        for url in entries {
+            let name = url.lastPathComponent
+            guard Self.isTemporaryPackedFile(name, channel: channel) else { continue }
+            guard !active.contains(ActivePackTemporary(meeting: meeting, name: name)) else { continue }
+            var info = stat()
+            guard lstat(url.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else { continue }
+            if unlink(url.path) == 0 {
+                removed = true
+            } else if errno != ENOENT {
+                throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+            }
+        }
+        if removed { try PartFile.syncDirectory(meetingDir) }
+    }
 
     /// A duplicate shares the flock until the last catalog connection closes.
     func duplicateLease() -> CatalogLease? {
@@ -543,7 +663,7 @@ final class MeetingDatabase: Sendable {
     func markUnreadable(_ part: AudioPart, _ id: UUID, _ ch: Channel) throws -> Bool {
         // Staged split prefixes and trim/restore tracks live outside the active channel folder
         // and can move while a reader still holds an earlier snapshot.
-        guard part.file.deletingLastPathComponent().standardizedFileURL == folder(id, ch).standardizedFileURL else {
+        guard Self.sameFolder(part.file.deletingLastPathComponent(), folder(id, ch)) else {
             return false
         }
         return try db.write { db in

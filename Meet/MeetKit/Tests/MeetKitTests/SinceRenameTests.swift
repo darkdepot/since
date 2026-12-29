@@ -183,6 +183,7 @@ import SwiftUI
 
     func testSavedLegacyMeetPlaudErrorsAreRecognizedAndClearedOnUnconnectedStartup() async throws {
         let legacyMessages = [
+            "Since needs the Plaud tool on this Mac. Open Settings › Plaud.",
             "Meet needs the Plaud tool on this Mac. Open Settings › Plaud.",
             "Meet needs the Plaud tool on this Mac. Install it, then check again.",
             "Node.js was not found. Install Node.js 20 or later, then reopen Meet.",

@@ -14,7 +14,7 @@ import SwiftUI
     var issue: MeetSyncIssue? {
         if agent?.failure != nil { return .agent }
         if calendars.reconcileFailure != nil { return .calendar }
-        if model.plaudSyncState.failure != nil { return .plaud }
+        if model.plaudEnabled, model.plaudFailure != nil { return .plaud }
         return nil
     }
     static func failureText(_ failure: SyncFailure, now: Date = Date()) -> String {
@@ -27,6 +27,7 @@ import SwiftUI
         if message.contains("@plaud-ai/mcp")
             || message.contains("Node.js was not found")
             || message == PlaudError.legacyToolSyncFailureMessage
+            || message == PlaudError.legacySinceToolSyncFailureMessage
             || message == PlaudError.legacyToolSetupMessage {
             return PlaudError.toolSyncFailureMessage
         }
@@ -46,8 +47,10 @@ struct MeetSyncStatusCard: View {
                 .padding(.horizontal, MeetSpace.s250).padding(.top, MeetSettingsMetrics.accountTop).padding(.bottom, MeetSpace.s100)
             MeetCardDivider()
             calendarRow
-            MeetCardDivider()
-            plaudRow
+            if sources.model.plaudEnabled {
+                MeetCardDivider()
+                plaudRow
+            }
             if let agent = sources.agent {
                 MeetCardDivider()
                 MeetSyncAgentRow(agent: agent)
@@ -74,10 +77,10 @@ struct MeetSyncStatusCard: View {
             MeetSyncSourceRow(title: "Plaud", status: model.busy ? .syncing : .failed,
                               error: MeetSyncSources.plaudFailureText(failure)) { model.syncNow() }
         case .notConnected:
-            MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Plaud.")
+            MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
         case .ready:
             if model.authentication != .signedIn {
-                MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Plaud.")
+                MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
             } else {
                 MeetSyncSourceRow(title: "Plaud", status: model.busy && model.progress == nil ? .syncing : .connected,
                                   detail: model.lastSync.map { "Recordings synced \(MeetDisplay.relative($0))" } ?? "Recordings sync on their own.")

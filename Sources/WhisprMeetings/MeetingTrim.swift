@@ -77,17 +77,31 @@ extension MeetingStore {
         public let voiceName: String?
     }
 
-    public func backupTranscriptEntries(_ meeting: UUID, now: Date = Date()) async throws -> (baseUS: Int64, entries: [BackupTranscriptEntry]) {
+    /// Returns `nil` while a visible run is incomplete (or missing with a live piece) so backup
+    /// cleanup can wait quietly instead of treating it as a deletion failure.
+    public func backupTranscriptEntries(_ meeting: UUID, now: Date = Date()) async throws -> (baseUS: Int64, entries: [BackupTranscriptEntry])? {
         try await Self.io {
             try? disk.retryDoneSplitCleanup()
             return try disk.db.read { db in
-                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [meeting.uuidString]) else {
+                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: []) else {
                     throw MeetingAudioError.busy
                 }
-                guard let runString = try String.fetchOne(db, sql: """
-                    SELECT id FROM visibleRuns WHERE meeting=? AND status='complete'
-                    """, arguments: [meeting.uuidString]),
-                      let runID = UUID(uuidString: runString) else { return (0, []) }
+                guard let runRow = try Row.fetchOne(db, sql: """
+                    SELECT id, status FROM visibleRuns WHERE meeting=?
+                    """, arguments: [meeting.uuidString]) else {
+                    let hasLivePiece = try Int.fetchOne(db, sql: """
+                        SELECT 1 FROM cutPieces WHERE meeting=? AND expiresAt>?
+                        AND id NOT IN (SELECT target FROM splitJournal WHERE kind='expire')
+                        LIMIT 1
+                        """, arguments: [meeting.uuidString, now.timeIntervalSince1970]) != nil
+                    if hasLivePiece { return nil }
+                    return (0, [])
+                }
+                guard runRow["status"] as String == "complete" else {
+                    return nil
+                }
+                let runString: String = runRow["id"]
+                guard let runID = UUID(uuidString: runString) else { throw MeetingAudioError.unavailable }
                 let key = ReviewKey(meetingID: meeting, runID: runID)
                 let people = try Row.fetchAll(db, sql: "SELECT id,name,externalID FROM people WHERE meeting=? ORDER BY rowid",
                                               arguments: [meeting.uuidString]).map {
@@ -161,7 +175,9 @@ extension MeetingStore {
                     ranges: activeRanges
                 )
                 let pieceIDs = try String.fetchAll(db, sql: """
-                    SELECT id FROM cutPieces WHERE meeting=? AND expiresAt>? ORDER BY rowid
+                    SELECT id FROM cutPieces WHERE meeting=? AND expiresAt>?
+                    AND id NOT IN (SELECT target FROM splitJournal WHERE kind='expire')
+                    ORDER BY rowid
                     """, arguments: [meeting.uuidString, now.timeIntervalSince1970]).compactMap(UUID.init(uuidString:))
                 for piece in pieceIDs {
                     let pieceRanges = try MeetingDatabase.ranges(db, meeting, piece: piece)

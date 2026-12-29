@@ -16,6 +16,7 @@ package struct SignedVoice: Sendable {
     /// Voice activity rows (replies) without the lines the owner gave another person through «Only this line».
     package let intervals: [Span]
     package let parts: [AudioPart]
+    package let packedAudio: PackedAudio?
 }
 
 extension MeetingStore {
@@ -48,6 +49,7 @@ extension MeetingStore {
         let lines: [TranscriptLines.Line]
         let activity: [Int: [Span]]
         let parts: [AudioPart]
+        let packedAudio: PackedAudio?
 
         init(_ db: Database, meeting: UUID, run: UUID, audioRoot: URL) throws {
             lines = try MeetingStore.readLines(ReviewKey(meetingID: meeting, runID: run), db).transcript.lines
@@ -59,6 +61,7 @@ extension MeetingStore {
             }
             activity = bySpeaker
             parts = try MeetingStore.remoteParts(db, meeting: meeting, root: audioRoot)
+            packedAudio = try MeetingDatabase.packedAudio(db, meeting: meeting, channel: .remote, root: audioRoot)
         }
 
         func intervals(for voice: Int, excluding renamed: (String) -> Bool) -> [Span] {
@@ -98,7 +101,7 @@ extension MeetingStore {
             let intervals = audio.intervals(for: voice) { (external[$0] ?? nil) != person }
             guard !intervals.isEmpty else { continue }
             voices.append(SignedVoice(meeting: meeting, run: run, number: number, origins: origins, voice: voice,
-                                      person: person, intervals: intervals, parts: audio.parts))
+                                      person: person, intervals: intervals, parts: audio.parts, packedAudio: audio.packedAudio))
         }
         return (voices, unlinked)
     }
@@ -109,6 +112,7 @@ extension MeetingStore {
         package let voice: Int
         package let intervals: [Span]
         package let parts: [AudioPart]
+        package let packedAudio: PackedAudio?
     }
 
     /// Rejected remote voices in visible completed non-synthetic runs that still need a fingerprint.
@@ -142,7 +146,8 @@ extension MeetingStore {
         for voice in voices {
             let intervals = audio.intervals(for: voice) { _ in true }
             guard !intervals.isEmpty else { continue }
-            result.append(RejectedVoice(meeting: meeting, run: run, voice: voice, intervals: intervals, parts: audio.parts))
+            result.append(RejectedVoice(meeting: meeting, run: run, voice: voice, intervals: intervals, parts: audio.parts,
+                                        packedAudio: audio.packedAudio))
         }
         return result
     }
@@ -157,32 +162,105 @@ extension MeetingStore {
         }
     }
 
-    /// 24 kHz samples recorded inside the spans, read in place. Gaps, mismatched digests, and unreadable parts add nothing.
-    package static func remoteSamples(_ parts: [AudioPart], spans: [Span]) -> (samples: [Int16], unreadable: Int) {
-        var samples: [Int16] = [], unreadable = 0
-        var verified: [URL: Bool] = [:]
-        for span in spans {
-            guard let from = try? PCMClock.frame(span.startUS), let to = try? PCMClock.frame(span.endUS) else { continue }
-            for part in parts {
-                guard let first = try? PCMClock.frame(part.startUS) else { continue }
-                let lo = max(from, first), hi = min(to, first + Int64(part.sampleCount))
-                guard lo < hi else { continue }
-                let matches: Bool
-                if let cached = verified[part.file] {
-                    matches = cached
-                } else {
-                    let ok = (try? PartFile.inspect(part.file, channel: .remote).sha256) == part.sha256
-                    verified[part.file] = ok
-                    matches = ok
+    /// Reuses one verified packed m4a reader and a 1-part WAV cache across all windows of a voice.
+    package final class RemoteSampleSource {
+        private enum WAVState {
+            case valid
+            case corrupted
+            case missing
+        }
+
+        private let parts: [AudioPart]
+        private let packed: PackedAudio?
+        private let onPackedVerify: (@Sendable (URL) -> Void)?
+        private var wavState: [String: WAVState] = [:]
+        private var cachedWAV: (path: String, samples: [Int16])?
+        private var packedReader: PackedAudioReader?
+        private var packedAttempted = false
+        package private(set) var packedVerifyCount = 0
+
+        package init(parts: [AudioPart], packed: PackedAudio? = nil,
+                     onPackedVerify: (@Sendable (URL) -> Void)? = nil) {
+            self.parts = parts
+            self.packed = packed
+            self.onPackedVerify = onPackedVerify
+        }
+
+        private func fallbackReader() -> PackedAudioReader? {
+            if packedAttempted { return packedReader }
+            packedAttempted = true
+            guard let packed, packed.state != .remote else { return nil }
+            packedVerifyCount += 1
+            onPackedVerify?(packed.file)
+            packedReader = try? PackedAudioReader(file: packed.file, expectedSHA256: packed.sha256, expectedFrames: packed.frames)
+            return packedReader
+        }
+
+        private func readWAV(_ part: AudioPart, offset: Int, count: Int) -> (samples: [Int16]?, missing: Bool) {
+            let key = part.file.standardizedFileURL.path
+            if let cached = cachedWAV, cached.path == key {
+                return (Array(cached.samples[offset..<(offset + count)]), false)
+            }
+            if let state = wavState[key] {
+                switch state {
+                case .corrupted: return (nil, false)
+                case .missing: return (nil, true)
+                case .valid: break
                 }
-                guard matches else {
-                    unreadable += 1
-                    continue
+            }
+            do {
+                let inspected = try PartFile.inspectWithSamples(part.file, channel: .remote)
+                guard inspected.part.sha256 == part.sha256,
+                      inspected.part.sampleCount == part.sampleCount,
+                      inspected.part.startUS == part.startUS,
+                      inspected.part.number == part.number else {
+                    wavState[key] = .corrupted
+                    return (nil, false)
                 }
-                do { samples += try PartFile.samples(part, offset: Int(lo - first), count: Int(hi - lo)) }
-                catch { unreadable += 1 }
+                wavState[key] = .valid
+                cachedWAV = (key, inspected.samples)
+                return (Array(inspected.samples[offset..<(offset + count)]), false)
+            } catch CocoaError.fileReadNoSuchFile {
+                wavState[key] = .missing
+                return (nil, true)
+            } catch {
+                wavState[key] = .corrupted
+                return (nil, false)
             }
         }
-        return (samples, unreadable)
+
+        package func samples(in spans: [Span]) -> (samples: [Int16], unreadable: Int) {
+            var samples: [Int16] = [], unreadable = 0
+            for span in spans {
+                guard let from = try? PCMClock.frame(span.startUS), let to = try? PCMClock.frame(span.endUS) else { continue }
+                for part in parts {
+                    guard let first = try? PCMClock.frame(part.startUS) else { continue }
+                    let lo = max(from, first), hi = min(to, first + Int64(part.sampleCount))
+                    guard lo < hi else { continue }
+                    let wav = readWAV(part, offset: Int(lo - first), count: Int(hi - lo))
+                    if let chunk = wav.samples {
+                        samples += chunk
+                        continue
+                    }
+                    // Only fall back to packed m4a when the WAV is absent and the part wasn't replaced with silence during packing.
+                    if wav.missing,
+                       let packed,
+                       !packed.unreadableParts.contains(part.number),
+                       let reader = fallbackReader(),
+                       let chunk = try? reader.samples(offset: lo, count: Int(hi - lo)) {
+                        samples += chunk
+                        continue
+                    }
+                    unreadable += 1
+                }
+            }
+            return (samples, unreadable)
+        }
+    }
+
+    /// 24 kHz samples recorded inside the spans, read in place. Prefers WAV parts; falls back to a verified
+    /// packed m4a when a WAV is missing. Gaps, mismatched digests, remote/unpacked audio, and unreadable parts add nothing.
+    package static func remoteSamples(_ parts: [AudioPart], spans: [Span], packed: PackedAudio? = nil) -> (samples: [Int16], unreadable: Int) {
+        RemoteSampleSource(parts: parts, packed: packed).samples(in: spans)
     }
 }

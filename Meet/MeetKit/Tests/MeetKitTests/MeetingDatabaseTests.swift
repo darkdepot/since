@@ -54,8 +54,11 @@ import GRDB
 
         for body in [nil, "", " \n\t"] {
             if let body { try db.notesModel.setBody(body, for: event.meetingID) }
-            let feed = MeetingRules.feed(try db.meetingSnapshot(), disabledIDs: [], firstLaunch: .distantPast, now: now, timeZone: .gmt)
-            XCTAssertEqual(Set(feed.map(\.id)), expected)
+            let snapshot = try db.meetingSnapshot()
+            let resolver = MeetingCardResolver(snapshot: snapshot)
+            XCTAssertEqual(Set(resolver.cards.map(\.id)), expected)
+            let feed = MeetingRules.feed(snapshot, disabledIDs: [], firstLaunch: .distantPast, now: now, timeZone: .gmt)
+            XCTAssertEqual(feed.map(\.id), [RecordingNote.id(id)])
             XCTAssertThrowsError(try server.call("get_meeting", ["meeting": event.meetingID.uuidString])) { error in
                 guard case MeetReadError.ambiguous(let cards) = error else { return XCTFail("Expected ambiguous, got \(error)") }
                 XCTAssertEqual((error as? MeetReadError)?.code, "ambiguous")
@@ -185,7 +188,7 @@ import GRDB
         }()
         let reopened = try MeetDatabase(url: url)
         try reopened.writer.write { db in
-            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", expectedLatestMeetMigrationID])
+            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", expectedLatestMeetMigrationID])
             XCTAssertEqual(try Self.v2State(db), before)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'migration'"), 1)
             try db.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)")

@@ -26,7 +26,12 @@ struct DocumentScreen: View {
     @Bindable var model: MeetModel
     let id: UUID
     @State private var iconPresented = false
-    @StateObject private var recents = RecentIcons()
+    @StateObject private var recents: RecentIcons
+    init(model: MeetModel, id: UUID) {
+        self.model = model
+        self.id = id
+        _recents = StateObject(wrappedValue: RecentIcons(defaults: model.defaults))
+    }
     private var icon: MeetDocumentIcon {
         model.currentDocument.map(MeetDocumentIcon.init) ?? MeetDocumentIcon(icon: nil, iconColor: nil)
     }

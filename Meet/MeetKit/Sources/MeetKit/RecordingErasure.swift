@@ -52,8 +52,11 @@ extension MeetDatabase {
         try await finishRecordingErasures(using: store, now: now, showVoiceNames: showVoiceNames)
     }
 
+    /// Returns `false` when at least one backup erasure is waiting for an incomplete transcript
+    /// (not a failure; the caller retries silently without warning). Real errors still throw.
+    @discardableResult
     func finishRecordingErasures(using store: MeetingStore? = nil, now: Date = Date(),
-                                 showVoiceNames: Bool = false) async throws {
+                                 showVoiceNames: Bool = false) async throws -> Bool {
         struct ErasureJob: Hashable, Sendable {
             let recordingID: String
             let piece: String
@@ -94,30 +97,30 @@ extension MeetDatabase {
             }
             return (result, try Self.recordingPeople(db).names)
         }
-        guard !jobs.isEmpty else { return }
+        guard !jobs.isEmpty else { return true }
         var backupData = [String: (baseUS: Int64, entries: [MeetingStore.BackupTranscriptEntry])]()
         var readyJobs = [ErasureJob]()
-        var deferredBusy = false
+        var waitingForTranscript = false
         if let store {
             try await store.requireNoPendingSplit()
-            var busyMeetings = Set<UUID>()
+            var waitingMeetings = Set<UUID>()
             for job in jobs {
-                var jobBusy = false
+                var jobWaiting = false
                 for meeting in job.backupMeetings {
-                    if busyMeetings.contains(meeting) {
-                        jobBusy = true
+                    if waitingMeetings.contains(meeting) {
+                        jobWaiting = true
                         continue
                     }
                     if backupData[meeting.uuidString] != nil { continue }
-                    do {
-                        backupData[meeting.uuidString] = try await store.backupTranscriptEntries(meeting, now: now)
-                    } catch MeetingAudioError.busy {
-                        busyMeetings.insert(meeting)
-                        jobBusy = true
+                    if let data = try await store.backupTranscriptEntries(meeting, now: now) {
+                        backupData[meeting.uuidString] = data
+                    } else {
+                        waitingMeetings.insert(meeting)
+                        jobWaiting = true
                     }
                 }
-                if jobBusy {
-                    deferredBusy = true
+                if jobWaiting {
+                    waitingForTranscript = true
                 } else {
                     readyJobs.append(job)
                 }
@@ -171,7 +174,7 @@ extension MeetDatabase {
                 }
             }
         }
-        if deferredBusy { throw MeetingAudioError.busy }
+        return !waitingForTranscript
     }
 
     private static func cleanBackup(_ copy: DatabaseQueue, recording: String, piece: String, live: Database,

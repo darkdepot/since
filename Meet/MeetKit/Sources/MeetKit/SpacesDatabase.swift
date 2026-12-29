@@ -234,7 +234,7 @@ public struct SpaceInbox: Equatable, Sendable {
     /// The shared Inbox rule, for the app's Inbox and counter and MCP `space none`:
     /// the feed cards (`MeetingRules.feed`) that have no space row.
     public static func cards(_ feed: [MeetingCard], placed: [UUID: CardSpace]) -> [MeetingCard] {
-        feed.filter { placed[$0.id] == nil }
+        feed.filter { !$0.isSecondaryRecording && placed[$0.id] == nil }
     }
     /// The row's source: every Inbox item has no space, so it says only where it came from.
     public static func reason(for card: MeetingCard) -> String {
@@ -531,6 +531,13 @@ extension MeetDatabase {
         }
     }
 
+    /// Primary card of meeting `m`: an active local recording first, then earliest active Plaud link, else `m.id`.
+    static let primaryMeetingCardSQL = """
+        COALESCE((SELECT l.noteID FROM noteMeetings l
+                  JOIN notes n ON n.id = l.noteID
+                  WHERE l.meetingID = m.id AND n.plaudID <> '' AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                  ORDER BY (n.plaudID GLOB '\(RecordingNote.prefix)*') DESC, l.rowid LIMIT 1), m.id)
+        """
     /// The explicit row, else the strict leader among the person's latest 10
     /// cards that have a space (cards of meetings starting before `before` when
     /// given, excluding `excluding`; meetings they declined do not count); a tie gives none.
@@ -541,11 +548,10 @@ extension MeetDatabase {
         var filters = ["mp.personID = ?", "mp.declined = 0"], arguments: [DatabaseValueConvertible] = [personID.uuidString]
         if let before { filters.append("m.start < ?"); arguments.append(before) }
         if let meeting { filters.append("m.id <> ?"); arguments.append(meeting.uuidString) }
-        // A meeting's card is its first linked recording, else the meeting itself.
         let spaces = try String.fetchAll(db, sql: """
             SELECT cs.spaceID FROM meetingPeople mp
             JOIN meetings m ON m.id = mp.meetingID
-            JOIN cardSpaces cs ON cs.cardID = COALESCE((SELECT noteID FROM noteMeetings WHERE meetingID = m.id ORDER BY rowid LIMIT 1), m.id)
+            JOIN cardSpaces cs ON cs.cardID = \(primaryMeetingCardSQL)
             WHERE \(filters.joined(separator: " AND "))
             ORDER BY m.start DESC, m.id LIMIT 10
             """, arguments: StatementArguments(arguments))
@@ -560,7 +566,7 @@ extension MeetDatabase {
                        ROW_NUMBER() OVER (PARTITION BY mp.personID ORDER BY m.start DESC, m.id) AS n
                 FROM meetingPeople mp
                 JOIN meetings m ON m.id = mp.meetingID
-                JOIN cardSpaces cs ON cs.cardID = COALESCE((SELECT noteID FROM noteMeetings WHERE meetingID = m.id ORDER BY rowid LIMIT 1), m.id)
+                JOIN cardSpaces cs ON cs.cardID = \(primaryMeetingCardSQL)
                 WHERE mp.declined = 0 AND mp.personID NOT IN (SELECT personID FROM personSpaces)
             ) WHERE n <= 10
             """)
@@ -790,8 +796,9 @@ extension MeetDatabase {
     }
     static func inbox(in db: Database, feed: PersonFeedSettings, now: Date, timeZone: TimeZone) throws -> SpaceInbox {
         let placed = try SpaceDirectory.load(in: db).cardSpaces
-        let cards = feedCards(MeetingCardResolver(snapshot: try fetchMeetingSnapshot(db)).cards, feed: feed, now: now, timeZone: timeZone)
-        let index = Dictionary(cards.map { ($0.id, $0) }) { first, _ in first }
+        let all = MeetingCardResolver(snapshot: try fetchMeetingSnapshot(db)).cards
+        let cards = feedCards(all, feed: feed, now: now, timeZone: timeZone)
+        let index = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
         return SpaceInbox(cards: SpaceInbox.cards(cards, placed: placed),
                           promises: try promiseItems(PromiseQuery(stages: [.triage]), in: db, cards: index))
     }
@@ -800,10 +807,10 @@ extension MeetDatabase {
         let members = Set(try String.fetchAll(db, sql: "SELECT cardID FROM cardSpaces WHERE spaceID = ?", arguments: [id.uuidString])
             .compactMap(UUID.init(uuidString:)))
         // Only this space's cards, promises and people: not every card, promise and attendance row.
-        let all = try MeetingCardResolver.cards(members, in: db).values.filter { members.contains($0.id) }
+        let all = Array(try MeetingCardResolver.cards(members, in: db).values)
         let cards = feedCards(all, feed: feed, now: now, timeZone: timeZone)
             .sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date > $1.date }
-        let index = Dictionary(cards.map { ($0.id, $0) }) { first, _ in first }
+        let index = Dictionary(all.map { ($0.id, $0) }) { first, _ in first }
         let promises = members.isEmpty ? [] : try promiseItems(PromiseQuery(cardIDs: members), in: db, cards: index)
         let meetingCards = Dictionary(cards.compactMap { card in card.meeting.map { ($0.id, card.id) } }) { first, _ in first }
         // The space's people: explicit members and people whose meetings lead here.
@@ -858,7 +865,7 @@ public enum SpacePlacement {
         // linked recording when there is one (every past occurrence on a real base is).
         if !meeting.series.isEmpty, repeated?.contains(meeting.series) ?? true, let raw = try String.fetchOne(db, sql: """
             SELECT cs.spaceID FROM meetings m
-            JOIN cardSpaces cs ON cs.cardID = COALESCE((SELECT noteID FROM noteMeetings WHERE meetingID = m.id ORDER BY rowid LIMIT 1), m.id)
+            JOIN cardSpaces cs ON cs.cardID = \(MeetDatabase.primaryMeetingCardSQL)
             WHERE m.calendarItemExternalID = ? AND m.id <> ? AND m.start < ?
             ORDER BY m.start DESC LIMIT 1
             """, arguments: [meeting.series, meeting.id.uuidString, meeting.start]), let id = UUID(uuidString: raw) {

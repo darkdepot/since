@@ -86,7 +86,7 @@ extension NotePageScreen {
     private var ownTranscript: OwnTranscript {
         guard request != nil, !reviewFailed else { return .none }
         guard let review = transcriptReview else { return .loading }
-        return review.lines.isEmpty && review.gapsBeforeLine.isEmpty ? .none : .lines(review.lines.map(\.index))
+        return review.lines.isEmpty ? .none : .lines(review.lines.map(\.index))
     }
     /// Where «Said at the meeting» lands once the transcript that will show stays:
     /// its line, or the top when the line or the anchor is missing.
@@ -121,12 +121,25 @@ extension NotePageScreen {
     }
 
     var sidebar: some View {
-        MeetNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
+        let plaudEnabled = model.plaudEnabled
+        let recordings = model.meetingRecordings(for: note).map { card in
+            MeetSidebarRecording(
+                id: card.id,
+                recordedHere: card.recording?.recordingID != nil,
+                length: card.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
+                isCurrent: card.id == note.id,
+                showPlaudName: plaudEnabled
+            )
+        }
+        return MeetNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
             if model.picker != nil { model.closeNotePicker() } else { model.openMeetingPicker() }
         }, pickerPresented: Binding(get: { model.picker == .meeting(note.id) }, set: { if !$0 { model.closeNotePicker() } }),
             pickerContent: AnyView(NotePickerScreen(model: model)),
             recordingLength: note.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
             recordedHere: note.recording?.recordingID != nil,
+            plaudEnabled: plaudEnabled,
+            recordings: recordings,
+            openRecording: { model.selectedID = $0 },
             callApp: note.recording?.callApp,
             participants: note.meeting?.attendees ?? [], cardID: note.id, talks: transcriptReview?.talks)
     }
@@ -221,7 +234,7 @@ struct NoteScreen: View {
                         Task { await controller.retry(id) }
                     }
                 }
-            } else if let review, let controller = model.recordings, !review.lines.isEmpty || !review.gapsBeforeLine.isEmpty {
+            } else if let review, let controller = model.recordings, !review.lines.isEmpty {
                 RecordingTranscriptView(transcript: review, cardID: note.id, controller: controller,
                     marks: promises.flatMap { promises in model.selectedUtterances.map { promises.marks(cardID: note.id, utterances: $0) } } ?? [:],
                     openPromise: { promises?.present($0) },
@@ -243,7 +256,7 @@ struct NoteScreen: View {
                 .meetShellMeasurement("transcript-state")
             } else if note.isEmpty {
                 MeetEmptyPlacement {
-                    MeetNoRecordingState(time: model.formatted(note.date, "HH:mm"), attach: model.openRecordingPicker)
+                    MeetNoRecordingState(time: model.formatted(note.date, "HH:mm"), plaudEnabled: model.plaudEnabled, attach: model.openRecordingPicker)
                         .meetPopover(isPresented: presentation(.recording(note.id))) { NotePickerScreen(model: model) }
                         .meetShellMeasurement("transcript-state")
                 }.padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
@@ -266,10 +279,14 @@ struct NoteScreen: View {
                         marks: promises.flatMap { promises in model.selectedUtterances.map { promises.marks(cardID: note.id, utterances: $0) } } ?? [:],
                         openPromise: { promises?.present($0) })
                         .padding(.top, MeetSpace.s250)
-                case .processing, .noRecording: MeetEmptyPlacement { MeetEmptyState.processing.meetShellMeasurement("transcript-state") }
+                case .processing, .noRecording: MeetEmptyPlacement {
+                    (model.plaudEnabled ? MeetEmptyState.processing : .noTranscriptWithoutPlaud).meetShellMeasurement("transcript-state")
+                }
                     .padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
                 case .unavailable: MeetEmptyPlacement {
-                    (note.recording?.recordingID == nil ? MeetEmptyState.noTranscript : .noSpeech).meetShellMeasurement("transcript-state")
+                    (note.recording?.recordingID == nil
+                        ? (model.plaudEnabled ? MeetEmptyState.noTranscript : .noTranscriptWithoutPlaud)
+                        : .noSpeech).meetShellMeasurement("transcript-state")
                 }
                     .padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
                 }
@@ -298,7 +315,13 @@ private struct NoteHeaderSection: View {
     let note: NoteFeedItem
     let promises: PromisesModel?
     @State private var iconPresented = false
-    @StateObject private var recents = RecentIcons()
+    @StateObject private var recents: RecentIcons
+    init(model: MeetModel, note: NoteFeedItem, promises: PromisesModel?) {
+        self.model = model
+        self.note = note
+        self.promises = promises
+        _recents = StateObject(wrappedValue: RecentIcons(defaults: model.defaults))
+    }
     var body: some View {
         let _ = MeetRenderProbe.hit("NoteHeaderSection")
         VStack(alignment: .leading, spacing: .zero) {
@@ -437,6 +460,7 @@ struct TranscriptScreenContent: View {
                     .id(Self.rowID(utterance.id))
                 }
             }.textSelection(.enabled)
-        } else if let fallback { fallback }
+                .accessibilityIdentifier("meeting-transcript-content")
+        } else if let fallback { fallback.accessibilityIdentifier("meeting-transcript-content") }
     }
 }

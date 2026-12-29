@@ -23,7 +23,7 @@ public enum PlaudSyncState: Equatable, Sendable {
 }
 
 /// A recording whose transcript failed on its own (`PlaudError.isRecordingScoped`), kept
-/// across launches so Settings › Plaud still lists it and the next sync retries it.
+/// across launches so Settings › Integrations still lists it and the next sync retries it.
 public struct StoredUnreadableRecording: Codable, Equatable, Sendable {
     public let id: String
     public let name: String
@@ -71,6 +71,7 @@ extension PlaudError {
         PlaudError.nodeMissing.localizedDescription,
         PlaudError.versionMismatch(expected: PlaudRuntime.mcpVersion).localizedDescription,
         PlaudError.legacyToolSyncFailureMessage,
+        PlaudError.legacySinceToolSyncFailureMessage,
         PlaudError.legacyToolSetupMessage,
         "Node.js was not found. Install Node.js 20 or later, then reopen Meet.",
         "The Plaud MCP tool was not found. Install @plaud-ai/mcp@\(PlaudRuntime.mcpVersion) globally, then reopen Meet.",

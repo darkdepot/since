@@ -11,66 +11,80 @@ struct PlaudScreen: View {
     }
     var body: some View {
         VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Plaud", detail: "Since only reads from Plaud. Your recordings in Plaud are never changed.")
+            MeetSettingsPageHeader(title: "Integrations")
             MeetSettingsCard {
-                MeetSettingsRow(title: statusTitle, detail: statusDetail, secondaryDetail: statusRequirement, status: connectionStatus) {
-                    if model.plaudToolIssue != nil {
-                        MeetButton(title: "Check again", variant: .secondary) { model.checkConnection() }.disabled(model.busy)
-                            .meetShellMeasurement("plaud-check-again")
-                    } else if model.plaudSyncState == .notConnected || !model.isPlaudConnected {
-                        MeetButton(title: "Connect Plaud", variant: .secondary) { model.signIn() }.disabled(model.busy)
-                            .meetShellMeasurement("plaud-connect")
-                    } else if model.authentication == .expired {
-                        MeetButton(title: "Sign in", variant: .secondary) { model.signIn() }.disabled(model.busy)
-                    } else {
-                        MeetButton(title: model.syncError == nil ? "Sync now" : "Try again", variant: .secondary) { model.syncNow() }.disabled(model.busy)
-                            .meetShellMeasurement("plaud-sync")
+                MeetSettingsRow(title: "Plaud") {
+                    MeetToggle(label: "Plaud", isOn: $model.plaudEnabled)
+                        .meetShellMeasurement("plaud-toggle")
+                }
+                if model.plaudEnabled {
+                    MeetCardDivider()
+                    MeetSettingsRow(title: statusTitle, detail: statusDetail, secondaryDetail: statusRequirement, status: connectionStatus) {
+                        if model.plaudToolIssue != nil {
+                            MeetButton(title: "Check again", variant: .secondary) { model.checkConnection() }.disabled(model.busy)
+                                .meetShellMeasurement("plaud-check-again")
+                        } else if model.plaudSyncState == .notConnected || !model.isPlaudConnected {
+                            MeetButton(title: "Connect Plaud", variant: .secondary) { model.signIn() }.disabled(model.busy)
+                                .meetShellMeasurement("plaud-connect")
+                        } else if model.authentication == .expired {
+                            MeetButton(title: "Sign in", variant: .secondary) { model.signIn() }.disabled(model.busy)
+                        } else {
+                            MeetButton(title: model.syncError == nil ? "Sync now" : "Try again", variant: .secondary) { model.syncNow() }.disabled(model.busy)
+                                .meetShellMeasurement("plaud-sync")
+                        }
+                    }
+                    ForEach(model.unreadableRecordings.prefix(3)) { record in
+                        MeetCardContent {
+                            MeetRowDescription(text: failureDescription(record))
+                        }
+                    }
+                    if model.unreadableRecordings.count > 3 {
+                        MeetCardContent { MeetRowDescription(text: "and \(model.unreadableRecordings.count - 3) more") }
+                    }
+                    MeetCardDivider()
+                    MeetSettingsRow(title: "Sync new recordings automatically") {
+                        MeetToggle(label: "Sync new recordings automatically", isOn: $model.automaticSync)
                     }
                 }
-                ForEach(model.unreadableRecordings.prefix(3)) { record in
+            }
+            if model.plaudEnabled {
+                MeetSettingsCard {
                     MeetCardContent {
-                        MeetRowDescription(text: failureDescription(record))
+                        MeetCardHeading(title: "Import older recordings", detail: model.progress == nil
+                            ? "Older recordings are not imported automatically. Pick a period; they will appear in Meetings on their dates."
+                            : "Imported meetings appear in the feed on their dates as soon as each one is ready. You can leave this page.")
+                        if let progress = model.progress {
+                            HStack(spacing: MeetSpace.s200) {
+                                MeetProgressBar(completed: progress.completed, total: progress.total,
+                                    period: model.importDateRange.map { MeetDisplay.period($0, timeZone: model.timeZone) } ?? "")
+                                MeetButton(title: "Cancel", variant: .secondary) { model.cancelImport() }
+                            }
+                        } else {
+                            HStack(spacing: MeetSpace.s100) {
+                                MeetDateRangeField(value: $period, calendar: MeetRangeCalendar.make(timeZone: model.timeZone))
+                                Spacer(minLength: MeetSpace.s100)
+                                MeetButton(title: "Import", variant: .primary) { model.importPeriod(from: period.from, through: period.through) }
+                                    .disabled(importDisabled)
+                            }
+                        }
+                        if let message = model.importMessage {
+                            MeetRowDescription(text: message)
+                        } else if !canImportFromPlaud {
+                            MeetRowDescription(text: "Connect Plaud to import older recordings.")
+                        }
                     }
-                }
-                if model.unreadableRecordings.count > 3 {
-                    MeetCardContent { MeetRowDescription(text: "and \(model.unreadableRecordings.count - 3) more") }
-                }
-                MeetCardDivider()
-                MeetSettingsRow(title: "Sync new recordings automatically") {
-                    MeetToggle(label: "Sync new recordings automatically", isOn: $model.automaticSync)
                 }
             }
             MeetSettingsCard {
-                MeetCardContent {
-                    MeetCardHeading(title: "Import older recordings", detail: model.progress == nil
-                        ? "Older recordings are not imported automatically. Pick a period; they will appear in Meetings on their dates."
-                        : "Imported meetings appear in the feed on their dates as soon as each one is ready. You can leave this page.")
-                    if let progress = model.progress {
-                        HStack(spacing: MeetSpace.s200) {
-                            MeetProgressBar(completed: progress.completed, total: progress.total,
-                                period: model.importDateRange.map { MeetDisplay.period($0, timeZone: model.timeZone) } ?? "")
-                            MeetButton(title: "Cancel", variant: .secondary) { model.cancelImport() }
-                        }
-                    } else {
-                        HStack(spacing: MeetSpace.s100) {
-                            MeetDateRangeField(value: $period, calendar: MeetRangeCalendar.make(timeZone: model.timeZone))
-                            Spacer(minLength: MeetSpace.s100)
-                            MeetButton(title: "Import", variant: .primary) { model.importPeriod(from: period.from, through: period.through) }
-                                .disabled(importDisabled)
-                        }
-                    }
-                    if let message = model.importMessage {
-                        MeetRowDescription(text: message)
-                    } else if !canImportFromPlaud {
-                        MeetRowDescription(text: "Connect Plaud to import older recordings.")
-                    }
+                MeetSettingsRow(title: "Granola") {
+                    Text("Soon").meetText(.footnote).foregroundStyle(MeetColor.textTertiary.color)
                 }
             }
         }
         .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
     }
     private var canImportFromPlaud: Bool {
-        model.isPlaudConnected && model.plaudToolIssue == nil && model.authentication != .expired && model.authentication != .notSignedIn
+        model.plaudEnabled && model.isPlaudConnected && model.plaudToolIssue == nil && model.authentication != .expired && model.authentication != .notSignedIn
     }
     var importDisabled: Bool { model.busy || !canImportFromPlaud }
     /// Plaud can hold two recordings with one title and start (an original and its

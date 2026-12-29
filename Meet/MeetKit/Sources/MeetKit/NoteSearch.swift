@@ -94,6 +94,9 @@ extension MeetDatabase {
         let pattern = tokens.map { wordPattern($0, typedSpelling: typedSpelling) }.joined(separator: " AND ")
         return titlesOnly ? "{title} : (\(pattern))" : pattern
     }
+    private static func transcriptPattern(_ tokens: [String]) -> String {
+        "{transcript} : (\(pattern(tokens)))"
+    }
     /// One query word: any word starting with its stem in either «ё»/«е» spelling
     /// or only in the spelling typed. The word itself is also a phrase,
     /// so bm25 ranks meetings with the exact form above other forms.
@@ -340,6 +343,13 @@ extension MeetDatabase {
             let summaryIDs = includeSummaries ? Set(try String.fetchAll(db, sql: "SELECT id FROM noteSummaries")) : []
             let bodyIDs = includeNotes ? Set(try String.fetchAll(db, sql: "SELECT id FROM noteBodies WHERE body <> ''")) : []
             let documentCardIDs = includeDocuments ? Set(try String.fetchAll(db, sql: "SELECT DISTINCT cardID FROM documentMeetings")) : []
+            let allCards = MeetingCardResolver(snapshot: snapshot).cards
+            var secondaryByMeeting: [UUID: [UUID]] = [:]
+            for card in allCards where card.isSecondaryRecording {
+                if let meetingID = card.meeting?.id {
+                    secondaryByMeeting[meetingID, default: []].append(card.id)
+                }
+            }
             var cards: [MeetingCard]
             if let group = person.map({ (ids: Set([$0.id]), now: $0.now) }) ?? people {
                 // A person's (or a company's people's) meetings are exactly the counted cards,
@@ -347,15 +357,15 @@ extension MeetDatabase {
                 let meetings: Set<UUID> = group.ids.count == 1
                     ? try Self.attendedMeetings(in: db, person: group.ids.first!)[group.ids.first!] ?? []
                     : Set(try Self.attendedMeetings(in: db).filter { group.ids.contains($0.key) }.values.flatMap { $0 })
-                cards = PersonMeetings.cards(meetingIDs: meetings, in: MeetingCardResolver(snapshot: snapshot).cards, now: group.now,
+                cards = PersonMeetings.cards(meetingIDs: meetings, in: allCards, now: group.now,
                                              disabledIDs: feed.disabledIDs, firstLaunch: feed.firstLaunch, timeZone: timeZone)
             } else if let space {
                 // A space (or the Inbox) lists every feed card in it, calendar-only ones included.
-                cards = Self.feedCards(MeetingCardResolver(snapshot: snapshot).cards, feed: feed, now: space.now, timeZone: timeZone)
+                cards = Self.feedCards(allCards, feed: feed, now: space.now, timeZone: timeZone)
             } else {
-                cards = MeetingCardResolver(snapshot: snapshot).cards.filter { $0.recording != nil || summaryIDs.contains($0.id.uuidString)
+                cards = allCards.filter { !$0.isSecondaryRecording && ($0.recording != nil || summaryIDs.contains($0.id.uuidString)
                     || bodyIDs.contains($0.id.uuidString) || documentCardIDs.contains($0.id.uuidString)
-                    || !($0.description ?? "").isEmpty || !($0.icon ?? "").isEmpty || !(snapshot.titles[$0.id] ?? "").isEmpty }
+                    || !($0.description ?? "").isEmpty || !($0.icon ?? "").isEmpty || !(snapshot.titles[$0.id] ?? "").isEmpty) }
             }
             if let space {
                 let placed = try SpaceDirectory.load(in: db).cardSpaces
@@ -368,24 +378,141 @@ extension MeetDatabase {
             let tokens = try tokenizer.tokenize(query: query).map(\.token)
             let isEmpty = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             // Ids only while matching: snippets are built for the returned page alone.
-            // The snippet comes from the whole query, else the first transcript-matching
-            // word, else (a title-only match) the title itself (nil pattern).
-            var snippetSource: [UUID: String?] = [:]
+            // The snippet comes from the matching recording (own or secondary Plaud) for the
+            // whole query, else the first transcript-matching word, else the title (nil).
+            struct SnippetMatch {
+                let sourceID: UUID
+                let pattern: String
+            }
+            var snippetSource: [UUID: SnippetMatch?] = [:]
             if !tokens.isEmpty {
                 let whole = Self.pattern(tokens)
-                for id in try Self.fetchSearchIDs(whole, in: db) { snippetSource[id] = .some(whole) }
-            }
-            if !tokens.isEmpty, includeMeetingTitles {
-                // A query may combine a word from the displayed meeting title and one from the transcript.
-                let perToken = try tokens.map { token in Set(try Self.fetchSearchIDs(Self.pattern([token]), in: db)) }
-                let prefixes = tokens.map(SearchStem.prefixes)
-                for card in cards where card.meeting != nil && snippetSource[card.id] == nil {
-                    let words = try tokenizer.tokenize(query: card.title).map(\.token)
-                    if tokens.indices.allSatisfy({ index in
-                        words.contains(where: { word in prefixes[index].contains { word.hasPrefix($0) } })
-                            || perToken[index].contains(card.id)
-                    }) {
-                        snippetSource[card.id] = .some(perToken.firstIndex(where: { $0.contains(card.id) }).map { Self.pattern([tokens[$0]]) })
+                let wholeIDs = try Self.fetchSearchIDs(whole, in: db)
+                let wholeSet = Set(wholeIDs)
+                let wholeRank = Dictionary(wholeIDs.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
+                let needsTokenSearch = includeMeetingTitles || !secondaryByMeeting.isEmpty
+                let perToken: [Set<UUID>] = needsTokenSearch
+                    ? try tokens.map { Set(try Self.fetchSearchIDs(Self.pattern([$0]), in: db)) }
+                    : []
+                let perTokenTranscript: [Set<UUID>] = needsTokenSearch
+                    ? try tokens.map { Set(try Self.fetchSearchIDs(Self.transcriptPattern([$0]), in: db)) }
+                    : []
+                let prefixes = includeMeetingTitles ? tokens.map(SearchStem.prefixes) : []
+                var titleWordsByCard: [UUID: [String]] = [:]
+                func titleMatches(_ card: MeetingCard, at index: Int) throws -> Bool {
+                    guard includeMeetingTitles else { return false }
+                    let words: [String]
+                    if let cached = titleWordsByCard[card.id] {
+                        words = cached
+                    } else {
+                        words = try tokenizer.tokenize(query: card.title).map(\.token)
+                        titleWordsByCard[card.id] = words
+                    }
+                    return words.contains(where: { word in prefixes[index].contains { word.hasPrefix($0) } })
+                }
+                func hasTranscriptMatch(_ id: UUID) -> Bool {
+                    perTokenTranscript.contains { $0.contains(id) }
+                }
+                func bestSecondaryWhole(_ secondaries: [UUID]) -> UUID? {
+                    let matching = secondaries.compactMap { id in wholeRank[id].map { (id, $0) } }
+                    if let inTranscript = matching.filter({ hasTranscriptMatch($0.0) }).min(by: { $0.1 < $1.1 })?.0 {
+                        return inTranscript
+                    }
+                    return matching.min(by: { $0.1 < $1.1 })?.0
+                }
+                func bestTokenSnippet(for card: MeetingCard, secondaries: [UUID],
+                                      includeSecondaryFallback: Bool) throws -> SnippetMatch? {
+                    let nonTitleIndices = try tokens.indices.filter { try !titleMatches(card, at: $0) }
+                    let phases = [nonTitleIndices, Array(tokens.indices)]
+                    // Prefer a transcript containing a query word: own recording first, then secondary Plaud.
+                    for indices in phases {
+                        for index in indices where perTokenTranscript[index].contains(card.id) {
+                            return SnippetMatch(sourceID: card.id, pattern: Self.transcriptPattern([tokens[index]]))
+                        }
+                    }
+                    if !secondaries.isEmpty {
+                        for indices in phases {
+                            for index in indices {
+                                if let secondary = secondaries.first(where: { perTokenTranscript[index].contains($0) }) {
+                                    return SnippetMatch(sourceID: secondary, pattern: Self.transcriptPattern([tokens[index]]))
+                                }
+                            }
+                        }
+                    }
+                    // Fallback when no transcript in the meeting holds any query word.
+                    for indices in phases {
+                        for index in indices where perToken[index].contains(card.id) {
+                            return SnippetMatch(sourceID: card.id, pattern: Self.pattern([tokens[index]]))
+                        }
+                        if includeSecondaryFallback {
+                            for index in indices {
+                                if let secondary = secondaries.first(where: { perToken[index].contains($0) }) {
+                                    return SnippetMatch(sourceID: secondary, pattern: Self.pattern([tokens[index]]))
+                                }
+                            }
+                        }
+                    }
+                    return nil
+                }
+
+                // Pass 1 (direct): whole-query matches on visible cards.
+                for card in cards where wholeSet.contains(card.id) {
+                    let secondaries = card.recording != nil ? (card.meeting.flatMap { secondaryByMeeting[$0.id] } ?? []) : []
+                    if !needsTokenSearch || hasTranscriptMatch(card.id) || secondaries.isEmpty {
+                        snippetSource[card.id] = .some(SnippetMatch(sourceID: card.id, pattern: whole))
+                    } else if let best = bestSecondaryWhole(secondaries), hasTranscriptMatch(best) {
+                        snippetSource[card.id] = .some(SnippetMatch(sourceID: best, pattern: whole))
+                    } else if let secondaryTranscript = try bestTokenSnippet(for: card, secondaries: secondaries, includeSecondaryFallback: false),
+                              hasTranscriptMatch(secondaryTranscript.sourceID) {
+                        snippetSource[card.id] = .some(secondaryTranscript)
+                    } else {
+                        snippetSource[card.id] = .some(SnippetMatch(sourceID: card.id, pattern: whole))
+                    }
+                }
+                // Pass 2 (direct): calendar title + own-recording matches before any secondary Plaud transfer.
+                if includeMeetingTitles {
+                    for card in cards where card.meeting != nil && snippetSource[card.id] == nil {
+                        if try tokens.indices.allSatisfy({ index in
+                            try titleMatches(card, at: index) || perToken[index].contains(card.id)
+                        }) {
+                            let secondaries = card.recording != nil ? (card.meeting.flatMap { secondaryByMeeting[$0.id] } ?? []) : []
+                            let match = try bestTokenSnippet(for: card, secondaries: secondaries, includeSecondaryFallback: false)
+                            snippetSource[card.id] = .some(match)
+                        }
+                    }
+                }
+                // Pass 3 & 4 (secondary Plaud transfer): only for meetings with no direct match, at most one own recording.
+                if !secondaryByMeeting.isEmpty {
+                    var handledMeetings = Set(cards.compactMap { card -> UUID? in
+                        guard card.recording != nil, snippetSource[card.id] != nil else { return nil }
+                        return card.meeting?.id
+                    })
+                    for card in cards where card.recording != nil && snippetSource[card.id] == nil {
+                        guard let meetingID = card.meeting?.id, !handledMeetings.contains(meetingID),
+                              let secondaries = secondaryByMeeting[meetingID],
+                              let best = bestSecondaryWhole(secondaries) else { continue }
+                        if hasTranscriptMatch(best) {
+                            snippetSource[card.id] = .some(SnippetMatch(sourceID: best, pattern: whole))
+                        } else if let transcriptMatch = try bestTokenSnippet(for: card, secondaries: secondaries, includeSecondaryFallback: false),
+                                  hasTranscriptMatch(transcriptMatch.sourceID) {
+                            snippetSource[card.id] = .some(transcriptMatch)
+                        } else {
+                            snippetSource[card.id] = .some(SnippetMatch(sourceID: best, pattern: whole))
+                        }
+                        handledMeetings.insert(meetingID)
+                    }
+                    if includeMeetingTitles || tokens.count > 1 {
+                        for card in cards where card.recording != nil && snippetSource[card.id] == nil {
+                            guard let meetingID = card.meeting?.id, !handledMeetings.contains(meetingID),
+                                  let secondaries = secondaryByMeeting[meetingID], !secondaries.isEmpty else { continue }
+                            guard try tokens.indices.allSatisfy({ index in
+                                try titleMatches(card, at: index) || perToken[index].contains(card.id)
+                                    || secondaries.contains { perToken[index].contains($0) }
+                            }) else { continue }
+                            let match = try bestTokenSnippet(for: card, secondaries: secondaries, includeSecondaryFallback: true)
+                            snippetSource[card.id] = .some(match)
+                            handledMeetings.insert(meetingID)
+                        }
                     }
                 }
             }
@@ -402,9 +529,23 @@ extension MeetDatabase {
             }
             let pageCards = Array(results.prefix(max(1, min(limit, 100))))
             var snippets: [UUID: SearchText] = [:]
-            for (pattern, group) in Dictionary(grouping: pageCards.filter({ snippetSource[$0.id] != nil }), by: { snippetSource[$0.id]! }) {
-                guard let pattern else { for card in group { snippets[card.id] = SearchText(card.title) }; continue }
-                for result in try Self.fetchSnippets(pattern, ids: group.map(\.id), in: db) { snippets[result.id] = result.snippet }
+            var byPattern: [String: [(cardID: UUID, sourceID: UUID)]] = [:]
+            for card in pageCards {
+                guard let entry = snippetSource[card.id] else { continue }
+                if let match = entry {
+                    byPattern[match.pattern, default: []].append((card.id, match.sourceID))
+                } else {
+                    snippets[card.id] = SearchText(card.title)
+                }
+            }
+            for (pattern, pairs) in byPattern {
+                let fetched = Dictionary(
+                    try Self.fetchSnippets(pattern, ids: Array(Set(pairs.map(\.sourceID))), in: db).map { ($0.id, $0.snippet) },
+                    uniquingKeysWith: { first, _ in first }
+                )
+                for pair in pairs {
+                    if let snippet = fetched[pair.sourceID] { snippets[pair.cardID] = snippet }
+                }
             }
             let page = pageCards.map { card in
                 NoteSearchResult(id: card.id, title: SearchText(card.title), snippet: snippets[card.id] ?? SearchText(""), start: card.start,

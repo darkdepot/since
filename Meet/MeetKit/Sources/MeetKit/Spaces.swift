@@ -225,6 +225,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         didSet { if inboxNewestFirst != oldValue { settings?.set(inboxNewestFirst, forKey: Self.newestFirstKey) } }
     }
     @ObservationIgnored private var settings: UserDefaults?
+    var defaults: UserDefaults { settings ?? .standard }
     static let newestFirstKey = "meetInboxNewestFirst"
     /// New space sheet; nil when closed.
     public var draft: SpaceDraft?
@@ -324,7 +325,9 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     /// The sidebar counter for a feed: Inbox cards plus triage promises.
     public func inboxCount(feed: [NoteFeedItem]) -> Int { inboxCards(from: feed).count + inboxPromises.count }
     /// Feed cards in this space, in feed order.
-    public func cards(inSpace id: UUID, from feed: [NoteFeedItem]) -> [NoteFeedItem] { feed.filter { cardSpaces[$0.id]?.spaceID == id } }
+    public func cards(inSpace id: UUID, from feed: [NoteFeedItem]) -> [NoteFeedItem] {
+        feed.filter { !$0.isSecondaryRecording && cardSpaces[$0.id]?.spaceID == id }
+    }
     public func calendarSpace(_ calendarID: String) -> SpaceRecord? { space(calendarSpaces[calendarID]) }
     public func space(forCalendar id: String) -> SpaceRecord? { calendarSpace(id) }
     /// Explicit or derived space, both observed values: no database read in a view body.
@@ -863,8 +866,9 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
             return SpacePageData(space: directory.space(id) ?? page.space, cards: page.cards, promises: page.promises, people: page.people)
         }
         guard let space = directory.space(id) else { return nil }
-        let inside = cards.filter { directory.cardSpaces[$0.id]?.spaceID == id }.sorted { $0.date > $1.date }
-        let ids = Set(inside.map(\.id))
+        let allInSpace = cards.filter { directory.cardSpaces[$0.id]?.spaceID == id }
+        let inside = allInSpace.filter { !$0.isSecondaryRecording }.sorted { $0.date > $1.date }
+        let ids = Set(allInSpace.map(\.id))
         var members: [SpacePerson] = []
         for person in people where directory.personSpaces[person.id] == id {
             let count = inside.filter { card in card.attendees.contains { (email: String) -> Bool in PersonEmail.normalize(email) == person.email } }.count

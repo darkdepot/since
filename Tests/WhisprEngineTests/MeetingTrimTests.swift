@@ -325,7 +325,7 @@ extension MeetingTrimTests {
         if scenario.trimDisjointPiece {
             _ = try await trim(store, id, .before, 200_000)
         }
-        let backup = try await store.backupTranscriptEntries(id, now: now)
+        let backup = try #require(try await store.backupTranscriptEntries(id, now: now))
         #expect(backup.entries.map(\.turn.text) == ["apricot0", "plum1", "pear2", "peach3 melon4", "lime5"])
         try await store.close()
     }
@@ -737,13 +737,17 @@ extension MeetingTrimTests {
         await #expect(throws: MeetingAudioError.busy) {
             try await store.deleteMeeting(idA)
         }
-        await #expect(throws: MeetingAudioError.busy) {
-            _ = try await store.backupTranscriptEntries(idA, now: due)
-        }
+        // Reading backup entries for meetingA stays unblocked by its pending expire row,
+        // includes live pieceA2, and excludes expired pieceA1 even if called with an earlier clock.
+        let backupA = try #require(try await store.backupTranscriptEntries(idA, now: due))
+        #expect(backupA.entries.contains { $0.piece == pieceA2 && $0.turn.text == "alpha5" })
+        #expect(!backupA.entries.contains { $0.piece == pieceA1 || $0.turn.text == "alpha0" })
+        let backupAEarly = try #require(try await store.backupTranscriptEntries(idA, now: now))
+        #expect(!backupAEarly.entries.contains { $0.piece == pieceA1 || $0.turn.text == "alpha0" })
 
         // Library-wide and other-meeting backup checks are unblocked.
         try await store.requireNoPendingSplit()
-        let backupC = try await store.backupTranscriptEntries(idC, now: due)
+        let backupC = try #require(try await store.backupTranscriptEntries(idC, now: due))
         #expect(backupC.entries.contains { $0.piece == pieceC1 && $0.turn.text == "charlie0" })
 
         // While pieceA1 keeps failing, pieceB1 expires cleanly in the same sweep.
@@ -961,7 +965,8 @@ extension MeetingTrimTests {
         #expect(remaining[0].0 == idA.uuidString && remaining[0].1 == pieceA.uuidString && remaining[0].2 == "expire")
 
         _ = try await store.backupTranscriptEntries(idC, now: due)
-        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(idA, now: due) }
+        let backupA = try #require(try await store.backupTranscriptEntries(idA, now: due))
+        #expect(!backupA.entries.contains { $0.piece == pieceA || $0.turn.text == "amber0" })
         await #expect(throws: MeetingAudioError.busy) { try await store.deleteMeeting(idA) }
 
         let splitOp2 = UUID()
@@ -980,6 +985,203 @@ extension MeetingTrimTests {
             }
         }
         try await store.deleteMeeting(idA)
+        try await store.close()
+    }
+
+    @Test func backupTranscriptEntriesRejectsUnfinishedTrimSplitRestoreAndMerge() async throws {
+        let f = ReviewFixture()
+        defer { try? files.removeItem(at: f.root) }
+        let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+        let key = try await callWithUniqueTokens(store, prefix: "cedar")
+        let id = key.meetingID
+
+        // Unfinished trim (.before) on the same meeting rejects backup reads.
+        let trimBeforeOp = UUID()
+        let trimBefore = try await store.trimRecording(id, .before, at: 100_000, operation: trimBeforeOp, now: now)
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
+        try await store.finishSplit(trimBeforeOp, meetCommitted: true)
+        let pieceBefore = trimBefore.meetingID
+
+        // Unfinished trim (.after) on the same meeting rejects backup reads.
+        let trimAfterOp = UUID()
+        _ = try await store.trimRecording(id, .after, at: 400_000, operation: trimAfterOp, now: now)
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
+        try await store.finishSplit(trimAfterOp, meetCommitted: false)
+
+        // Unfinished restore on the same meeting rejects backup reads.
+        let restoreOp = UUID()
+        _ = try await store.restorePiece(pieceBefore, to: id, operation: restoreOp, now: now)
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
+        try await store.finishSplit(restoreOp, meetCommitted: true)
+
+        // Unfinished split on the same meeting rejects backup reads.
+        let second = UUID(), splitOp = UUID()
+        let splitEdit = try await store.splitRecording(id, at: 300_000, into: second, operation: splitOp)
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(second, now: now) }
+        try await store.finishSplit(splitOp, meetCommitted: true)
+
+        // Unfinished merge on the same meeting rejects backup reads.
+        let mergeOp = UUID()
+        _ = try await store.mergeRecording(id, second, people: splitEdit.people, operation: mergeOp, now: now)
+        await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
+        try await store.finishSplit(mergeOp, meetCommitted: true)
+
+        let backup = try #require(try await store.backupTranscriptEntries(id, now: now))
+        let backupText = backup.entries.map(\.turn.text).joined(separator: " ")
+        #expect(backupText.contains("cedar0") && backupText.contains("cedar5"))
+        try await store.close()
+    }
+
+    @Test func transientDatabaseErrorDuringExpiryJobSelectionRetriesAutomatically() async throws {
+        let f = ReviewFixture()
+        defer { try? files.removeItem(at: f.root) }
+        let clock = TestRecordingClock()
+        let failCleanup = OSAllocatedUnfairLock(initialState: false)
+        let store = try await MeetingStore.open(in: f.directory, deadlineClock: clock) { _, point in
+            if point == .splitFileRemoved, failCleanup.withLock({ $0 }) {
+                throw MeetingAudioError.unavailable
+            }
+        }
+        let key = try await callWithUniqueTokens(store, prefix: "linen")
+        let id = key.meetingID
+        _ = try await backup(store)
+        let piece = try await trim(store, id, .before, 100_000)
+
+        // 1. Fail job selection once when splitJournal is empty; expiryRetry must arm on the test clock.
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE cutPieces SET expiresAt=? WHERE id=?",
+                           arguments: [Date().timeIntervalSince1970 - 10, piece.uuidString])
+            try db.execute(sql: """
+                CREATE TRIGGER fail_expire_selection BEFORE INSERT ON splitJournal
+                WHEN NEW.kind='expire'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated expiry selection error');
+                END
+                """)
+        }
+
+        await #expect(throws: MeetingAudioError.unavailable) {
+            try await store.expireCutPieces(now: Date())
+        }
+        try await clock.waitForArm(.expiryRetry, count: 1)
+        #expect(try await store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") } == 0)
+        #expect(files.fileExists(atPath: store.disk.pieceFolder(id, piece).path))
+
+        try await store.disk.db.write { db in
+            try db.execute(sql: "DROP TRIGGER fail_expire_selection")
+        }
+        clock.advance(by: RecordingDeadline.expiryRetry.duration)
+        try await waitForTestEvent("automatic retry after empty-journal expiry selection error") {
+            try await store.disk.db.read { db in
+                let pieces = try Int.fetchOne(db, sql: "SELECT count(*) FROM cutPieces") ?? -1
+                let journal = try Int.fetchOne(db, sql: "SELECT count(*) FROM splitJournal") ?? -1
+                return pieces == 0 && journal == 0
+            }
+        }
+        #expect(!files.fileExists(atPath: store.disk.pieceFolder(id, piece).path))
+        try verifyErased(f.root, ["linen0"])
+
+        // 2. Fail job selection of a second due piece while a first expired piece is already journaled;
+        //    scheduleExpiry must still back off via expiryRetry instead of spinning on zero delay.
+        let piece2 = try await trim(store, id, .before, 100_000)
+        let piece3 = try await trim(store, id, .after, 300_000)
+        let past = Date().timeIntervalSince1970 - 10
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE cutPieces SET expiresAt=? WHERE id=?", arguments: [past - 1, piece2.uuidString])
+        }
+        failCleanup.withLock { $0 = true }
+        await #expect(throws: MeetingAudioError.unavailable) {
+            try await store.expireCutPieces(now: Date())
+        }
+        try await clock.waitForArm(.expiryRetry, count: 2)
+
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE cutPieces SET expiresAt=? WHERE id=?", arguments: [past, piece3.uuidString])
+            try db.execute(sql: """
+                CREATE TRIGGER fail_expire_selection BEFORE INSERT ON splitJournal
+                WHEN NEW.kind='expire'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated second expiry selection error');
+                END
+                """)
+        }
+        await #expect(throws: MeetingAudioError.unavailable) {
+            try await store.expireCutPieces(now: Date())
+        }
+        try await clock.waitForArm(.expiryRetry, count: 3)
+
+        try await store.disk.db.write { db in
+            try db.execute(sql: "DROP TRIGGER fail_expire_selection")
+        }
+        failCleanup.withLock { $0 = false }
+        clock.advance(by: RecordingDeadline.expiryRetry.duration)
+        try await waitForTestEvent("automatic retry after journaled expiry selection error") {
+            try await store.disk.db.read { db in
+                let pieces = try Int.fetchOne(db, sql: "SELECT count(*) FROM cutPieces") ?? -1
+                let journal = try Int.fetchOne(db, sql: "SELECT count(*) FROM splitJournal") ?? -1
+                return pieces == 0 && journal == 0
+            }
+        }
+        try verifyErased(f.root, ["linen0", "linen1", "linen5"])
+        #expect(try await store.analysisInputs(key).1.map(\.text) == ["linen2", "linen3", "linen4"])
+        try await store.close()
+    }
+
+    @Test func backupTranscriptEntriesReturnsNilWhileContinuationRunIsIncomplete() async throws {
+        let f = ReviewFixture()
+        defer { try? files.removeItem(at: f.root) }
+        let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+        let key = try await callWithUniqueTokens(store, prefix: "birch")
+        let id = key.meetingID
+
+        _ = try await trim(store, id, .before, 100_000)
+        let pieceD = try await trim(store, id, .after, 400_000, offset: 1_000)
+
+        let continuation = try await callWithUniqueTokens(store, prefix: "alder")
+        let duration = try await store.recording(id).durationUS
+        try await store.appendRecording(continuation.meetingID, to: id, at: duration)
+
+        let nextRun = try await store.analysisRun(for: id)
+        #expect(nextRun.status == .queued)
+        #expect(try await store.backupTranscriptEntries(id, now: now) == nil)
+
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE runs SET status='running' WHERE id=?", arguments: [nextRun.id.uuidString])
+        }
+        #expect(try await store.backupTranscriptEntries(id, now: now) == nil)
+
+        try await store.disk.db.write { db in
+            try db.execute(sql: "UPDATE runs SET status='failed' WHERE id=?", arguments: [nextRun.id.uuidString])
+        }
+        #expect(try await store.backupTranscriptEntries(id, now: now) == nil)
+
+        try await store.disk.db.write { db in
+            let run = nextRun.id.uuidString
+            try db.execute(sql: "UPDATE runs SET status='complete',nextStep=5 WHERE id=?", arguments: [run])
+            try db.execute(sql: "INSERT INTO voiceGroups VALUES (?,7)", arguments: [run])
+            try db.execute(sql: "INSERT INTO activity VALUES (?,7,0,?)", arguments: [run, duration + 600_000])
+            try db.execute(sql: "INSERT INTO words VALUES (?,'remote',0,'birch1',0,80000)", arguments: [run])
+            try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-0','remote',0,80000,7,'birch1',0,1)", arguments: [run])
+        }
+        let backup = try #require(try await store.backupTranscriptEntries(id, now: now))
+        #expect(backup.entries.contains { $0.piece == pieceD && $0.turn.text == "birch5" })
+        #expect(backup.entries.contains { $0.piece == nil && $0.turn.text == "birch1" })
+
+        // A conflicting split journal entry is still a real failure (busy), not a quiet wait.
+        let pendingOp = UUID().uuidString
+        try await store.disk.db.write { db in
+            try db.execute(sql: """
+                INSERT INTO splitJournal(id,source,target,cutUS,outcome,files,state,kind)
+                VALUES (?,?,?,0,'',?,'pending-meet','split')
+                """, arguments: [pendingOp, id.uuidString, UUID().uuidString, Data("[]".utf8)])
+        }
+        await #expect(throws: MeetingAudioError.busy) {
+            _ = try await store.backupTranscriptEntries(id, now: now)
+        }
+        try await store.disk.db.write { db in
+            try db.execute(sql: "DELETE FROM splitJournal WHERE id=?", arguments: [pendingOp])
+        }
         try await store.close()
     }
 }

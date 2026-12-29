@@ -8,14 +8,14 @@ public enum MeetWindowDimensions {
     public static let minimumWidth = MeetLayout.minimumWidth
     public static let minimumHeight = MeetLayout.minimumHeight
 }
-/// Settings section order: you (Profile, General), where meetings come from (Calendars, Plaud, Recording),
+/// Settings section order: you (Profile, General), where meetings come from (Calendars, Integrations, Recording),
 /// how you sort them (Spaces, Labels, Promise statuses), the agent (Summary), the data (Storage).
 enum MeetSettingsSection: String, CaseIterable, Identifiable {
-    case profile = "Profile", general = "General", calendars = "Calendars", plaud = "Plaud", recording = "Recording"
+    case profile = "Profile", general = "General", calendars = "Calendars", integrations = "Integrations", recording = "Recording"
     case spaces = "Spaces", labels = "Labels", promiseStatuses = "Promise statuses"
     case summary = "Summary", storage = "Storage"
     var id: Self { self }
-    var icon: MeetIcon { switch self { case .profile: .objectSliders; case .general: .objectSliders; case .calendars: .objectCalendar; case .labels: .objectDocument; case .spaces: .objectDocument; case .plaud: .objectWaveform; case .recording: .objectMic; case .summary: .objectDocument; case .storage: .objectCloud; case .promiseStatuses: .objectDocument } }
+    var icon: MeetIcon { switch self { case .profile: .objectSliders; case .general: .objectSliders; case .calendars: .objectCalendar; case .labels: .objectDocument; case .spaces: .objectDocument; case .integrations: .objectWaveform; case .recording: .objectMic; case .summary: .objectDocument; case .storage: .objectCloud; case .promiseStatuses: .objectDocument } }
     /// Labels draws the Lucide `tag`, Profile `user`, Spaces `box` (a new space's icon), outside the design-library icons.
     var lucide: String? { self == .labels ? "tag" : self == .profile ? "user" : self == .spaces ? "box" : self == .promiseStatuses ? "circle-dashed" : nil }
 }
@@ -74,12 +74,12 @@ struct MeetAppSidebar: View {
                 if let spaces {
                     MeetInboxNavItem(spaces: spaces, active: main == .inbox) { settings = false; selectMain(.inbox) }
                 }
-                MeetSidebarItem(title: "Meetings", icon: .objectCalendar, active: main == .meetings) { settings = false; selectMain(.meetings) }
-                MeetSidebarItem(title: "Promises", icon: .objectCalendar, glyph: AnyView(MeetPromisesNavGlyph()), active: main == .promises) { settings = false; selectMain(.promises) }
+                MeetSidebarItem(title: "Meetings", icon: .objectCalendar, active: main == .meetings, identifier: "sidebar-meetings") { settings = false; selectMain(.meetings) }
+                MeetSidebarItem(title: "Promises", icon: .objectCalendar, glyph: AnyView(MeetPromisesNavGlyph()), active: main == .promises, identifier: "sidebar-promises") { settings = false; selectMain(.promises) }
                     .meetShellMeasurement("sidebar-promises")
-                MeetSidebarItem(title: "People", icon: .objectCalendar, lucide: "users", active: main == .people) { settings = false; selectMain(.people) }
+                MeetSidebarItem(title: "People", icon: .objectCalendar, lucide: "users", active: main == .people, identifier: "sidebar-people") { settings = false; selectMain(.people) }
                     .meetShellMeasurement("sidebar-people")
-                MeetSidebarItem(title: "Companies", icon: .objectCalendar, lucide: "building-2", active: main == .companies) { settings = false; selectMain(.companies) }
+                MeetSidebarItem(title: "Companies", icon: .objectCalendar, lucide: "building-2", active: main == .companies, identifier: "sidebar-companies") { settings = false; selectMain(.companies) }
                     .meetShellMeasurement("sidebar-companies")
                 if let spaces {
                     let selected: UUID? = { if case .space(let id) = main { return id }; return nil }()
@@ -90,7 +90,7 @@ struct MeetAppSidebar: View {
             if !settings, let syncIssue {
                 MeetSyncIssueItem(issue: syncIssue) { section = .general; settings = true }
             }
-            if !settings { MeetSidebarItem(title: "Settings", icon: .navSettings) { settings = true } }
+            if !settings { MeetSidebarItem(title: "Settings", icon: .navSettings, identifier: "sidebar-settings") { settings = true } }
         }.padding(.horizontal, MeetSpace.s100).padding(.vertical, MeetSize.rowGap)
             .frame(width: MeetLayout.sidebar).background(MeetColor.bgSidebar.color).environment(\.meetSurface, .bgSidebar)
     }
@@ -232,7 +232,9 @@ struct MeetMeetingsToolbar: View {
             if model.recordings?.canRequestRecording == true {
                 RecordButton(title: "New recording") { model.record() }
             }
-            MeetMeetingsSyncButton(model: model)
+            if model.plaudEnabled {
+                MeetMeetingsSyncButton(model: model)
+            }
         }
     }
 }

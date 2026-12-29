@@ -8,7 +8,7 @@ import SwiftUI
     private let legacyPrompt = "Read the meeting «Встреча Quarry» (2026-10-28, id: ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB) through the Since MCP: open it with get_meeting and read the transcript with get_transcript. Then write a summary of the meeting in GitHub-flavored markdown, in the language of the meeting, and save it with save_summary for this meeting (title: «Встреча Quarry», date: 2026-10-28, id: ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB). Saving replaces any earlier summary of this meeting. If the Since MCP is not available, tell me instead of guessing."
 
     func testSummarySectionIsBetweenPlaudAndStorageWithDocumentIcon() {
-        XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue), ["Profile", "General", "Calendars", "Plaud", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
+        XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue), ["Profile", "General", "Calendars", "Integrations", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
         XCTAssertEqual(MeetSettingsSection.allCases.first { $0.rawValue == "Summary" }?.icon, .objectDocument)
     }
 

@@ -37,6 +37,28 @@
         B00000000000000000000081 = {isa = PBXTargetDependency; target = B00000000000000000000040; targetProxy = B00000000000000000000080; };
         B00000000000000000000090 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; }; name = Debug; };
         B00000000000000000000091 = {isa = XCBuildConfiguration; buildSettings = {PRODUCT_NAME = "$(TARGET_NAME)"; SKIP_INSTALL = YES; }; name = Release; };
+        C00000000000000000000001 = {isa = PBXBuildFile; fileRef = C00000000000000000000011; };
+        C00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SinceUITests.swift; sourceTree = "<group>"; };
+        C00000000000000000000012 = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = MeetUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+        C00000000000000000000020 = {isa = PBXGroup; children = (C00000000000000000000011); path = MeetUITests; sourceTree = "<group>"; };
+        C00000000000000000000040 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = C00000000000000000000050;
+            buildPhases = (C00000000000000000000060, C00000000000000000000061, C00000000000000000000062);
+            buildRules = ();
+            dependencies = (A00000000000000000000081);
+            name = MeetUITests;
+            packageProductDependencies = ();
+            productName = MeetUITests;
+            productReference = C00000000000000000000012;
+            productType = "com.apple.product-type.bundle.ui-testing";
+        };
+        C00000000000000000000050 = {isa = XCConfigurationList; buildConfigurations = (C00000000000000000000090, C00000000000000000000091); defaultConfigurationIsVisible = 0; defaultConfigurationName = Release; };
+        C00000000000000000000060 = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (C00000000000000000000001); runOnlyForDeploymentPostprocessing = 0; };
+        C00000000000000000000061 = {isa = PBXFrameworksBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        C00000000000000000000062 = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (); runOnlyForDeploymentPostprocessing = 0; };
+        C00000000000000000000090 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = Meet; }; name = Debug; };
+        C00000000000000000000091 = {isa = XCBuildConfiguration; buildSettings = {GENERATE_INFOPLIST_FILE = YES; PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet.uitests; PRODUCT_NAME = "$(TARGET_NAME)"; TEST_TARGET_NAME = Meet; }; name = Release; };
         A00000000000000000000011 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetApp.swift; sourceTree = "<group>"; };
         A00000000000000000000012 = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
         A00000000000000000000013 = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
@@ -48,16 +70,16 @@
         A00000000000000000000019 = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppUpdater.swift; sourceTree = "<group>"; };
         A00000000000000000000020 = {
             isa = PBXGroup;
-            children = (A00000000000000000000021, A00000000000000000000022, A00000000000000000000023, B00000000000000000000020, A00000000000000000000024);
+            children = (A00000000000000000000021, A00000000000000000000022, C00000000000000000000020, A00000000000000000000023, B00000000000000000000020, A00000000000000000000024);
             sourceTree = "<group>";
         };
         A00000000000000000000021 = {isa = PBXGroup; children = (A00000000000000000000011, A00000000000000000000019, A00000000000000000000012, A00000000000000000000013, A00000000000000000000014); path = Meet; sourceTree = "<group>"; };
         A00000000000000000000022 = {isa = PBXGroup; children = (A00000000000000000000015); path = MeetTests; sourceTree = "<group>"; };
         A00000000000000000000023 = {isa = PBXGroup; children = (A00000000000000000000016); path = Config; sourceTree = "<group>"; };
-        A00000000000000000000024 = {isa = PBXGroup; children = (A00000000000000000000017, A00000000000000000000018, B00000000000000000000012); name = Products; sourceTree = "<group>"; };
+        A00000000000000000000024 = {isa = PBXGroup; children = (A00000000000000000000017, A00000000000000000000018, C00000000000000000000012, B00000000000000000000012); name = Products; sourceTree = "<group>"; };
         A00000000000000000000030 = {
             isa = PBXProject;
-            attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2700; LastUpgradeCheck = 2700; TargetAttributes = {A00000000000000000000040 = {CreatedOnToolsVersion = 27.2; }; A00000000000000000000041 = {CreatedOnToolsVersion = 27.2; TestTargetID = A00000000000000000000040; }; }; };
+            attributes = {BuildIndependentTargetsInParallel = YES; LastSwiftUpdateCheck = 2700; LastUpgradeCheck = 2700; TargetAttributes = {A00000000000000000000040 = {CreatedOnToolsVersion = 27.2; }; A00000000000000000000041 = {CreatedOnToolsVersion = 27.2; TestTargetID = A00000000000000000000040; }; C00000000000000000000040 = {CreatedOnToolsVersion = 27.2; TestTargetID = A00000000000000000000040; }; }; };
             buildConfigurationList = A00000000000000000000050;
             compatibilityVersion = "Xcode 14.0";
             developmentRegion = en;
@@ -68,7 +90,7 @@
             productRefGroup = A00000000000000000000024;
             projectDirPath = "";
             projectRoot = "";
-            targets = (A00000000000000000000040, A00000000000000000000041, B00000000000000000000040);
+            targets = (A00000000000000000000040, A00000000000000000000041, C00000000000000000000040, B00000000000000000000040);
         };
         A00000000000000000000040 = {
             isa = PBXNativeTarget;

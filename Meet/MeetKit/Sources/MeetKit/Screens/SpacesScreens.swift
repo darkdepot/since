@@ -40,7 +40,16 @@ struct SpaceColumn: View {
     @State private var nameDraft = ""
     @State private var descriptionDraft = ""
     @State private var iconPresented = false
-    @StateObject private var recents = RecentIcons()
+    @StateObject private var recents: RecentIcons
+    init(spaces: SpacesModel, space: SpaceRecord, openMeeting: @escaping (UUID) -> Void,
+         openPromise: @escaping (UUID) -> Void = { _ in }, iconOpen: Bool = false) {
+        self.spaces = spaces
+        self.space = space
+        self.openMeeting = openMeeting
+        self.openPromise = openPromise
+        self.iconOpen = iconOpen
+        _recents = StateObject(wrappedValue: RecentIcons(defaults: spaces.defaults))
+    }
     var body: some View {
         let promises = spaces.openPromises(space.id)
         let days = spaces.days(for: space.id)

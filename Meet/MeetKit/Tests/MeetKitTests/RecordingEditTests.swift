@@ -5,6 +5,7 @@ import os
 import XCTest
 import WhisprCore
 @testable import WhisprMeetings
+@testable import WhisprAnalysis
 @testable import MeetKit
 
 @MainActor final class RecordingEditTests: XCTestCase {
@@ -110,8 +111,8 @@ extension RecordingEditTests {
             agent = MeetMCPServer(url: file, socketDirectory: root)
         }
 
-        @MainActor func launch() async throws -> Task<Void, Never> {
-            let task = Task { await controller.run(store: store) }
+        @MainActor func launch(queue: ProcessingQueue? = nil) async throws -> Task<Void, Never> {
+            let task = Task { await controller.run(store: store, queue: queue) }
             try await RecordingEditTests.wait { controller.canStart || controller.libraryUnavailable }
             XCTAssertTrue(controller.canStart, controller.problem ?? "")
             return task
@@ -989,12 +990,15 @@ extension RecordingEditTests {
         let task = try await f.launch()
         defer { task.cancel() }
 
-        // Trim both pieces so they expire shortly after both edits complete, driven solely by schedulePieceExpiry.
-        let soon = Date().addingTimeInterval(-30 * 86_400 + 0.3)
-        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: soon)
-        let pieceB = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: soon.addingTimeInterval(0.01))
+        // Trim both pieces with the full retention window, arm the probe, then move both deadlines into the past
+        // so expiry is driven solely by schedulePieceExpiry regardless of how long the trims took.
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Date())
+        let pieceB = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Date())
         let folderB = f.store.disk.pieceFolder(secondID, pieceB).path
         probeState.withLock { $0.folderBPath = folderB }
+        let past = Date().timeIntervalSince1970 - 10
+        try await setPieceExpiries([(pieceA, past - 1), (pieceB, past)], in: f)
+        f.controller.schedulePieceExpiry(in: f.store)
 
         // First, pieceB must finish erasing in Meet (and backups) while pieceA is still held failing.
         try await Self.wait {
@@ -1132,22 +1136,39 @@ extension RecordingEditTests {
         try await f.close()
     }
 
-    func testDeferredErasureOnMeetingWithLivePieceDoesNotBlockOtherMeetingBackupCleanup() async throws {
+    func testFailedExpiryOnMeetingWithLivePieceErasesSiblingAndOtherMeetingBackupsAndRetriesAutomatically() async throws {
         let base = try await fixture()
         try await base.close()
         struct ProbeState {
-            var failFirst = false
+            var folderBPath: String?
+            var folderCPath: String?
+            var pieceAFailed = false
+            var pieceBDone = false
+            var pieceCDone = false
+            var holdPieceA = true
         }
         let probeState = OSAllocatedUnfairLock(initialState: ProbeState())
         let f = try await Fixture(root: base.root, id: base.id) { _, point in
             guard point == .splitFileRemoved else { return }
             let shouldFail = probeState.withLock { state -> Bool in
-                guard state.failFirst else { return false }
-                state.failFirst = false
-                return true
+                guard let folderBPath = state.folderBPath, let folderCPath = state.folderCPath else { return false }
+                if !state.pieceBDone, !FileManager.default.fileExists(atPath: folderBPath) {
+                    state.pieceBDone = true
+                    return false
+                }
+                if !state.pieceCDone, !FileManager.default.fileExists(atPath: folderCPath) {
+                    state.pieceCDone = true
+                    return false
+                }
+                if state.holdPieceA {
+                    state.pieceAFailed = true
+                    return true
+                }
+                return false
             }
             if shouldFail { throw MeetingAudioError.unavailable }
         }
+        f.controller.expiryRetryDelay = .milliseconds(50)
 
         let recorder = try await f.store.createRecording()
         let secondID = recorder.id
@@ -1180,30 +1201,77 @@ extension RecordingEditTests {
         let task = try await f.launch()
         defer { task.cancel() }
 
-        // Meeting 1 gets expired A ("AmberPine"), expired B ("RubyShore"), and LIVE piece D ("TealForest", expires later).
+        // Meeting 1 gets expired A ("AmberPine"), expired B ("RubyShore"), and LIVE piece D ("TealForest", expires in 30 days).
         // Meeting 2 gets expired C ("MapleGlade").
-        _ = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Self.clock)
-        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 450_000), now: Self.clock.addingTimeInterval(10))
-        let pieceD = try await f.controller.editRecording(f.id, .trim(.after, at: 250_000), now: Self.clock.addingTimeInterval(1_000))
-        _ = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Self.clock.addingTimeInterval(10))
-
-        // Sweep: A fails, B and C succeed in engine.
-        // Because meeting 1 has live piece D, (M1, B) is deferred to preserve D, while (M2, C) MUST be erased from backups immediately.
-        let deadline = Self.clock.addingTimeInterval(30 * 86_400 + 10)
-        probeState.withLock { $0.failFirst = true }
-        do {
-            try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
-            XCTFail("Expected busy/unavailable error while pieceA is pending")
-        } catch {}
-
-        try assertErased(["MapleGlade", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
-        let remainingErasures = try await f.db.writer.read {
-            try String.fetchAll($0, sql: "SELECT piece FROM recordingErasures")
+        // Perform all four trims with full retention first, then arm the probe and move A, B, C into the past
+        // so the test does not depend on how fast the trims run under load.
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Date())
+        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 450_000), now: Date())
+        let pieceD = try await f.controller.editRecording(f.id, .trim(.after, at: 250_000), now: Date())
+        let pieceC = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Date())
+        let folderB = f.store.disk.pieceFolder(f.id, pieceB).path
+        let folderC = f.store.disk.pieceFolder(secondID, pieceC).path
+        probeState.withLock {
+            $0.folderBPath = folderB
+            $0.folderCPath = folderC
         }
-        XCTAssertEqual(remainingErasures, [pieceB.uuidString])
+        let past = Date().timeIntervalSince1970 - 10
+        try await setPieceExpiries([(pieceA, past - 2), (pieceB, past - 1), (pieceC, past)], in: f)
+        f.controller.schedulePieceExpiry(in: f.store)
 
-        // Once pieceA clears, both A and deferred B are erased from backups while live piece D survives intact in backup!
-        try await f.controller.expireRecordingPieces(in: f.store, now: deadline)
+        // While pieceA keeps failing, BOTH sibling pieceB (on meeting 1 with live pieceD) AND pieceC (on meeting 2)
+        // must be erased from live DB, WAL, and backups in the same pass with no leftover erasure jobs.
+        try await Self.wait {
+            try f.db.writer.read { db in
+                let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceB.uuidString])
+                let stateC = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceC.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateB == "erased" && stateC == "erased" && erasures == 0
+            }
+        }
+
+        try assertErased(["RubyShore", Self.marker, "MapleGlade", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
+        let statesWhileHeld = try await f.db.writer.read { db in
+            Dictionary(uniqueKeysWithValues: try Row.fetchAll(db, sql: "SELECT piece,state FROM recordingPieces").map {
+                ($0["piece"] as String, $0["state"] as String)
+            })
+        }
+        XCTAssertEqual(statesWhileHeld[pieceA.uuidString], "hidden")
+        XCTAssertEqual(statesWhileHeld[pieceB.uuidString], "erased")
+        XCTAssertEqual(statesWhileHeld[pieceD.uuidString], "hidden")
+        XCTAssertEqual(statesWhileHeld[pieceC.uuidString], "erased")
+        let pendingWhileHeld = try await f.store.pendingExpiredPieces()
+        XCTAssertEqual(pendingWhileHeld, [pieceA])
+
+        let copyWhileHeld = try DatabaseQueue(path: before.path)
+        let backupWhileHeld = try await copyWhileHeld.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copyWhileHeld.close()
+        let transcriptWhileHeld = try XCTUnwrap(backupWhileHeld)
+        XCTAssertTrue(transcriptWhileHeld.contains("TealForest"), "Live piece D must remain in backup")
+        XCTAssertTrue(transcriptWhileHeld.contains("MangoHill"), "Active transcript must remain in backup")
+        XCTAssertFalse(transcriptWhileHeld.contains("AmberPine"), "Expired piece A must not be rebuilt into backup")
+        XCTAssertFalse(transcriptWhileHeld.contains("RubyShore"), "Expired piece B must be erased from backup")
+
+        // Release pieceA: automatic retry finishes pieceA without reopening, while live pieceD survives and restores cleanly.
+        probeState.withLock { $0.holdPieceA = false }
+        try await Self.wait {
+            let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+            let meetDone = try f.db.writer.read { db in
+                let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceA.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateA == "erased" && erasures == 0
+            }
+            return engineEmpty && meetDone
+        }
+
+        let probeSummary = probeState.withLock { ($0.pieceAFailed, $0.pieceBDone, $0.pieceCDone) }
+        XCTAssertTrue(probeSummary.0 && probeSummary.1 && probeSummary.2)
+
         try assertErased(["AmberPine", "RubyShore", Self.marker, "MapleGlade", secondSummary], in: [before, XCTUnwrap(f.db.fileURL)])
         let copy = try DatabaseQueue(path: before.path)
         let backupTranscript = try await copy.read {
@@ -1211,8 +1279,15 @@ extension RecordingEditTests {
         }
         try copy.close()
         XCTAssertTrue(try XCTUnwrap(backupTranscript).contains("TealForest"), "Live piece D must survive in backup")
-        let livePieces = try await f.store.cutPieces(f.id, now: deadline).map(\.id)
+        let livePieces = try await f.store.cutPieces(f.id).map(\.id)
         XCTAssertEqual(livePieces, [pieceD])
+
+        _ = try await f.controller.editRecording(f.id, .restore(pieceD))
+        let restored = try await f.controller.transcript(for: f.id).lines.map(\.turn.text).joined(separator: " ")
+        XCTAssertTrue(restored.contains("TealForest"))
+        XCTAssertTrue(restored.contains("MangoHill"))
+        XCTAssertFalse(restored.contains("AmberPine"))
+        XCTAssertFalse(restored.contains("RubyShore"))
         try await f.close()
     }
 
@@ -1443,6 +1518,311 @@ extension RecordingEditTests {
         }
         XCTAssertEqual(positions.count, 5, transcript)
         XCTAssertEqual(positions, positions.sorted(), "Expected chronological word order in:\n\(transcript)")
+        try await f.close()
+    }
+
+    private func setPieceExpiries(_ items: [(UUID, TimeInterval)], in f: Fixture) async throws {
+        try await f.store.disk.db.write { db in
+            for (piece, expiresAt) in items {
+                try db.execute(sql: "UPDATE cutPieces SET expiresAt=? WHERE id=?",
+                               arguments: [expiresAt, piece.uuidString])
+            }
+        }
+        try await f.db.writer.write { db in
+            for (piece, expiresAt) in items {
+                try db.execute(sql: "UPDATE recordingPieces SET expiresAt=? WHERE piece=?",
+                               arguments: [expiresAt, piece.uuidString])
+            }
+        }
+    }
+
+    private func verifyContinuationBackupDeferral(initialRunStatus: RunStatus) async throws {
+        let base = try await fixture()
+        try await base.close()
+        struct ProbeState {
+            var folderBPath: String?
+            var pieceAFails = 0
+            var pieceBDone = false
+            var holdPieceA = true
+        }
+        let probeState = OSAllocatedUnfairLock(initialState: ProbeState())
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            guard point == .splitFileRemoved else { return }
+            let shouldFail = probeState.withLock { state -> Bool in
+                guard let folderBPath = state.folderBPath else { return false }
+                if !state.pieceBDone, !FileManager.default.fileExists(atPath: folderBPath) {
+                    state.pieceBDone = true
+                    return false
+                }
+                if state.holdPieceA {
+                    state.pieceAFails += 1
+                    return true
+                }
+                return false
+            }
+            if shouldFail { throw MeetingAudioError.unavailable }
+        }
+        f.controller.expiryRetryDelay = .milliseconds(50)
+
+        let queue = ProcessingQueue(store: f.store, transcribe: { track, _ in
+            guard track.channel == .remote else { return ([], 0) }
+            return ([
+                TimedWord(text: "MangoHill", span: Span(100_000, 180_000)!),
+                TimedWord(text: "PineCrest", span: Span(350_000, 430_000)!)
+            ], 0)
+        }, diarize: { _, _, _ in [] })
+
+        let task = try await f.launch(queue: queue)
+        defer { task.cancel() }
+
+        // Trim A ("AmberPine"), then take the backup after A and before B and D.
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Date())
+        let afterA = try backup(f)
+        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 450_000), now: Date())
+        let pieceD = try await f.controller.editRecording(f.id, .trim(.after, at: 250_000), now: Date())
+
+        // Hold f.id via ProcessingScheduler instead of a synthetic blocker recording, then continue the meeting.
+        let continuation = try await f.store.createRecording()
+        let partID = continuation.id
+        await f.controller.scheduler?.exclude(meeting: partID)
+        await f.controller.scheduler?.exclude(meeting: f.id)
+        for ch in [Channel.mic, .remote] {
+            _ = try await continuation.accept(Array(repeating: ch == .mic ? 90 : -90, count: 12_000), channel: ch, startUS: 0)
+        }
+        _ = try await continuation.close(endUS: 500_000)
+        try await f.store.appendRecording(partID, to: f.id, at: 250_000)
+        let nextRun = try await f.store.analysisRun(for: f.id)
+        XCTAssertEqual(nextRun.status, .queued)
+        if initialRunStatus == .failed {
+            try await f.store.disk.db.write { db in
+                try db.execute(sql: "UPDATE runs SET status='failed' WHERE id=?", arguments: [nextRun.id.uuidString])
+            }
+            f.controller.scheduler?.include(meeting: f.id)
+        }
+
+        let expectedStatus: TranscriptStatus = initialRunStatus == .failed ? .failed : .processing
+        try await Self.wait {
+            let note = try f.db.note(f.card)
+            return note?.transcript == "" && note?.transcriptStatus == expectedStatus
+        }
+
+        // Arm the probe and move A and B into the past after reconciliation clears the live transcript; D stays live.
+        let folderB = f.store.disk.pieceFolder(f.id, pieceB).path
+        probeState.withLock { $0.folderBPath = folderB }
+        let past = Date().timeIntervalSince1970 - 10
+        try await setPieceExpiries([(pieceA, past - 1), (pieceB, past)], in: f)
+        f.controller.schedulePieceExpiry(in: f.store)
+
+        // Wait for at least two failed attempts on A so the first pass's finishRecordingErasures has definitely completed.
+        try await Self.wait {
+            let probeHit = probeState.withLock { $0.pieceAFails >= 2 && $0.pieceBDone }
+            let meetState = try f.db.writer.read { db -> Bool in
+                let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceB.uuidString])
+                let stateD = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceD.uuidString])
+                return stateB == "erased" && stateD == "hidden"
+            }
+            return probeHit && meetState
+        }
+
+        // Real audio deletion failure on A must still surface cleanupWarning even while B waits for transcript.
+        XCTAssertEqual(f.controller.problem, MeetingRecording.cleanupWarning)
+
+        // While the continuation run is incomplete, backup cleanup is deferred and live piece D stays in the backup.
+        let statusBefore = try await f.store.analysisRun(for: f.id).status
+        XCTAssertEqual(statusBefore, initialRunStatus)
+        let pendingErasures = try await f.db.writer.read {
+            try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures WHERE recordingID=? AND piece=?",
+                             arguments: [f.id.uuidString, pieceB.uuidString])
+        }
+        XCTAssertEqual(pendingErasures, 1, "Backup erasure for piece B must wait while continuation run is \(initialRunStatus.rawValue)")
+        let copyBeforeComplete = try DatabaseQueue(path: afterA.path)
+        let backupBeforeComplete = try await copyBeforeComplete.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copyBeforeComplete.close()
+        XCTAssertTrue(try XCTUnwrap(backupBeforeComplete).contains("TealForest"),
+                      "Live piece D must remain in backup while continuation run is \(initialRunStatus.rawValue)")
+
+        // Let the continuation run complete in the same session without restarting the app (even while A still fails).
+        if initialRunStatus == .queued {
+            f.controller.scheduler?.include(meeting: f.id)
+        } else {
+            await f.controller.retry(f.id)
+        }
+
+        // Once the continuation run completes, automatic retry scrubs B from the backup while keeping live piece D.
+        try await Self.wait {
+            let runComplete = try f.store.disk.db.read {
+                try String.fetchOne($0, sql: "SELECT status FROM visibleRuns WHERE meeting=?",
+                                    arguments: [f.id.uuidString]) == "complete"
+            }
+            let erasuresEmpty = try f.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingErasures") == 0 }
+            return runComplete && erasuresEmpty
+        }
+        try assertErased(["RubyShore", Self.marker], in: [afterA, XCTUnwrap(f.db.fileURL)])
+        let copyAfterComplete = try DatabaseQueue(path: afterA.path)
+        let backupAfterComplete = try await copyAfterComplete.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copyAfterComplete.close()
+        let rebuilt = try XCTUnwrap(backupAfterComplete)
+        XCTAssertTrue(rebuilt.contains("TealForest"), "Live piece D must remain in backup after continuation completes")
+        XCTAssertTrue(rebuilt.contains("MangoHill"), "Active transcript must remain in backup")
+        XCTAssertFalse(rebuilt.contains("RubyShore"), "Expired piece B must be erased from backup")
+
+        // Release piece A and wait until both engine cleanup and backup erasure finish before reading the backup.
+        probeState.withLock { $0.holdPieceA = false }
+        try await Self.wait {
+            let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+            let meetDone = try f.db.writer.read { db in
+                let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceA.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateA == "erased" && erasures == 0
+            }
+            return engineEmpty && meetDone
+        }
+        try assertErased(["AmberPine", "RubyShore", Self.marker], in: [afterA, XCTUnwrap(f.db.fileURL)])
+        let copyFinal = try DatabaseQueue(path: afterA.path)
+        let finalBackup = try await copyFinal.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copyFinal.close()
+        XCTAssertTrue(try XCTUnwrap(finalBackup).contains("TealForest"))
+        task.cancel()
+        await task.value
+        try await f.close()
+    }
+
+    func testQueuedContinuationPreservesLivePieceInBackupUntilRunCompletes() async throws {
+        try await verifyContinuationBackupDeferral(initialRunStatus: .queued)
+    }
+
+    func testFailedContinuationPreservesLivePieceInBackupUntilRunCompletes() async throws {
+        try await verifyContinuationBackupDeferral(initialRunStatus: .failed)
+    }
+
+    func testFailedContinuationStillErasesBackupOnceLastLivePieceExpires() async throws {
+        let f = try await fixture()
+        f.controller.expiryRetryDelay = .milliseconds(50)
+        let idleQueue = ProcessingQueue(store: f.store, transcribe: { _, _ in ([], 0) }, diarize: { _, _, _ in [] })
+        let setupTask = try await f.launch(queue: idleQueue)
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Date())
+        let afterA = try backup(f)
+        let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 450_000), now: Date())
+        let pieceD = try await f.controller.editRecording(f.id, .trim(.after, at: 250_000), now: Date())
+        setupTask.cancel()
+        await setupTask.value
+
+        let continuation = try await f.store.createRecording()
+        for ch in [Channel.mic, .remote] {
+            _ = try await continuation.accept(Array(repeating: ch == .mic ? 90 : -90, count: 12_000), channel: ch, startUS: 0)
+        }
+        _ = try await continuation.close(endUS: 500_000)
+        try await f.store.appendRecording(continuation.id, to: f.id, at: 250_000)
+        let nextRun = try await f.store.analysisRun(for: f.id)
+        try await f.store.disk.db.write { db in
+            try db.execute(sql: "UPDATE runs SET status='failed' WHERE id=?", arguments: [nextRun.id.uuidString])
+        }
+
+        // Expire A first while D is live and the continuation run remains failed:
+        // backup cleanup waits silently without showing a deletion warning.
+        let task = try await f.launch(queue: idleQueue)
+        defer { task.cancel() }
+        try await f.controller.reconcile(f.id, in: f.store)
+        XCTAssertEqual(try f.db.note(f.card)?.transcript, "")
+        let past = Date().timeIntervalSince1970 - 10
+        try await setPieceExpiries([(pieceA, past)], in: f)
+        f.controller.schedulePieceExpiry(in: f.store)
+
+        try await Self.wait {
+            try f.db.writer.read { db in
+                let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceA.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateA == "erased" && erasures == 1
+            }
+        }
+        XCTAssertNil(f.controller.problem, "Waiting for a failed continuation transcript must not warn on first pass")
+
+        // Expire B without rescheduling so the automatic retry loop drives the next pass;
+        // retries must also stay silent while backup cleanup waits for the transcript.
+        try await setPieceExpiries([(pieceB, past)], in: f)
+        try await Self.wait {
+            try f.db.writer.read { db in
+                let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceB.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateB == "erased" && erasures == 2
+            }
+        }
+        XCTAssertNil(f.controller.problem, "Waiting for a failed continuation transcript must not warn on retries")
+        let copyWhileLive = try DatabaseQueue(path: afterA.path)
+        let backupWhileLive = try await copyWhileLive.read {
+            try String.fetchOne($0, sql: "SELECT transcript FROM notes WHERE id=?", arguments: [f.card.uuidString])
+        }
+        try copyWhileLive.close()
+        XCTAssertTrue(try XCTUnwrap(backupWhileLive).contains("TealForest"))
+
+        // Once D also expires (still driven by automatic retry with the run failed),
+        // backup cleanup finishes quietly instead of waiting forever.
+        try await setPieceExpiries([(pieceD, past)], in: f)
+        try await Self.wait {
+            try f.db.writer.read { db in
+                let stateD = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceD.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateD == "erased" && erasures == 0
+            }
+        }
+        XCTAssertNil(f.controller.problem)
+        try assertErased(["RubyShore", "TealForest", Self.marker], in: [afterA, XCTUnwrap(f.db.fileURL)])
+        task.cancel()
+        await task.value
+        try await f.close()
+    }
+
+    func testRealAudioDeletionFailureShowsCleanupWarning() async throws {
+        let base = try await fixture()
+        try await base.close()
+        let failDeletion = OSAllocatedUnfairLock(initialState: false)
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            if point == .splitFileRemoved, failDeletion.withLock({ $0 }) {
+                throw MeetingAudioError.unavailable
+            }
+        }
+        f.controller.expiryRetryDelay = .milliseconds(50)
+        let before = try backup(f)
+        let task = try await f.launch()
+        defer { task.cancel() }
+
+        let pieceA = try await f.controller.editRecording(f.id, .trim(.before, at: 200_000), now: Date())
+        failDeletion.withLock { $0 = true }
+        let past = Date().timeIntervalSince1970 - 10
+        try await setPieceExpiries([(pieceA, past)], in: f)
+        f.controller.schedulePieceExpiry(in: f.store)
+
+        try await Self.wait { f.controller.problem == MeetingRecording.cleanupWarning }
+        // Clearing the banner while the real audio deletion fault persists must warn again on retry.
+        f.controller.problem = nil
+        try await Self.wait { f.controller.problem == MeetingRecording.cleanupWarning }
+
+        failDeletion.withLock { $0 = false }
+        try await Self.wait {
+            let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
+            let meetDone = try f.db.writer.read { db in
+                let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
+                                                 arguments: [pieceA.uuidString])
+                let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
+                return stateA == "erased" && erasures == 0
+            }
+            return engineEmpty && meetDone
+        }
+        try assertErased(["AmberPine", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
+        task.cancel()
+        await task.value
         try await f.close()
     }
 }

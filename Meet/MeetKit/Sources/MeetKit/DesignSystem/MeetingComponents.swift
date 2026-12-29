@@ -196,10 +196,11 @@ struct MeetMeetingPicker<Content: View>: View {
 }
 struct MeetNoRecordingState: View {
     let time: String
+    var plaudEnabled = true
     var attach: () -> Void = {}
     var body: some View {
         MeetEmptyState(title: "No recording for this meeting",
-            detail: "A Plaud recording that starts around \(time) will appear here after the next sync.",
+            detail: plaudEnabled ? "A Plaud recording that starts around \(time) will appear here after the next sync." : "",
             icon: .objectMic, button: "Attach recording", action: attach)
     }
 }

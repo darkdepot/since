@@ -83,7 +83,7 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
         }
     }
     private let defaults: UserDefaults
-    private let login: any LoginItemController
+    let login: any LoginItemController
     private let applyAppearance: (NSAppearance.Name?) -> Void
     public init(defaults: UserDefaults, login: any LoginItemController,
                 applyAppearance: @escaping (NSAppearance.Name?) -> Void = { _ in }) {
