@@ -54,10 +54,10 @@ extension MeetDatabase {
         }
         return result
     }
-    @MainActor @discardableResult public func setSummary(id: UUID, markdown: String) async throws -> NoteSummary {
-        try await setSummary(meeting: id.uuidString, markdown: markdown, timeZone: .current)
+    @MainActor @discardableResult public func setSummary(id: UUID, markdown: String, at date: Date? = nil) async throws -> NoteSummary {
+        try await setSummary(meeting: id.uuidString, markdown: markdown, timeZone: .current, at: date)
     }
-    @MainActor func setSummary(meeting: String, markdown: String, timeZone: TimeZone) async throws -> NoteSummary {
+    @MainActor func setSummary(meeting: String, markdown: String, timeZone: TimeZone, at explicitDate: Date? = nil) async throws -> NoteSummary {
         // A title is matched against every card in a read first; the write
         // transaction then re-resolves only that card's id.
         let reference = UUID(uuidString: meeting) != nil ? meeting
@@ -66,7 +66,7 @@ extension MeetDatabase {
             let card = try MeetingCardResolver.resolve(reference, timeZone: timeZone, in: db)
             let old = try Self.summary(card.id, in: db)
             // Stored precision is milliseconds; even back-to-back calls get a new app timestamp.
-            let date = max(Date(), (old.flatMap { PlaudTime.parseUTC($0.writtenAt) } ?? .distantPast).addingTimeInterval(0.001))
+            let date = max(explicitDate ?? Date(), (old.flatMap { PlaudTime.parseUTC($0.writtenAt) } ?? .distantPast).addingTimeInterval(0.001))
             let summary = NoteSummary(id: card.id, body: markdown, writtenAt: Self.timestamp(date))
             try Self.store(summary, in: db)
             return summary

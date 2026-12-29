@@ -65,8 +65,13 @@ enum MeetEmptyMetrics {
 /// or company with no meetings), the approved Inbox look.
 struct MeetEmptyState: View {
     enum Layout { case inline, stacked }
+    static func emptyMeetingsDetail(plaudEnabled: Bool) -> String {
+        plaudEnabled
+            ? "Start a recording or connect Plaud — meetings will appear here."
+            : "Start a recording — meetings will appear here."
+    }
     var title = "No meetings yet"
-    var detail = "Start a recording or connect Plaud — meetings will appear here."
+    var detail = Self.emptyMeetingsDetail(plaudEnabled: true)
     var icon: MeetIcon = .objectWaveform
     /// A Lucide glyph instead of `icon` (People `users`, Companies `building-2`).
     var lucide: String? = nil
@@ -89,6 +94,10 @@ struct MeetEmptyState: View {
     /// Plaud has no transcript for the recording and is not making one.
     static var noTranscript: Self {
         .init(title: "No transcript", detail: "Plaud has no transcript for this recording. If you transcribe it in Plaud, it will appear here after the next sync.", icon: .objectWaveform)
+    }
+    /// Imported recording without a transcript while Plaud is turned off.
+    static var noTranscriptWithoutPlaud: Self {
+        .init(title: "No transcript", detail: "", icon: .objectWaveform)
     }
     /// This Mac recorded the meeting and recognition finished, but nobody spoke.
     static var noSpeech: Self {
@@ -127,8 +136,10 @@ struct MeetEmptyState: View {
                 else { MeetIconView(icon: icon).foregroundStyle(MeetColor.textPrimary.color) }
                 Text(title).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
             }
-            Text(detail).meetText(.body).foregroundStyle(MeetColor.textSecondary.color)
-                .multilineTextAlignment(.center).frame(maxWidth: MeetLayout.bodyWidth)
+            if !detail.isEmpty {
+                Text(detail).meetText(.body).foregroundStyle(MeetColor.textSecondary.color)
+                    .multilineTextAlignment(.center).frame(maxWidth: MeetLayout.bodyWidth)
+            }
             if let button, let copied {
                 MeetCopyButton(title: button, copied: copied, action: action).padding(.top, MeetSpace.s075)
             } else if let button {

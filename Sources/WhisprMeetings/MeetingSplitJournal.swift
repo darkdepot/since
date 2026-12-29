@@ -65,6 +65,21 @@ extension MeetingStore {
                 let staged = try disk.stageSplit(plan, target, source: meeting, operation: operation, trim: trim)
                 return try disk.db.write { db in
                     let duration = try Self.validateSplit(db, meeting, at: cut, trimming: trim != nil)
+                    // Abort before mutating the catalog if a damaged WAV's only intact audio lives in packed m4a.
+                    for (ch, part) in staged.lost {
+                        if let packed = try MeetingDatabase.packedAudio(db, meeting: meeting, channel: ch, root: disk.root),
+                           packed.state != .remote,
+                           !packed.unreadableParts.contains(part.number),
+                           let partStart = try? PCMClock.frame(part.startUS),
+                           partStart + Int64(part.sampleCount) <= packed.frames,
+                           (try? PackedAudioCodec.verifyIntegrity(
+                               file: packed.file,
+                               expectedSHA256: packed.sha256,
+                               expectedFrames: packed.frames
+                           )) != nil {
+                            throw MeetingAudioError.invalidWAV
+                        }
+                    }
                     try MeetingDatabase.saveSplitRows(db, meeting)
                     for (ch, part) in staged.lost {
                         try MeetingDatabase.markUnreadable(db, part, meeting, ch)
@@ -150,12 +165,15 @@ extension MeetingStore {
 extension MeetingDatabase {
     // Keep only the source rows changed by splitAnalysis, separately from the text-free journal.
     // One outstanding operation per catalog. The shadow tables live only until the decision.
-    static let splitTables = ["parts", "gaps", "tracks", "meetingDevices", "words", "activity",
+    static let splitTables = ["packedAudio", "parts", "gaps", "tracks", "meetingDevices", "words", "activity",
                               "echoParts", "turns", "assignments", "recordingRanges", "cutPieces", "clippedWords",
                               "voiceGroups", "voiceNames", "voiceRejections"]
 
+    /// Tables from `splitTables` carried in meeting sync content (U5: without `cutPieces` or local `packedAudio`).
+    static let syncTables = splitTables.filter { $0 != "cutPieces" && $0 != "packedAudio" }
+
     static func splitFilter(_ table: String) -> String {
-        ["parts", "gaps", "tracks", "meetingDevices", "cutPieces", "recordingRanges"].contains(table)
+        ["packedAudio", "parts", "gaps", "tracks", "meetingDevices", "cutPieces", "recordingRanges"].contains(table)
             ? "meeting=?" : "run IN (SELECT id FROM runs WHERE meeting=?)"
     }
 
@@ -164,6 +182,8 @@ extension MeetingDatabase {
             try db.execute(sql: "CREATE TABLE original_\(table) AS SELECT * FROM \(table) WHERE \(splitFilter(table)) ORDER BY rowid",
                            arguments: [source.uuidString])
         }
+        // Any timeline edit invalidates the old packed m4a; original_packedAudio keeps it for rollback.
+        try db.execute(sql: "DELETE FROM packedAudio WHERE meeting=?", arguments: [source.uuidString])
     }
 
     fileprivate static func undoSplit(_ db: Database, _ row: Row) throws {
@@ -271,6 +291,9 @@ extension MeetingDatabase {
             catch CocoaError.fileNoSuchFile {}
             let directory = folder(target).deletingLastPathComponent()
             if try Self.hasDirectory(directory) { try PartFile.syncDirectory(directory) }
+        }
+        if done {
+            try removePackedAudioFiles(source)
         }
         try db.inTransaction {
             if done {

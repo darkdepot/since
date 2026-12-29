@@ -61,7 +61,7 @@ import PDFKit
             XCTAssertEqual(try XCTUnwrap(frames.glyphs[.sidebar]), CGRect(x: collapsed ? 90 : 188, y: 18, width: 16, height: 16))
             XCTAssertEqual(try XCTUnwrap(frames.glyphs[.search]), CGRect(x: collapsed ? 120 : 168, y: 18, width: 16, height: 16))
         }
-        XCTAssertTrue(try toolbarFrames(MeetView(model: model, initialSettings: .plaud)).buttons.isEmpty)
+        XCTAssertTrue(try toolbarFrames(MeetView(model: model, initialSettings: .integrations)).buttons.isEmpty)
         let note = try XCTUnwrap(database.save(recording: syntheticRecord("toolbar-note", "2026-11-04T09:00:00"), transcript: "Test transcript"))
         await model.waitForNotes { !$0.isEmpty }
         model.selectedID = note.id
@@ -86,7 +86,7 @@ import PDFKit
         let home = MeetView(model: model, navigation: navigation)
         let fixtures: [(String, AnyView)] = [
             ("Home expanded", AnyView(home)),
-            ("Settings", AnyView(MeetView(model: model, initialSettings: .plaud)))
+            ("Settings", AnyView(MeetView(model: model, initialSettings: .integrations)))
         ]
         for flag in [nil, false] as [Bool?] {
             for (name, view) in fixtures {

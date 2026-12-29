@@ -20,12 +20,16 @@ extension MeetModel {
 
     /// Reads the engine's facts for the open recording; the page calls it on every status or edit change.
     func refreshTrimSource(for recording: UUID?) async {
-        guard let recording, let store = recordings?.store else { trimSource = nil; return }
+        guard let recording, let controller = recordings, let store = controller.store else { trimSource = nil; return }
         if trimSource?.recording != recording { trimSource = (recording, .loading) }
         let state: TrimSourceState
-        do { state = .loaded(try await store.recordingEditSource(recording)) }
-        catch MeetingAudioError.missingMeeting { state = .missing }
-        catch { state = .missing }
+        if (try? await controller.database.isReceivedSyncMeeting(RecordingNote.id(recording))) == true {
+            state = .received
+        } else {
+            do { state = .loaded(try await store.recordingEditSource(recording)) }
+            catch MeetingAudioError.missingMeeting { state = .missing }
+            catch { state = .missing }
+        }
         guard !Task.isCancelled, selectedNote?.recording?.recordingID == recording else { return }
         trimSource = (recording, state)
     }

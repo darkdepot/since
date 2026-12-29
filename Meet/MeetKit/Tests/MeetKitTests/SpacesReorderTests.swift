@@ -154,7 +154,7 @@ import UniformTypeIdentifiers
 
     func testSettingsSectionSitsBeforeLabels() {
         XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue),
-                       ["Profile", "General", "Calendars", "Plaud", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
+                       ["Profile", "General", "Calendars", "Integrations", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
         XCTAssertEqual(MeetSettingsSection.spaces.lucide, "box")
     }
 

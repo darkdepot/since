@@ -166,10 +166,11 @@ extension MeetingStore {
         var peaks = [Float](repeating: 0, count: max(0, bins))
         guard bins > 0 else { return RecordingWave(durationUS: duration, peaks: []) }
         for track in meeting.tracks {
+            let packedSession = PackedTrackSession(meeting: id, channel: track.channel, disk: disk)
             for part in track.parts {
                 try Task.checkCancellation()
                 guard let samples = try await Self.readPart(part, id: id, channel: track.channel, disk: disk,
-                                                            quarantine: false) else { continue }
+                                                            quarantine: false, packed: packedSession) else { continue }
                 let pcm = vDSP.integerToFloatingPoint(samples, floatingPointType: Float.self)
                 let start = try PCMClock.frame(part.startUS)
                 var offset = 0

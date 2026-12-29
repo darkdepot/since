@@ -74,12 +74,14 @@ struct SummaryDocument: View {
                 Rectangle().fill(MeetColor.borderSubtle.color).frame(height: footer.ruleHeight)
                 HStack(spacing: MeetSpace.s150) {
                     Text(signature).meetDocumentText(footer.labelType).foregroundStyle(MeetColor.textTertiary.color)
+                        .accessibilityIdentifier("meeting-summary-signature")
                         .meetShellMeasurement("summary-signature")
                     Spacer(minLength: .zero)
                 }
             }.padding(.top, footer.topSpacing)
                 .meetShellMeasurement("summary-footer")
         }
+        .accessibilityIdentifier("meeting-summary-content")
     }
 }
 

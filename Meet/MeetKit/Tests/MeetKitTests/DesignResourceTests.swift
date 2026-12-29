@@ -81,7 +81,7 @@ final class LinkDesignResourceTests: XCTestCase {
             XCTAssertNil(MeetIcon.bundle.image(forResource: NSImage.Name(removed)), "\(removed) must not be bundled")
             XCTAssertFalse(sources.contains(removed), "\(removed) must not remain in SOURCES.md")
         }
-        XCTAssertEqual(MeetSettingsSection.plaud.icon, .objectWaveform)
+        XCTAssertEqual(MeetSettingsSection.integrations.icon, .objectWaveform)
     }
 
     func testThirdPartyNoticesCoversEveryBuildPackageVendoredEditorAssetsAndModels() throws {

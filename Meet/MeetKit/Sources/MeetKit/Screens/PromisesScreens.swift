@@ -43,6 +43,7 @@ struct PromisesListScreen: View {
                 .meetListChanges(promises.groups.flatMap { [$0.direction.rawValue] + $0.promises.map(\.id.uuidString) })
                 .padding(.horizontal, MeetSpace.s100).padding(.bottom, MeetSpace.s200)
             }
+            .accessibilityIdentifier("promises-list")
         }
     }
     private func row(_ promise: Promise) -> some View {

@@ -42,7 +42,7 @@ import AppKit
                 let surface = MeetColor.nsColor(hex: try XCTUnwrap(MeetColor.bgSurface.hex(dark: scheme == .dark))).usingColorSpace(.sRGB)!
                 for index in 0..<min(count, 3) {
                     var rowInk = 0
-                    for y in (192 + index * 56)..<(210 + index * 56) {
+                    for y in (220 + index * 56)..<(238 + index * 56) {
                         for x in 350..<700 {
                             guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
                             if abs(color.redComponent - surface.redComponent) + abs(color.greenComponent - surface.greenComponent) + abs(color.blueComponent - surface.blueComponent) > 0.15 { rowInk += 1 }

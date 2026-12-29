@@ -27,6 +27,7 @@ import SwiftUI
             await source.setFailure(error)
             let db = try MeetDatabase(url: nil)
             let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
+            preferences.plaudEnabled = true
             let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
             let calendars = CalendarModel.preview()
 
@@ -55,8 +56,10 @@ import SwiftUI
         let db = try MeetDatabase(url: nil)
 
         let failingSignIn = SignInFailureSource(signInError: .network, auth: .notSignedIn)
+        let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
+        firstPrefs.plaudEnabled = true
         let firstLaunch = MeetModel(source: failingSignIn, database: db,
-                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
+                                    preferences: firstPrefs,
                                     timeZone: .gmt, now: { self.now })
         await firstLaunch.connect()
 
@@ -261,8 +264,10 @@ import SwiftUI
         await source.setAuth(.notSignedIn)
         let calendars = CalendarModel.preview()
 
+        let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
+        firstPrefs.plaudEnabled = true
         let firstLaunch = MeetModel(source: source, database: db,
-                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
+                                    preferences: firstPrefs,
                                     timeZone: .gmt, now: { self.now })
         await firstLaunch.start()
 
@@ -283,7 +288,7 @@ import SwiftUI
             XCTAssertFalse(button.hasError)
             XCTAssertEqual(button.accessibilityValue, "")
             let generalText = try renderFlat(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700))
-            XCTAssertTrue(generalText.contains("Sign in to Plaud in Settings › Plaud."))
+            XCTAssertTrue(generalText.contains("Sign in to Plaud in Settings › Integrations."))
             XCTAssertFalse(generalText.contains("Failed ") || generalText.contains("Last sync failed "))
         }
         XCTAssertNil(DefaultsFeedPreferences(defaults: defaults, now: first).plaudFailure)

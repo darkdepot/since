@@ -8,7 +8,11 @@ import Combine
     var lastFullScan: Date?
     var automaticSync = true
     var hasConnected = false
-    init(_ firstLaunch: Date) { self.firstLaunch = firstLaunch }
+    var plaudEnabled: Bool?
+    init(_ firstLaunch: Date, plaudEnabled: Bool? = true) {
+        self.firstLaunch = firstLaunch
+        self.plaudEnabled = plaudEnabled
+    }
 }
 
 @MainActor final class MeetModelTests: XCTestCase {

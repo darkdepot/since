@@ -11,7 +11,7 @@ import AppKit
         for state in [MeetControlState.normal, .hover, .active, .focus, .disabled] {
             XCTAssertEqual(try render(MeetSidebarItem(title: "Home", icon: .navHome)
                 .environment(\.meetPreviewState, state).frame(width: 200)).pixelsHigh, 32)
-            XCTAssertEqual(try render(MeetSettingsNavItem(title: "Plaud", icon: .objectWaveform)
+            XCTAssertEqual(try render(MeetSettingsNavItem(title: "Integrations", icon: .objectWaveform)
                 .environment(\.meetPreviewState, state).frame(width: 200)).pixelsHigh, 32)
         }
         XCTAssertEqual(try render(MeetSettingsNavItem(title: "Back to app", icon: .navBack, back: true).frame(width: 200)).pixelsHigh, 32)
@@ -30,7 +30,7 @@ import AppKit
     }
 
     func testSettingsSidebarMeasuresEveryChildAtExplicitFinalY() throws {
-        let frames = try shellFrames(MeetAppSidebar(settings: .constant(true), section: .constant(.plaud), showsRecording: true), width: 216, height: 640)
+        let frames = try shellFrames(MeetAppSidebar(settings: .constant(true), section: .constant(.integrations), showsRecording: true), width: 216, height: 640)
         let expected: [String: CGRect] = [
             "window-buttons": CGRect(x: 8, y: 14, width: 200, height: 24),
             "back": CGRect(x: 8, y: 58, width: 200, height: 32),
@@ -38,7 +38,7 @@ import AppKit
             "Profile": CGRect(x: 8, y: 134, width: 200, height: 32),
             "General": CGRect(x: 8, y: 167, width: 200, height: 32),
             "Calendars": CGRect(x: 8, y: 200, width: 200, height: 32),
-            "Plaud": CGRect(x: 8, y: 233, width: 200, height: 32),
+            "Integrations": CGRect(x: 8, y: 233, width: 200, height: 32),
             "Recording": CGRect(x: 8, y: 266, width: 200, height: 32),
             "Spaces": CGRect(x: 8, y: 299, width: 200, height: 32),
             "Labels": CGRect(x: 8, y: 332, width: 200, height: 32),
@@ -47,11 +47,11 @@ import AppKit
             "Storage": CGRect(x: 8, y: 431, width: 200, height: 32)
         ]
         XCTAssertEqual(frames, expected)
-        let ordinary = try shellFrames(MeetAppSidebar(settings: .constant(true), section: .constant(.plaud)),
+        let ordinary = try shellFrames(MeetAppSidebar(settings: .constant(true), section: .constant(.integrations)),
                                        width: 216, height: 640)
         XCTAssertNil(ordinary["Recording"])
         XCTAssertEqual(ordinary["Spaces"]?.minY, 266)
-        XCTAssertEqual(Set(MeetSettingsSection.allCases.map(\.rawValue)), ["Profile", "General", "Calendars", "Labels", "Spaces", "Plaud", "Recording", "Summary", "Storage", "Promise statuses"])
+        XCTAssertEqual(Set(MeetSettingsSection.allCases.map(\.rawValue)), ["Profile", "General", "Calendars", "Labels", "Spaces", "Integrations", "Recording", "Summary", "Storage", "Promise statuses"])
     }
 
     func testDetailsUsesFourPointOutset() throws {

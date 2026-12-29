@@ -38,7 +38,7 @@ extension MeetingDatabase {
             }
         }
         for table in ["runs", "people", "referenceTurns", "referencePeople", "referenceWindows", "voiceReferences",
-                      "syntheticVoiceMeetings", "meetingDevices", "meetingNumbers", "gaps", "parts", "tracks"]
+                      "syntheticVoiceMeetings", "meetingDevices", "meetingNumbers", "packedAudio", "gaps", "parts", "tracks"]
             where try db.tableExists(table) {
             try db.execute(sql: "DELETE FROM \(table) WHERE meeting=?", arguments: key)
         }
@@ -214,7 +214,7 @@ extension MeetingDatabase {
 
     // Keep one wakeup for a library that stays open past the next deadline, a failed expiry,
     // or a confirmed split/trim/restore waiting for cleanup retry.
-    func scheduleExpiry(_ db: Database, afterAttempt: Bool = false) throws {
+    func scheduleExpiry(_ db: Database, afterAttempt: Bool = false, failed: Bool = false) throws {
         let hasDoneSplit = try Int.fetchOne(db, sql: "SELECT 1 FROM splitJournal WHERE kind!='expire' AND state='done'") != nil
         let hasSplit = try Int.fetchOne(db, sql: "SELECT 1 FROM splitJournal WHERE kind!='expire'") != nil
         let hasPendingExpire = try Int.fetchOne(db, sql: "SELECT 1 FROM splitJournal WHERE kind='expire'") != nil
@@ -232,7 +232,7 @@ extension MeetingDatabase {
         }
         let now = Date().timeIntervalSince1970
         let pieceDelay = nextPiece.map { max(0, $0 - now) }
-        let needsRetry = hasDoneSplit || hasPendingExpire || (hasSplit && pieceDelay != nil && pieceDelay! <= 0)
+        let needsRetry = hasDoneSplit || hasPendingExpire || (failed && nextPiece != nil) || (hasSplit && pieceDelay != nil && pieceDelay! <= 0)
         updateExpiryTask { state in
             if !needsRetry {
                 state.retryAt = nil
@@ -255,7 +255,8 @@ extension MeetingDatabase {
             }
             let remainingSeconds = Double(remainingRetry.components.seconds)
                 + Double(remainingRetry.components.attoseconds) / 1e18
-            if !hasSplit, let pieceDelay, pieceDelay < remainingSeconds {
+            if !hasSplit, let pieceDelay, pieceDelay > 0, pieceDelay < remainingSeconds,
+               hasDoneSplit || hasPendingExpire || !failed {
                 state.id = UUID()
                 state.retryAt = nil
                 state.task?.cancel()
@@ -394,7 +395,7 @@ extension MeetingDatabase {
                 if firstError == nil { firstError = error }
             }
             do {
-                try db.read { try scheduleExpiry($0, afterAttempt: true) }
+                try db.read { try scheduleExpiry($0, afterAttempt: true, failed: firstError != nil) }
             } catch {
                 if firstError == nil { firstError = error }
                 scheduleExpiryRetry()

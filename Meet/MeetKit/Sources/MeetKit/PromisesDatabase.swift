@@ -359,11 +359,11 @@ extension MeetDatabase {
     /// `materializing`: a live calendar event missing from the database is stored
     /// first, the same path `save_document` and `update_meeting` use.
     public func createPromise(_ draft: PromiseDraft, by actor: PromiseActor = .owner, at date: Date = Date(),
-                              materializing live: MeetMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
+                              id: UUID = UUID(), materializing live: MeetMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
         let color = live == nil ? nil : profileColor()
         return try writer.write { db in
             try Self.materialize(live, as: draft.cardID, color: color, in: db)
-            return try Self.createPromise(draft, by: actor, at: date, in: db)
+            return try Self.createPromise(draft, by: actor, at: date, id: id, in: db)
         }
     }
     /// Field changes, one event per changed field.
@@ -439,7 +439,7 @@ extension MeetDatabase {
 
     // MARK: Transaction bodies (shared with the agent save)
 
-    static func createPromise(_ draft: PromiseDraft, by actor: PromiseActor, at date: Date, in db: Database) throws -> (promise: PromiseRecord, created: Bool) {
+    static func createPromise(_ draft: PromiseDraft, by actor: PromiseActor, at date: Date, id: UUID = UUID(), in db: Database) throws -> (promise: PromiseRecord, created: Bool) {
         let status = try requireStatus(draft.status.id, in: db)
         if actor.isAgent, status.stage != .triage {
             throw PromiseError.invalid("An agent creates promises only in a triage status (New by default). Change the status in a second call by id.")
@@ -467,7 +467,7 @@ extension MeetDatabase {
             return (existing, false)
         }
         let speaker = try draft.quoteAt.flatMap { try anchor(cardID: draft.cardID, at: $0, quote: quote, in: db)?.speaker } ?? ""
-        let id = UUID(), stamp = timestamp(date)
+        let stamp = timestamp(date)
         try db.execute(sql: """
             INSERT INTO promises(id, title, description, status, direction, personID, personName, dueDate, dueText,
                                  cardID, quote, quoteAt, quoteSpeaker, closedAt, createdAt, updatedAt)

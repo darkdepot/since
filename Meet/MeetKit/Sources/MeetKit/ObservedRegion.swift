@@ -27,8 +27,9 @@ enum ObservedRegion {
     static let inboxPromises = promises + people + cards
     static let spaces = tables("spaces", "spaceResources", "cardSpaces", "cardSpaceProposals", "calendarSpaces", "personSpaces")
     static let spacePage = spaces + promises + attendance + cards
-    /// `derivedPersonSpaces`: attendance, meeting starts, first links and the space rows.
-    static let derivedPersonSpaces = tables("meetingPeople", "meetings", "noteMeetings", "cardSpaces", "personSpaces")
+    /// `derivedPersonSpaces`: attendance, meeting starts, primary links and the space rows.
+    static let derivedPersonSpaces: Region = tables("meetingPeople", "meetings", "noteMeetings", "cardSpaces", "personSpaces", "deletedPlaudIDs")
+        + [Table("notes").select(Column("id"), Column("plaudID"))]
     static let directory = tables("companies", "companyDomains", "companyLogos", "ownerEmails", "labels")
     static let peopleCounts = attendance + cards
     static let companyCounts = tables("companies", "companyDomains", "companyLogos", "ownerEmails") + attendance + cards

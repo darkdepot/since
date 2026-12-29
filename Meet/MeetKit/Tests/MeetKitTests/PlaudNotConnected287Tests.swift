@@ -20,6 +20,7 @@ import WhisprCore
             await source.setFailure(error)
             let db = try MeetDatabase(url: nil)
             let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
+            preferences.plaudEnabled = true
             XCTAssertFalse(preferences.hasConnected)
             let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
             let calendars = CalendarModel.preview()
@@ -51,7 +52,7 @@ import WhisprCore
                         .environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)
                         .environment(\.colorScheme, scheme).frame(width: 700)
                 )
-                XCTAssertTrue(general.contains("Sign in to Plaud in Settings › Plaud."), "Missing calm Plaud hint in \(scheme): \(general)")
+                XCTAssertTrue(general.contains("Sign in to Plaud in Settings › Integrations."), "Missing calm Plaud hint in \(scheme): \(general)")
                 XCTAssertFalse(general.contains("Failed ") || general.contains("Last sync failed "), "Settings › General must stay calm in \(scheme): \(general)")
             }
 
@@ -75,6 +76,7 @@ import WhisprCore
         let source = ThrowingAuthSource(error: .toolMissing)
         let db = try MeetDatabase(url: nil)
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
+        preferences.plaudEnabled = true
         let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
 
         await model.start()
@@ -94,6 +96,7 @@ import WhisprCore
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
         let seeded = DefaultsFeedPreferences(defaults: defaults, now: first)
+        seeded.plaudEnabled = true
         seeded.plaudFailure = SyncFailure(message: PlaudError.notSignedIn.localizedDescription, date: first)
         let source = ThrowingAuthSource(error: .toolMissing)
         let db = try MeetDatabase(url: nil)

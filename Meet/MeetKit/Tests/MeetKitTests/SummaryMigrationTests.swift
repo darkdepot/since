@@ -3,11 +3,12 @@ import GRDB
 @testable import MeetKit
 
 // Independent wire/schema expectation; never derive this from the migrator.
-let expectedLatestMeetMigrationID = "v27-continuation-pieces"
+let expectedLatestMeetMigrationID = "v30-fts-secure-delete"
 let recordingEditAdditions = Set([
     "recordingEditLocks", "recordingEdits", "recordingSummaries", "recordingPieces", "recordingErasures",
     "promiseQuoteSources", "promiseQuoteSources_recording",
-    "recordingCutQuotes", "recordingCutQuotes_piece", "recordingCutQuotes_promise", "recordingCutQuotes_recording"
+    "recordingCutQuotes", "recordingCutQuotes_piece", "recordingCutQuotes_promise", "recordingCutQuotes_recording",
+    "syncMeetings", "syncMeetings_queue", "syncState", "syncResetTombstones"
 ]).union([
     "notes", "noteTitles", "noteSummaries", "noteBodies", "noteProfiles", "noteLinks", "noteMeetings",
     "cardSpaces", "cardSpaceProposals", "documentMeetings", "promises", "promiseEvents", "documents",
@@ -37,7 +38,7 @@ final class SummaryMigrationTests: XCTestCase {
         let db = try MeetDatabase(url: url)
         try db.writer.write { database in
             XCTAssertEqual(try Self.existingState(database), before)
-            XCTAssertEqual(try String.fetchAll(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", expectedLatestMeetMigrationID])
+            XCTAssertEqual(try String.fetchAll(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", expectedLatestMeetMigrationID])
             XCTAssertTrue(try Row.fetchAll(database, sql: "PRAGMA foreign_key_list(noteSummaries)").isEmpty)
             XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'migration'"), 1)
             try database.execute(sql: "INSERT INTO noteSummaries VALUES (?, 'old', 'old-time'); INSERT INTO noteSummaries VALUES (?, 'replacement', 'new-time');", arguments: [id, id])

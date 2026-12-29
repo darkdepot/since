@@ -11,6 +11,7 @@ struct MeetSidebarItem: View {
     /// A count on the right (Inbox).
     var trailing: String? = nil
     var active = false
+    var identifier: String? = nil
     var action: () -> Void = {}
     @State private var hover = false
     @FocusState private var focus: Bool
@@ -35,6 +36,17 @@ struct MeetSidebarItem: View {
                 .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
         }.buttonStyle(.plain).meetHover($hover).focused($focus).focusEffectDisabled()
             .meetFocus(focus || preview == .focus, radius: MeetRadius.item)
+            .meetAccessibilityIdentifier(identifier)
+    }
+}
+
+extension View {
+    @ViewBuilder func meetAccessibilityIdentifier(_ identifier: String?) -> some View {
+        if let identifier {
+            self.accessibilityIdentifier(identifier)
+        } else {
+            self
+        }
     }
 }
 struct MeetSettingsNavItem: View {
@@ -165,7 +177,7 @@ struct MeetWindowTopBar: View {
         HStack(spacing: MeetSpace.s200) {
             if !fullScreen { Color.clear.frame(width: MeetSize.trafficWidth, height: MeetSize.iconXs) }
             if let back {
-                MeetButton(variant: .secondary, size: .sm, icon: .navBack, secondIcon: .navHome, iconColor: .textBody, horizontalPadding: MeetSpace.s150, action: back).accessibilityLabel("Back to Home").meetShellMeasurement("note-back")
+                MeetButton(variant: .secondary, size: .sm, icon: .navBack, secondIcon: .navHome, iconColor: .textBody, horizontalPadding: MeetSpace.s150, action: back).accessibilityLabel("Back to Home").accessibilityIdentifier("note-back-button").meetShellMeasurement("note-back")
             }
             // Breadcrumbs sit 8 pt after Back (the bar spaces its items 16).
             if let breadcrumb { breadcrumb.padding(.leading, -MeetSpace.s100).meetShellMeasurement("document-breadcrumb") }

@@ -5,7 +5,14 @@ import SwiftUI
 /// a database that failed to open says so with Try again instead of «0 recordings».
 struct StorageScreen: View {
     @Bindable var model: MeetModel
-    @State private var size: Int64?
+    @State private var size = "Measuring…"
+    private var recordingsDirectory: URL? { (model.recordings?.settings ?? model.recordingSettings)?.directory }
+    private struct SizeKey: Equatable {
+        let count: Int
+        let location: URL?
+        let recordings: URL?
+        let resetting: Bool
+    }
     var body: some View {
         let location = model.databaseLocation
         VStack(alignment: .leading, spacing: MeetSpace.s300) {
@@ -17,7 +24,7 @@ struct StorageScreen: View {
                 MeetSettingsRow(title: "Recordings", detail: model.databaseError == nil ? MeetCount.phrase(model.noteCount, "recording") : "Unavailable") { EmptyView() }
                 if let location {
                     MeetCardDivider()
-                    MeetSettingsRow(title: "Size", detail: size.map(StorageUsage.text) ?? "Measuring…") { EmptyView() }
+                    MeetSettingsRow(title: "Size", detail: size) { EmptyView() }
                     MeetCardDivider()
                     MeetSettingsRow(title: "Location", detail: StorageUsage.displayPath(location)) {
                         MeetButton(title: "Show in Finder", variant: .secondary) { StorageUsage.reveal(location) }
@@ -38,14 +45,31 @@ struct StorageScreen: View {
             }
         }
         .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
-        .task(id: model.noteCount) {
-            guard let location else { size = nil; return }
-            size = await Task.detached(priority: .utility) { StorageUsage.bytes(at: location) }.value
+        .task(id: SizeKey(count: model.noteCount, location: location, recordings: recordingsDirectory,
+                          resetting: model.recordings?.resetting ?? false)) {
+            guard let location else { size = "Measuring…"; return }
+            let recordings = recordingsDirectory
+            let work = Task.detached(priority: .utility) {
+                try await StorageUsage.totalBytes(database: location, recordings: recordings)
+            }
+            do {
+                let bytes = try await withTaskCancellationHandler {
+                    try await work.value
+                } onCancel: {
+                    work.cancel()
+                }
+                if !Task.isCancelled { size = StorageUsage.text(bytes) }
+            } catch is CancellationError {
+                return
+            } catch {
+                if !Task.isCancelled { size = "Unavailable" }
+            }
         }
     }
 }
 
-/// The database on disk: the SQLite file with its WAL and shared-memory sidecars.
+/// The database on disk: the SQLite file with its WAL and shared-memory sidecars,
+/// plus the local recordings folder when available.
 enum StorageUsage {
     static func bytes(at url: URL) -> Int64 {
         ["", "-wal", "-shm"].reduce(Int64(0)) { total, suffix in
@@ -53,6 +77,11 @@ enum StorageUsage {
             let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? NSNumber)?.int64Value ?? 0
             return total + size
         }
+    }
+    static func totalBytes(database: URL, recordings: URL?) async throws -> Int64 {
+        let databaseBytes = bytes(at: database)
+        guard let recordings else { return databaseBytes }
+        return databaseBytes + (try await RecordingSettings.recordingBytes(in: recordings))
     }
     static func text(_ bytes: Int64) -> String {
         bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)

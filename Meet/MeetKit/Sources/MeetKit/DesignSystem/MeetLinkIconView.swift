@@ -5,10 +5,12 @@ import AppKit
 /// every resource a template and would discard the original PNG brand colors.
 struct MeetLinkIconView: View {
     let url: URL
-    var store: FaviconStore = .shared
+    var store: FaviconStore? = nil
+    @Environment(\.meetFaviconStore) private var environmentStore
     @Environment(\.colorScheme) private var scheme
     /// Decoded once per favicon, not on every body (it redraws on hover and theme changes).
     @State private var image: NSImage?
+    private var faviconStore: FaviconStore { store ?? environmentStore }
 
     var body: some View {
         Group {
@@ -37,9 +39,9 @@ struct MeetLinkIconView: View {
         .task(id: url) {
             image = nil
             guard BuiltInLinkIcon.match(url) == nil else { return }
-            guard let result = await store.icon(for: url), !Task.isCancelled else { return }
+            guard let result = await faviconStore.icon(for: url), !Task.isCancelled else { return }
             image = FaviconImages.image(result)
-            let refreshed = await store.finishRefresh(for: url)
+            let refreshed = await faviconStore.finishRefresh(for: url)
             guard !Task.isCancelled else { return }
             if let refreshed { image = FaviconImages.image(refreshed) }
         }

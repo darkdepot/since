@@ -85,8 +85,13 @@ public struct MeetingCardResolver: Sendable {
     }
     /// Card id -> card for only these ids; same entries as the full index has for them.
     static func cards(_ ids: some Sequence<UUID>, in database: Database) throws -> [UUID: MeetingCard] {
+        let wanted = Set(ids)
+        guard !wanted.isEmpty else { return [:] }
+        let snapshot = try MeetDatabase.fetchMeetingSnapshot(database, matching: wanted)
         var result: [UUID: MeetingCard] = [:]
-        for id in Set(ids) { if let card = try card(id, in: database) { result[id] = card } }
+        for card in Self(snapshot: snapshot).cards where wanted.contains(card.id) {
+            result[card.id] = card
+        }
         return result
     }
 
@@ -94,8 +99,17 @@ public struct MeetingCardResolver: Sendable {
         let meetings = Dictionary(uniqueKeysWithValues: snapshot.meetings.map { ($0.id, $0) })
         let links = Dictionary(uniqueKeysWithValues: snapshot.links.map { ($0.noteID, $0.meetingID) })
         let occupied = Set(snapshot.notes.compactMap { links[$0.id] }).subtracting(snapshot.linkedCalendarPages)
-        cards = (snapshot.notes.map { MeetingCard(recording: $0, meeting: links[$0.id].flatMap { meetings[$0] }, profile: snapshot.profiles[$0.id], meetingProfile: links[$0.id].flatMap { snapshot.profiles[$0] }) }
-            + snapshot.meetings.filter { !occupied.contains($0.id) }.map(snapshot.calendarCard))
+        let meetingsWithOwnRecording = Set(snapshot.notes.compactMap { note -> UUID? in
+            guard note.recordingID != nil, let meetingID = links[note.id], meetings[meetingID] != nil else { return nil }
+            return meetingID
+        })
+        cards = (snapshot.notes.map { note in
+            let meeting = links[note.id].flatMap { meetings[$0] }
+            let isSecondary = note.recordingID == nil && meeting.map { meetingsWithOwnRecording.contains($0.id) } == true
+            return MeetingCard(recording: note, meeting: meeting, profile: snapshot.profiles[note.id],
+                               meetingProfile: meeting.flatMap { snapshot.profiles[$0.id] },
+                               isSecondaryRecording: isSecondary)
+        } + snapshot.meetings.filter { !occupied.contains($0.id) }.map(snapshot.calendarCard))
             .sorted { $0.date == $1.date ? $0.id.uuidString < $1.id.uuidString : $0.date > $1.date }
     }
 

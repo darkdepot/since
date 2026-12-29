@@ -104,7 +104,7 @@ public struct MeetView: View {
         MeetRoot(searchPresented: model.searchPresented, layoutKind: windowLayout) {
             Group {
                 if nativeControls {
-                    MeetSplitView(navigation: navigation) { sidebar } content: { mainPanel }
+                    MeetSplitView(navigation: navigation, appStorage: model.defaults, faviconStore: model.faviconStore) { sidebar } content: { mainPanel }
                 } else {
                     // Render the same columns without an AppKit controller in image tests.
                     HStack(spacing: .zero) {
@@ -188,6 +188,8 @@ public struct MeetView: View {
         .environment(\.meetSpaces, spaces)
         .environment(\.meetOwner, profile)
         .environment(\.meetLinkDrafts, model.linkDrafts)
+        .environment(\.meetFaviconStore, model.faviconStore)
+        .defaultAppStorage(model.defaults)
         // People changes (any card write) reach the participant chips, not this body.
         .modifier(MeetParticipantScope(people: people, link: { participantLink(revision: $0) }))
         .onChange(of: model.days, initial: true) { _, _ in
@@ -367,7 +369,7 @@ public struct MeetView: View {
                                 model.setSettingsPresented(false)
                                 spaces.open(id)
                             }
-                        case .plaud: PlaudScreen(model: model)
+                        case .integrations: PlaudScreen(model: model)
                         case .recording:
                             if let recording { RecordingScreen(model: recording) }
                         case .summary: SummarySettingsScreen(model: general)

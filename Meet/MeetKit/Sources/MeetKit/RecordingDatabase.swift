@@ -115,6 +115,7 @@ extension MeetDatabase {
             }
         }
         try db.execute(sql: """
+            DELETE FROM syncMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');
             DELETE FROM noteMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');
             DELETE FROM meetings WHERE id NOT IN (\(keptMeetings));
             DELETE FROM noteTitles WHERE id NOT IN (SELECT id FROM meetings UNION SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');

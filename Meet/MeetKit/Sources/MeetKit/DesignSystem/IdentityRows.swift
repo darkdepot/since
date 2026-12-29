@@ -137,6 +137,7 @@ struct MeetNoteRow: View {
         // One spoken label: combining child elements left a stray space before a comma.
         .accessibilityLabel(Self.spokenLabel(title: title, detail: detail, space: cardID.flatMap { spaces?.space(forCard: $0)?.name },
                                              time: time, summary: summary))
+        .meetAccessibilityIdentifier(cardID.map { "meeting-row-\($0.uuidString)" })
         .overlay(alignment: .topTrailing) {
             if let personLink {
                 MeetAvatarStack(names: names, compact: true, people: linked, open: personLink.open)
@@ -293,6 +294,7 @@ struct MeetNoteHeader: View {
                 } else {
                     Text(title).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
+                        .accessibilityIdentifier("note-header-title")
                         .meetEditTrigger("Rename", enabled: rename != nil) { rename?() }
                 }
             }.meetShellMeasurement("note-title")

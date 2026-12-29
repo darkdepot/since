@@ -29,6 +29,21 @@ enum MeetNoteSidebarMetrics {
     static let gallerySampleHeight: CGFloat = 256
 }
 
+/// One recording row in the meeting sidebar's Recording property.
+struct MeetSidebarRecording: Identifiable, Equatable, Sendable {
+    let id: UUID
+    let recordedHere: Bool
+    let length: String?
+    let isCurrent: Bool
+    var showPlaudName = true
+    var label: String {
+        if recordedHere { return length.map { "This Mac · " + $0 } ?? "This Mac" }
+        if !showPlaudName { return length ?? "Recording" }
+        return length.map { "Plaud · " + $0 } ?? "Plaud"
+    }
+    var icon: MeetIcon { recordedHere ? .objectMic : .objectWaveform }
+}
+
 struct MeetNoteSidebar: View {
     let date: String
     var meeting: MeetMeeting? = nil
@@ -39,6 +54,11 @@ struct MeetNoteSidebar: View {
     /// «Plaud · 1 h 50 min»: `MeetDuration`, matching the Inbox format.
     var recordingLength: String? = nil
     var recordedHere = false
+    var plaudEnabled = true
+    /// All recordings of this meeting, own recordings first. When empty, falls back to
+    /// `recordedHere` and `recordingLength` for single-recording callers and previews.
+    var recordings: [MeetSidebarRecording] = []
+    var openRecording: (UUID) -> Void = { _ in }
     var callApp: String? = nil
     var participants: [String] = []
     /// Card id (recording or calendar meeting): participants linked to people come from `meetingPeople`.
@@ -46,6 +66,12 @@ struct MeetNoteSidebar: View {
     var talks: [RecordingTranscript.Talk]? = nil
     @Environment(\.meetParticipantLink) private var link
     @Environment(\.meetSpaces) private var spaces
+    private var displayedRecordings: [MeetSidebarRecording] {
+        if !recordings.isEmpty { return recordings }
+        if recordedHere { return [MeetSidebarRecording(id: cardID ?? UUID(), recordedHere: true, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
+        if let recordingLength { return [MeetSidebarRecording(id: cardID ?? UUID(), recordedHere: false, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
+        return []
+    }
     static func duration(_ microseconds: Int64) -> String {
         if microseconds == 0 { return "—" }
         if microseconds < 1_000_000 { return "<1 sec" }
@@ -84,18 +110,41 @@ struct MeetNoteSidebar: View {
                 if meeting != nil || callApp == nil || recordingLength != nil {
                     MeetSidebarEventProperty(meeting: meeting, editable: editable, open: pickerPresented, action: chooseMeeting) { pickerContent }
                 }
-                if recordedHere {
+                if displayedRecordings.count == 1, let recording = displayedRecordings.first {
                     MeetSidebarProperty(label: "Recording") {
-                        MeetIconView(icon: .objectMic, size: MeetSize.iconSm).foregroundStyle(MeetColor.textBody.color)
+                        MeetIconView(icon: recording.icon, size: MeetSize.iconSm).foregroundStyle(MeetColor.textBody.color)
                     } value: {
-                        Text(recordingLength.map { "This Mac · " + $0 } ?? "This Mac")
-                            .meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                        Text(recording.label).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
                     }.meetShellMeasurement("sidebar-recording")
-                } else if let recordingLength {
-                    MeetSidebarProperty(label: "Recording") {
-                        MeetIconView(icon: .objectWaveform, size: MeetSize.iconSm).foregroundStyle(MeetColor.textBody.color)
-                    } value: {
-                        Text("Plaud · " + recordingLength).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                } else if displayedRecordings.count > 1 {
+                    VStack(alignment: .leading, spacing: .zero) {
+                        ForEach(Array(displayedRecordings.enumerated()), id: \.element.id) { index, recording in
+                            MeetPersonProperty(label: index == 0 ? "Recording" : "") {
+                                if recording.isCurrent {
+                                    HStack(spacing: MeetSpace.s100) {
+                                        MeetIconView(icon: recording.icon, size: MeetSize.iconSm)
+                                            .frame(width: MeetNoteSidebarMetrics.icon, height: MeetNoteSidebarMetrics.icon)
+                                        Text(recording.label).meetText(.footnote).lineLimit(1)
+                                    }.foregroundStyle(MeetColor.textBody.color)
+                                        .accessibilityElement(children: .ignore)
+                                        .accessibilityLabel("Recording")
+                                        .accessibilityValue(recording.label)
+                                        .meetShellMeasurement("sidebar-recording-\(index)")
+                                } else {
+                                    MeetInlineButton(action: { openRecording(recording.id) }) {
+                                        HStack(spacing: MeetSpace.s100) {
+                                            MeetIconView(icon: recording.icon, size: MeetSize.iconSm)
+                                                .frame(width: MeetNoteSidebarMetrics.icon, height: MeetNoteSidebarMetrics.icon)
+                                            Text(recording.label).meetText(.footnote).lineLimit(1)
+                                        }.foregroundStyle(MeetColor.textSecondary.color)
+                                    }
+                                    .accessibilityLabel("Recording")
+                                    .accessibilityValue(recording.label)
+                                    .accessibilityHint("Open recording")
+                                    .meetShellMeasurement("sidebar-recording-\(index)")
+                                }
+                            }
+                        }
                     }.meetShellMeasurement("sidebar-recording")
                 }
             }.meetShellMeasurement("sidebar-properties")

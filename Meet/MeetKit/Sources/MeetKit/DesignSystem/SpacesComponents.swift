@@ -482,7 +482,12 @@ struct MeetNewSpaceSheet: View {
     /// The draft a leaving sheet keeps showing after Cancel or Create.
     var last: SpaceDraft?
     @State private var iconOpen = false
-    @StateObject private var recents = RecentIcons()
+    @StateObject private var recents: RecentIcons
+    init(spaces: SpacesModel, last: SpaceDraft? = nil) {
+        self.spaces = spaces
+        self.last = last
+        _recents = StateObject(wrappedValue: RecentIcons(defaults: spaces.defaults))
+    }
     private enum Field { case name, description }
     @FocusState private var focused: Field?
     @Environment(\.meetNativeControls) private var nativeControls

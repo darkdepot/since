@@ -12,6 +12,8 @@ import OSLog
     var lastFullScan: Date? { get set }
     var automaticSync: Bool { get set }
     var hasConnected: Bool { get set }
+    /// Explicit owner choice for the Plaud integration on this Mac; nil until initialized.
+    var plaudEnabled: Bool? { get set }
     /// The last failed Plaud sync, until one succeeds.
     var plaudFailure: SyncFailure? { get set }
     /// Recordings whose transcript could not be read, listed again after a relaunch.
@@ -47,6 +49,13 @@ extension FeedPreferences {
     public var hasConnected: Bool {
         get { defaults.bool(forKey: "plaudHasConnected") }
         set { defaults.set(newValue, forKey: "plaudHasConnected") }
+    }
+    public var plaudEnabled: Bool? {
+        get { defaults.object(forKey: "meetPlaudEnabled") as? Bool }
+        set {
+            if let newValue { defaults.set(newValue, forKey: "meetPlaudEnabled") }
+            else { defaults.removeObject(forKey: "meetPlaudEnabled") }
+        }
     }
     public var plaudFailure: SyncFailure? {
         get { defaults.meetDecoded(SyncFailure.self, forKey: "meetPlaudFailure") }
@@ -133,7 +142,11 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     @ObservationIgnored private var feedIndex: [UUID: Int] = [:]
     /// Meet Spaces: spaces, card rows, proposals, Inbox promises and the open space
     /// page. Its database store is attached with the feed observation.
-    public let spaces = SpacesModel.app()
+    public let spaces: SpacesModel
+    /// Settings store shared with auxiliary UI controls such as recent icons.
+    let defaults: UserDefaults
+    /// Favicon store shared with company logos and link chips.
+    let faviconStore: FaviconStore
     /// The window's undo: ⌘Z and the Undo toast; every section model records into it.
     public let undo = MeetUndo()
     /// In-memory drafts for unfinished link forms across meetings, promises and spaces.
@@ -159,6 +172,22 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// A stored card by id as `MeetingCardResolver.resolve` finds it (a meeting id also
     /// finds the recording that shows it), from the cards already resolved for the feed.
     func storedCard(_ id: UUID) -> MeetingCard? { resolved.cardsByID[id] ?? resolved.cardsByMeeting[id] }
+    /// All recordings linked to this note's calendar meeting, own recordings first.
+    func meetingRecordings(for note: NoteFeedItem) -> [NoteFeedItem] {
+        guard note.recording != nil else { return [] }
+        guard let meetingID = note.meeting?.id else { return [note] }
+        var list = resolved.recordingsByMeeting[meetingID] ?? []
+        if !list.contains(where: { $0.id == note.id }) {
+            list.append(note)
+            list.sort { a, b in
+                let ownA = a.recording?.recordingID != nil, ownB = b.recording?.recordingID != nil
+                if ownA != ownB { return ownA }
+                let dateA = a.recording?.date ?? a.date, dateB = b.recording?.date ?? b.date
+                return dateA == dateB ? a.id.uuidString < b.id.uuidString : dateA < dateB
+            }
+        }
+        return list
+    }
     /// A feed card by id through the feed's index (live calendar events included).
     func feedItem(_ id: UUID) -> NoteFeedItem? { feedIndex[id].map { feedItems[$0] } }
     /// The feed observation delivered its first value (it is fetched off the main thread,
@@ -201,15 +230,17 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// Explicit Plaud sync state derived from `plaudFailure` and prior connection state.
     /// `.notConnected` is calm and never recorded as a sync failure.
     public var plaudSyncState: PlaudSyncState {
+        guard plaudEnabled else { return .notConnected }
         if let plaudFailure { return .failed(plaudFailure) }
         return isPlaudConnected ? .ready : .notConnected
     }
     /// True once Plaud has ever connected on this Mac (persisted across launches).
     public var isPlaudConnected: Bool { hasConnectedPlaud || plaudPreviouslyConnected }
-    /// Derived error message for Settings › Plaud and First Launch: Plaud sync failures always come
+    /// Derived error message for Settings › Integrations and First Launch: Plaud sync failures always come
     /// from `plaudFailure`; transient database/sign-in setup messages stay separate from sync health.
     public var syncError: String? {
-        databaseSyncError ?? signInSetupError ?? plaudFailure.map { MeetSyncSources.plaudFailureReason($0.message) }
+        guard plaudEnabled else { return databaseSyncError }
+        return databaseSyncError ?? signInSetupError ?? plaudFailure.map { MeetSyncSources.plaudFailureReason($0.message) }
     }
     public private(set) var databaseError: String?
     public private(set) var progress: ImportProgress?
@@ -517,10 +548,26 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         }
         selectedID = id
     }
+    public var plaudEnabled: Bool {
+        didSet {
+            guard plaudEnabled != oldValue else { return }
+            preferences.plaudEnabled = plaudEnabled
+            nextAttempt = plaudEnabled && automaticSync ? scheduledTick : nil
+            if plaudEnabled {
+                if busy || operation != nil {
+                    pendingPlaudConnectionCheck = true
+                } else {
+                    launch { await self.checkPlaudConnection(manual: false) }
+                }
+            } else {
+                cancelPlaudWork()
+            }
+        }
+    }
     public var automaticSync: Bool {
         didSet {
             preferences.automaticSync = automaticSync
-            nextAttempt = automaticSync ? scheduledTick : nil
+            nextAttempt = plaudEnabled && automaticSync ? scheduledTick : nil
         }
     }
     public private(set) var lastSync: Date?
@@ -552,11 +599,16 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
                 try await recordings.delete(id)
             case .reset:
                 guard !busy else {
-                    recordings.problem = "Wait for the PLAUD import to finish before resetting."
+                    recordings.problem = plaudEnabled
+                        ? "Wait for the PLAUD import to finish before resetting."
+                        : "Wait for the current operation to finish before resetting."
                     return
                 }
                 busy = true
-                defer { busy = false }
+                defer {
+                    busy = false
+                    runPendingPlaudConnectionCheckIfNeeded()
+                }
                 try await recordings.resetMeetingData()
             }
         } catch MeetingRecording.DeletionError.cleanupPending {
@@ -753,12 +805,16 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     @ObservationIgnored private var timeSettingsSubscription: AnyCancellable?
     private var summaryPromptTemplate = SummaryPresentation.defaultPrompt
     @ObservationIgnored private var summarySettingsSubscription: AnyCancellable?
-    private let source: any PlaudSource
+    let source: any PlaudSource
     @ObservationIgnored private var importer: PlaudImporter?
     private let preferences: any FeedPreferences
     private let now: () -> Date
     @ObservationIgnored private var started = false
-    @ObservationIgnored private var operation: Task<Void, Never>?
+    @ObservationIgnored private(set) var operation: Task<Void, Never>?
+    @ObservationIgnored private var pendingPlaudConnectionCheck = false
+    @ObservationIgnored private var plaudGeneration: UInt64 = 0
+    @ObservationIgnored private var plaudBusyGeneration: UInt64?
+    @ObservationIgnored private var cancelActivePlaudWork: (() -> Void)?
     @ObservationIgnored private var scheduledTick: Date?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private var transcriptObservation: AnyDatabaseCancellable?
@@ -816,15 +872,31 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
                  timeZone: TimeZone = .autoupdatingCurrent, now: @escaping () -> Date = Date.init,
                  databaseOpener: (() throws -> MeetDatabase)? = nil, recordings: MeetingRecording? = nil,
                  recordingSettings: RecordingSettings? = nil,
+                 includeLiveRecordingSettings: Bool = true,
+                 defaults: UserDefaults = .standard,
+                 faviconStore: FaviconStore = .shared,
+                 disablesBackgroundWork: Bool = false,
                  quitPresenter: (any RecordingQuitPresenter)? = nil) {
+        self.defaults = defaults
+        self.faviconStore = faviconStore
+        self.spaces = SpacesModel.app(settings: defaults)
+        self.disablesBackgroundWork = disablesBackgroundWork
         self.recordings = recordings
-        self.recordingSettings = recordingSettings ?? RecordingSettings.live()
+        self.recordingSettings = recordingSettings ?? (includeLiveRecordingSettings ? RecordingSettings.live() : nil)
         self.databaseOpener = databaseOpener
         self.source = source; self.preferences = preferences; self.timeZone = timeZone; self.now = now; displayNow = now()
         displayTimeZone = timeZone
         database = try? databaseResult.get()
         notesModel = database.map { $0.notesModel }
         importer = database.map { PlaudImporter(source: source, database: $0) }
+        // Read prior Plaud connection before a newly created database clears sync dates.
+        let previouslyConnected = preferences.hasConnected || preferences.lastSync != nil || preferences.lastFullScan != nil
+        if let stored = preferences.plaudEnabled {
+            plaudEnabled = stored
+        } else {
+            plaudEnabled = previouslyConnected
+            preferences.plaudEnabled = previouslyConnected
+        }
         if database?.wasCreated == true { preferences.lastSync = nil; preferences.lastFullScan = nil }
         automaticSync = preferences.automaticSync; lastSync = preferences.lastSync
         if case .failure(let error) = databaseResult { databaseError = error.localizedDescription }
@@ -1133,7 +1205,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// run until Meet quits: a closed window keeps Plaud sync, calendar reconcile and
     /// Calendar's own refreshes going. Views and tests without a session call `run()`.
     public func startBackgroundWork(calendars: CalendarModel, general: GeneralSettingsModel) {
-        guard backgroundWork == nil else { return }
+        guard !disablesBackgroundWork, backgroundWork == nil else { return }
         connectRecordings()
         configureTimeSettings(general)
         configureSummarySettings(general)
@@ -1146,12 +1218,19 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
             }
         }
     }
+    /// Wires time and summary settings without starting recordings, Plaud sync, or calendar timers.
+    func configureStaticSession(calendars: CalendarModel, general: GeneralSettingsModel) {
+        configureTimeSettings(general)
+        configureSummarySettings(general)
+        calendars.configureTimeSettings(general)
+    }
     /// The app session owns the timers (see `startBackgroundWork`).
-    public var runsInBackground: Bool { backgroundWork != nil }
-    @ObservationIgnored private var backgroundWork: Task<Void, Never>?
+    public var runsInBackground: Bool { backgroundWork != nil || disablesBackgroundWork }
+    @ObservationIgnored private let disablesBackgroundWork: Bool
+    @ObservationIgnored var backgroundWork: Task<Void, Never>?
     /// A view without an app session (previews, tests) owns both timers while it lives.
     public func run() async {
-        guard backgroundWork == nil else { return }
+        guard !disablesBackgroundWork, backgroundWork == nil else { return }
         await runTimers()
     }
     /// Calendar work does not depend on Plaud authentication or its switch.
@@ -1181,35 +1260,107 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         started = true
         await placeSpacesHistory()
         await reconcileMeetings(startup: true)
-        if await inspectPlaudConnection() { await sync(manual: false) }
+        guard plaudEnabled else { return }
+        await checkPlaudConnection(manual: false)
     }
     public func timerFired() async {
         scheduleNextTick()
-        if automaticSync { await sync(manual: false) }
+        if plaudEnabled && automaticSync { await sync(manual: false) }
     }
     private func scheduleNextTick() {
         scheduledTick = now().addingTimeInterval(Self.syncInterval)
-        nextAttempt = automaticSync ? scheduledTick : nil
+        nextAttempt = plaudEnabled && automaticSync ? scheduledTick : nil
     }
-    public func syncNow() { launch { await self.sync(manual: true) } }
-    public func signIn() { launch { await self.connect() } }
-    public func checkConnection() { launch { await self.recheckConnection() } }
-    public func importPeriod(from: Date, through: Date) { launch { await self.performImport(from: from, through: through) } }
-    public func cancelImport() { if progress != nil { operation?.cancel() } }
+    public func syncNow() {
+        guard plaudEnabled else { return }
+        launch { await self.sync(manual: true) }
+    }
+    public func signIn() {
+        guard plaudEnabled else { return }
+        launch { await self.connect() }
+    }
+    public func checkConnection() {
+        guard plaudEnabled else { return }
+        launch { await self.recheckConnection() }
+    }
+    public func importPeriod(from: Date, through: Date) {
+        guard plaudEnabled else { return }
+        launch { await self.performImport(from: from, through: through) }
+    }
+    public func cancelImport() {
+        if progress != nil {
+            operation?.cancel()
+            cancelActivePlaudWork?()
+        }
+    }
     private func launch(_ action: @escaping @MainActor () async -> Void) {
         guard !busy, operation == nil else { return }
-        operation = Task { await action(); operation = nil }
+        let generation = plaudGeneration
+        operation = Task {
+            await action()
+            if self.plaudGeneration == generation { self.operation = nil }
+        }
+    }
+    private func runPendingPlaudConnectionCheckIfNeeded() {
+        guard pendingPlaudConnectionCheck, plaudEnabled, !busy, operation == nil else { return }
+        pendingPlaudConnectionCheck = false
+        launch { await self.checkPlaudConnection(manual: false) }
+    }
+    private func cancelPlaudWork() {
+        plaudGeneration &+= 1
+        pendingPlaudConnectionCheck = false
+        operation?.cancel()
+        operation = nil
+        cancelActivePlaudWork?()
+        cancelActivePlaudWork = nil
+        signInSetupError = nil
+        if plaudBusyGeneration != nil {
+            plaudBusyGeneration = nil
+            busy = false
+            progress = nil
+            rebuildImporter()
+        }
+    }
+    private func awaitPlaud<T: Sendable>(
+        generation: UInt64,
+        _ work: @escaping @Sendable () async throws -> T
+    ) async throws -> T {
+        guard plaudEnabled, plaudGeneration == generation else { throw CancellationError() }
+        let task = Task { try await work() }
+        cancelActivePlaudWork = { task.cancel() }
+        defer {
+            if plaudGeneration == generation { cancelActivePlaudWork = nil }
+        }
+        let result = await withTaskCancellationHandler {
+            await task.result
+        } onCancel: {
+            task.cancel()
+        }
+        guard plaudEnabled, plaudGeneration == generation else { throw CancellationError() }
+        return try result.get()
     }
     public func recheckConnection() async {
-        guard !busy else { return }
-        busy = true; signInSetupError = nil
-        let signedIn = await inspectPlaudConnection()
-        busy = false
-        if signedIn { await sync(manual: true) }
+        guard plaudEnabled, !busy else { return }
+        await checkPlaudConnection(manual: true)
     }
-    private func inspectPlaudConnection() async -> Bool {
+    private func checkPlaudConnection(manual: Bool) async {
+        guard plaudEnabled, !busy else { return }
+        let generation = plaudGeneration
+        busy = true; plaudBusyGeneration = generation; signInSetupError = nil
+        let signedIn = await inspectPlaudConnection(generation: generation)
+        if plaudBusyGeneration == generation {
+            plaudBusyGeneration = nil
+            busy = false
+        }
+        guard signedIn, plaudEnabled, plaudGeneration == generation else { return }
+        await sync(manual: manual)
+    }
+    private func inspectPlaudConnection(generation: UInt64) async -> Bool {
+        guard plaudEnabled, plaudGeneration == generation else { return false }
         do {
-            let auth = try await source.authentication()
+            let source = self.source
+            let auth = try await awaitPlaud(generation: generation) { try await source.authentication() }
+            guard plaudEnabled, plaudGeneration == generation else { return false }
             plaudToolIssue = nil
             authentication = auth
             switch auth {
@@ -1227,78 +1378,139 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
                 }
                 return false
             }
+        } catch is CancellationError {
+            return false
         } catch {
+            guard plaudEnabled, plaudGeneration == generation else { return false }
             present(error)
             return false
         }
     }
     public func connect() async {
-        guard !busy else { return }
-        busy = true; signInSetupError = nil
+        guard plaudEnabled, !busy else { return }
+        let generation = plaudGeneration
+        busy = true; plaudBusyGeneration = generation; signInSetupError = nil
+        var shouldSync = false
         do {
-            try await source.signIn()
+            let source = self.source
+            try await awaitPlaud(generation: generation) { try await source.signIn() }
+            guard plaudEnabled, plaudGeneration == generation else { return }
             plaudToolIssue = nil
-            authentication = try await source.authentication()
-            if authentication == .signedIn {
+            let auth = try await awaitPlaud(generation: generation) { try await source.authentication() }
+            guard plaudEnabled, plaudGeneration == generation else { return }
+            authentication = auth
+            if auth == .signedIn {
                 markPlaudConnected()
                 recordPlaud(nil)
+                shouldSync = true
             }
+        } catch is CancellationError {
         } catch {
-            present(error, duringSignIn: true)
+            if plaudEnabled, plaudGeneration == generation {
+                present(error, duringSignIn: true)
+            }
         }
-        busy = false
-        if authentication == .signedIn { await sync(manual: true) }
+        if plaudBusyGeneration == generation {
+            plaudBusyGeneration = nil
+            busy = false
+        }
+        guard shouldSync, plaudEnabled, plaudGeneration == generation else { return }
+        await sync(manual: true)
     }
     public func sync(manual: Bool) async {
-        guard !busy else { return }
+        guard plaudEnabled, !busy else { return }
         retryDatabaseObservation()
         guard let importer else { databaseSyncError = databaseError; return }
+        let generation = plaudGeneration
         databaseSyncError = nil; signInSetupError = nil
-        busy = true
-        defer { busy = false }
+        busy = true; plaudBusyGeneration = generation
+        defer {
+            if plaudBusyGeneration == generation {
+                plaudBusyGeneration = nil
+                busy = false
+            }
+        }
         if scheduledTick == nil { scheduleNextTick() }
+        let policy = SyncPolicy(firstLaunch: preferences.firstLaunch,
+            lastSync: preferences.lastSync, lastFullScan: preferences.lastFullScan)
+        let syncNow = now()
         do {
-            let result = try await importer.sync(policy: SyncPolicy(firstLaunch: preferences.firstLaunch,
-                lastSync: preferences.lastSync, lastFullScan: preferences.lastFullScan), now: now(), manual: manual)
+            let result = try await awaitPlaud(generation: generation) {
+                try await importer.sync(policy: policy, now: syncNow, manual: manual)
+            }
+            guard plaudEnabled, plaudGeneration == generation else { return }
             preferences.lastSync = result.completedAt; lastSync = result.completedAt
             if result.fullScan { preferences.lastFullScan = result.completedAt }
             plaudToolIssue = nil
             authentication = .signedIn; markPlaudConnected()
             recordPlaud(nil)
-        } catch is CancellationError { }
-        catch { await presentImportError(error) }
-        await keepUnreadable(importer)
+        } catch is CancellationError {
+            guard plaudEnabled, plaudGeneration == generation else { return }
+        } catch {
+            guard plaudEnabled, plaudGeneration == generation else { return }
+            await presentImportError(error, importer: importer, generation: generation)
+        }
+        guard plaudEnabled, plaudGeneration == generation else { return }
+        await keepUnreadable(importer, generation: generation)
+        guard plaudEnabled, plaudGeneration == generation else { return }
         await reconcileMeetings()
     }
     public func performImport(from: Date, through: Date) async {
-        guard !busy else { return }
+        guard plaudEnabled, !busy else { return }
         retryDatabaseObservation()
         guard let importer else { databaseSyncError = databaseError; return }
+        let generation = plaudGeneration
         importDateRange = ImportDateRange(from: from, through: through)
         databaseSyncError = nil; signInSetupError = nil
-        busy = true; progress = ImportProgress(completed: 0, total: 0); importMessage = nil
-        defer { busy = false; progress = nil }
+        busy = true; plaudBusyGeneration = generation
+        progress = ImportProgress(completed: 0, total: 0); importMessage = nil
+        defer {
+            if plaudBusyGeneration == generation {
+                plaudBusyGeneration = nil
+                busy = false
+                progress = nil
+            }
+        }
+        let zone = timeZone
+        let importNow = now()
         do {
-            try await importer.importPeriod(from: from, through: through, timeZone: timeZone, now: now(),
-                progress: { [weak self] value in await self?.setProgress(value) })
+            try await awaitPlaud(generation: generation) { [weak self] in
+                try await importer.importPeriod(from: from, through: through, timeZone: zone, now: importNow,
+                    progress: { [weak self] value in await self?.setProgress(value, generation: generation) })
+            }
+            guard plaudEnabled, plaudGeneration == generation else { return }
             plaudToolIssue = nil
             authentication = .signedIn; markPlaudConnected()
             recordPlaud(nil)
             let count = Set(await importer.failures.filter { ($0.error as? PlaudError)?.isRecordingScoped == true }.map(\.recordingID)).count
+            guard plaudEnabled, plaudGeneration == generation else { return }
             if count == 0 { importMessage = "Import complete" }
             else if count == 1 { importMessage = "Import complete. 1 recording couldn't be loaded." }
             else { importMessage = "Import complete. \(count) recordings couldn't be loaded." }
-        } catch is CancellationError { importMessage = "Import cancelled. Saved meetings are kept." }
-        catch PlaudError.cancelled { importMessage = "Import cancelled. Saved meetings are kept." }
-        catch { await presentImportError(error) }
-        await keepUnreadable(importer)
+        } catch is CancellationError {
+            guard plaudEnabled, plaudGeneration == generation else { return }
+            importMessage = "Import cancelled. Saved meetings are kept."
+        } catch PlaudError.cancelled {
+            guard plaudEnabled, plaudGeneration == generation else { return }
+            importMessage = "Import cancelled. Saved meetings are kept."
+        } catch {
+            guard plaudEnabled, plaudGeneration == generation else { return }
+            await presentImportError(error, importer: importer, generation: generation)
+        }
+        guard plaudEnabled, plaudGeneration == generation else { return }
+        await keepUnreadable(importer, generation: generation)
+        guard plaudEnabled, plaudGeneration == generation else { return }
         await reconcileMeetings()
     }
-    /// Settings › Plaud lists these again after a relaunch.
-    private func keepUnreadable(_ importer: PlaudImporter) async {
-        unreadableRecordings = await importer.unreadableRecordings
-        unreadableReasons = await importer.unreadableReasons
-        preferences.unreadableRecordings = await importer.storedUnreadable
+    /// Settings › Integrations lists these again after a relaunch.
+    private func keepUnreadable(_ importer: PlaudImporter, generation: UInt64) async {
+        let recordings = await importer.unreadableRecordings
+        let reasons = await importer.unreadableReasons
+        let stored = await importer.storedUnreadable
+        guard plaudEnabled, plaudGeneration == generation else { return }
+        unreadableRecordings = recordings
+        unreadableReasons = reasons
+        preferences.unreadableRecordings = stored
     }
     private var plaudPreviouslyConnected: Bool {
         preferences.hasConnected || preferences.lastSync != nil || preferences.lastFullScan != nil
@@ -1319,10 +1531,15 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         plaudFailure = nil
         preferences.plaudFailure = nil
     }
-    func setProgress(_ value: ImportProgress) { progress = value }
-    private func presentImportError(_ error: Error) async {
+    func setProgress(_ value: ImportProgress, generation: UInt64? = nil) {
+        if let generation, (!plaudEnabled || plaudGeneration != generation) { return }
+        progress = value
+    }
+    private func presentImportError(_ error: Error, importer: PlaudImporter, generation: UInt64) async {
+        guard plaudEnabled, plaudGeneration == generation else { return }
         if error as? PlaudError == .rateLimited { present(error); return }
-        let failures = await importer?.failures ?? []
+        let failures = await importer.failures
+        guard plaudEnabled, plaudGeneration == generation else { return }
         let authenticationError = failures.first {
             $0.error as? PlaudError == .notSignedIn || $0.error as? PlaudError == .authenticationExpired
         }?.error

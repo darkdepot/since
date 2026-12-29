@@ -60,7 +60,7 @@ public actor PlaudImporter {
             unreadableReasons[record.id] = stored.error
         }
     }
-    /// The unreadable recordings as Settings › Plaud keeps them across launches.
+    /// The unreadable recordings as Settings › Integrations keeps them across launches.
     public var storedUnreadable: [StoredUnreadableRecording] {
         unreadableRecordings.map { StoredUnreadableRecording($0, reason: unreadableReasons[$0.id] ?? .unreadableTranscript) }
     }
@@ -170,6 +170,7 @@ public actor PlaudImporter {
         formatter.calendar = calendar; formatter.timeZone = timeZone; formatter.dateFormat = "yyyy-MM-dd"
         try Task.checkCancellation()
         let page = try await source.recordings(.init(dateFrom: formatter.string(from: paddedLower), dateTo: formatter.string(from: paddedUpper)))
+        try Task.checkCancellation()
         var ids = Set<String>()
         let records = page.data.filter { !$0.id.hasPrefix(RecordingNote.prefix) && $0.start >= lower && $0.start < upper && ids.insert($0.id).inserted }.sorted { $0.start < $1.start }
         if page.errors.contains(.rateLimited) { throw PlaudError.rateLimited }
@@ -181,6 +182,7 @@ public actor PlaudImporter {
         for (index, record) in records.enumerated() {
             try Task.checkCancellation()
             if let error = try await importIsolated(record, now: now, didSave: didSave) { firstError = firstError ?? error }
+            try Task.checkCancellation()
             await progress(ImportProgress(completed: index + 1, total: records.count))
         }
         try Task.checkCancellation()

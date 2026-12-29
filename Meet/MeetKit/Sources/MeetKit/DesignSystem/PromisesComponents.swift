@@ -298,10 +298,16 @@ struct MeetPromisesViewBar: View {
     @Binding var status: PromiseStatusFilter
     var body: some View {
         HStack(spacing: MeetSpace.s050) {
-            ForEach(PromiseTab.directions) { item in MeetPromisesTab(title: item.title, selected: tab == item) { tab = item } }
+            ForEach(PromiseTab.directions) { item in
+                MeetPromisesTab(title: item.title, selected: tab == item) { tab = item }
+                    .accessibilityIdentifier("promises-tab-\(item.rawValue)")
+            }
                 .accessibilityElement(children: .contain).accessibilityLabel("Direction")
             Spacer(minLength: 0)
-            ForEach(PromiseStatusFilter.allCases) { item in MeetPromisesTab(title: item.title, selected: status == item) { status = item } }
+            ForEach(PromiseStatusFilter.allCases) { item in
+                MeetPromisesTab(title: item.title, selected: status == item) { status = item }
+                    .accessibilityIdentifier("promises-filter-\(item.rawValue)")
+            }
         }.padding(.horizontal, MeetSpace.s050).frame(height: MeetPromisesMetrics.viewBar)
             .meetShellMeasurement("promises-view-bar")
     }
@@ -463,9 +469,11 @@ struct MeetPromiseRow: View {
         }.buttonStyle(.plain).focused($focus).focusEffectDisabled()
             .accessibilityLabel(Self.spokenLabel(title: promise.title, status: promise.status.title, due: due,
                                                  meeting: meeting?.title, counterpart: counterpart.displayName))
+            .accessibilityIdentifier("promise-row-\(promise.id.uuidString)")
         .overlay(alignment: .leading) {
             MeetIconButton(label: "Status " + promise.status.title, slot: MeetSize.iconLg, backdrop: .raised, active: statusMenu,
                            help: "Change status", action: { statusMenu.toggle() }) { MeetPromiseStatusGlyph(status: promise.status) }
+                .accessibilityIdentifier("promise-status-\(promise.id.uuidString)")
                 .padding(.horizontal, -MeetSpace.s050).meetShellMeasurement("promise-status-button")
                 .meetPopover(isPresented: $statusMenu, constrainToWindow: true) {
                     MeetPromiseStatusMenu(current: promise.status, statuses: statuses) { status in statusMenu = false; setStatus(status) }
@@ -507,7 +515,9 @@ struct MeetPromiseStatusMenu: View {
                                   highlighted: active == AnyHashable(status.id),
                                   onHighlight: { picker.hover(status.id) }) {
                         MeetPromiseStatusGlyph(status: status)
-                    } action: { choose(status) }.id(status.id)
+                    } action: { choose(status) }
+                        .accessibilityIdentifier("promise-status-option-\(status.id)")
+                        .id(status.id)
                 }
                 if shown.isEmpty { MeetPickerEmptyRow() }
             }

@@ -9,8 +9,7 @@ struct RecordingContinuation: Identifiable, Sendable, Equatable {
     let gapUS: Int64
 
     var label: String {
-        let minutes = max(1, Int((Double(gapUS) / 60_000_000).rounded()))
-        return "\(minutes) min not recorded"
+        "\(MeetDuration.text(microseconds: max(60_000_000, gapUS))) not recorded"
     }
 }
 
