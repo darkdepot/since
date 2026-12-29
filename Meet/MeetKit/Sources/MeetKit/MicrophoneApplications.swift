@@ -57,24 +57,37 @@ struct MicrophoneApplicationResolver {
         excludedPrefixes + userExcludedPrefixes(defaults: defaults)
     }
 
+    struct Activity: Equatable, Sendable {
+        var input: Set<MicrophoneApplication> = []
+        var output: Set<MicrophoneApplication> = []
+    }
+
     let apps: [pid_t: MicrophoneApplication]
     let responsible: ((pid_t) -> pid_t?)?
     let parent: (pid_t) -> pid_t?
 
-    func applications(using processes: [AudioProcessActivity], ownPID: pid_t = getpid(),
-                      excluding prefixes: [String]? = nil,
-                      defaults: UserDefaults = .standard) -> Set<MicrophoneApplication> {
+    func activity(using processes: [AudioProcessActivity], ownPID: pid_t = getpid(),
+                  excluding prefixes: [String]? = nil,
+                  defaults: UserDefaults = .standard) -> Activity {
         let activePrefixes = prefixes ?? Self.excludedPrefixes(defaults: defaults)
         func excluded(_ id: String) -> Bool {
             activePrefixes.contains { matches(id, prefix: $0) }
         }
-        var result = [String: MicrophoneApplication]()
-        for process in processes where process.isRunningInput && process.pid != ownPID {
+        var input = [String: MicrophoneApplication]()
+        var output = [String: MicrophoneApplication]()
+        for process in processes where (process.isRunningInput || process.isRunningOutput) && process.pid != ownPID {
             guard let id = identifier(for: process), !excluded(id),
                   let app = resolve(process), !excluded(app.bundleID) else { continue }
-            result[app.bundleID] = app
+            if process.isRunningInput { input[app.bundleID] = app }
+            if process.isRunningOutput { output[app.bundleID] = app }
         }
-        return Set(result.values)
+        return Activity(input: Set(input.values), output: Set(output.values))
+    }
+
+    func applications(using processes: [AudioProcessActivity], ownPID: pid_t = getpid(),
+                      excluding prefixes: [String]? = nil,
+                      defaults: UserDefaults = .standard) -> Set<MicrophoneApplication> {
+        activity(using: processes, ownPID: ownPID, excluding: prefixes, defaults: defaults).input
     }
 
     private func identifier(for process: AudioProcessActivity) -> String? {

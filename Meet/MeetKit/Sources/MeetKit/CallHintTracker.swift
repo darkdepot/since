@@ -44,7 +44,7 @@ struct MicrophoneActivity {
     }
 
     mutating func read(_ sample: MicrophoneSample, at now: SuspendingClock.Instant) {
-        guard case .applications(let apps) = sample else {
+        guard case .applications(let apps, _) = sample else {
             lastRead = nil
             return
         }

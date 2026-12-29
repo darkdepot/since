@@ -33,6 +33,7 @@ struct CallEndDetector {
     private var seen = false
     private var release: (time: Duration, date: Date)?
     private var activity = MicrophoneActivity()
+    private var outputBundleIDs: Set<String> = []
     private var silence: SilenceWindow
 
     init(start: Instant, application: MicrophoneApplication? = nil) {
@@ -40,13 +41,20 @@ struct CallEndDetector {
         silence = SilenceWindow(start: start)
     }
 
+    private func isActive(_ application: MicrophoneApplication) -> Bool {
+        activity.contains(application)
+            || (seen && MicrophoneActivity.callApps.contains(application.bundleID)
+                && outputBundleIDs.contains(application.bundleID))
+    }
+
     mutating func read(_ sample: MicrophoneSample, at now: Instant, date: Date = Date()) {
         activity.read(sample, at: now)
-        guard activity.available else { return }
+        guard case .applications(_, let output) = sample, activity.available else { return }
+        outputBundleIDs = Set(output.map(\.bundleID))
         if application == nil { application = activity.qualified.first }
         guard let application else { return }
-        if activity.contains(application) {
-            seen = true
+        if activity.contains(application) { seen = true }
+        if isActive(application) {
             if release != nil, question != nil { dismiss(at: now) }
             release = nil
         } else if seen {
@@ -65,7 +73,7 @@ struct CallEndDetector {
     mutating func keep(at now: Instant) {
         // Only a confirmed absence clears the call. The next read applies the
         // usual seven-second rule with each holder's uninterrupted history.
-        if activity.available, let application, !activity.contains(application) {
+        if activity.available, let application, !isActive(application) {
             self.application = nil
             seen = false
         }

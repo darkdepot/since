@@ -13,10 +13,11 @@ final class MicrophoneApplicationTests: XCTestCase {
         let application, bundleID: String?
         let input, output: Bool?
 
-        func process(input active: Bool? = nil) throws -> AudioProcessActivity {
+        func process(input active: Bool? = nil, output playing: Bool? = nil) throws -> AudioProcessActivity {
             let captured = try XCTUnwrap(input)
+            let played = try XCTUnwrap(output)
             return .init(pid: pid, parentPID: parent, bundleID: try XCTUnwrap(bundleID),
-                         isRunningInput: active ?? captured)
+                         isRunningInput: active ?? captured, isRunningOutput: playing ?? played)
         }
     }
 
@@ -63,8 +64,9 @@ final class MicrophoneApplicationTests: XCTestCase {
                        ["com.example.browser", "com.example.chat", owner, "com.apple.FaceTime"])
     }
 
-    private func process(_ pid: pid_t, _ id: String, parent: pid_t = 1, input: Bool = true) -> AudioProcessActivity {
-        .init(pid: pid, parentPID: parent, bundleID: id, isRunningInput: input)
+    private func process(_ pid: pid_t, _ id: String, parent: pid_t = 1,
+                         input: Bool = true, output: Bool = false) -> AudioProcessActivity {
+        .init(pid: pid, parentPID: parent, bundleID: id, isRunningInput: input, isRunningOutput: output)
     }
 
     func testResponsibleAppWinsOverParentServiceAndLongestPrefix() {
@@ -245,19 +247,50 @@ final class MicrophoneApplicationTests: XCTestCase {
         }
     }
 
+    func testOutputOnlyHelpersResolveIdenticallyToMicrophoneAndRespectExclusions() {
+        let suite = "MicrophoneApplicationTests-Output-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        addTeardownBlock { defaults.removePersistentDomain(forName: suite) }
+
+        let discord = App(bundleID: "com.hnc.Discord", name: "Discord")
+        let zoom = App(bundleID: "us.zoom.xos", name: "Zoom")
+        let facetime = App(bundleID: "com.apple.FaceTime", name: "FaceTime")
+        let excluded = App(bundleID: "com.example.excluded", name: "Excluded")
+        let own = App(bundleID: "example.self", name: "Self")
+        let resolver = MicrophoneApplicationResolver(
+            apps: [10: discord, 20: zoom, 30: facetime, 40: excluded, 99: own],
+            responsible: { $0 == 11 ? 10 : nil },
+            parent: { $0 == 41 ? 40 : nil }
+        )
+        let processes = [
+            process(11, "com.hnc.Discord.helper", input: false, output: true),
+            process(21, "us.zoom.CptHost", input: false, output: true),
+            process(31, "com.apple.avconferenced", input: false, output: true),
+            process(41, "com.example.excluded.helper", parent: 40, input: false, output: true),
+            process(99, own.bundleID, input: false, output: true),
+        ]
+
+        defaults.set([excluded.bundleID], forKey: MicrophoneApplicationResolver.excludedAppsDefaultsKey)
+        let snapshot = resolver.activity(using: processes, ownPID: 99, defaults: defaults)
+        XCTAssertTrue(snapshot.input.isEmpty)
+        XCTAssertEqual(snapshot.output, [discord, zoom, facetime])
+        XCTAssertTrue(resolver.applications(using: processes, ownPID: 99, defaults: defaults).isEmpty)
+    }
+
     func testSubscribersShareOneSecondPollAndRecoverAfterUnavailableSample() async throws {
         enum Failure: Error { case unreadable }
         let reads = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
         let app = App(bundleID: "example.call", name: "Call")
+        let discord = App(bundleID: "com.hnc.Discord", name: "Discord")
         let source = MicrophoneApplicationSource {
             let number = reads.withLock { times in
                 times.append(.now)
                 return times.count
             }
             switch number {
-            case 1: return []
+            case 1: return .init()
             case 2: throw Failure.unreadable
-            default: return [app]
+            default: return .init(input: [app], output: [discord])
             }
         }
         let first = await source.updates()
@@ -267,7 +300,7 @@ final class MicrophoneApplicationTests: XCTestCase {
 
         let second = await source.updates()
         var two = second.makeAsyncIterator()
-        for expected in [MicrophoneSample.unavailable, .applications([app])] {
+        for expected in [MicrophoneSample.unavailable, .applications([app], output: [discord])] {
             let a = await one.next()
             let b = await two.next()
             XCTAssertEqual(a, expected)
@@ -284,7 +317,7 @@ final class MicrophoneApplicationTests: XCTestCase {
         let reads = OSAllocatedUnfairLock(initialState: 0)
         let source = MicrophoneApplicationSource {
             reads.withLock { $0 += 1 }
-            return []
+            return .init()
         }
         let first = expectation(description: "initial sample")
         let consumer = Task {

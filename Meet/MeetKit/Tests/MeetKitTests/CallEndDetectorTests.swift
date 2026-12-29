@@ -250,4 +250,127 @@ extension CallEndDetectorTests {
         detector.read(.applications([telegram]), at: start + .seconds(560))
         XCTAssertNil(detector.question)
     }
+
+    func testCallAppOutputKeepsCallAliveForFiveMinutesThenAsksAfterEightSeconds() throws {
+        let callApps = [
+            MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord"),
+            MicrophoneApplication(bundleID: "us.zoom.xos", name: "Zoom"),
+            MicrophoneApplication(bundleID: "com.microsoft.teams2", name: "Microsoft Teams"),
+            MicrophoneApplication(bundleID: "com.apple.FaceTime", name: "FaceTime"),
+            MicrophoneApplication(bundleID: "Cisco-Systems.Spark", name: "Webex")
+        ]
+        for app in callApps {
+            var detector = CallEndDetector(start: start)
+            // Call app qualifies via microphone first.
+            for s in 0...2 {
+                detector.read(.applications([app], output: [app]), at: start + .seconds(s))
+            }
+            XCTAssertEqual(detector.application, app, app.name)
+            // Microphone released, audio output continues for 5+ minutes.
+            for s in 3...310 {
+                detector.read(.applications([], output: [app]), at: start + .seconds(s))
+                XCTAssertNil(detector.question, "\(app.name) asked at \(s)s while playing audio")
+            }
+            // Output stops: 8s to ask, 60s to stop.
+            let released = Date(timeIntervalSince1970: 3000)
+            detector.read(.applications([], output: []), at: start + .seconds(311), date: released)
+            detector.read(.applications([], output: []), at: start + .seconds(318))
+            XCTAssertNil(detector.question, app.name)
+            detector.read(.applications([], output: []), at: start + .seconds(319))
+            let question = try XCTUnwrap(detector.question, app.name)
+            XCTAssertEqual(question.reason, .microphone(app, released: released), app.name)
+            XCTAssertEqual(question.deadline, start + .seconds(379), app.name)
+            XCTAssertEqual(question.remaining(at: start + .seconds(319)), 60, app.name)
+            XCTAssertEqual(question.remaining(at: start + .seconds(379)), 0, app.name)
+        }
+    }
+
+    func testReturningCallAppOutputDismissesOpenQuestionAndRequiresFreshDelay() throws {
+        let discord = MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord")
+        var detector = CallEndDetector(start: start, application: discord)
+        detector.read(.applications([discord], output: [discord]), at: start)
+        // Brief output dropout (< 8s) never opens a question.
+        detector.read(.applications([], output: []), at: start + .seconds(1))
+        detector.read(.applications([], output: []), at: start + .seconds(7))
+        XCTAssertNil(detector.question)
+        detector.read(.applications([], output: [discord]), at: start + .seconds(8))
+        XCTAssertNil(detector.question)
+
+        // Full 8s absence opens the question.
+        let firstRelease = Date(timeIntervalSince1970: 4000)
+        detector.read(.applications([], output: []), at: start + .seconds(10), date: firstRelease)
+        detector.read(.applications([], output: []), at: start + .seconds(18))
+        XCTAssertEqual(detector.question?.reason, .microphone(discord, released: firstRelease))
+
+        // Output audio returns while the question is open: question disappears and recording continues.
+        detector.read(.applications([], output: [discord]), at: start + .seconds(25))
+        XCTAssertNil(detector.question)
+        XCTAssertEqual(detector.application, discord)
+
+        // When output stops again, a full 8s delay is required.
+        let secondRelease = Date(timeIntervalSince1970: 4100)
+        detector.read(.applications([], output: []), at: start + .seconds(30), date: secondRelease)
+        detector.read(.applications([], output: []), at: start + .seconds(37))
+        XCTAssertNil(detector.question)
+        detector.read(.applications([], output: []), at: start + .seconds(38))
+        let reopened = try XCTUnwrap(detector.question)
+        XCTAssertEqual(reopened.reason, .microphone(discord, released: secondRelease))
+        XCTAssertEqual(reopened.deadline, start + .seconds(98))
+    }
+
+    func testBrowserAndNonCallAppOutputDoesNotExtendOrDismissCall() throws {
+        let chrome = MicrophoneApplication(bundleID: "com.google.Chrome", name: "Google Chrome")
+        for app in [chrome, telegram] {
+            var detector = CallEndDetector(start: start, application: app)
+            detector.read(.applications([app], output: [app]), at: start)
+            let released = Date(timeIntervalSince1970: 5000)
+            detector.read(.applications([], output: [app]), at: start + .seconds(1), date: released)
+            detector.read(.applications([], output: [app]), at: start + .seconds(8))
+            XCTAssertNil(detector.question, app.name)
+            detector.read(.applications([], output: [app]), at: start + .seconds(9))
+            let question = try XCTUnwrap(detector.question, app.name)
+            XCTAssertEqual(question.reason, .microphone(app, released: released), app.name)
+            // Continued output does not dismiss the open question.
+            detector.read(.applications([], output: [app]), at: start + .seconds(15))
+            XCTAssertEqual(detector.question, question, app.name)
+        }
+    }
+
+    func testOutputOnlyCallAppNeverStartsOrTriggersCallEndWithoutPriorMicrophone() {
+        let discord = MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord")
+        var manual = CallEndDetector(start: start)
+        for s in 0...30 {
+            manual.read(.applications([], output: [discord]), at: start + .seconds(s))
+        }
+        XCTAssertNil(manual.application)
+        XCTAssertNil(manual.question)
+
+        // Even with a pre-assigned application, output alone never counts as seen.
+        var preassigned = CallEndDetector(start: start, application: discord)
+        for s in 0...10 {
+            preassigned.read(.applications([], output: [discord]), at: start + .seconds(s))
+        }
+        for s in 11...30 {
+            preassigned.read(.applications([], output: []), at: start + .seconds(s))
+        }
+        XCTAssertNil(preassigned.question)
+    }
+
+    func testKeepOnSilencePreservesCallAppWhilePlayingOutput() throws {
+        let discord = MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord")
+        var detector = CallEndDetector(start: start, application: discord)
+        detector.read(.applications([discord], output: [discord]), at: start)
+        detector.read(.applications([], output: [discord]), at: start + .seconds(1))
+        detector.meter(.init(), at: start + .seconds(540))
+        XCTAssertEqual(detector.question?.reason, .silence)
+
+        detector.keep(at: start + .seconds(542))
+        XCTAssertEqual(detector.application, discord)
+        XCTAssertNil(detector.question)
+
+        let released = Date(timeIntervalSince1970: 6000)
+        detector.read(.applications([], output: []), at: start + .seconds(543), date: released)
+        detector.read(.applications([], output: []), at: start + .seconds(551))
+        XCTAssertEqual(detector.question?.reason, .microphone(discord, released: released))
+    }
 }

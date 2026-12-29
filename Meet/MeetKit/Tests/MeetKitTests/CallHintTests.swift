@@ -140,4 +140,15 @@ final class CallHintTests: XCTestCase {
             XCTAssertEqual(tracker.manualApplication, expected == nil ? nil : app, name)
         }
     }
+
+    func testOutputOnlyApplicationsNeverOfferHintsOrBecomeManualApplication() {
+        let discord = MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord")
+        let chrome = MicrophoneApplication(bundleID: "com.google.Chrome", name: "Google Chrome")
+        var tracker = CallHintTracker()
+        for s in 0...15 {
+            tracker.read(.applications([], output: [discord, zoom, chrome, telegram]), at: start + .seconds(s))
+            XCTAssertTrue(tracker.hints.isEmpty)
+            XCTAssertNil(tracker.manualApplication)
+        }
+    }
 }
