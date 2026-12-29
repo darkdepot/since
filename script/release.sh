@@ -48,6 +48,16 @@ mask_ci_value() {
   local value="$1"
   if [ "${GITHUB_ACTIONS:-}" = "true" ] && [ -n "$value" ]; then
     printf '::add-mask::%s\n' "$value"
+    local escaped_spaces
+    escaped_spaces="$(printf '%s' "$value" | sed 's/ /\\ /g')"
+    if [ "$escaped_spaces" != "$value" ]; then
+      printf '::add-mask::%s\n' "$escaped_spaces"
+    fi
+    local escaped_shell
+    escaped_shell="$(printf '%s' "$value" | sed 's/\([ ()]\)/\\\1/g')"
+    if [ "$escaped_shell" != "$value" ] && [ "$escaped_shell" != "$escaped_spaces" ]; then
+      printf '::add-mask::%s\n' "$escaped_shell"
+    fi
   fi
 }
 
@@ -60,21 +70,35 @@ run_redacted() {
   REDACT_SUBJECT="${SIGNING_SUBJECT:-}" \
   REDACT_TEAM_ID="${APPLE_TEAM_ID:-}" \
   python3 -c '
-import os, subprocess, sys, threading
+import os, re, subprocess, sys, threading
 
-needles = [
-    v for v in (
-        os.environ.get("REDACT_IDENTITY", ""),
-        os.environ.get("REDACT_SUBJECT", ""),
-        os.environ.get("REDACT_TEAM_ID", ""),
-    ) if v
-]
-needles.sort(key=len, reverse=True)
+needles = sorted(
+    {
+        v for v in (
+            os.environ.get("REDACT_IDENTITY", ""),
+            os.environ.get("REDACT_SUBJECT", ""),
+            os.environ.get("REDACT_TEAM_ID", ""),
+        ) if v
+    },
+    key=len,
+    reverse=True,
+)
+
+def build_pattern(value):
+    parts = []
+    for ch in value:
+        if ch == "\\":
+            parts.append(r"\\+")
+        elif not ch.isalnum():
+            parts.append(r"\\*" + re.escape(ch))
+        else:
+            parts.append(re.escape(ch))
+    return "".join(parts)
+
+pattern = re.compile("|".join(build_pattern(n) for n in needles)) if needles else None
 
 def scrub(text):
-    for needle in needles:
-        text = text.replace(needle, "[REDACTED]")
-    return text
+    return pattern.sub("[REDACTED]", text) if pattern is not None else text
 
 def pump(src, dst):
     try:
@@ -100,7 +124,7 @@ t_err.start()
 rc = proc.wait()
 t_out.join()
 t_err.join()
-sys.exit(rc)
+sys.exit(rc if rc >= 0 else 128 - rc)
 ' "$@"
 }
 
