@@ -36,7 +36,8 @@ func callRecordingOwnsOneActivity(until exit: ActivityExit) async throws {
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
     #expect(counts.withLock { $0 } == [0, 0])
-    let start = Task {
+    let executor = TestBlockingExecutor("activity-exit")
+    let start = Task(executorPreference: executor) {
         try await CallRecording.begin(recorder: recorder, lock: lock, mic: JournalSource(fails: exit == .failure),
             mac: JournalSource(fails: exit == .failure), leadUS: exit == .cancel ? 100_000 : 0, activity: {
                 counts.withLock { $0[0] += 1 }

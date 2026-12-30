@@ -293,6 +293,10 @@ func diskStallUpToTenSecondsKeepsEverySample(seconds: Int, stalled: [Channel]) a
     var frame = Int64(packet)
     let full = Int64(packet + MeetingRecorder.backlog)
     while frame < full + 2 * Int64(PCMClock.rate) {
+        if frame == full {
+            // Wait for the 4 s part deadline task to mark the stalled write expired before overflowing.
+            #expect(try await writer.waitForCheckpoint(.mic) == 0)
+        }
         let admission = try await writer.accept(pcm(frame, packet, .mic), channel: .mic, startUS: PCMClock.time(frame))
         #expect(admission == (frame < full ? .accepted : .dropped(.diskDelay)))
         frame += Int64(packet)

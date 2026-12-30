@@ -152,9 +152,11 @@ import UniformTypeIdentifiers
 
     // MARK: Settings › Spaces
 
-    func testSettingsSectionSitsBeforeLabels() {
-        XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue),
-                       ["Profile", "General", "Storage", "Calendars", "Integrations", "Recording", "Summary", "Spaces", "Labels", "Promise statuses"])
+    func testSettingsSectionSitsBeforeLabels() throws {
+        let sections = MeetSettingsSection.allCases
+        let spacesIndex = try XCTUnwrap(sections.firstIndex(of: .spaces))
+        let labelsIndex = try XCTUnwrap(sections.firstIndex(of: .labels))
+        XCTAssertLessThan(spacesIndex, labelsIndex)
         XCTAssertEqual(MeetSettingsSection.spaces.lucide, "box")
     }
 

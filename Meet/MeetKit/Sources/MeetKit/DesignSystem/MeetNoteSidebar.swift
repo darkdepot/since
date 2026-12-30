@@ -31,17 +31,48 @@ enum MeetNoteSidebarMetrics {
 
 /// One recording row in the meeting sidebar's Recording property.
 struct MeetSidebarRecording: Identifiable, Equatable, Sendable {
+    enum Source: Equatable, Sendable {
+        case thisMac
+        case anotherMac
+        case plaud
+    }
+
     let id: UUID
-    let recordedHere: Bool
+    let source: Source
     let length: String?
     let isCurrent: Bool
     var showPlaudName = true
-    var label: String {
-        if recordedHere { return length.map { "This Mac · " + $0 } ?? "This Mac" }
-        if !showPlaudName { return length ?? "Recording" }
-        return length.map { "Plaud · " + $0 } ?? "Plaud"
+
+    init(id: UUID, source: Source, length: String?, isCurrent: Bool, showPlaudName: Bool = true) {
+        self.id = id
+        self.source = source
+        self.length = length
+        self.isCurrent = isCurrent
+        self.showPlaudName = showPlaudName
     }
-    var icon: MeetIcon { recordedHere ? .objectMic : .objectWaveform }
+
+    init(id: UUID, recordedHere: Bool, length: String?, isCurrent: Bool, showPlaudName: Bool = true) {
+        self.init(id: id, source: recordedHere ? .thisMac : .plaud, length: length, isCurrent: isCurrent, showPlaudName: showPlaudName)
+    }
+
+    var label: String {
+        switch source {
+        case .thisMac:
+            return length.map { "This Mac · " + $0 } ?? "This Mac"
+        case .anotherMac:
+            return length.map { "Another Mac · " + $0 } ?? "Another Mac"
+        case .plaud:
+            if !showPlaudName { return length ?? "Recording" }
+            return length.map { "Plaud · " + $0 } ?? "Plaud"
+        }
+    }
+
+    var icon: MeetIcon {
+        switch source {
+        case .thisMac, .anotherMac: .objectMic
+        case .plaud: .objectWaveform
+        }
+    }
 }
 
 struct MeetNoteSidebar: View {
@@ -54,9 +85,10 @@ struct MeetNoteSidebar: View {
     /// «Plaud · 1 h 50 min»: `MeetDuration`, matching the Inbox format.
     var recordingLength: String? = nil
     var recordedHere = false
+    var recordingSource: MeetSidebarRecording.Source? = nil
     var plaudEnabled = true
     /// All recordings of this meeting, own recordings first. When empty, falls back to
-    /// `recordedHere` and `recordingLength` for single-recording callers and previews.
+    /// `recordingSource`, `recordedHere`, and `recordingLength` for single-recording callers and previews.
     var recordings: [MeetSidebarRecording] = []
     var openRecording: (UUID) -> Void = { _ in }
     var callApp: String? = nil
@@ -68,8 +100,11 @@ struct MeetNoteSidebar: View {
     @Environment(\.meetSpaces) private var spaces
     private var displayedRecordings: [MeetSidebarRecording] {
         if !recordings.isEmpty { return recordings }
-        if recordedHere { return [MeetSidebarRecording(id: cardID ?? UUID(), recordedHere: true, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
-        if let recordingLength { return [MeetSidebarRecording(id: cardID ?? UUID(), recordedHere: false, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
+        if let recordingSource {
+            return [MeetSidebarRecording(id: cardID ?? UUID(), source: recordingSource, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)]
+        }
+        if recordedHere { return [MeetSidebarRecording(id: cardID ?? UUID(), source: .thisMac, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
+        if let recordingLength { return [MeetSidebarRecording(id: cardID ?? UUID(), source: .plaud, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
         return []
     }
     static func duration(_ microseconds: Int64) -> String {

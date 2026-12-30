@@ -29,7 +29,7 @@ Set both `ICLOUD_CONTAINER` and `DEVELOPER_ID_PROFILE_BASE64` in the `release` e
 
 ### 1. Create the Developer ID provisioning profile
 
-1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since, enable **iCloud** with **CloudKit**, and attach your iCloud container.
+1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since (`io.darkdepot.meet`), enable **iCloud** with **CloudKit**, attach your iCloud container, and enable **Push Notifications** (required for the `com.apple.developer.aps-environment` entitlement used by CloudKit sync).
 2. Under **Profiles**, create a **Developer ID** provisioning profile for macOS targeting that App ID and select the same `Developer ID Application` certificate stored in `DEVELOPER_ID_CERTIFICATE_P12_BASE64`.
 3. Download the `.provisionprofile` file, encode it without newlines (`base64 -i Since_Developer_ID.provisionprofile | tr -d '\n'`), and save it to `DEVELOPER_ID_PROFILE_BASE64` alongside `ICLOUD_CONTAINER`.
 
@@ -37,12 +37,66 @@ During a release build, `script/release.sh` validates the profile before archivi
 
 ### 2. Deploy the CloudKit schema to Production
 
-Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the Production CloudKit schema must exist before the first iCloud-enabled release:
+Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the `Meeting` and `Audio` record types must exist in Production before the first iCloud-enabled release. Since stores records only in each user's private database (in custom zones `content` and `audio` created automatically by the app).
 
-1. Run a development or test build against the container so CloudKit creates the required record types and fields in **Development**.
-2. Open **CloudKit Console** for your container and inspect the schema in **Development**.
-3. Choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
-4. Repeat this step whenever a future release introduces new record types or fields (CloudKit Production schema deployments are additive).
+1. Create a CloudKit Management Token in **CloudKit Console** (**Tokens › CloudKit Management Tokens**) and save it locally:
+
+```sh
+xcrun cktool save-token
+```
+
+2. Save the schema below to `since-schema.ckdb`:
+
+```text
+DEFINE SCHEMA
+
+    RECORD TYPE Meeting (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        audio           ENCRYPTED STRING,
+        baseRevision    ENCRYPTED INT64,
+        baseWriter      ENCRYPTED STRING,
+        content         ASSET,
+        contentSHA256   ENCRYPTED STRING,
+        deletedAt       ENCRYPTED STRING,
+        format          ENCRYPTED INT64,
+        minReader       ENCRYPTED INT64,
+        revision        ENCRYPTED INT64,
+        writer          ENCRYPTED STRING
+    );
+
+    RECORD TYPE Audio (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        bytes           ENCRYPTED INT64,
+        file            ASSET,
+        format          ENCRYPTED INT64,
+        frames          ENCRYPTED INT64,
+        sha256          ENCRYPTED STRING
+    );
+```
+
+3. Import the schema into **Development** with `cktool`:
+
+```sh
+xcrun cktool import-schema \
+  --team-id "<APPLE_TEAM_ID>" \
+  --container-id "<ICLOUD_CONTAINER>" \
+  --environment development \
+  --validate \
+  --file since-schema.ckdb
+```
+
+4. Open **CloudKit Console** for your container, verify both `Meeting` and `Audio` record types in **Development**, and choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
+5. Repeat these steps whenever a future release introduces new record types or fields (CloudKit Production schema deployments are additive).
 
 ## How to cut a release
 

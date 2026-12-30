@@ -136,17 +136,24 @@ import XCTest
 
         // Group headers must not be focusable buttons; every section + Back to app must be.
         for header in ["App", "Meetings", "Organize"] {
-            XCTAssertNil(axButton(in: host, label: header), "Group header '\(header)' must not be a button")
+            XCTAssertNil(
+                MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == header },
+                "Group header '\(header)' must not be a button"
+            )
         }
         for target: MeetSettingsSection in [.storage, .recording, .summary, .promiseStatuses, .profile] {
-            let button = try XCTUnwrap(axButton(in: host, label: target.rawValue),
-                                       "Missing interactive button for \(target.rawValue)")
-            _ = button.perform(NSSelectorFromString("accessibilityPerformPress"))
+            let button = try XCTUnwrap(
+                MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == target.rawValue },
+                "Missing interactive button for \(target.rawValue)"
+            )
+            XCTAssertEqual(button.accessibilityPerformPress?(), true, "Failed to press \(target.rawValue)")
             await MeetUITestHelpers.settle(host)
             XCTAssertEqual(state.section, target, "Pressing \(target.rawValue) must select it")
         }
-        let back = try XCTUnwrap(axButton(in: host, label: "Back to app"))
-        _ = back.perform(NSSelectorFromString("accessibilityPerformPress"))
+        let back = try XCTUnwrap(
+            MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app" }
+        )
+        XCTAssertEqual(back.accessibilityPerformPress?(), true, "Failed to press Back to app")
         await MeetUITestHelpers.settle(host)
         XCTAssertFalse(state.settings, "Pressing Back to app must exit settings")
 
@@ -182,17 +189,16 @@ import XCTest
             }
         }
 
-        // 3. External jumps into settings sections (initialSettings) still open the target page.
+        // 3. External jumps into settings sections (initialSettings) open the target page in the content area.
         let model = try await MeetUITestHelpers.signedInModel()
         for (target, expectedHeading): (MeetSettingsSection, String) in [
             (.storage, "Storage"),
             (.summary, "Summary"),
             (.promiseStatuses, "Promise statuses"),
         ] {
-            let view = MeetView(model: model, initialSettings: target)
-                .frame(width: MeetLayout.minimumWidth, height: MeetLayout.minimumHeight)
-            let text = try MeetUITestHelpers.renderedText(view)
-            XCTAssertTrue(text.contains(expectedHeading), "Jump to \(target.rawValue) missing heading in: \(text)")
+            let contentHeadings = try await settingsContentStaticTexts(model: model, initialSettings: target)
+            XCTAssertEqual(contentHeadings, [expectedHeading],
+                           "Jump to \(target.rawValue) expected page heading '\(expectedHeading)' in content area, got: \(contentHeadings)")
         }
     }
 
@@ -251,15 +257,56 @@ import XCTest
         return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage, "SwiftUI rendering unavailable"))
     }
 
-    private func axButton(in root: NSObject, label: String) -> NSObject? {
-        if (root.value(forKey: "accessibilityRole") as? String) == NSAccessibility.Role.button.rawValue,
-           (root.value(forKey: "accessibilityLabel") as? String) == label {
-            return root
+    private func settingsContentStaticTexts(
+        model: MeetModel,
+        initialSettings: MeetSettingsSection
+    ) async throws -> [String] {
+        var frames: [String: CGRect] = [:]
+        let view = MeetView(model: model, initialSettings: initialSettings)
+            .frame(width: MeetLayout.minimumWidth, height: MeetLayout.minimumHeight)
+            .environment(\.meetMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                GeometryReader { proxy in
+                    let _ = { frames = anchors.mapValues { proxy[$0] } }()
+                    Color.clear
+                }
+            }
+        let (window, host) = MeetUITestHelpers.makeWindow(
+            rootView: view,
+            width: MeetLayout.minimumWidth,
+            height: MeetLayout.minimumHeight
+        )
+        defer { MeetUITestHelpers.tearDownWindow(window) }
+        window.displayIfNeeded()
+        host.displayIfNeeded()
+        await MeetUITestHelpers.settle(host)
+
+        let mainPanel = try XCTUnwrap(frames["main-panel"], "Missing main-panel frame")
+        let titleRect = try XCTUnwrap(frames["settings-page-title"], "Missing settings-page-title frame")
+        XCTAssertGreaterThanOrEqual(mainPanel.minX, MeetLayout.sidebar, "main-panel must sit outside the sidebar")
+        XCTAssertTrue(mainPanel.contains(titleRect), "settings-page-title must sit inside main-panel")
+
+        // NSHostingView is flipped (origin at top-left, matching SwiftUI GeometryProxy),
+        // so host.convert(_:to:nil) maps directly into window coordinates.
+        let contentScreenRect = window.convertToScreen(host.convert(mainPanel, to: nil))
+        let titleScreenRect = window.convertToScreen(host.convert(titleRect, to: nil)).insetBy(dx: -4, dy: -4)
+
+        var headings: [String] = []
+        _ = MeetUITestHelpers.accessibleElement(host) { item in
+            guard item.accessibilityRole?() == .staticText,
+                  let frame = item.accessibilityFrame?(),
+                  !frame.isEmpty,
+                  contentScreenRect.intersects(frame),
+                  titleScreenRect.intersects(frame) else {
+                return false
+            }
+            let rawValue = (item as? NSObject)?.value(forKey: "accessibilityValue") as? String
+            if let text = rawValue ?? item.accessibilityLabel?(), !text.isEmpty {
+                headings.append(text)
+            }
+            return false
         }
-        return ((root.value(forKey: "accessibilityChildren") as? [NSObject]) ?? [])
-            .lazy
-            .compactMap { self.axButton(in: $0, label: label) }
-            .first
+        return headings
     }
 }
 

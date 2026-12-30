@@ -29,6 +29,8 @@ PROFILE_FILE=""
 PROFILE_UUID=""
 PROFILE_NAME=""
 INSTALLED_PROFILE_PATH=""
+INSTALLED_PROFILE_DEV=""
+INSTALLED_PROFILE_INO=""
 
 usage() {
   cat <<'EOF'
@@ -147,8 +149,25 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 cleanup() {
   local exit_code=$?
   set +e
-  if [ -n "$INSTALLED_PROFILE_PATH" ] && [ -f "$INSTALLED_PROFILE_PATH" ]; then
-    rm -f "$INSTALLED_PROFILE_PATH"
+  if [ -n "$INSTALLED_PROFILE_PATH" ] && [ -n "$INSTALLED_PROFILE_DEV" ] && [ -n "$INSTALLED_PROFILE_INO" ]; then
+    INSTALLED_PROFILE_PATH="$INSTALLED_PROFILE_PATH" \
+    INSTALLED_PROFILE_DEV="$INSTALLED_PROFILE_DEV" \
+    INSTALLED_PROFILE_INO="$INSTALLED_PROFILE_INO" \
+    python3 -c '
+import os, stat
+path = os.environ["INSTALLED_PROFILE_PATH"]
+expected_dev = int(os.environ["INSTALLED_PROFILE_DEV"])
+expected_ino = int(os.environ["INSTALLED_PROFILE_INO"])
+try:
+    st = os.lstat(path)
+except FileNotFoundError:
+    raise SystemExit(0)
+if stat.S_ISREG(st.st_mode) and st.st_dev == expected_dev and st.st_ino == expected_ino:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+' >/dev/null 2>&1 || true
   fi
   if [ "$KEYCHAIN_CREATED" -eq 1 ]; then
     if [ "${#PREVIOUS_KEYCHAINS[@]}" -gt 0 ]; then
@@ -582,19 +601,76 @@ print(uuid_val + "\t" + name_val)
   mkdir -p "$profiles_dir"
   local installed_path="$profiles_dir/${PROFILE_UUID}.provisionprofile"
 
-  if [ -e "$installed_path" ] || [ -L "$installed_path" ]; then
-    if [ -f "$installed_path" ] && [ ! -L "$installed_path" ] && cmp -s "$PROFILE_FILE" "$installed_path"; then
-      INSTALLED_PROFILE_PATH=""
-    else
-      die "refusing to overwrite an existing provisioning profile on this Mac"
-    fi
-  else
+  local install_meta
+  install_meta="$(
+    PROFILE_FILE="$PROFILE_FILE" \
+    INSTALLED_PATH="$installed_path" \
+    python3 -c '
+import errno, os, stat, sys
+
+src_path = os.environ["PROFILE_FILE"]
+dest_path = os.environ["INSTALLED_PATH"]
+with open(src_path, "rb") as fh:
+    payload = fh.read()
+
+try:
+    fd = os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    try:
+        st = os.lstat(dest_path)
+    except FileNotFoundError:
+        sys.stderr.write("release.sh: error: provisioning profile disappeared during installation\n")
+        sys.exit(1)
+    if stat.S_ISREG(st.st_mode):
+        try:
+            read_fd = os.open(dest_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(read_fd, "rb") as existing:
+                if existing.read() == payload:
+                    print("reused\t\t")
+                    sys.exit(0)
+        except OSError:
+            pass
+    sys.stderr.write("release.sh: error: refusing to overwrite an existing provisioning profile on this Mac\n")
+    sys.exit(1)
+
+created_st = None
+try:
+    created_st = os.fstat(fd)
+    os.fchmod(fd, 0o600)
+    view = memoryview(payload)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(errno.EIO, "short write")
+        written += n
+except BaseException:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    if created_st is not None:
+        try:
+            cur = os.lstat(dest_path)
+            if stat.S_ISREG(cur.st_mode) and cur.st_dev == created_st.st_dev and cur.st_ino == created_st.st_ino:
+                os.unlink(dest_path)
+        except OSError:
+            pass
+    raise
+os.close(fd)
+print(f"created\t{created_st.st_dev}\t{created_st.st_ino}")
+'
+  )"
+  local install_status="" install_dev="" install_ino=""
+  IFS=$'\t' read -r install_status install_dev install_ino <<< "$install_meta"
+  if [ "$install_status" = "created" ]; then
     INSTALLED_PROFILE_PATH="$installed_path"
-    (
-      umask 077
-      set -o noclobber
-      cat "$PROFILE_FILE" > "$installed_path"
-    )
+    INSTALLED_PROFILE_DEV="$install_dev"
+    INSTALLED_PROFILE_INO="$install_ino"
+  else
+    INSTALLED_PROFILE_PATH=""
+    INSTALLED_PROFILE_DEV=""
+    INSTALLED_PROFILE_INO=""
   fi
 
   printf 'release.sh: validated and installed temporary Developer ID provisioning profile\n'
