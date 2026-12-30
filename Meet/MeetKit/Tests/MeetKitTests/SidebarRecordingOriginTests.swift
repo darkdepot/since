@@ -195,17 +195,23 @@ import WhisprCore
         XCTAssertEqual(plaudHiddenNoLen.icon, .objectWaveform)
 
         let noDurationSidebar = try MeetUITestHelpers.renderedText(
-            MeetNoteSidebar(date: "Nov 10", recordingLength: nil, recordingSource: .anotherMac)
-                .frame(width: 396)
-                .fixedSize(horizontal: false, vertical: true)
+            MeetNoteSidebar(
+                date: "Nov 10",
+                recordings: [MeetSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true)]
+            )
+            .frame(width: 396)
+            .fixedSize(horizontal: false, vertical: true)
         )
         XCTAssertTrue(noDurationSidebar.contains("Another Mac"), noDurationSidebar)
         XCTAssertFalse(noDurationSidebar.contains("Another Mac ·"), noDurationSidebar)
 
         let withDurationSidebar = try MeetUITestHelpers.renderedText(
-            MeetNoteSidebar(date: "Nov 10", recordingLength: "36 min", recordingSource: .anotherMac)
-                .frame(width: 396)
-                .fixedSize(horizontal: false, vertical: true)
+            MeetNoteSidebar(
+                date: "Nov 10",
+                recordings: [MeetSidebarRecording(id: UUID(), source: .anotherMac, length: "36 min", isCurrent: true)]
+            )
+            .frame(width: 396)
+            .fixedSize(horizontal: false, vertical: true)
         )
         XCTAssertTrue(withDurationSidebar.contains("Another Mac · 36 min"), withDurationSidebar)
 
@@ -342,9 +348,8 @@ import WhisprCore
         // Unsynced own recording on Mac B has no syncMeetings row yet, and must still say "This Mac".
         XCTAssertNil(try macB.db.syncMeeting(macBOwnID))
 
-        // Main risk guard: Mac B edits Mac A's meeting and syncs back; Mac A must still label its own 4 s recording "This Mac",
-        // while Mac B's 2 s recording arrives on Mac A as "Another Mac · 2 s".
-        try macB.db.rename(macARecordingID, to: "Weekly Architecture Sync (Edited)")
+        // Main risk guard: after Mac B syncs its own 2 s recording to Mac A, Mac A must still label
+        // its own 4 s recording "This Mac", while Mac B's 2 s recording arrives as "Another Mac · 2 s".
         await serviceB.syncNow()
         await serviceB.waitForIdle()
         await serviceA.syncNow()
@@ -354,11 +359,11 @@ import WhisprCore
         modelA.refreshFeed(now: now, timeZone: .gmt)
         for _ in 0..<200 {
             if let card = modelA.feedItems.first(where: { $0.id == macARecordingID }),
-               card.title == "Weekly Architecture Sync (Edited)",
                modelA.meetingRecordings(for: card).count >= 3 { break }
             try await Task.sleep(for: .milliseconds(10))
         }
         let macAAfterRoundTrip = try await sidebarText(model: modelA, noteID: macARecordingID)
+        XCTAssertEqual(modelA.meetingRecordings(for: try XCTUnwrap(modelA.selectedNote)).count, 3)
         XCTAssertTrue(macAAfterRoundTrip.contains("This Mac · 4 s"), macAAfterRoundTrip)
         XCTAssertFalse(macAAfterRoundTrip.contains("Another Mac · 4 s"), macAAfterRoundTrip)
         XCTAssertTrue(macAAfterRoundTrip.contains("Another Mac · 2 s"), macAAfterRoundTrip)

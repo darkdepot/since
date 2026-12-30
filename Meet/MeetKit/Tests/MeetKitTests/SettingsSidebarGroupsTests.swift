@@ -132,7 +132,11 @@ import XCTest
         NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         window.displayIfNeeded()
         host.displayIfNeeded()
-        await MeetUITestHelpers.settle(host)
+        await MeetUITestHelpers.settle(host) {
+            MeetUITestHelpers.accessibleElement(host) {
+                $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app"
+            } != nil
+        }
 
         // Group headers must not be focusable buttons; every section + Back to app must be.
         for header in ["App", "Meetings", "Organize"] {
@@ -147,14 +151,14 @@ import XCTest
                 "Missing interactive button for \(target.rawValue)"
             )
             XCTAssertEqual(button.accessibilityPerformPress?(), true, "Failed to press \(target.rawValue)")
-            await MeetUITestHelpers.settle(host)
+            await MeetUITestHelpers.settle(host) { state.section == target }
             XCTAssertEqual(state.section, target, "Pressing \(target.rawValue) must select it")
         }
         let back = try XCTUnwrap(
             MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app" }
         )
         XCTAssertEqual(back.accessibilityPerformPress?(), true, "Failed to press Back to app")
-        await MeetUITestHelpers.settle(host)
+        await MeetUITestHelpers.settle(host) { !state.settings }
         XCTAssertFalse(state.settings, "Pressing Back to app must exit settings")
 
         // 2. Hover, active, and keyboard focus visuals stay distinct in both themes.
@@ -196,7 +200,11 @@ import XCTest
             (.summary, "Summary"),
             (.promiseStatuses, "Promise statuses"),
         ] {
-            let contentHeadings = try await settingsContentStaticTexts(model: model, initialSettings: target)
+            let contentHeadings = try await settingsContentStaticTexts(
+                model: model,
+                initialSettings: target,
+                expectedHeading: expectedHeading
+            )
             XCTAssertEqual(contentHeadings, [expectedHeading],
                            "Jump to \(target.rawValue) expected page heading '\(expectedHeading)' in content area, got: \(contentHeadings)")
         }
@@ -259,7 +267,8 @@ import XCTest
 
     private func settingsContentStaticTexts(
         model: MeetModel,
-        initialSettings: MeetSettingsSection
+        initialSettings: MeetSettingsSection,
+        expectedHeading: String
     ) async throws -> [String] {
         var frames: [String: CGRect] = [:]
         let view = MeetView(model: model, initialSettings: initialSettings)
@@ -279,34 +288,44 @@ import XCTest
         defer { MeetUITestHelpers.tearDownWindow(window) }
         window.displayIfNeeded()
         host.displayIfNeeded()
-        await MeetUITestHelpers.settle(host)
+
+        func collectHeadings() -> [String] {
+            guard let mainPanel = frames["main-panel"],
+                  let titleRect = frames["settings-page-title"] else {
+                return []
+            }
+            // NSHostingView is flipped (origin at top-left, matching SwiftUI GeometryProxy),
+            // so host.convert(_:to:nil) maps directly into window coordinates.
+            let contentScreenRect = window.convertToScreen(host.convert(mainPanel, to: nil))
+            let titleScreenRect = window.convertToScreen(host.convert(titleRect, to: nil)).insetBy(dx: -4, dy: -4)
+
+            var headings: [String] = []
+            _ = MeetUITestHelpers.accessibleElement(host) { item in
+                guard item.accessibilityRole?() == .staticText,
+                      let frame = item.accessibilityFrame?(),
+                      !frame.isEmpty,
+                      contentScreenRect.intersects(frame),
+                      titleScreenRect.intersects(frame) else {
+                    return false
+                }
+                let rawValue = (item as? NSObject)?.value(forKey: "accessibilityValue") as? String
+                if let text = rawValue ?? item.accessibilityLabel?(), !text.isEmpty {
+                    headings.append(text)
+                }
+                return false
+            }
+            return headings
+        }
+
+        await MeetUITestHelpers.settle(host) {
+            collectHeadings().contains(expectedHeading)
+        }
 
         let mainPanel = try XCTUnwrap(frames["main-panel"], "Missing main-panel frame")
         let titleRect = try XCTUnwrap(frames["settings-page-title"], "Missing settings-page-title frame")
         XCTAssertGreaterThanOrEqual(mainPanel.minX, MeetLayout.sidebar, "main-panel must sit outside the sidebar")
         XCTAssertTrue(mainPanel.contains(titleRect), "settings-page-title must sit inside main-panel")
-
-        // NSHostingView is flipped (origin at top-left, matching SwiftUI GeometryProxy),
-        // so host.convert(_:to:nil) maps directly into window coordinates.
-        let contentScreenRect = window.convertToScreen(host.convert(mainPanel, to: nil))
-        let titleScreenRect = window.convertToScreen(host.convert(titleRect, to: nil)).insetBy(dx: -4, dy: -4)
-
-        var headings: [String] = []
-        _ = MeetUITestHelpers.accessibleElement(host) { item in
-            guard item.accessibilityRole?() == .staticText,
-                  let frame = item.accessibilityFrame?(),
-                  !frame.isEmpty,
-                  contentScreenRect.intersects(frame),
-                  titleScreenRect.intersects(frame) else {
-                return false
-            }
-            let rawValue = (item as? NSObject)?.value(forKey: "accessibilityValue") as? String
-            if let text = rawValue ?? item.accessibilityLabel?(), !text.isEmpty {
-                headings.append(text)
-            }
-            return false
-        }
-        return headings
+        return collectHeadings()
     }
 }
 

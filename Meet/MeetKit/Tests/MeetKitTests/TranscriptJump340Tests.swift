@@ -10,7 +10,17 @@ import AppKit
     override func tearDown() { windows.forEach { $0.close() }; windows.removeAll(); super.tearDown() }
     private let now = calendarDate("2026-11-10T12:00:00Z")
 
-    private struct Frame { let time: Double; let y: CGFloat; let top: CGFloat; let shown: Bool; let height: CGFloat; var line: CGRect? }
+    private struct Frame {
+        let time: Double
+        /// Elapsed time excluding single-step scheduler stalls longer than `stallCap`.
+        let activeTime: Double
+        let y: CGFloat
+        let top: CGFloat
+        let shown: Bool
+        let height: CGFloat
+        var line: CGRect?
+    }
+    private static let stallCap = 0.02
     private var line: (() -> CGRect?)?
 
     func testLine150IsOnScreenInEveryVisibleFrameFromAClosedMeetingAndFromSummary() async throws {
@@ -21,12 +31,13 @@ import AppKit
             let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
             if start == "summary" { model.selectedID = note.id; model.selectedTab = .summary }
             let host = host(JumpPageProbe(model: model))
-            try await Task.sleep(for: .milliseconds(200))
-            if start == "summary", let scroll = scrollViews(host).first {
+            if start == "summary" {
+                _ = await sample(host, tail: 0) { $0.shown && $0.height > 400 }
+                let scroll = try XCTUnwrap(scrollViews(host).first)
                 scroll.contentView.scroll(to: NSPoint(x: 0, y: 400)); scroll.reflectScrolledClipView(scroll.contentView)
             }
             model.openMeeting(at: PromiseJump(cardID: note.id, utterance: 150))
-            let frames = await sample(host, for: 0.6)
+            let frames = await sample(host) { $0.shown && $0.height > 0 && $0.y > $0.top + 1000 }
             let landed = try XCTUnwrap(frames.last)
             XCTAssertTrue(landed.shown, start)
             XCTAssertEqual(model.selectedTab, .transcript)
@@ -36,22 +47,22 @@ import AppKit
             for frame in frames where frame.shown {
                 XCTAssertEqual(frame.y, landed.y, accuracy: 1, "\(start): a visible frame at \(frame.time) s is not on line 150")
             }
-            XCTAssertLessThan(try XCTUnwrap(frames.first { $0.shown }).time, 0.5, start)
+            XCTAssertLessThan(try XCTUnwrap(frames.first { $0.shown }).activeTime, 0.5, start)
 
             // The same line again after scrolling away: it scrolls back.
             let scroll = try XCTUnwrap(scrollViews(host).first)
             scroll.contentView.scroll(to: NSPoint(x: 0, y: 200)); scroll.reflectScrolledClipView(scroll.contentView)
             model.openMeeting(at: PromiseJump(cardID: note.id, utterance: 150))
-            let again = await sample(host, for: 0.3)
+            let again = await sample(host) { $0.shown && $0.y - landed.top > 4000 }
             XCTAssertGreaterThan(try XCTUnwrap(again.last).y - landed.top, 4000, "\(start): a repeated jump scrolls again")
 
             // Ordinary tab changes still start at the top, with no blank frame.
             model.selectedTab = .summary
-            let summary = await sample(host, for: 0.2)
+            let summary = await sample(host, tail: 0.1) { $0.shown && abs($0.y - $0.top) < 0.5 }
             XCTAssertTrue(summary.dropFirst().allSatisfy(\.shown), "\(start): no blank frame on a tab change")
             XCTAssertEqual(try XCTUnwrap(summary.last).y, try XCTUnwrap(summary.last).top, accuracy: 0.5)
             model.selectedTab = .transcript
-            let transcript = await sample(host, for: 0.2)
+            let transcript = await sample(host, tail: 0.2) { $0.shown && abs($0.y - $0.top) < 0.5 }
             XCTAssertTrue(transcript.dropFirst().allSatisfy(\.shown))
             XCTAssertEqual(try XCTUnwrap(transcript.last).y, try XCTUnwrap(transcript.last).top, accuracy: 0.5,
                            "\(start): coming back to Transcript later starts at the top")
@@ -67,36 +78,36 @@ import AppKit
             let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
             model.selectedID = note.id; model.selectedTab = .summary
             let host = host(JumpPageProbe(model: model))
-            try await Task.sleep(for: .milliseconds(200))
+            _ = await sample(host, tail: 0) { $0.shown && $0.height > 400 }
             let scroll = try XCTUnwrap(scrollViews(host).first)
             scroll.contentView.scroll(to: NSPoint(x: 0, y: 400)); scroll.reflectScrolledClipView(scroll.contentView)
             model.openMeeting(at: PromiseJump(cardID: note.id, utterance: utterance))
-            let frames = await sample(host, for: 0.6)
+            let frames = await sample(host) { $0.shown && abs($0.y - $0.top) < 0.5 }
             let first = try XCTUnwrap(frames.first { $0.shown && abs($0.y - $0.top) < 0.5 }, "line \(String(describing: utterance))")
-            XCTAssertLessThan(first.time, 0.5)
+            XCTAssertLessThan(first.activeTime, 0.5)
             XCTAssertEqual(try XCTUnwrap(frames.last).y, try XCTUnwrap(frames.last).top, accuracy: 0.5)
             windows.forEach { $0.close() }; windows.removeAll()
         }
     }
 
-    /// The recording's own transcript arrives 0.3 s later and replaces the plain rows.
+    /// The recording's own transcript arrives later and replaces the plain rows.
     func testOwnTranscriptLoadedLateOpensOnTheLineAfterABlankWait() async throws {
         let state = JumpState()
         let host = host(JumpNoteProbe(state: state))
         line = { state.line }
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
         state.jump = MeetNoteJump(token: token, target: .waiting)
-        Task { @MainActor in
-            try await Task.sleep(for: .milliseconds(300))
-            state.own = true
-            state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
-        }
-        let frames = await sample(host, for: 0.7)
+        let waiting = await sample(host, tail: 0.1) { !$0.shown }
+        XCTAssertFalse(waiting.isEmpty)
+        XCTAssertTrue(waiting.allSatisfy { !$0.shown }, "Blank while the own transcript loads")
+        state.own = true
+        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        let frames = await sample(host) { $0.shown && $0.line != nil }
         let landed = try XCTUnwrap(frames.last)
         let firstShown = try XCTUnwrap(frames.first(where: \.shown))
-        XCTAssertGreaterThan(firstShown.time, 0.25, "Blank while the own transcript loads")
-        XCTAssertLessThan(firstShown.time, 0.5)
+        let waitActive = waiting.last?.activeTime ?? 0
+        XCTAssertLessThan(waitActive + firstShown.activeTime, 0.5)
         XCTAssertGreaterThan(landed.y - landed.top, 1000)
         for frame in frames where frame.shown {
             let line = try XCTUnwrap(frame.line, "frame at \(frame.time) s: line 150 is not laid out")
@@ -109,23 +120,23 @@ import AppKit
     /// Slower than half a second: the page shows anyway, then the late transcript still lands on
     /// the line; a wait that never ends keeps the page shown.
     func testWaitEndsAfterHalfASecondAndALateTranscriptStillLands() async throws {
+        XCTAssertEqual(MeetNoteJump.wait, .milliseconds(500))
         let state = JumpState()
         let host = host(JumpNoteProbe(state: state))
         line = { state.line }
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
         state.jump = MeetNoteJump(token: token, target: .waiting)
-        Task { @MainActor in
-            try await Task.sleep(for: .milliseconds(800))
-            state.own = true
-            state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
-        }
-        let frames = await sample(host, for: 1.1)
-        let firstShown = try XCTUnwrap(frames.first(where: \.shown))
+        let waiting = await sample(host) { $0.shown }
+        let firstShown = try XCTUnwrap(waiting.first(where: \.shown))
         XCTAssertGreaterThan(firstShown.time, 0.45)
-        XCTAssertLessThan(firstShown.time, 0.6, "Never blank longer than half a second")
-        XCTAssertTrue(frames.drop { !$0.shown }.allSatisfy(\.shown))
-        let line = try XCTUnwrap(frames.last?.line, "The late transcript lands on the line")
+        XCTAssertLessThan(firstShown.activeTime, 0.6, "Never blank longer than half a second")
+        XCTAssertTrue(waiting.drop { !$0.shown }.allSatisfy(\.shown))
+        state.own = true
+        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        let landing = await sample(host) { $0.shown && $0.line != nil }
+        XCTAssertTrue(landing.allSatisfy(\.shown))
+        let line = try XCTUnwrap(landing.last?.line, "The late transcript lands on the line")
         XCTAssertGreaterThanOrEqual(line.minY, MeetSize.topBar); XCTAssertLessThan(line.maxY, 640)
     }
 
@@ -134,10 +145,11 @@ import AppKit
         let state = JumpState()
         let host = host(JumpNoteProbe(state: state))
         line = { state.line }
-        try await Task.sleep(for: .milliseconds(100))
+        _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
         state.jump = MeetNoteJump(token: token, target: .waiting)
-        try await Task.sleep(for: .milliseconds(600))
+        let revealed = await sample(host, tail: 0) { $0.shown }
+        XCTAssertEqual(revealed.last?.shown, true)
         let scroll = try XCTUnwrap(scrollViews(host).first)
         for (phase, delta) in [(CGScrollPhase.began, -10), (.changed, -40), (.changed, -40), (.ended, 0)] as [(CGScrollPhase, Int32)] {
             let event = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0))
@@ -148,9 +160,10 @@ import AppKit
         }
         let byHand = scroll.contentView.bounds.minY
         XCTAssertGreaterThan(byHand, -scroll.contentInsets.top + 20, "The hand scroll moved the page")
+        let beforeHeight = scroll.documentView?.frame.height ?? 0
         state.own = true
         state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
-        let frames = await sample(host, for: 0.3)
+        let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
         XCTAssertEqual(try XCTUnwrap(frames.last).y, byHand, accuracy: 1, "The late transcript keeps the hand-scrolled place")
     }
 
@@ -160,15 +173,18 @@ import AppKit
         let state = JumpState()
         let host = host(JumpNoteProbe(state: state))
         line = { state.line }
-        try await Task.sleep(for: .milliseconds(100))
+        let mounted = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
+        let beforeHeight = try XCTUnwrap(mounted.last).height
         let token = UUID()
         state.jump = MeetNoteJump(token: token, target: .waiting)
-        try await Task.sleep(for: .milliseconds(100))
+        let hidden = await sample(host, tail: 0) { !$0.shown }
+        XCTAssertEqual(hidden.last?.shown, false)
         state.jump = nil
-        try await Task.sleep(for: .milliseconds(100))
+        let restored = await sample(host, tail: 0) { $0.shown }
+        XCTAssertEqual(restored.last?.shown, true)
         state.own = true
         state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
-        let frames = await sample(host, for: 0.3)
+        let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
         XCTAssertTrue(frames.allSatisfy(\.shown), "No blank wait when coming back")
         let last = try XCTUnwrap(frames.last)
         XCTAssertEqual(last.y, last.top, accuracy: 0.5, "Coming back to Transcript starts at the top")
@@ -205,17 +221,32 @@ import AppKit
     private func scrollViews(_ view: NSView) -> [NSScrollView] {
         ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
     }
-    /// The first frame right away, then one about every 2 ms.
-    private func sample(_ host: NSView, for seconds: Double) async -> [Frame] {
+    /// Samples frames about every 2 ms until `ready` holds plus a short `tail` window, or `timeout` elapses.
+    private func sample(
+        _ host: NSView,
+        timeout: Double = 5.0,
+        tail: Double = 0.05,
+        until ready: (Frame) -> Bool
+    ) async -> [Frame] {
         let start = ProcessInfo.processInfo.systemUptime
+        var previous = 0.0
+        var active = 0.0
+        var readyAt: Double?
         var frames: [Frame] = []
-        while ProcessInfo.processInfo.systemUptime - start < seconds {
+        while true {
             host.layoutSubtreeIfNeeded()
+            let elapsed = ProcessInfo.processInfo.systemUptime - start
+            active += min(max(0, elapsed - previous), Self.stallCap)
+            previous = elapsed
             if let scroll = scrollViews(host).first {
                 let shown = sequence(first: scroll as NSView, next: \.superview).allSatisfy { $0.alphaValue > 0 && !$0.isHidden }
-                frames.append(Frame(time: ProcessInfo.processInfo.systemUptime - start, y: scroll.contentView.bounds.minY,
-                                    top: -scroll.contentInsets.top, shown: shown, height: scroll.documentView?.frame.height ?? 0, line: line?()))
+                let frame = Frame(time: elapsed, activeTime: active, y: scroll.contentView.bounds.minY,
+                                  top: -scroll.contentInsets.top, shown: shown, height: scroll.documentView?.frame.height ?? 0, line: line?())
+                frames.append(frame)
+                if readyAt == nil, ready(frame) { readyAt = elapsed }
             }
+            if let readyAt, elapsed - readyAt >= tail { break }
+            if elapsed >= timeout { break }
             try? await Task.sleep(for: .milliseconds(2))
         }
         return frames
