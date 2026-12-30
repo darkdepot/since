@@ -12,7 +12,7 @@ import AppKit
 
     private struct Frame {
         let time: Double
-        /// Elapsed time excluding single-step scheduler stalls longer than `stallCap`.
+        /// Elapsed time counting layout in full and capping inter-step pauses at `stallCap`.
         let activeTime: Double
         let y: CGFloat
         let top: CGFloat
@@ -160,11 +160,14 @@ import AppKit
         }
         let byHand = scroll.contentView.bounds.minY
         XCTAssertGreaterThan(byHand, -scroll.contentInsets.top + 20, "The hand scroll moved the page")
-        let beforeHeight = scroll.documentView?.frame.height ?? 0
+        let beforeHeight = try XCTUnwrap(scroll.documentView?.frame.height)
+        XCTAssertGreaterThan(beforeHeight, 0)
         state.own = true
         state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
         let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
-        XCTAssertEqual(try XCTUnwrap(frames.last).y, byHand, accuracy: 1, "The late transcript keeps the hand-scrolled place")
+        let last = try XCTUnwrap(frames.last)
+        XCTAssertGreaterThan(last.height, beforeHeight, "The recording's own transcript appeared")
+        XCTAssertEqual(last.y, byHand, accuracy: 1, "The late transcript keeps the hand-scrolled place")
     }
 
     /// Left Transcript while the line was still loading: coming back later opens at the top and
@@ -187,6 +190,7 @@ import AppKit
         let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
         XCTAssertTrue(frames.allSatisfy(\.shown), "No blank wait when coming back")
         let last = try XCTUnwrap(frames.last)
+        XCTAssertGreaterThan(last.height, beforeHeight, "The recording's own transcript appeared")
         XCTAssertEqual(last.y, last.top, accuracy: 0.5, "Coming back to Transcript starts at the top")
     }
 
@@ -234,9 +238,11 @@ import AppKit
         var readyAt: Double?
         var frames: [Frame] = []
         while true {
+            let beforeLayout = ProcessInfo.processInfo.systemUptime - start
+            active += min(max(0, beforeLayout - previous), Self.stallCap)
             host.layoutSubtreeIfNeeded()
             let elapsed = ProcessInfo.processInfo.systemUptime - start
-            active += min(max(0, elapsed - previous), Self.stallCap)
+            active += max(0, elapsed - beforeLayout)
             previous = elapsed
             if let scroll = scrollViews(host).first {
                 let shown = sequence(first: scroll as NSView, next: \.superview).allSatisfy { $0.alphaValue > 0 && !$0.isHidden }

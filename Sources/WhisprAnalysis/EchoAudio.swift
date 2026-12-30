@@ -298,7 +298,8 @@ package struct EchoCleaner: Sendable {
             if chunk.bypass { return mic }
             // Positive L advances the reference: output[t] reads Mac[t + L].
             let ref = try audio.remote.read((chunk.input.lowerBound + chunk.lead)..<(chunk.input.upperBound + chunk.lead))
-            let output = try await enhance(mic, ref)
+            let linearCleaned = try LinearEchoSubtractor.subtract(mic: mic, reference: ref)
+            let output = try await enhance(linearCleaned, ref)
             guard output.count == mic.count else { throw MeetingAudioError.invalidWAV }
             return Array(output.suffix(chunk.output.count))
         }
@@ -331,6 +332,68 @@ package struct EchoCleaner: Sendable {
         } catch {
             try? FileManager.default.removeItem(at: url)
             throw error
+        }
+    }
+
+    /// Drops recognized words whose cleaned audio interval (expanded by 100 ms on each side)
+    /// contains no 20 ms frame louder than `silenceThresholdDBFS` (-60 dBFS).
+    package static func dropSilentWords(_ words: [TimedWord], in url: URL, startUS: Int64 = 0) throws -> [TimedWord] {
+        guard !words.isEmpty else { return [] }
+        let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let totalSamples = Int(file.length)
+        guard totalSamples > 0 else { return [] }
+
+        let frameSamples = SilenceGate.frameSamples // 320 samples (20 ms at 16 kHz)
+        let frameUS: Int64 = 20_000
+        let marginUS: Int64 = 100_000
+        let powerLimit = SilenceGate.powerLimit
+        let frameCount = (totalSamples + frameSamples - 1) / frameSamples
+        var loud = [Bool](repeating: false, count: frameCount)
+
+        let blockFrames = 500 // 10 s per streaming read
+        guard let buffer = AVAudioPCMBuffer(
+            pcmFormat: file.processingFormat,
+            frameCapacity: AVAudioFrameCount(blockFrames * frameSamples)
+        ) else { throw MeetingAudioError.invalidWAV }
+
+        var frameIndex = 0
+        var inFrame = 0
+        var excess = 0.0
+        var remaining = totalSamples
+        while remaining > 0 {
+            try Task.checkCancellation()
+            let request = min(Int(buffer.frameCapacity), remaining)
+            try file.read(into: buffer, frameCount: AVAudioFrameCount(request))
+            let readCount = Int(buffer.frameLength)
+            guard readCount > 0, let channel = buffer.floatChannelData?[0] else { throw MeetingAudioError.invalidWAV }
+            for i in 0..<readCount {
+                let s = Double(channel[i])
+                excess += s * s - powerLimit
+                inFrame += 1
+                if inFrame == frameSamples {
+                    loud[frameIndex] = excess > 0
+                    frameIndex += 1
+                    inFrame = 0
+                    excess = 0
+                }
+            }
+            remaining -= readCount
+        }
+        if inFrame > 0 && frameIndex < loud.count {
+            loud[frameIndex] = excess > 0
+        }
+
+        return words.filter { word in
+            let expandedStart = word.span.startUS - startUS - marginUS
+            let expandedEnd = word.span.endUS - startUS + marginUS
+            guard expandedEnd > 0 else { return false }
+            let clampedStart = max(0, expandedStart)
+            let first = Int(clampedStart / frameUS)
+            let last = Int((expandedEnd - 1) / frameUS)
+            guard first < loud.count, last >= 0 else { return false }
+            let lo = max(0, first)
+            let hi = min(loud.count - 1, last)
+            return loud[lo...hi].contains(true)
         }
     }
 }

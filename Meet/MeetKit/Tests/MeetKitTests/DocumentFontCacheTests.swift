@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import CoreText
+import os
 @testable import MarkdownEngine
 @testable import MeetKit
 
@@ -46,6 +47,7 @@ final class DocumentFontCacheTests: XCTestCase {
         }
 
         // Subsequent lookup with a previously stored (equal key, hash) hits the cache.
+        XCTAssertEqual(cache.count, 166)
         let equalKey = DocumentFontCache.Key(kind: 2, weight: 600, font: first)
         let beforeHit = buildCount
         let hit = cache.value(for: equalKey, hash: 150) {
@@ -186,5 +188,33 @@ final class DocumentFontCacheTests: XCTestCase {
             }
         }
         XCTAssertLessThanOrEqual(DocumentFontCache.count, 512)
+    }
+
+    func testConcurrentInsertReturnsExistingValueWithoutOverwriting() {
+        let storage = DocumentFontCache.Storage<Int, Int>(limit: 16)
+        let enteredMake = DispatchSemaphore(value: 0)
+        let releaseMake = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        let racedResult = OSAllocatedUnfairLock<Int?>(initialState: nil)
+
+        DispatchQueue.global().async {
+            let value = storage.value(for: 1, hash: 1) {
+                enteredMake.signal()
+                releaseMake.wait()
+                return 200
+            }
+            racedResult.withLock { $0 = value }
+            finished.signal()
+        }
+
+        enteredMake.wait()
+        let first = storage.value(for: 1, hash: 1) { 100 }
+        releaseMake.signal()
+        finished.wait()
+
+        XCTAssertEqual(first, 100)
+        XCTAssertEqual(racedResult.withLock { $0 }, 100)
+        XCTAssertEqual(storage.value(for: 1, hash: 1) { 300 }, 100)
+        XCTAssertEqual(storage.count, 1)
     }
 }
