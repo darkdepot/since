@@ -62,6 +62,9 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
     }
 }
 @MainActor public final class GeneralSettingsModel: ObservableObject {
+    public static let iCloudSyncEnabledKey = "meetICloudSyncEnabled"
+    public static let iCloudSyncDisabledReasonKey = "meetICloudSyncDisabledReason"
+
     @Published public var summaryPrompt: String {
         didSet { defaults.set(summaryPrompt, forKey: "meetSummaryPrompt") }
     }
@@ -82,12 +85,42 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
             applyAppearance(appearanceName(for: appearance))
         }
     }
+    /// False in open-source and Debug builds without a configured iCloud container (U1, R10).
+    public let iCloudSyncAvailable: Bool
+    /// Off by default on every Mac (R1). Forced off whenever `iCloudSyncAvailable` is false.
+    @Published public var iCloudSyncEnabled: Bool {
+        didSet {
+            if !iCloudSyncAvailable {
+                if iCloudSyncEnabled { iCloudSyncEnabled = false }
+                return
+            }
+            defaults.set(iCloudSyncEnabled, forKey: Self.iCloudSyncEnabledKey)
+            if iCloudSyncEnabled || oldValue {
+                iCloudSyncDisabledReason = nil
+            }
+        }
+    }
+    /// Single-line reason why iCloud sync is waiting (e.g. network, storage full, sign-in, or "Update Since").
+    @Published public internal(set) var iCloudSyncWaitReason: String? = nil
+    /// Single-line reason shown when iCloud sync was turned off automatically (e.g. remote data deleted, U14).
+    /// Persisted across launches while sync remains disabled for that reason, cleared once re-enabled.
+    @Published public internal(set) var iCloudSyncDisabledReason: String? = nil {
+        didSet {
+            if let reason = iCloudSyncDisabledReason, !reason.isEmpty {
+                defaults.set(reason, forKey: Self.iCloudSyncDisabledReasonKey)
+            } else {
+                defaults.removeObject(forKey: Self.iCloudSyncDisabledReasonKey)
+            }
+        }
+    }
     private let defaults: UserDefaults
     let login: any LoginItemController
     private let applyAppearance: (NSAppearance.Name?) -> Void
     public init(defaults: UserDefaults, login: any LoginItemController,
+                iCloudSyncAvailable: Bool = false,
                 applyAppearance: @escaping (NSAppearance.Name?) -> Void = { _ in }) {
-        self.defaults = defaults; self.login = login; self.applyAppearance = applyAppearance
+        self.defaults = defaults; self.login = login; self.iCloudSyncAvailable = iCloudSyncAvailable
+        self.applyAppearance = applyAppearance
         let savedPrompt = defaults.string(forKey: "meetSummaryPrompt")
         summaryPrompt = (savedPrompt == nil || savedPrompt == SummaryPresentation.legacyDefaultPrompt)
             ? SummaryPresentation.defaultPrompt
@@ -96,12 +129,43 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
         let savedZone = defaults.string(forKey: "meetTimeZone") ?? ""
         timeZoneIdentifier = TimeZone(identifier: savedZone) == nil ? "" : savedZone
         appearance = defaults.string(forKey: "meetAppearance").flatMap(MeetAppearance.init(rawValue:)) ?? .system
+        let savedEnabled = iCloudSyncAvailable && defaults.bool(forKey: Self.iCloudSyncEnabledKey)
+        iCloudSyncEnabled = savedEnabled
+        if iCloudSyncAvailable && !savedEnabled,
+           let savedReason = defaults.string(forKey: Self.iCloudSyncDisabledReasonKey),
+           !savedReason.isEmpty {
+            iCloudSyncDisabledReason = savedReason
+        } else {
+            iCloudSyncDisabledReason = nil
+            if savedEnabled {
+                defaults.removeObject(forKey: Self.iCloudSyncDisabledReasonKey)
+            }
+        }
         loginStatus = login.status
     }
-    public static func live() -> GeneralSettingsModel {
-        GeneralSettingsModel(defaults: .standard, login: AppLoginItemController()) { name in
+    public static func live(iCloudSyncAvailable: Bool = false) -> GeneralSettingsModel {
+        GeneralSettingsModel(defaults: .standard, login: AppLoginItemController(),
+                             iCloudSyncAvailable: iCloudSyncAvailable) { name in
             NSApp.appearance = name.flatMap(NSAppearance.init(named:))
         }
+    }
+    /// Turns off iCloud sync (e.g. when the owner deleted app data in iCloud Settings, U14)
+    /// while preserving all local meetings and showing a single-line reason until re-enabled.
+    public func disableICloudSync(reason: String?) {
+        iCloudSyncWaitReason = nil
+        if iCloudSyncEnabled {
+            iCloudSyncEnabled = false
+        }
+        iCloudSyncDisabledReason = reason
+    }
+    public var iCloudSyncDetail: String {
+        if iCloudSyncEnabled, let reason = iCloudSyncWaitReason, !reason.isEmpty {
+            return reason
+        }
+        if !iCloudSyncEnabled, let reason = iCloudSyncDisabledReason, !reason.isEmpty {
+            return reason
+        }
+        return "New meetings sync across your Macs."
     }
     public func applySavedAppearance() { applyAppearance(appearanceName(for: appearance)) }
     public var canResetSummaryPrompt: Bool { summaryPrompt != SummaryPresentation.defaultPrompt }

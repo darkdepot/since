@@ -270,7 +270,7 @@ extension MeetDatabase {
         guard PersonEmail.isValid(email) else { throw PersonError.invalid("Pass the person's email, like name@example.com.") }
         guard PersonEmail.isPerson(email) else { throw PersonError.invalid("This address is a room, resource or group, not a person.") }
         let values = try Self.validated(changes)
-        return try writer.write { db in
+        let (result, syncDirty) = try writer.write { db -> ((person: PersonRecord, created: Bool), Bool) in
             guard try !Self.ownerEmails(in: db).contains(email) else {
                 throw PersonError.invalid("This is the owner's address: the owner is not a person card.")
             }
@@ -281,21 +281,27 @@ extension MeetDatabase {
                 try db.execute(sql: "INSERT INTO people(id, email, createdAt, updatedAt) VALUES (?, ?, ?, ?)",
                                arguments: [id.uuidString, email, stamp, stamp])
             }
-            try Self.apply(values, changes, to: id, at: date, in: db)
+            let nameChanged = try Self.apply(values, changes, to: id, at: date, in: db)
+            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             if created { try Self.linkCompanies(in: db, at: date) }
-            return (try Self.person(id, in: db)!, created)
+            return ((try Self.person(id, in: db)!, created), dirty)
         }
+        if syncDirty { notifySyncDirty() }
+        return result
     }
     /// Partial UPDATE by id; email never changes. An empty change is a no-op read.
     @discardableResult
     public func updatePerson(_ id: UUID, _ changes: PersonChanges, at date: Date = Date()) throws -> PersonRecord {
         let values = try Self.validated(changes)
-        return try writer.write { db in
+        let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
-            try Self.apply(values, changes, to: id, at: date, in: db)
+            let nameChanged = try Self.apply(values, changes, to: id, at: date, in: db)
+            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             try Self.linkCompanies(in: db, at: date)
-            return try Self.person(id, in: db)!
+            return (try Self.person(id, in: db)!, dirty)
         }
+        if syncDirty { notifySyncDirty() }
+        return person
     }
     /// Sets (JPEG from `PersonPhoto`) or removes (nil) the photo.
     public func setPersonPhoto(_ id: UUID, jpeg: Data?, at date: Date = Date()) throws {
@@ -303,13 +309,15 @@ extension MeetDatabase {
     }
     /// Only a person without meetings can be deleted (`has_meetings` otherwise).
     public func deletePerson(_ id: UUID) throws {
-        try writer.write { db in
+        let syncDirty = try writer.write { db -> Bool in
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
-            try Self.erasePerson(id, in: db)
+            let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
             try Self.linkCompanies(in: db)
+            return dirty
         }
+        if syncDirty { notifySyncDirty() }
     }
 
     // MARK: Calendar side (reconcile and every meeting store)
@@ -318,38 +326,49 @@ extension MeetDatabase {
     /// created on demand; the calendar name only fills an empty name. Only an
     /// event that lists at least one person rebuilds: a stored meeting outside
     /// the read window, or an event without guests, keeps its links.
+    @discardableResult
     static func storeMeetingPeople(_ meetingID: UUID, _ participants: [CalendarParticipant], at date: Date = Date(),
-                                   owner known: Set<String>? = nil, in db: Database) throws {
+                                   owner known: Set<String>? = nil, in db: Database) throws -> Bool {
         let owner = try known ?? ownerEmails(in: db)
+        var syncDirty = false
         var desired: [String: (declined: Bool, organizer: Bool)] = [:]
         for participant in participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
-            try ensurePerson(participant, at: date, in: db)
+            if try ensurePerson(participant, at: date, in: db) { syncDirty = true }
             let key = personID(for: participant.email).uuidString
             let old = desired[key]
             desired[key] = (participant.declined && (old?.declined ?? true), participant.organizer || (old?.organizer ?? false))
         }
         // A list without a single person (only the owner, rooms or groups, or a
         // copy EventKit returned without guests) is no list: keep the links.
-        guard !desired.isEmpty else { return }
+        guard !desired.isEmpty else { return syncDirty }
         // People this store created get their company automatically.
         try linkCompanies(in: db, at: date)
         var current: [String: (declined: Bool, organizer: Bool)] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT personID, declined, organizer FROM meetingPeople WHERE meetingID = ?", arguments: [meetingID.uuidString]) {
             current[row["personID"]] = (row["declined"], row["organizer"])
         }
+        var participantsChanged = false
         for key in current.keys where desired[key] == nil {
             try db.execute(sql: "DELETE FROM meetingPeople WHERE meetingID = ? AND personID = ?", arguments: [meetingID.uuidString, key])
+            participantsChanged = true
         }
         for (key, value) in desired where current[key].map({ $0 != value }) ?? true {
             try db.execute(sql: """
                 INSERT INTO meetingPeople(meetingID, personID, declined, organizer) VALUES (?, ?, ?, ?)
                 ON CONFLICT(meetingID, personID) DO UPDATE SET declined = excluded.declined, organizer = excluded.organizer
                 """, arguments: [meetingID.uuidString, key, value.declined, value.organizer])
+            participantsChanged = true
         }
+        if participantsChanged {
+            if try markOwnSyncMeetingsDirty(forMeeting: meetingID, at: date, in: db) { syncDirty = true }
+        }
+        return syncDirty
     }
     /// Reconcile: remember the owner's addresses, drop owner rows that carry
     /// nothing, then create people from every event of the window (future too).
-    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), in db: Database) throws {
+    @discardableResult
+    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), in db: Database) throws -> Bool {
+        var syncDirty = false
         for email in Set(events.flatMap(\.ownerEmails)) where PersonEmail.isValid(email) {
             try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES (?)", arguments: [email])
         }
@@ -360,23 +379,30 @@ extension MeetDatabase {
             // arrive as a guest); a manual company, label, role, about or photo is.
             guard let person = try person(id, in: db), person.labelID == nil, person.role.isEmpty,
                   !person.companyManual, person.about.isEmpty, !person.hasPhoto else { continue }
-            try erasePerson(id, in: db)
+            if try erasePerson(id, at: date, in: db) { syncDirty = true }
         }
         for event in events where enabledIDs.contains(event.calendarID) && event.isMeeting {
             for participant in event.participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
-                try ensurePerson(participant, at: date, in: db)
+                if try ensurePerson(participant, at: date, in: db) { syncDirty = true }
             }
         }
         try linkCompanies(in: db, at: date)
+        return syncDirty
     }
     /// INSERT OR IGNORE; a real calendar name fills only an empty name.
-    private static func ensurePerson(_ participant: CalendarParticipant, at date: Date, in db: Database) throws {
-        let id = personID(for: participant.email).uuidString, stamp = timestamp(date)
+    @discardableResult
+    private static func ensurePerson(_ participant: CalendarParticipant, at date: Date, in db: Database) throws -> Bool {
+        let personUUID = personID(for: participant.email)
+        let id = personUUID.uuidString, stamp = timestamp(date)
         try db.execute(sql: "INSERT OR IGNORE INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
                        arguments: [id, participant.email, participant.name, stamp, stamp])
         if !participant.name.isEmpty {
             try db.execute(sql: "UPDATE people SET name = ? WHERE id = ? AND name = ''", arguments: [participant.name, id])
+            if db.changesCount > 0 {
+                return try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, in: db)
+            }
         }
+        return false
     }
     /// Photos of these people in one read (the feed and People avatars).
     static func personPhotos(_ ids: [UUID], in db: Database) throws -> [UUID: Data] {
@@ -391,7 +417,9 @@ extension MeetDatabase {
     static func ownerEmails(in db: Database) throws -> Set<String> {
         Set(try String.fetchAll(db, sql: "SELECT email FROM ownerEmails"))
     }
-    private static func erasePerson(_ id: UUID, in db: Database) throws {
+    @discardableResult
+    private static func erasePerson(_ id: UUID, at date: Date = Date(), in db: Database) throws -> Bool {
+        let syncDirty = try markOwnSyncMeetingsDirty(forPerson: id, at: date, in: db)
         try setMarker(forgetPrefix + id.uuidString, in: db)
         try db.execute(sql: "DELETE FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString])
         try db.execute(sql: "DELETE FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
@@ -399,6 +427,7 @@ extension MeetDatabase {
         try db.execute(sql: "DELETE FROM people WHERE id = ?", arguments: [id.uuidString])
         // Promises keep the second side by name (personName stays).
         try db.execute(sql: "UPDATE promises SET personID = NULL WHERE personID = ?", arguments: [id.uuidString])
+        return syncDirty
     }
 
     // MARK: Helpers
@@ -536,13 +565,16 @@ extension MeetDatabase {
                     text(changes.about, "about", limit: PersonFieldLimit.about)].compactMap { $0 }
     }
     /// Writes only differing columns and stamps updatedAt when anything changed.
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, in db: Database) throws {
+    /// Returns `true` when `people.name` changed (which affects synced meeting payloads).
+    @discardableResult
+    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, in db: Database) throws -> Bool {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
         if PersonEmail.visible(row["email"]) == nil,
            (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw PersonError.invalid("Enter a name for this person.")
         }
         var changed: [(String, DatabaseValueConvertible?)] = values.filter { (row[$0.0] as String) != $0.1 }.map { ($0.0, $0.1) }
+        let nameChanged = changed.contains { $0.0 == "name" }
         if let label = changes.label {
             let value = try resolveLabel(label, in: db)
             if (row["labelID"] as String?) != value { changed.append(("labelID", value)) }
@@ -570,8 +602,9 @@ extension MeetDatabase {
             touched = touched || db.changesCount > 0
         case nil: break
         }
-        guard touched else { return }
+        guard touched else { return false }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
+        return nameChanged
     }
 }

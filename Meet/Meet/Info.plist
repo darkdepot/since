@@ -11,6 +11,7 @@
     <key>CFBundleShortVersionString</key><string>$(MARKETING_VERSION)</string>
     <key>CFBundleVersion</key><string>$(CURRENT_PROJECT_VERSION)</string>
     <key>SinceBuildCommit</key><string>$(SINCE_BUILD_COMMIT)</string>
+    <key>ICloudContainerIdentifier</key><string>$(ICLOUD_CONTAINER)</string>
     <key>SUFeedURL</key><string>$(SPARKLE_FEED_URL)</string>
     <key>SUPublicEDKey</key><string>$(SPARKLE_PUBLIC_ED_KEY)</string>
     <key>SUEnableAutomaticChecks</key><true/>

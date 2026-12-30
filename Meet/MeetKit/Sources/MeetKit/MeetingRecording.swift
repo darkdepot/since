@@ -74,6 +74,12 @@ extension CallRecording: MeetingCapture {
     private(set) var initialTitle: String?
     @ObservationIgnored var onMeetingStarted: ((MeetMeeting) -> Void)?
     @ObservationIgnored var calendarContext: (@MainActor (Date) async -> MeetDatabase.SplitCalendarContext)?
+    @ObservationIgnored var isSyncEnabled: () -> Bool = { false }
+    @ObservationIgnored var syncAccountHash: () -> String? = { nil }
+    @ObservationIgnored var onRecordingReady: ((UUID) -> Void)?
+    @ObservationIgnored var onRecordingActiveChanged: (@Sendable (Bool) async -> Void)?
+    @ObservationIgnored var onProcessingActiveChanged: (@Sendable (Bool) async -> Void)?
+    @ObservationIgnored var ensureAudioAvailable: (@Sendable (UUID, Channel) async throws -> Void)?
     private var activeContinuation: RecordingContinuation?
     var activeNoteID: UUID? { (activeContinuation?.original ?? activeID).map(RecordingNote.id) }
 
@@ -202,14 +208,19 @@ extension CallRecording: MeetingCapture {
                 return nil
             }
             await scheduler.setRecordingActive(true)
+            await onRecordingActiveChanged?(true)
             session = try await settings.preferences.start(using: devices) { mic in
                 let link = try await continuation(id, for: meeting, explicit: original, at: date, store: store)
                 if link != nil {
                     await scheduler.exclude(meeting: id)
                     continuationIDs.insert(id)
                 }
+                let syncEligible = link == nil && isSyncEnabled()
+                let accountHash = syncEligible ? syncAccountHash() : nil
                 do {
-                    try await database.beginRecording(id, for: meeting, at: date, callApp: application?.name ?? callApp, continuation: link)
+                    try await database.beginRecording(id, for: meeting, at: date, callApp: application?.name ?? callApp,
+                                                      continuation: link, syncEligible: syncEligible,
+                                                      syncAccountHash: accountHash)
                 } catch {
                     if link != nil { releaseUnstarted(id, scheduler: scheduler) }
                     throw error
@@ -234,6 +245,7 @@ extension CallRecording: MeetingCapture {
             }
         } catch {
             await scheduler.setRecordingActive(false)
+            await onRecordingActiveChanged?(false)
             switch error {
             case RecordingPreferences.Failure.microphoneDenied, RecordingFailure.microphoneDenied:
                 problem = "Allow microphone access"
@@ -514,6 +526,7 @@ extension CallRecording: MeetingCapture {
             initialTitle = nil
             progress = RecordingMeter()
             await scheduler?.setRecordingActive(false)
+            await onRecordingActiveChanged?(false)
             // Continue stays on this note until the next start. Its app is
             // offered again only after it releases the microphone.
             stoppedCall = stopped
@@ -645,6 +658,10 @@ extension CallRecording: MeetingCapture {
             defer { people.cancel() }
             store = opened
             scheduler = processor
+            processor.onProcessingActiveChanged = { [weak self] active in
+                guard let handler = self?.onProcessingActiveChanged else { return }
+                Task { await handler(active) }
+            }
             settings.models.onVoiceModelReady = { [weak processor] in
                 processor?.refreshVoiceMemory()
             }
@@ -677,6 +694,10 @@ extension CallRecording: MeetingCapture {
             defer {
                 voiceModelCheck?.cancel()
                 settings.models.onVoiceModelReady = nil
+                processor.onProcessingActiveChanged = nil
+                if let handler = onProcessingActiveChanged {
+                    Task { await handler(false) }
+                }
                 worker.cancel()
                 signal = nil
                 scheduler = nil
@@ -854,6 +875,7 @@ extension CallRecording: MeetingCapture {
                                                      showVoiceNames: showVoiceNames).text()
             try await database.updateRecording(id, status: .ready, seconds: seconds, text: text, revision: revision)
             transcriptVersions[id, default: 0] += 1
+            onRecordingReady?(RecordingNote.id(id))
         case .failed:
             try await database.updateRecording(id, status: .failed, seconds: seconds, revision: revision)
         case .running, .queued:
@@ -870,6 +892,28 @@ extension CallRecording: MeetingCapture {
     @ObservationIgnored private var directory = MeetDatabase.RecordingPeople()
     @ObservationIgnored private var linkedPeople = [UUID: Set<UUID>]()
     private(set) var transcriptVersions = [UUID: Int]()
+    func bumpTranscriptVersion(for recordingID: UUID) {
+        transcriptVersions[recordingID, default: 0] += 1
+    }
+
+    /// Ensures a track's audio is available locally before playback, downloading received remote audio
+    /// on demand when automatic background download was deferred (e.g. < 1 GB free space, R4/AE1/AC3).
+    func ensureAudioReady(for recordingID: UUID, channel: Channel) async throws {
+        guard let store else { throw MeetingAudioError.unavailable }
+        if let packed = try await store.packedAudio(for: recordingID, channel: channel) {
+            if packed.state != .remote { return }
+            // U2 / AC3: On the recording Mac after archive upload, original WAV parts remain on disk;
+            // play directly from WAV without downloading the remote m4a back.
+            if (try? await store.hasLocalPartFiles(recordingID, channel: channel)) == true {
+                return
+            }
+        } else {
+            let isReceived = (try? await database.isReceivedSyncMeeting(RecordingNote.id(recordingID))) ?? false
+            if !isReceived { return }
+        }
+        guard let ensureAudioAvailable else { throw MeetingAudioError.audioNotDownloaded }
+        try await ensureAudioAvailable(recordingID, channel)
+    }
     private(set) var editingSpeaker = false
     @ObservationIgnored private var editingRecording = false
     @ObservationIgnored private var pieceExpiry: Task<Void, Never>?
@@ -893,6 +937,9 @@ extension CallRecording: MeetingCapture {
         for id in directory.removed {
             do {
                 let affected = try await store.forget(externalID: id.uuidString)
+                for recordingID in affected {
+                    _ = try? await database.markOwnSyncMeetingDirty(RecordingNote.id(recordingID))
+                }
                 pending.formUnion(affected)
                 try await database.finishForgetting(id)
             } catch {
@@ -980,6 +1027,7 @@ extension CallRecording: MeetingCapture {
             do { try await assign(person, to: target, in: transcript, store: store) }
             catch { throw AssignmentError.personCreated }
         }
+        _ = try? await database.markOwnSyncMeetingDirty(RecordingNote.id(key.meetingID))
         failedUpdates.remove(key.meetingID)
         scheduleUpdate([key.meetingID])
     }

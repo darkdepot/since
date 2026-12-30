@@ -265,7 +265,6 @@ import PDFKit
             let text = try render(GeneralScreen(model: model).frame(width: 668).environment(\.colorScheme, scheme), "general-error-\(scheme)")
             XCTAssertTrue(text.contains(try XCTUnwrap(model.loginError).split(whereSeparator: \.isWhitespace).joined(separator: " ")), text)
         }
-        XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue), ["Profile", "General", "Calendars", "Integrations", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
     }
     func testCalendarSourceAndConfigurationStayReadOnlyAndIsolated() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

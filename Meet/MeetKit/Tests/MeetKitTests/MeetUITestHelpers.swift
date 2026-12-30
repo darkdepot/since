@@ -155,6 +155,17 @@ import XCTest
         return nil
     }
 
+    /// Traverses both AppKit views and SwiftUI `AccessibilityNode` elements (which implement
+    /// NSAccessibility selectors dynamically without conforming to `NSAccessibilityProtocol`).
+    static func accessibleElement(_ object: Any, _ match: (AnyObject) -> Bool) -> AnyObject? {
+        let item = object as AnyObject
+        if match(item) { return item }
+        for child in item.accessibilityChildren?() ?? [] {
+            if let found = accessibleElement(child, match) { return found }
+        }
+        return nil
+    }
+
     static func accessibleLabels(_ object: Any) -> [String] {
         guard let item = object as? any NSAccessibilityProtocol else { return [] }
         var labels: [String] = []

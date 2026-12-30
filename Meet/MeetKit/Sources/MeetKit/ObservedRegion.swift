@@ -15,6 +15,7 @@ enum ObservedRegion {
     static let cards: Region = tables("meetings", "noteMeetings", "noteTitles", "noteProfiles", "deletedPlaudIDs")
         + [Table("noteBodies").select(Column("id"), Column("body"))]
         + [Table("notes").select(Column("id"), Column("plaudID"), Column("title"), Column("start"), Column("durationSeconds"), Column("transcriptStatus"), Column("callApp"))]
+        + [Table("syncMeetings").select(Column("noteID"), Column("origin"))]
     /// Person rows with their photo flag.
     static let people = tables("people", "personPhotos")
     /// Who attended which meeting.

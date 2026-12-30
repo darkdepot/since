@@ -22,6 +22,15 @@ KEYCHAIN_CREATED=0
 PREVIOUS_KEYCHAINS=()
 SIGNING_IDENTITY=""
 SIGNING_SUBJECT=""
+SIGNING_IDENTITY_HASH=""
+APP_BUNDLE_ID="io.darkdepot.meet"
+ICLOUD_SYNC_ENABLED=0
+PROFILE_FILE=""
+PROFILE_UUID=""
+PROFILE_NAME=""
+INSTALLED_PROFILE_PATH=""
+INSTALLED_PROFILE_DEV=""
+INSTALLED_PROFILE_INO=""
 
 usage() {
   cat <<'EOF'
@@ -69,15 +78,24 @@ run_redacted() {
   REDACT_IDENTITY="${SIGNING_IDENTITY:-}" \
   REDACT_SUBJECT="${SIGNING_SUBJECT:-}" \
   REDACT_TEAM_ID="${APPLE_TEAM_ID:-}" \
+  REDACT_ICLOUD_CONTAINER="${ICLOUD_CONTAINER:-}" \
+  REDACT_PROFILE_UUID="${PROFILE_UUID:-}" \
+  REDACT_PROFILE_NAME="${PROFILE_NAME:-}" \
   python3 -c '
 import os, re, subprocess, sys, threading
 
+profile_uuid = os.environ.get("REDACT_PROFILE_UUID", "")
 needles = sorted(
     {
         v for v in (
             os.environ.get("REDACT_IDENTITY", ""),
             os.environ.get("REDACT_SUBJECT", ""),
             os.environ.get("REDACT_TEAM_ID", ""),
+            os.environ.get("REDACT_ICLOUD_CONTAINER", ""),
+            profile_uuid,
+            profile_uuid.lower(),
+            profile_uuid.upper(),
+            os.environ.get("REDACT_PROFILE_NAME", ""),
         ) if v
     },
     key=len,
@@ -131,6 +149,26 @@ sys.exit(rc if rc >= 0 else 128 - rc)
 cleanup() {
   local exit_code=$?
   set +e
+  if [ -n "$INSTALLED_PROFILE_PATH" ] && [ -n "$INSTALLED_PROFILE_DEV" ] && [ -n "$INSTALLED_PROFILE_INO" ]; then
+    INSTALLED_PROFILE_PATH="$INSTALLED_PROFILE_PATH" \
+    INSTALLED_PROFILE_DEV="$INSTALLED_PROFILE_DEV" \
+    INSTALLED_PROFILE_INO="$INSTALLED_PROFILE_INO" \
+    python3 -c '
+import os, stat
+path = os.environ["INSTALLED_PROFILE_PATH"]
+expected_dev = int(os.environ["INSTALLED_PROFILE_DEV"])
+expected_ino = int(os.environ["INSTALLED_PROFILE_INO"])
+try:
+    st = os.lstat(path)
+except FileNotFoundError:
+    raise SystemExit(0)
+if stat.S_ISREG(st.st_mode) and st.st_dev == expected_dev and st.st_ino == expected_ino:
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+' >/dev/null 2>&1 || true
+  fi
   if [ "$KEYCHAIN_CREATED" -eq 1 ]; then
     if [ "${#PREVIOUS_KEYCHAINS[@]}" -gt 0 ]; then
       security list-keychains -d user -s "${PREVIOUS_KEYCHAINS[@]}" >/dev/null 2>&1 || true
@@ -286,6 +324,48 @@ if len(decoded) < 32:
 '; then
     die "SPARKLE_PRIVATE_ED_KEY must be a single-line base64 Ed25519 private key"
   fi
+
+  local has_icloud_container=0 has_profile=0
+  if [ -n "${ICLOUD_CONTAINER:-}" ]; then
+    has_icloud_container=1
+    mask_ci_value "$ICLOUD_CONTAINER"
+  fi
+  if [ -n "${DEVELOPER_ID_PROFILE_BASE64:-}" ]; then
+    has_profile=1
+  fi
+  if [ "$has_icloud_container" -ne "$has_profile" ]; then
+    die "ICLOUD_CONTAINER and DEVELOPER_ID_PROFILE_BASE64 must either both be set or both be unset"
+  fi
+  if [ "$has_icloud_container" -eq 1 ]; then
+    ICLOUD_SYNC_ENABLED=1
+    if ! python3 -c '
+import os, sys
+raw = os.environ.get("ICLOUD_CONTAINER", "")
+if raw != raw.strip() or not raw.startswith("iCloud.") or "$(" in raw:
+    sys.exit(1)
+suffix = raw[len("iCloud."):]
+if not suffix or suffix.startswith(".") or suffix.endswith(".") or ".." in suffix:
+    sys.exit(1)
+if not all(ch.isascii() and (ch.isalnum() or ch in ".-") for ch in suffix):
+    sys.exit(1)
+'; then
+      die "ICLOUD_CONTAINER must be a valid iCloud container identifier (expected iCloud.<reverse-dns>)"
+    fi
+    if ! python3 -c '
+import base64, os, sys
+raw = "".join(os.environ.get("DEVELOPER_ID_PROFILE_BASE64", "").split())
+if not raw:
+    sys.exit(1)
+try:
+    decoded = base64.b64decode(raw, validate=True)
+except Exception:
+    sys.exit(1)
+if not decoded:
+    sys.exit(1)
+'; then
+      die "DEVELOPER_ID_PROFILE_BASE64 must be valid non-empty base64"
+    fi
+  fi
 }
 
 decode_secret_base64_to_file() {
@@ -345,52 +425,277 @@ setup_signing_keychain() {
 
   run_redacted security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$keychain_password" "$KEYCHAIN_PATH" >/dev/null
 
-  local identities_output
+  local identities_output identity_meta
   identities_output="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH")"
-  IFS=$'\t' read -r SIGNING_IDENTITY SIGNING_SUBJECT < <(printf '%s\n' "$identities_output" | APPLE_TEAM_ID="$APPLE_TEAM_ID" python3 -c '
+  identity_meta="$(printf '%s\n' "$identities_output" | APPLE_TEAM_ID="$APPLE_TEAM_ID" python3 -c '
 import os, re, sys
 team_id = os.environ["APPLE_TEAM_ID"]
 matches = []
 for line in sys.stdin:
-    m = re.search(r"\"(Developer ID Application:[^\"]+)\"", line)
+    m = re.search(r"([0-9A-Fa-f]{40})\s+\"(Developer ID Application:[^\"]+)\"", line)
     if m:
-        name = m.group(1)
+        cert_hash = m.group(1).upper()
+        name = m.group(2)
         if f"({team_id})" in name:
-            matches.append(name)
+            matches.append((name, cert_hash))
 if len(matches) != 1:
     sys.stderr.write(
         f"release.sh: error: expected exactly one Developer ID Application identity for the configured APPLE_TEAM_ID, found {len(matches)}\n"
     )
     sys.exit(1)
-identity = matches[0]
+identity, cert_hash = matches[0]
 subject = ""
 sub_match = re.match(r"^Developer ID Application:\s*(.+?)\s*\(" + re.escape(team_id) + r"\)$", identity)
 if sub_match and len(sub_match.group(1).strip()) >= 3:
     subject = sub_match.group(1).strip()
-print(identity + "\t" + subject)
-')
+print(identity + "\t" + cert_hash + "\t" + subject)
+')"
+  IFS=$'\t' read -r SIGNING_IDENTITY SIGNING_IDENTITY_HASH SIGNING_SUBJECT <<< "$identity_meta"
   mask_ci_value "$SIGNING_IDENTITY"
   mask_ci_value "$SIGNING_SUBJECT"
   printf 'release.sh: loaded Developer ID Application signing identity\n'
+}
+
+setup_provisioning_profile() {
+  PROFILE_FILE="$WORK_DIR/signing.provisionprofile"
+  local profile_plist="$WORK_DIR/profile.plist"
+  local signing_certs_pem="$WORK_DIR/signing-certs.pem"
+
+  decode_secret_base64_to_file "DEVELOPER_ID_PROFILE_BASE64" "$PROFILE_FILE"
+
+  if ! ( umask 077; security cms -D -i "$PROFILE_FILE" -o "$profile_plist" >/dev/null 2>&1 ); then
+    die "failed to decode DEVELOPER_ID_PROFILE_BASE64 as a signed provisioning profile"
+  fi
+
+  if ! ( umask 077; security find-certificate -a -p "$KEYCHAIN_PATH" > "$signing_certs_pem" 2>/dev/null ); then
+    die "failed to read Developer ID certificate from temporary keychain"
+  fi
+
+  local profile_meta
+  profile_meta="$(
+    PROFILE_PLIST="$profile_plist" \
+    SIGNING_CERTS_PEM="$signing_certs_pem" \
+    APPLE_TEAM_ID="$APPLE_TEAM_ID" \
+    ICLOUD_CONTAINER="$ICLOUD_CONTAINER" \
+    APP_BUNDLE_ID="$APP_BUNDLE_ID" \
+    SIGNING_IDENTITY_HASH="$SIGNING_IDENTITY_HASH" \
+    python3 -c '
+import base64, datetime, hashlib, os, plistlib, re, sys
+
+def fail(msg):
+    sys.stderr.write(f"release.sh: error: {msg}\n")
+    sys.exit(1)
+
+try:
+    with open(os.environ["PROFILE_PLIST"], "rb") as fh:
+        profile = plistlib.load(fh)
+except Exception:
+    fail("decoded provisioning profile is not a valid plist")
+
+if not isinstance(profile, dict):
+    fail("decoded provisioning profile plist must be a dictionary")
+
+uuid_val = profile.get("UUID")
+if not isinstance(uuid_val, str) or not re.fullmatch(
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}",
+    uuid_val,
+):
+    fail("provisioning profile is missing a valid UUID")
+
+name_val = profile.get("Name")
+if not isinstance(name_val, str) or not name_val.strip() or any(ch in name_val for ch in ("\r", "\n", "\t", "\x00")):
+    fail("provisioning profile is missing a valid Name")
+
+expiration = profile.get("ExpirationDate")
+if not isinstance(expiration, datetime.datetime):
+    fail("provisioning profile is missing ExpirationDate")
+if expiration.tzinfo is None:
+    expiration = expiration.replace(tzinfo=datetime.timezone.utc)
+if expiration <= datetime.datetime.now(datetime.timezone.utc):
+    fail("provisioning profile is expired")
+
+team_id = os.environ["APPLE_TEAM_ID"]
+teams = profile.get("TeamIdentifier")
+if not isinstance(teams, list) or team_id not in teams:
+    fail("provisioning profile team does not match APPLE_TEAM_ID")
+
+if profile.get("ProvisionsAllDevices") is not True or profile.get("ProvisionedDevices"):
+    fail("provisioning profile must be a Developer ID profile (ProvisionsAllDevices=true)")
+
+platform = profile.get("Platform")
+if platform is not None and (not isinstance(platform, list) or "OSX" not in platform):
+    fail("provisioning profile is not for macOS")
+
+ent = profile.get("Entitlements")
+if not isinstance(ent, dict):
+    fail("provisioning profile is missing Entitlements")
+
+ent_team = ent.get("com.apple.developer.team-identifier")
+if ent_team is not None and ent_team != team_id:
+    fail("provisioning profile team entitlement does not match APPLE_TEAM_ID")
+
+bundle_id = os.environ["APP_BUNDLE_ID"]
+expected_app_id = f"{team_id}.{bundle_id}"
+if ent.get("com.apple.application-identifier") != expected_app_id:
+    fail("provisioning profile application identifier does not match the release bundle identifier")
+
+expected_container = os.environ["ICLOUD_CONTAINER"]
+containers = ent.get("com.apple.developer.icloud-container-identifiers")
+if not isinstance(containers, list) or expected_container not in containers:
+    fail("provisioning profile does not allow the configured ICLOUD_CONTAINER")
+
+services = ent.get("com.apple.developer.icloud-services")
+allows_cloudkit = services == "*" or (
+    isinstance(services, list) and ("CloudKit" in services or "*" in services)
+)
+if not allows_cloudkit:
+    fail("provisioning profile does not allow CloudKit")
+
+cloud_env = ent.get("com.apple.developer.icloud-container-environment")
+allows_production = cloud_env == "Production" or (
+    isinstance(cloud_env, list) and "Production" in cloud_env
+)
+if not allows_production:
+    fail("provisioning profile does not allow CloudKit Production environment")
+
+dev_certs = profile.get("DeveloperCertificates")
+if not isinstance(dev_certs, list) or not dev_certs or not all(isinstance(c, (bytes, bytearray)) for c in dev_certs):
+    fail("provisioning profile is missing DeveloperCertificates")
+
+pem_text = open(os.environ["SIGNING_CERTS_PEM"], "r", encoding="ascii", errors="ignore").read()
+pem_begin = "-----BEGIN " + "CERTIFICATE-----"
+pem_end = "-----END " + "CERTIFICATE-----"
+pem_blocks = re.findall(
+    re.escape(pem_begin) + r"\s*(.*?)\s*" + re.escape(pem_end),
+    pem_text,
+    flags=re.DOTALL,
+)
+expected_hash = os.environ["SIGNING_IDENTITY_HASH"].upper()
+signing_der = None
+for block in pem_blocks:
+    try:
+        der = base64.b64decode("".join(block.split()), validate=True)
+    except Exception:
+        continue
+    if hashlib.sha1(der).hexdigest().upper() == expected_hash:
+        signing_der = der
+        break
+
+if signing_der is None:
+    fail("signing certificate not found in temporary keychain")
+
+profile_cert_digests = {hashlib.sha256(bytes(c)).digest() for c in dev_certs}
+if hashlib.sha256(signing_der).digest() not in profile_cert_digests:
+    fail("provisioning profile does not include the Developer ID signing certificate")
+
+print(uuid_val + "\t" + name_val)
+'
+  )"
+  rm -f "$profile_plist" "$signing_certs_pem"
+
+  IFS=$'\t' read -r PROFILE_UUID PROFILE_NAME <<< "$profile_meta"
+  mask_ci_value "$PROFILE_UUID"
+  mask_ci_value "$PROFILE_NAME"
+
+  local profiles_dir="$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"
+  mkdir -p "$profiles_dir"
+  local installed_path="$profiles_dir/${PROFILE_UUID}.provisionprofile"
+
+  local install_meta
+  install_meta="$(
+    PROFILE_FILE="$PROFILE_FILE" \
+    INSTALLED_PATH="$installed_path" \
+    python3 -c '
+import errno, os, stat, sys
+
+src_path = os.environ["PROFILE_FILE"]
+dest_path = os.environ["INSTALLED_PATH"]
+with open(src_path, "rb") as fh:
+    payload = fh.read()
+
+try:
+    fd = os.open(dest_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+except FileExistsError:
+    try:
+        st = os.lstat(dest_path)
+    except FileNotFoundError:
+        sys.stderr.write("release.sh: error: provisioning profile disappeared during installation\n")
+        sys.exit(1)
+    if stat.S_ISREG(st.st_mode):
+        try:
+            read_fd = os.open(dest_path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            with os.fdopen(read_fd, "rb") as existing:
+                if existing.read() == payload:
+                    print("reused\t\t")
+                    sys.exit(0)
+        except OSError:
+            pass
+    sys.stderr.write("release.sh: error: refusing to overwrite an existing provisioning profile on this Mac\n")
+    sys.exit(1)
+
+created_st = None
+try:
+    created_st = os.fstat(fd)
+    os.fchmod(fd, 0o600)
+    view = memoryview(payload)
+    written = 0
+    while written < len(view):
+        n = os.write(fd, view[written:])
+        if n <= 0:
+            raise OSError(errno.EIO, "short write")
+        written += n
+except BaseException:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+    if created_st is not None:
+        try:
+            cur = os.lstat(dest_path)
+            if stat.S_ISREG(cur.st_mode) and cur.st_dev == created_st.st_dev and cur.st_ino == created_st.st_ino:
+                os.unlink(dest_path)
+        except OSError:
+            pass
+    raise
+os.close(fd)
+print(f"created\t{created_st.st_dev}\t{created_st.st_ino}")
+'
+  )"
+  local install_status="" install_dev="" install_ino=""
+  IFS=$'\t' read -r install_status install_dev install_ino <<< "$install_meta"
+  if [ "$install_status" = "created" ]; then
+    INSTALLED_PROFILE_PATH="$installed_path"
+    INSTALLED_PROFILE_DEV="$install_dev"
+    INSTALLED_PROFILE_INO="$install_ino"
+  else
+    INSTALLED_PROFILE_PATH=""
+    INSTALLED_PROFILE_DEV=""
+    INSTALLED_PROFILE_INO=""
+  fi
+
+  printf 'release.sh: validated and installed temporary Developer ID provisioning profile\n'
 }
 
 verify_info_plist() {
   local app_path="$1"
   local expected_feed="$2"
   local expected_key="$3"
+  local expected_icloud="$4"
   local plist="$app_path/Contents/Info.plist"
   [ -f "$plist" ] || die "Info.plist missing in $app_path"
 
-  local actual_version actual_build actual_feed actual_key
+  local actual_version actual_build actual_feed actual_key actual_icloud
   actual_version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$plist")"
   actual_build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$plist")"
   actual_feed="$(/usr/libexec/PlistBuddy -c 'Print :SUFeedURL' "$plist" 2>/dev/null || true)"
   actual_key="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$plist" 2>/dev/null || true)"
+  actual_icloud="$(/usr/libexec/PlistBuddy -c 'Print :ICloudContainerIdentifier' "$plist" 2>/dev/null || true)"
 
   [ "$actual_version" = "$VERSION" ] || die "CFBundleShortVersionString mismatch: expected '$VERSION', got '$actual_version'"
   [ "$actual_build" = "$BUILD_NUMBER" ] || die "CFBundleVersion mismatch: expected '$BUILD_NUMBER', got '$actual_build'"
   [ "$actual_feed" = "$expected_feed" ] || die "SUFeedURL mismatch: expected '$expected_feed', got '$actual_feed'"
   [ "$actual_key" = "$expected_key" ] || die "SUPublicEDKey mismatch in built Info.plist"
+  [ "$actual_icloud" = "$expected_icloud" ] || die "ICloudContainerIdentifier mismatch in built Info.plist"
 }
 
 verify_codesign() {
@@ -410,11 +715,70 @@ verify_codesign() {
   [ "$helper_count" -gt 0 ] || die "no executable helpers found in $helpers_dir"
   run_redacted codesign --verify --strict --verbose=2 "$app_path/Contents/Frameworks/Sparkle.framework"
 
-  local entitlements
-  entitlements="$(codesign -d --entitlements - --xml "$app_path" 2>/dev/null || true)"
-  if printf '%s' "$entitlements" | grep -q 'com.apple.security.get-task-allow'; then
-    die "release build must not include com.apple.security.get-task-allow entitlement"
+  local embedded_profile="$app_path/Contents/embedded.provisionprofile"
+  if [ "$ICLOUD_SYNC_ENABLED" -eq 1 ]; then
+    [ -f "$embedded_profile" ] && [ ! -L "$embedded_profile" ] \
+      || die "signed iCloud release build is missing Contents/embedded.provisionprofile"
+    cmp -s "$PROFILE_FILE" "$embedded_profile" \
+      || die "embedded provisioning profile does not match the configured Developer ID profile"
+  else
+    if [ -e "$embedded_profile" ] || [ -L "$embedded_profile" ]; then
+      die "release build without iCloud sync must not embed a provisioning profile"
+    fi
   fi
+
+  local entitlements_plist="$WORK_DIR/app-entitlements.plist"
+  if ! ( umask 077; codesign -d --entitlements - --xml "$app_path" >"$entitlements_plist" 2>/dev/null ); then
+    die "failed to inspect signed entitlements for $app_path"
+  fi
+
+  ENTITLEMENTS_PLIST="$entitlements_plist" \
+  ICLOUD_SYNC_ENABLED="$ICLOUD_SYNC_ENABLED" \
+  ICLOUD_CONTAINER="${ICLOUD_CONTAINER:-}" \
+  python3 -c '
+import os, plistlib, sys
+
+def fail(msg):
+    sys.stderr.write(f"release.sh: error: {msg}\n")
+    sys.exit(1)
+
+raw = open(os.environ["ENTITLEMENTS_PLIST"], "rb").read().strip()
+icloud_enabled = os.environ["ICLOUD_SYNC_ENABLED"] == "1"
+
+if not raw:
+    ent = {}
+else:
+    try:
+        ent = plistlib.loads(raw)
+    except Exception:
+        fail("failed to parse signed entitlements plist")
+    if not isinstance(ent, dict):
+        fail("signed entitlements plist must be a dictionary")
+
+if "com.apple.security.get-task-allow" in ent:
+    fail("release build must not include com.apple.security.get-task-allow entitlement")
+
+if icloud_enabled:
+    expected_container = os.environ["ICLOUD_CONTAINER"]
+    containers = ent.get("com.apple.developer.icloud-container-identifiers")
+    if not isinstance(containers, list) or len(containers) != 1 or containers[0] != expected_container:
+        fail("signed entitlements must include exactly the configured ICLOUD_CONTAINER")
+    services = ent.get("com.apple.developer.icloud-services")
+    if not isinstance(services, list) or "CloudKit" not in services:
+        fail("signed entitlements must include CloudKit in com.apple.developer.icloud-services")
+    if ent.get("com.apple.developer.icloud-container-environment") != "Production":
+        fail("signed entitlements must set com.apple.developer.icloud-container-environment to Production")
+else:
+    forbidden = sorted(
+        k for k in ent
+        if "icloud" in k.lower()
+        or "ubiquity" in k.lower()
+        or k == "com.apple.developer.aps-environment"
+    )
+    if forbidden:
+        fail("release build without iCloud sync must not include iCloud entitlement(s): " + ", ".join(forbidden))
+'
+  rm -f "$entitlements_plist"
 }
 
 check_monotonic_against_latest() {
@@ -647,6 +1011,7 @@ main() {
   local app_path="$WORK_DIR/Since.app"
   local feed_url=""
   local public_ed_key=""
+  local expected_icloud_container=""
 
   local xcode_args=(
     -project "$REPO_ROOT/Meet/Meet.xcodeproj"
@@ -665,6 +1030,8 @@ main() {
     xcode_args+=(
       "SPARKLE_FEED_URL="
       "SPARKLE_PUBLIC_ED_KEY="
+      "ICLOUD_CONTAINER="
+      "MEET_PROVISIONING_PROFILE_SPECIFIER="
       "CODE_SIGNING_ALLOWED=NO"
       "CODE_SIGNING_REQUIRED=NO"
       "CODE_SIGN_IDENTITY="
@@ -682,12 +1049,25 @@ main() {
       "DEVELOPMENT_TEAM=$APPLE_TEAM_ID"
       "OTHER_CODE_SIGN_FLAGS=--timestamp"
     )
+    if [ "$ICLOUD_SYNC_ENABLED" -eq 1 ]; then
+      setup_provisioning_profile
+      expected_icloud_container="$ICLOUD_CONTAINER"
+      xcode_args+=(
+        "ICLOUD_CONTAINER=$ICLOUD_CONTAINER"
+        "MEET_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID"
+      )
+    else
+      xcode_args+=(
+        "ICLOUD_CONTAINER="
+        "MEET_PROVISIONING_PROFILE_SPECIFIER="
+      )
+    fi
   fi
 
   printf 'release.sh: archiving Since %s (%s)%s\n' \
     "$VERSION" \
     "$BUILD_NUMBER" \
-    "$([ "$UNSIGNED" -eq 1 ] && printf ' [unsigned]' || printf ' [signed]')"
+    "$([ "$UNSIGNED" -eq 1 ] && printf ' [unsigned]' || ([ "$ICLOUD_SYNC_ENABLED" -eq 1 ] && printf ' [signed, icloud]' || printf ' [signed]'))"
 
   run_redacted xcodebuild "${xcode_args[@]}" archive
 
@@ -695,13 +1075,16 @@ main() {
   [ -d "$archived_app" ] || die "archived app not found at $archived_app"
 
   ditto "$archived_app" "$app_path"
-  verify_info_plist "$app_path" "$feed_url" "$public_ed_key"
+  verify_info_plist "$app_path" "$feed_url" "$public_ed_key" "$expected_icloud_container"
 
   local final_zip="$OUTPUT_DIR/Since.zip"
   local final_appcast="$OUTPUT_DIR/appcast.xml"
   rm -f "$final_zip" "$final_appcast"
 
   if [ "$UNSIGNED" -eq 1 ]; then
+    if [ -e "$app_path/Contents/embedded.provisionprofile" ] || [ -L "$app_path/Contents/embedded.provisionprofile" ]; then
+      die "unsigned build must not embed a provisioning profile"
+    fi
     ditto -c -k --keepParent "$app_path" "$final_zip"
     printf 'release.sh: wrote unsigned archive %s\n' "$final_zip"
   else

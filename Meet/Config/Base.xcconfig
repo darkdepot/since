@@ -11,6 +11,17 @@ SINCE_BUILD_COMMIT =
 // In xcconfig files, write https:/$()/... because // starts a comment.
 SPARKLE_FEED_URL =
 SPARKLE_PUBLIC_ED_KEY =
+// Release builds supply this via xcodebuild or a local signing xcconfig.
+// Empty by default so open-source and Debug builds never initialize CloudKit.
+ICLOUD_CONTAINER =
+// Automatically switch Release CODE_SIGN_ENTITLEMENTS to Meet/Meet-iCloud.entitlements
+// whenever ICLOUD_CONTAINER is non-empty, keeping Meet/Meet.entitlements when empty.
+MEET_ENT_ = Meet/Meet.entitlements
+MEET_ENT_EMPTY_ONLY = $(MEET_ENT_$(ICLOUD_CONTAINER:identifier))
+MEET_RELEASE_ENTITLEMENTS = $(MEET_ENT_EMPTY_ONLY:default=Meet/Meet-iCloud.entitlements)
+// Release builds supply this via xcodebuild when signing with an iCloud provisioning profile.
+// Applied only to the Meet application target Release configuration, never to Swift packages or helpers.
+MEET_PROVISIONING_PROFILE_SPECIFIER =
 CODE_SIGN_STYLE = Automatic
 CODE_SIGN_IDENTITY = Apple Development
 // Leave empty in the public repository; set a signing team in Xcode Signing & Capabilities

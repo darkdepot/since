@@ -723,8 +723,10 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
         }
         if shouldDelete {
             // Synchronously forget Anna while computeVoiceNames holds her memory vector in RAM.
+            // Run forget on a dedicated executor so it does not wait on the cooperative thread held here.
             let done = DispatchSemaphore(value: 0)
-            Task.detached {
+            let executor = TestBlockingExecutor("voice-naming-forget")
+            Task.detached(executorPreference: executor) {
                 _ = try? await store.forget(externalID: "aglaya-id")
                 done.signal()
             }

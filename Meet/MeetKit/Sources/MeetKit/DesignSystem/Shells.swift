@@ -8,13 +8,28 @@ public enum MeetWindowDimensions {
     public static let minimumWidth = MeetLayout.minimumWidth
     public static let minimumHeight = MeetLayout.minimumHeight
 }
-/// Settings section order: you (Profile, General), where meetings come from (Calendars, Integrations, Recording),
-/// how you sort them (Spaces, Labels, Promise statuses), the agent (Summary), the data (Storage).
-enum MeetSettingsSection: String, CaseIterable, Identifiable {
-    case profile = "Profile", general = "General", calendars = "Calendars", integrations = "Integrations", recording = "Recording"
-    case spaces = "Spaces", labels = "Labels", promiseStatuses = "Promise statuses"
-    case summary = "Summary", storage = "Storage"
+/// Settings groups in display order, matching Linear Settings:
+/// App (Profile, General, Storage), Meetings (Calendars, Integrations, Recording, Summary),
+/// Organize (Spaces, Labels, Promise statuses).
+enum MeetSettingsGroup: String, CaseIterable, Identifiable {
+    case app = "App", meetings = "Meetings", organize = "Organize"
     var id: Self { self }
+    func sections(showsRecording: Bool) -> [MeetSettingsSection] {
+        MeetSettingsSection.allCases.filter { $0.group == self && ($0 != .recording || showsRecording) }
+    }
+}
+enum MeetSettingsSection: String, CaseIterable, Identifiable {
+    case profile = "Profile", general = "General", storage = "Storage"
+    case calendars = "Calendars", integrations = "Integrations", recording = "Recording", summary = "Summary"
+    case spaces = "Spaces", labels = "Labels", promiseStatuses = "Promise statuses"
+    var id: Self { self }
+    var group: MeetSettingsGroup {
+        switch self {
+        case .profile, .general, .storage: .app
+        case .calendars, .integrations, .recording, .summary: .meetings
+        case .spaces, .labels, .promiseStatuses: .organize
+        }
+    }
     var icon: MeetIcon { switch self { case .profile: .objectSliders; case .general: .objectSliders; case .calendars: .objectCalendar; case .labels: .objectDocument; case .spaces: .objectDocument; case .integrations: .objectWaveform; case .recording: .objectMic; case .summary: .objectDocument; case .storage: .objectCloud; case .promiseStatuses: .objectDocument } }
     /// Labels draws the Lucide `tag`, Profile `user`, Spaces `box` (a new space's icon), outside the design-library icons.
     var lucide: String? { self == .labels ? "tag" : self == .profile ? "user" : self == .spaces ? "box" : self == .promiseStatuses ? "circle-dashed" : nil }
@@ -60,13 +75,18 @@ struct MeetAppSidebar: View {
                     .padding(.bottom, MeetLayout.sidebarTopGap + MeetSpace.s025)
                 MeetSettingsNavItem(title: "Back to app", icon: .navBack, back: true) { settings = false }
                     .meetShellMeasurement("back")
-                MeetSectionHeader(title: "Settings")
-                    .meetShellMeasurement("heading")
-                    .padding(.top, MeetLayout.sectionTop).padding(.bottom, MeetSpace.s050)
-                VStack(spacing: MeetLayout.sidebarItemGap) {
-                    ForEach(MeetSettingsSection.allCases.filter { $0 != .recording || showsRecording }) { item in
-                        MeetSettingsNavItem(title: item.rawValue, icon: item.icon, lucide: item.lucide, active: section == item) { section = item }
-                            .meetShellMeasurement(item.rawValue)
+                ForEach(MeetSettingsGroup.allCases) { group in
+                    let items = group.sections(showsRecording: showsRecording)
+                    if !items.isEmpty {
+                        MeetSectionHeader(title: group.rawValue)
+                            .meetShellMeasurement("heading-" + group.rawValue.lowercased())
+                            .padding(.top, MeetLayout.sectionTop).padding(.bottom, MeetSpace.s050)
+                        VStack(spacing: MeetLayout.sidebarItemGap) {
+                            ForEach(items) { item in
+                                MeetSettingsNavItem(title: item.rawValue, icon: item.icon, lucide: item.lucide, active: section == item) { section = item }
+                                    .meetShellMeasurement(item.rawValue)
+                            }
+                        }
                     }
                 }
             } else {

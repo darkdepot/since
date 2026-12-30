@@ -67,9 +67,11 @@ import WhisprCore
     // MARK: AC1 & AC9 — Settings › Integrations layout, toggle, Granola Soon, light & dark
 
     func testIntegrationsSectionAndScreenLayoutInLightAndDarkForBothToggleStates() async throws {
-        // Section renamed from Plaud to Integrations, same position and icon, no Plaud section.
+        // Section renamed from Plaud to Integrations, in the Meetings group after Calendars, no Plaud section.
         let names = MeetSettingsSection.allCases.map(\.rawValue)
-        XCTAssertEqual(names[3], "Integrations")
+        XCTAssertEqual(names[4], "Integrations")
+        XCTAssertEqual(MeetSettingsGroup.meetings.sections(showsRecording: true).map(\.rawValue),
+                       ["Calendars", "Integrations", "Recording", "Summary"])
         XCTAssertFalse(names.contains("Plaud"))
         XCTAssertEqual(MeetSettingsSection.integrations.icon, .objectWaveform)
         XCTAssertNil(MeetSettingsSection.integrations.lucide)

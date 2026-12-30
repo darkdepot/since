@@ -147,6 +147,12 @@ actor PlaybackLevels {
         measured = measured.filter { $0.key.meeting != meeting }
     }
 
+    func close(_ meeting: UUID, channel: Channel) {
+        let key = Key(meeting: meeting, channel: channel)
+        stop(key)
+        measured.removeValue(forKey: key)
+    }
+
     func closeAll() {
         for key in scans.keys { stop(key) }
         measured.removeAll()

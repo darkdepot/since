@@ -120,23 +120,30 @@ extension NotePageScreen {
         return { model.record(meeting) }
     }
 
+    private static func recordingSource(for recording: MeetNoteSummary) -> MeetSidebarRecording.Source {
+        guard recording.recordingID != nil else { return .plaud }
+        return recording.isReceivedSync ? .anotherMac : .thisMac
+    }
+
     var sidebar: some View {
         let plaudEnabled = model.plaudEnabled
         let recordings = model.meetingRecordings(for: note).map { card in
             MeetSidebarRecording(
                 id: card.id,
-                recordedHere: card.recording?.recordingID != nil,
+                source: card.recording.map(Self.recordingSource) ?? .plaud,
                 length: card.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
                 isCurrent: card.id == note.id,
                 showPlaudName: plaudEnabled
             )
         }
+        let recordingSource = note.recording.map(Self.recordingSource)
         return MeetNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
             if model.picker != nil { model.closeNotePicker() } else { model.openMeetingPicker() }
         }, pickerPresented: Binding(get: { model.picker == .meeting(note.id) }, set: { if !$0 { model.closeNotePicker() } }),
             pickerContent: AnyView(NotePickerScreen(model: model)),
             recordingLength: note.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
-            recordedHere: note.recording?.recordingID != nil,
+            recordedHere: recordingSource == .thisMac,
+            recordingSource: recordingSource,
             plaudEnabled: plaudEnabled,
             recordings: recordings,
             openRecording: { model.selectedID = $0 },

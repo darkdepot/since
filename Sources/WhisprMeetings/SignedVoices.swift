@@ -177,7 +177,6 @@ extension MeetingStore {
         private var cachedWAV: (path: String, samples: [Int16])?
         private var packedReader: PackedAudioReader?
         private var packedAttempted = false
-        package private(set) var packedVerifyCount = 0
 
         package init(parts: [AudioPart], packed: PackedAudio? = nil,
                      onPackedVerify: (@Sendable (URL) -> Void)? = nil) {
@@ -190,7 +189,6 @@ extension MeetingStore {
             if packedAttempted { return packedReader }
             packedAttempted = true
             guard let packed, packed.state != .remote else { return nil }
-            packedVerifyCount += 1
             onPackedVerify?(packed.file)
             packedReader = try? PackedAudioReader(file: packed.file, expectedSHA256: packed.sha256, expectedFrames: packed.frames)
             return packedReader

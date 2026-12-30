@@ -1,0 +1,3988 @@
+import CloudKit
+import Foundation
+import OSLog
+import WhisprCore
+import WhisprMeetings
+
+public enum CloudSyncTrigger: Int, Equatable, Sendable {
+    case startup = 1
+    case toggleOn = 2
+    case wake = 3
+    case poll = 4
+    case recordingReady = 5
+    case retry = 6
+    case manual = 7
+    case accountChange = 8
+    case localChange = 9
+    case editCoalesced = 10
+}
+
+public enum CloudSyncLogKind: String, Equatable, Sendable {
+    case started
+    case stopped
+    case zonesEnsured
+    case uploadCompleted
+    case uploadSkippedUnchanged
+    case uploadConflict
+    case uploadFailed
+    case audioUploaded
+    case audioVerified
+    case audioVerifyFailed
+    case audioUploadFailed
+    case audioDeleted
+    case audioDeleteFailed
+    case audioDownloaded
+    case audioDownloadDeferredLowSpace
+    case audioDownloadFailed
+    case fetchCompleted
+    case fetchResetForSchema
+    case fetchSkippedUnknownType
+    case fetchNeedsUpdate
+    case fetchFailed
+    case retryScheduled
+    case accountSignedIn
+    case accountSignedOut
+    case accountSwitched
+    case accountRestricted
+    case quotaWaitScheduled
+    case encryptedDataReset
+    case userDeletedZone
+    case archiveDeferredLowSpace
+    case archiveAdoptedRemote
+    case archiveSkippedTombstone
+    case archivePackedEvicted
+}
+
+/// Privacy-safe sync log event (U15): strictly numeric fields and static enum tags.
+/// Structurally incapable of recording meeting titles, participant names, note IDs,
+/// recording IDs, account hashes, or container identifiers.
+public struct CloudSyncLogEvent: Equatable, Sendable {
+    public let kind: CloudSyncLogKind
+    public let count: Int?
+    public let revision: Int64?
+    public let format: Int?
+    public let minReader: Int?
+    public let bytes: Int64?
+    public let frames: Int64?
+    public let errorDomain: String?
+    public let errorCode: Int?
+    public let errorCategory: CloudSyncErrorCategory?
+    public let retryDelaySeconds: Int?
+    public let triggerCode: Int?
+
+    public init(
+        kind: CloudSyncLogKind,
+        count: Int? = nil,
+        revision: Int64? = nil,
+        format: Int? = nil,
+        minReader: Int? = nil,
+        bytes: Int64? = nil,
+        frames: Int64? = nil,
+        errorDomain: String? = nil,
+        errorCode: Int? = nil,
+        errorCategory: CloudSyncErrorCategory? = nil,
+        retryDelaySeconds: Int? = nil,
+        triggerCode: Int? = nil
+    ) {
+        self.kind = kind
+        self.count = count
+        self.revision = revision
+        self.format = format
+        self.minReader = minReader
+        self.bytes = bytes
+        self.frames = frames
+        self.errorDomain = errorDomain
+        self.errorCode = errorCode
+        self.errorCategory = errorCategory
+        self.retryDelaySeconds = retryDelaySeconds
+        self.triggerCode = triggerCode
+    }
+
+    public var formattedLine: String {
+        var parts = ["kind=\(kind.rawValue)"]
+        if let triggerCode { parts.append("trigger=\(triggerCode)") }
+        if let count { parts.append("count=\(count)") }
+        if let revision { parts.append("rev=\(revision)") }
+        if let format { parts.append("format=\(format)") }
+        if let minReader { parts.append("minReader=\(minReader)") }
+        if let bytes { parts.append("bytes=\(bytes)") }
+        if let frames { parts.append("frames=\(frames)") }
+        if let errorDomain { parts.append("domain=\(errorDomain)") }
+        if let errorCode { parts.append("code=\(errorCode)") }
+        if let errorCategory { parts.append("cat=\(errorCategory.rawValue)") }
+        if let retryDelaySeconds { parts.append("retrySec=\(retryDelaySeconds)") }
+        return parts.joined(separator: " ")
+    }
+}
+
+public struct CloudSyncStatus: Equatable, Sendable {
+    public static let updateRequiredMessage = "Update Since"
+    public static let waitingForNetworkMessage = "Waiting for network"
+    public static let waitingForICloudMessage = "Waiting for iCloud"
+    public static let storageFullMessage = "iCloud storage is full"
+    public static let signInRequiredMessage = "Sign in to iCloud in System Settings"
+    public static let restrictedAccountMessage = "iCloud is restricted in System Settings"
+    public static let cloudDataDeletedMessage = "iCloud data was deleted"
+
+    public let waitReason: String?
+    public let disabledByRemoteDeletion: Bool
+    /// Verified hashed identifier of the active iCloud account in the current session,
+    /// or `nil` when sync is off, signed out, restricted, or not yet verified.
+    public let activeAccountHash: String?
+
+    public init(
+        waitReason: String? = nil,
+        disabledByRemoteDeletion: Bool = false,
+        activeAccountHash: String? = nil
+    ) {
+        self.waitReason = waitReason
+        self.disabledByRemoteDeletion = disabledByRemoteDeletion
+        self.activeAccountHash = activeAccountHash
+    }
+
+    public static let idle = CloudSyncStatus(waitReason: nil)
+}
+
+private struct SyncSchemaWatermark: Codable, Equatable, Sendable {
+    var maxFormat: Int
+    var recordTypes: [String]
+}
+
+/// Coordinates manual-mode iCloud meeting text sync (U2, U4, U6, U8, U14, U15).
+/// Uploads own ready meetings newest-first and fetches incoming meetings on startup,
+/// wake, toggle-on, and every 5 minutes, with self-managed retries on transient errors,
+/// custom account/storage handlers that never delete local meeting data, 1-hour + startup
+/// quota wait retries, key-reset re-uploads, and auto-disable on remote data deletion.
+public actor CloudSyncService {
+    public static let engineStateKey = "ck_engine_state"
+    public static let writerIDKey = "sync_writer_id"
+    public static let schemaWatermarkKey = "sync_schema_watermark"
+    public static let needsUpdateIDsKey = "sync_needs_update_ids"
+    public static let lastAccountHashKey = MeetDatabase.lastSyncAccountHashKey
+    public static let archiveAccountHashKey = MeetDatabase.archiveSyncAccountHashKey
+    public static let defaultPollInterval: Duration = .seconds(300)
+    /// Coalescing window for bursts of local edits on already-synced meetings (AC2).
+    public static let defaultEditCoalesceSeconds: Double = 60.0
+    public static let defaultQuotaRetrySeconds: Double = 3600.0
+    /// Minimum free disk reserve required for automatic background audio downloads (R4, AE1).
+    public static let minimumFreeDiskBytes: Int64 = 1_073_741_824
+
+    public static func systemAvailableDiskBytes(at url: URL) -> Int64? {
+        if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]),
+           let capacity = values.volumeAvailableCapacityForImportantUsage {
+            return capacity
+        }
+        if let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityKey]),
+           let capacity = values.volumeAvailableCapacity {
+            return Int64(capacity)
+        }
+        return nil
+    }
+
+    private struct AudioDownloadKey: Hashable, Sendable {
+        let recordingID: UUID
+        let channel: Channel
+        let sha256: String
+        let accountHash: String
+    }
+
+    private static let logger = Logger(subsystem: "MeetKit", category: "CloudSync")
+    private static let maxConflictRetries = 3
+
+    private let database: MeetDatabase
+    private let recordingStore: @Sendable () async -> MeetingStore?
+    private let expectsRecordingStore: Bool
+    private let transportFactory: @Sendable () -> any CloudSyncTransport
+    private let pollInterval: Duration
+    private let editCoalesceSeconds: Double
+    private let retryBaseSeconds: Double
+    private let retryMaxSeconds: Double
+    private let quotaRetrySeconds: Double
+    private let supportedFormat: Int
+    private let supportedRecordTypes: Set<String>
+    private let tempDirectory: URL
+    private let availableDiskBytes: @Sendable (URL) -> Int64?
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (Duration) async throws -> Void
+    private let logSink: @Sendable (CloudSyncLogEvent) -> Void
+    private let onStatusChange: @Sendable (CloudSyncStatus) -> Void
+    private let onMeetingImported: @Sendable (UUID) -> Void
+
+    private var transport: (any CloudSyncTransport)?
+    private var isEnabled = false
+    private var disabledByRemoteDeletion = false
+    private var recordingActive = false
+    private var processingActive = false
+    private var generation: UInt64 = 0
+    private var pollTask: Task<Void, Never>?
+    private var retryTask: Task<Void, Never>?
+    private var coalesceTask: Task<Void, Never>?
+    private var coalesceDeadline: Date?
+    private var quotaRetryTask: Task<Void, Never>?
+    private var activePassTask: Task<Void, Never>?
+    private var activePassGeneration: UInt64 = 0
+    private var activeArchiveTask: Task<Void, Error>?
+    private var cancelledPassTask: Task<Void, Never>?
+    private var didResetKeysInCurrentPass = false
+    private var quotaExceededInCurrentPass = false
+    private var failedTextDrainNoteIDsInCurrentPass: Set<UUID> = []
+    private var inFlightAudioDownloads: [AudioDownloadKey: Task<Void, Error>] = [:]
+    private var pendingPassTrigger: CloudSyncTrigger?
+    private var consecutiveRetryCount = 0
+    private var retryNotBefore: Date?
+    private var quotaRetryNotBefore: Date?
+    private var accountState: CloudSyncAccountState?
+    private var activeAccountHash: String?
+    private var needsUpdateIDs: Set<String> = []
+    private var transientWaitReason: String?
+
+    public init(
+        database: MeetDatabase,
+        recordingStore: @escaping @Sendable () async -> MeetingStore?,
+        expectsRecordingStore: Bool = true,
+        transportFactory: @escaping @Sendable () -> any CloudSyncTransport,
+        pollInterval: Duration = CloudSyncService.defaultPollInterval,
+        editCoalesceSeconds: Double = CloudSyncService.defaultEditCoalesceSeconds,
+        retryBaseSeconds: Double = 5.0,
+        retryMaxSeconds: Double = 300.0,
+        quotaRetrySeconds: Double = CloudSyncService.defaultQuotaRetrySeconds,
+        supportedFormat: Int = SyncMeetingFormat.current,
+        supportedRecordTypes: Set<String> = [CloudSyncSchema.meetingRecordType],
+        tempDirectory: URL = FileManager.default.temporaryDirectory,
+        availableDiskBytes: @escaping @Sendable (URL) -> Int64? = { CloudSyncService.systemAvailableDiskBytes(at: $0) },
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
+        log: (@Sendable (CloudSyncLogEvent) -> Void)? = nil,
+        onStatusChange: @escaping @Sendable (CloudSyncStatus) -> Void = { _ in },
+        onMeetingImported: @escaping @Sendable (UUID) -> Void = { _ in }
+    ) {
+        self.database = database
+        self.recordingStore = recordingStore
+        self.expectsRecordingStore = expectsRecordingStore
+        self.transportFactory = transportFactory
+        self.pollInterval = pollInterval
+        self.editCoalesceSeconds = max(0, editCoalesceSeconds)
+        self.retryBaseSeconds = max(0.01, retryBaseSeconds)
+        self.retryMaxSeconds = max(retryBaseSeconds, retryMaxSeconds)
+        self.quotaRetrySeconds = max(0.01, quotaRetrySeconds)
+        self.supportedFormat = max(1, supportedFormat)
+        self.supportedRecordTypes = supportedRecordTypes
+        self.tempDirectory = tempDirectory
+        self.availableDiskBytes = availableDiskBytes
+        self.now = now
+        self.sleep = sleep
+        self.logSink = log ?? { event in
+            Self.logger.notice("\(event.formattedLine, privacy: .public)")
+        }
+        self.onStatusChange = onStatusChange
+        self.onMeetingImported = onMeetingImported
+    }
+
+    public static func live(
+        containerIdentifier: String,
+        database: MeetDatabase,
+        recordingStore: @escaping @Sendable () async -> MeetingStore?,
+        onStatusChange: @escaping @Sendable (CloudSyncStatus) -> Void = { _ in },
+        onMeetingImported: @escaping @Sendable (UUID) -> Void = { _ in }
+    ) -> CloudSyncService {
+        CloudSyncService(
+            database: database,
+            recordingStore: recordingStore,
+            expectsRecordingStore: true,
+            transportFactory: {
+                CloudKitSyncTransport(
+                    containerIdentifier: containerIdentifier,
+                    loadState: { try? database.syncStateValue(forKey: Self.engineStateKey) },
+                    persistState: { data in try? database.setSyncStateValue(data, forKey: Self.engineStateKey) }
+                )
+            },
+            onStatusChange: onStatusChange,
+            onMeetingImported: onMeetingImported
+        )
+    }
+
+    public func currentStatus() -> CloudSyncStatus {
+        if disabledByRemoteDeletion && !isEnabled {
+            return CloudSyncStatus(
+                waitReason: CloudSyncStatus.cloudDataDeletedMessage,
+                disabledByRemoteDeletion: true,
+                activeAccountHash: nil
+            )
+        }
+        guard isEnabled else { return .idle }
+        if accountState == .signedOut {
+            return CloudSyncStatus(waitReason: CloudSyncStatus.signInRequiredMessage, activeAccountHash: nil)
+        }
+        if accountState == .restricted {
+            return CloudSyncStatus(waitReason: CloudSyncStatus.restrictedAccountMessage, activeAccountHash: nil)
+        }
+        let verifiedHash = activeAccount()
+        if !needsUpdateIDs.isEmpty {
+            return CloudSyncStatus(waitReason: CloudSyncStatus.updateRequiredMessage, activeAccountHash: verifiedHash)
+        }
+        if quotaRetryNotBefore != nil {
+            return CloudSyncStatus(waitReason: CloudSyncStatus.storageFullMessage, activeAccountHash: verifiedHash)
+        }
+        return CloudSyncStatus(waitReason: transientWaitReason, activeAccountHash: verifiedHash)
+    }
+
+    /// Returns the hashed identifier of the currently signed-in iCloud account when sync is active.
+    public func activeAccount() -> String? {
+        guard isEnabled, !disabledByRemoteDeletion,
+              case .available(let hash) = accountState,
+              !hash.isEmpty else {
+            return nil
+        }
+        return hash
+    }
+
+    /// Gate for original WAV removal (U12, U14): sign-out, account switch, restriction, or disabling
+    /// immediately stops original removal.
+    public func isOriginalRemovalAllowed(forAccountHash accountHash: String) -> Bool {
+        guard !accountHash.isEmpty,
+              isEnabled,
+              !disabledByRemoteDeletion,
+              case .available(let current) = accountState else {
+            return false
+        }
+        return current == accountHash
+    }
+
+    public func setEnabled(_ enabled: Bool, trigger: CloudSyncTrigger = .toggleOn) async {
+        if trigger == .startup || enabled {
+            CloudSyncSchema.cleanStaleTempFiles(in: tempDirectory, now: now())
+        }
+        if enabled == isEnabled {
+            if !enabled && disabledByRemoteDeletion {
+                disabledByRemoteDeletion = false
+                publishStatus()
+            }
+            return
+        }
+        generation &+= 1
+        let currentGen = generation
+        if !enabled {
+            isEnabled = false
+            disabledByRemoteDeletion = false
+            cancelBackgroundTasks()
+            accountState = nil
+            activeAccountHash = nil
+            transientWaitReason = nil
+            consecutiveRetryCount = 0
+            retryNotBefore = nil
+            quotaRetryNotBefore = nil
+            emitLog(.init(kind: .stopped))
+            publishStatus()
+            return
+        }
+
+        isEnabled = true
+        disabledByRemoteDeletion = false
+        accountState = nil
+        activeAccountHash = nil
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+        if let lastHash = loadLastAccountHash() {
+            loadPersistedNeedsUpdate(for: lastHash)
+        } else {
+            loadLegacyPersistedNeedsUpdate()
+        }
+        try? await database.recoverUploadingSyncMeetings(now: now())
+        emitLog(.init(kind: .started, triggerCode: trigger.rawValue))
+        publishStatus()
+        startPollLoop(generation: currentGen)
+        schedulePass(trigger: trigger, generation: currentGen)
+    }
+
+    /// Handles `CKSyncEngine.Event.accountChange` (or test-injected account events, U14).
+    /// Never deletes or modifies local meetings, words, or audio files.
+    public func handleAccountEvent(_ event: CloudSyncAccountEvent) async {
+        guard isEnabled else { return }
+        switch event {
+        case .signOut:
+            applySignedOut(resetTransportState: true)
+
+        case .switchAccounts(let previousHash, let currentHash):
+            guard !currentHash.isEmpty else { return }
+            if let prior = previousHash ?? loadLastAccountHash(), !prior.isEmpty {
+                persistArchiveAccountHashIfUnset(prior)
+            }
+            await applyAccountSwitch(to: currentHash)
+
+        case .signIn(let currentHash):
+            guard !currentHash.isEmpty else { return }
+            if accountState == .available(accountHash: currentHash),
+               activeAccountHash == currentHash,
+               loadLastAccountHash() == currentHash {
+                return
+            }
+            if let lastKnown = loadLastAccountHash(), lastKnown != currentHash {
+                await applyAccountSwitch(to: currentHash)
+            } else {
+                await applySignInSameOrInitialAccount(currentHash)
+            }
+        }
+    }
+
+    /// Handles `Notification.Name.CKAccountChanged` by querying the active transport's account state (U14).
+    public func accountStatusDidChange() async {
+        guard isEnabled else { return }
+        let currentGen = generation
+        let activeTransport = await resolvedTransport()
+        do {
+            let state = try await activeTransport.currentAccount()
+            guard isEnabled, generation == currentGen else { return }
+            switch state {
+            case .signedOut:
+                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
+            case .restricted:
+                applyRestricted()
+            case .available(let hash):
+                await handleAccountEvent(.signIn(accountHash: hash))
+            case .temporarilyUnavailable:
+                let error = CloudSyncTransportError(
+                    domain: "ck",
+                    code: CKError.accountTemporarilyUnavailable.rawValue,
+                    category: .accountTemporarilyUnavailable
+                )
+                // CKAccountChanged means the account may have switched; clear any prior confirmed binding
+                // until `currentAccount()` succeeds again.
+                accountState = .temporarilyUnavailable
+                activeAccountHash = nil
+                transientWaitReason = CloudSyncStatus.waitingForICloudMessage
+                scheduleRetry(for: error, generation: currentGen)
+                publishStatus()
+            }
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isEnabled, generation == currentGen else { return }
+            let classified = CloudSyncTransportError.classify(error)
+            if classified.category == .notAuthenticated {
+                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
+            } else if classified.isRetryable {
+                // Clear prior confirmed binding until `currentAccount()` verifies the post-notification account.
+                accountState = .temporarilyUnavailable
+                activeAccountHash = nil
+                transientWaitReason = waitReason(for: classified)
+                scheduleRetry(for: classified, generation: currentGen)
+                publishStatus()
+            }
+        }
+    }
+
+    public func recordingStoreReady() async {
+        guard isEnabled else { return }
+        schedulePass(trigger: .startup, generation: generation)
+    }
+
+    public func localMeetingsChanged() async {
+        guard isEnabled else { return }
+        schedulePass(trigger: .localChange, generation: generation)
+    }
+
+    public func recordingBecameReady(noteID: UUID) async {
+        guard isEnabled else { return }
+        guard let existing = try? database.syncMeeting(noteID),
+              existing.origin == .own,
+              existing.stage != .needsUpdate else {
+            return
+        }
+        if let active = activeAccount(),
+           existing.accountHash != active,
+           existing.accountHash != MeetDatabase.pendingSyncAccountHash {
+            return
+        }
+        if existing.stage == .synced {
+            guard existing.deletedAt == nil else { return }
+            guard let store = await recordingStore() else {
+                schedulePass(trigger: .recordingReady, generation: generation)
+                return
+            }
+            let localWriter = try? loadOrCreateWriterID()
+            if existing.archive && !existing.writer.isEmpty && existing.writer != localWriter {
+                return
+            }
+            // Metadata-only check (SQLite `parts`, `packedAudio`, and recording state digest —
+            // zero WAV disk reads and zero export package assembly) so launch reconciliation
+            // across all synced meetings never re-reads WAV files while still catching unsent
+            // local edits, reprocessing, and audio timeline changes.
+            let currentSig = await currentPartsDigest(for: noteID, store: store)
+            let storedSig = loadPartsDigest(for: noteID)
+            let currentRecSig = await currentRecordingDigest(for: noteID, store: store)
+            let storedRecSig = loadRecordingDigest(for: noteID)
+            if let storedSig, storedSig != currentSig {
+                if let note = try? database.note(noteID),
+                   let recordingID = RecordingNote.recordingID(note.plaudID) {
+                    try? await store.clearPackedAudioVerification(for: [recordingID])
+                }
+                let nextStage: SyncMeetingStage = existing.revision > 0 ? .audioPending : .pending
+                try? await database.updateSyncMeetingStage(noteID, stage: nextStage, now: now())
+            } else {
+                let needsAudio: Bool
+                if storedSig == nil || !existing.archive {
+                    needsAudio = (try? await meetingNeedsAudioSync(
+                        noteID: noteID,
+                        publishedAudio: existing.audioRefs,
+                        store: store,
+                        isArchive: existing.archive
+                    )) ?? false
+                } else {
+                    needsAudio = false
+                }
+                if needsAudio {
+                    let nextStage: SyncMeetingStage = existing.revision > 0 ? .audioPending : .pending
+                    try? await database.updateSyncMeetingStage(noteID, stage: nextStage, now: now())
+                } else {
+                    if storedSig == nil, let currentSig {
+                        persistPartsDigest(currentSig, for: noteID)
+                    }
+                    if let storedRecSig {
+                        if storedRecSig != currentRecSig {
+                            try? await database.updateSyncMeetingStage(noteID, stage: .pending, now: now())
+                        } else {
+                            return
+                        }
+                    } else {
+                        // First check after upgrading from a build without `recording_digest`:
+                        // compare contentSHA256 using SQLite-recorded `unreadableParts` (zero WAV reads)
+                        // so any unsent pre-upgrade speaker/recording edit is still detected and uploaded.
+                        var unsentLocalEdit = false
+                        if !existing.contentSHA256.isEmpty,
+                           let writerID = localWriter,
+                           let note = try? database.note(noteID),
+                           let recordingID = RecordingNote.recordingID(note.plaudID) {
+                            let knownUnreadable = (try? await store.knownUnreadableParts(for: recordingID)) ?? []
+                            let transfer = SyncMeetingTransfer(database: database, store: store)
+                            if let exported = try? await transfer.exportPackage(
+                                noteID: noteID,
+                                writer: writerID,
+                                revision: existing.revision + 1,
+                                audio: existing.audioRefs,
+                                unreadableParts: knownUnreadable,
+                                recordSpeakerBaseline: false
+                            ), exported.metadata.contentSHA256 != existing.contentSHA256 {
+                                unsentLocalEdit = true
+                            }
+                        }
+                        if unsentLocalEdit {
+                            try? await database.updateSyncMeetingStage(noteID, stage: .pending, now: now())
+                        } else {
+                            if let currentRecSig {
+                                persistRecordingDigest(currentRecSig, for: noteID)
+                            }
+                            return
+                        }
+                    }
+                }
+            }
+        }
+        schedulePass(trigger: .recordingReady, generation: generation)
+    }
+
+    public func systemDidWake() async {
+        guard isEnabled else { return }
+        schedulePass(trigger: .wake, generation: generation)
+    }
+
+    /// Pauses background sync and cancels in-flight background transfers immediately while a call is recording (AC4).
+    /// Returns without blocking recording start; cooperative cancellation stops active packing/verification promptly.
+    /// Resumes automatically when recording stops.
+    public func setRecordingActive(_ active: Bool) async {
+        if recordingActive == active { return }
+        recordingActive = active
+        if active {
+            retryTask?.cancel()
+            retryTask = nil
+            coalesceTask?.cancel()
+            coalesceTask = nil
+            coalesceDeadline = nil
+            pendingPassTrigger = nil
+            let downloads = cancelInFlightAudioDownloads()
+            let activeArchive = activeArchiveTask
+            activeArchive?.cancel()
+            activeArchiveTask = nil
+            let activePass = activePassTask
+            activePass?.cancel()
+            activePassTask = nil
+            if activePass != nil || activeArchive != nil || !downloads.isEmpty {
+                let previous = cancelledPassTask
+                cancelledPassTask = Task {
+                    await previous?.value
+                    _ = await activeArchive?.result
+                    await activePass?.value
+                    for download in downloads {
+                        _ = await download.result
+                    }
+                }
+            }
+        } else if isEnabled {
+            schedulePass(trigger: .recordingReady, generation: generation)
+        }
+    }
+
+    /// Yields archive migration immediately while `ProcessingScheduler` is busy processing a meeting (R2, U4, AC4).
+    /// Resumes archive migration automatically once processing finishes.
+    public func setProcessingActive(_ active: Bool) async {
+        if processingActive == active { return }
+        processingActive = active
+        if active {
+            if let activeArchive = activeArchiveTask {
+                activeArchive.cancel()
+                activeArchiveTask = nil
+                let previous = cancelledPassTask
+                cancelledPassTask = Task {
+                    await previous?.value
+                    _ = await activeArchive.result
+                }
+            }
+        } else if isEnabled && !recordingActive {
+            schedulePass(trigger: .recordingReady, generation: generation)
+        }
+    }
+
+    /// Downloads and verifies a single received track on demand for playback, bypassing the 1 GB
+    /// automatic background download reserve (R4, AE1, AC3). Never downloads audio for a different
+    /// or unconfirmed account (U14).
+    public func downloadAudioOnDemand(recordingID: UUID, channel: Channel) async throws {
+        guard isEnabled else { throw MeetingAudioError.audioNotDownloaded }
+        let currentGen = generation
+        guard let store = await recordingStore() else { throw MeetingAudioError.unavailable }
+
+        let activeTransport = await resolvedTransport()
+        guard isEnabled, generation == currentGen else { throw MeetingAudioError.audioNotDownloaded }
+
+        let accountHash: String
+        if let active = activeAccount() {
+            accountHash = active
+        } else {
+            do {
+                guard let resolved = try await resolveAccount(using: activeTransport, generation: currentGen) else {
+                    throw MeetingAudioError.audioNotDownloaded
+                }
+                accountHash = resolved
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                throw MeetingAudioError.audioNotDownloaded
+            }
+        }
+        guard isEnabled, generation == currentGen, activeAccount() == accountHash else {
+            throw MeetingAudioError.audioNotDownloaded
+        }
+
+        let noteID = RecordingNote.id(recordingID)
+        var syncRecord = try database.syncMeeting(noteID)
+        if let existing = syncRecord, existing.accountHash != accountHash {
+            throw MeetingAudioError.audioNotDownloaded
+        }
+        var targetRef = syncRecord?.audioRefs.first(where: { $0.channel == channel.rawValue })
+
+        // If text arrived before audio metadata (Rev 1 -> Rev 2), try one quick fetch when not recording.
+        if targetRef == nil && !recordingActive && isEnabled && generation == currentGen {
+            _ = try? await performFetch(
+                using: activeTransport,
+                store: store,
+                accountHash: accountHash,
+                trigger: .manual,
+                generation: currentGen
+            )
+            syncRecord = try database.syncMeeting(noteID)
+            if let existing = syncRecord, existing.accountHash != accountHash {
+                throw MeetingAudioError.audioNotDownloaded
+            }
+            targetRef = syncRecord?.audioRefs.first(where: { $0.channel == channel.rawValue })
+        }
+
+        guard let ref = targetRef else {
+            throw MeetingAudioError.audioNotDownloaded
+        }
+        guard isEnabled, generation == currentGen, activeAccount() == accountHash else {
+            throw MeetingAudioError.audioNotDownloaded
+        }
+
+        if let existing = try await store.packedAudio(for: recordingID, channel: channel),
+           Self.isDownloadedPackedAudioReady(existing, matching: ref) {
+            return
+        }
+
+        try await downloadAndInstallAudio(
+            recordingID: recordingID,
+            channel: channel,
+            ref: ref,
+            accountHash: accountHash,
+            transport: activeTransport,
+            store: store,
+            trigger: .manual,
+            generation: currentGen
+        )
+    }
+
+    /// Runs one full serialized sync pass (fetch + upload) and waits for completion.
+    /// Does nothing when sync is turned off (AC1) or while a call is actively recording (AC4).
+    public func syncNow(trigger: CloudSyncTrigger = .manual) async {
+        guard isEnabled, !recordingActive else { return }
+        let currentGen = generation
+        schedulePass(trigger: trigger, generation: currentGen)
+        await waitForIdle()
+    }
+
+    /// Waits for any currently scheduled or cancelling pass to settle (helpful in tests).
+    public func waitForIdle() async {
+        while true {
+            if let cancelled = cancelledPassTask {
+                cancelledPassTask = nil
+                await cancelled.value
+                continue
+            }
+            if let active = activePassTask {
+                await active.value
+                continue
+            }
+            break
+        }
+    }
+
+    // MARK: - Account Transitions (U14)
+
+    private func applySignedOut(resetTransportState: Bool, cancelActivePass: Bool = true) {
+        if accountState == .signedOut && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+            return
+        }
+        generation &+= 1
+        cancelBackgroundTasks(includeActivePass: cancelActivePass)
+        accountState = .signedOut
+        activeAccountHash = nil
+        transientWaitReason = CloudSyncStatus.signInRequiredMessage
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+
+        if resetTransportState {
+            let previousCancelled = cancelledPassTask
+            let currentTransport = transport
+            let db = database
+            let clock = now
+            cancelledPassTask = Task {
+                await previousCancelled?.value
+                try? await db.recoverUploadingSyncMeetings(now: clock())
+                if let currentTransport {
+                    await currentTransport.resetState()
+                } else {
+                    try? db.setSyncStateValue(nil, forKey: Self.engineStateKey)
+                }
+            }
+        }
+        emitLog(.init(kind: .accountSignedOut))
+        publishStatus()
+    }
+
+    private func applyRestricted(cancelActivePass: Bool = true) {
+        if accountState == .restricted && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+            return
+        }
+        generation &+= 1
+        cancelBackgroundTasks(includeActivePass: cancelActivePass)
+        accountState = .restricted
+        activeAccountHash = nil
+        transientWaitReason = CloudSyncStatus.restrictedAccountMessage
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+        emitLog(.init(kind: .accountRestricted))
+        publishStatus()
+    }
+
+    private func applyAccountSwitch(to currentHash: String) async {
+        if accountState == .available(accountHash: currentHash),
+           activeAccountHash == currentHash,
+           loadLastAccountHash() == currentHash {
+            return
+        }
+        generation &+= 1
+        let newGen = generation
+        cancelBackgroundTasks(includeActivePass: true)
+        accountState = .available(accountHash: currentHash)
+        activeAccountHash = currentHash
+        if let prior = loadLastAccountHash(), !prior.isEmpty {
+            persistArchiveAccountHashIfUnset(prior)
+        }
+        persistLastAccountHash(currentHash)
+        loadPersistedNeedsUpdate(for: currentHash)
+        transientWaitReason = nil
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+
+        let previousCancelled = cancelledPassTask
+        let currentTransport = transport
+        let db = database
+        let clock = now
+        cancelledPassTask = Task {
+            await previousCancelled?.value
+            try? await db.recoverUploadingSyncMeetings(now: clock())
+            if let currentTransport {
+                await currentTransport.resetState()
+            } else {
+                try? db.setSyncStateValue(nil, forKey: Self.engineStateKey)
+            }
+        }
+
+        emitLog(.init(kind: .accountSwitched))
+        publishStatus()
+        _ = try? await database.claimPendingAccountSyncMeetings(for: currentHash, now: now())
+        guard isEnabled, generation == newGen else { return }
+        startPollLoop(generation: newGen)
+        schedulePass(trigger: .accountChange, generation: newGen)
+    }
+
+    private func applySignInSameOrInitialAccount(_ currentHash: String) async {
+        generation &+= 1
+        let newGen = generation
+        cancelBackgroundTasks(includeActivePass: true)
+        let hadPriorAccount = loadLastAccountHash() != nil
+        accountState = .available(accountHash: currentHash)
+        activeAccountHash = currentHash
+        persistArchiveAccountHashIfUnset(currentHash)
+        persistLastAccountHash(currentHash)
+        loadPersistedNeedsUpdate(for: currentHash, migrateLegacy: !hadPriorAccount)
+        transientWaitReason = nil
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+
+        emitLog(.init(kind: .accountSignedIn))
+        publishStatus()
+        _ = try? await database.claimPendingAccountSyncMeetings(for: currentHash, now: now())
+        guard isEnabled, generation == newGen else { return }
+        startPollLoop(generation: newGen)
+        schedulePass(trigger: .accountChange, generation: newGen)
+    }
+
+    private func resolveAccount(
+        using transport: any CloudSyncTransport,
+        generation currentGen: UInt64
+    ) async throws -> String? {
+        let state = try await transport.currentAccount()
+        guard isEnabled, generation == currentGen, !Task.isCancelled else { return nil }
+        switch state {
+        case .signedOut:
+            try? await database.recoverUploadingSyncMeetings(now: now())
+            await transport.resetState()
+            applySignedOut(resetTransportState: false, cancelActivePass: false)
+            return nil
+
+        case .restricted:
+            applyRestricted(cancelActivePass: false)
+            return nil
+
+        case .temporarilyUnavailable:
+            accountState = .temporarilyUnavailable
+            activeAccountHash = nil
+            throw CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.accountTemporarilyUnavailable.rawValue,
+                category: .accountTemporarilyUnavailable
+            )
+
+        case .available(let accountHash):
+            guard !accountHash.isEmpty else { return nil }
+            let lastKnown = loadLastAccountHash()
+            if lastKnown == nil {
+                persistArchiveAccountHashIfUnset(accountHash)
+                persistLastAccountHash(accountHash)
+                accountState = .available(accountHash: accountHash)
+                activeAccountHash = accountHash
+                loadPersistedNeedsUpdate(for: accountHash, migrateLegacy: true)
+                emitLog(.init(kind: .accountSignedIn))
+                if pollTask == nil {
+                    startPollLoop(generation: currentGen)
+                }
+                publishStatus()
+            } else if lastKnown != accountHash {
+                // Account changed while offline or before an explicit event fired (U14, AC2, AC3).
+                if let lastKnown, !lastKnown.isEmpty {
+                    persistArchiveAccountHashIfUnset(lastKnown)
+                }
+                try? await database.recoverUploadingSyncMeetings(now: now())
+                await transport.resetState()
+                persistLastAccountHash(accountHash)
+                accountState = .available(accountHash: accountHash)
+                activeAccountHash = accountHash
+                loadPersistedNeedsUpdate(for: accountHash)
+                transientWaitReason = nil
+                consecutiveRetryCount = 0
+                retryNotBefore = nil
+                quotaRetryNotBefore = nil
+                quotaRetryTask?.cancel()
+                quotaRetryTask = nil
+                emitLog(.init(kind: .accountSwitched))
+                if pollTask == nil {
+                    startPollLoop(generation: currentGen)
+                }
+                publishStatus()
+            } else if accountState != .available(accountHash: accountHash) || activeAccountHash != accountHash {
+                persistArchiveAccountHashIfUnset(accountHash)
+                accountState = .available(accountHash: accountHash)
+                activeAccountHash = accountHash
+                loadPersistedNeedsUpdate(for: accountHash)
+                if transientWaitReason == CloudSyncStatus.signInRequiredMessage
+                    || transientWaitReason == CloudSyncStatus.restrictedAccountMessage {
+                    transientWaitReason = nil
+                }
+                emitLog(.init(kind: .accountSignedIn))
+                if pollTask == nil {
+                    startPollLoop(generation: currentGen)
+                }
+                publishStatus()
+            }
+            guard isEnabled, generation == currentGen, !Task.isCancelled else { return nil }
+            _ = try? await database.claimPendingAccountSyncMeetings(for: accountHash, now: now())
+            return accountHash
+        }
+    }
+
+    // MARK: - Background scheduling
+
+    @discardableResult
+    private func cancelInFlightAudioDownloads() -> [Task<Void, Error>] {
+        let tasks = Array(inFlightAudioDownloads.values)
+        for task in tasks {
+            task.cancel()
+        }
+        inFlightAudioDownloads.removeAll()
+        return tasks
+    }
+
+    private func cancelBackgroundTasks(includeActivePass: Bool = true) {
+        pollTask?.cancel()
+        pollTask = nil
+        retryTask?.cancel()
+        retryTask = nil
+        coalesceTask?.cancel()
+        coalesceTask = nil
+        coalesceDeadline = nil
+        quotaRetryTask?.cancel()
+        quotaRetryTask = nil
+        let downloads = cancelInFlightAudioDownloads()
+        let activeArchive = includeActivePass ? activeArchiveTask : nil
+        if includeActivePass {
+            activeArchiveTask?.cancel()
+            activeArchiveTask = nil
+        }
+        let activeToCancel = includeActivePass ? activePassTask : nil
+        if includeActivePass {
+            activePassTask?.cancel()
+            activePassTask = nil
+        }
+        if activeToCancel != nil || activeArchive != nil || !downloads.isEmpty {
+            let previous = cancelledPassTask
+            cancelledPassTask = Task {
+                await previous?.value
+                _ = await activeArchive?.result
+                await activeToCancel?.value
+                for download in downloads {
+                    _ = await download.result
+                }
+            }
+        }
+        pendingPassTrigger = nil
+    }
+
+    private func startPollLoop(generation currentGen: UInt64) {
+        pollTask?.cancel()
+        let interval = pollInterval
+        let sleeper = sleep
+        pollTask = Task { [weak self] in
+            while !Task.isCancelled {
+                do {
+                    try await sleeper(interval)
+                } catch {
+                    return
+                }
+                guard !Task.isCancelled, let self else { return }
+                await self.pollTick(generation: currentGen)
+            }
+        }
+    }
+
+    private func pollTick(generation currentGen: UInt64) async {
+        guard isEnabled, generation == currentGen else { return }
+        schedulePass(trigger: .poll, generation: currentGen)
+    }
+
+    private static func includesFetch(_ trigger: CloudSyncTrigger) -> Bool {
+        trigger != .recordingReady && trigger != .localChange && trigger != .editCoalesced
+    }
+
+    private func schedulePass(trigger: CloudSyncTrigger, generation currentGen: UInt64) {
+        guard isEnabled, !recordingActive, generation == currentGen else { return }
+        if activePassTask != nil {
+            if let existing = pendingPassTrigger, Self.includesFetch(existing), !Self.includesFetch(trigger) {
+                return
+            }
+            pendingPassTrigger = trigger
+            return
+        }
+        let previous = cancelledPassTask
+        cancelledPassTask = nil
+        activePassGeneration = currentGen
+        activePassTask = Task { [weak self] in
+            guard let self else { return }
+            await self.runPassLoop(initialTrigger: trigger, generation: currentGen, previousTask: previous)
+        }
+    }
+
+    private func runPassLoop(initialTrigger: CloudSyncTrigger, generation currentGen: UInt64, previousTask: Task<Void, Never>?) async {
+        await previousTask?.value
+        var nextTrigger: CloudSyncTrigger? = initialTrigger
+        while let trigger = nextTrigger, isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+            pendingPassTrigger = nil
+            await runPass(trigger: trigger, generation: currentGen)
+            nextTrigger = pendingPassTrigger
+        }
+        if activePassGeneration == currentGen {
+            activePassTask = nil
+        }
+    }
+
+    private func runPass(trigger: CloudSyncTrigger, generation currentGen: UInt64) async {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // U14: Startup, explicit toggle-on, or manual sync clears quota wait cooldown so queued
+        // meetings retry immediately on launch.
+        if trigger == .startup || trigger == .toggleOn || trigger == .manual {
+            quotaRetryNotBefore = nil
+            quotaRetryTask?.cancel()
+            quotaRetryTask = nil
+        }
+        if let deadline = retryNotBefore {
+            let remaining = deadline.timeIntervalSince(now())
+            if remaining > 0 {
+                if retryTask == nil {
+                    scheduleRetryWake(after: remaining, generation: currentGen)
+                }
+                return
+            }
+            retryNotBefore = nil
+        }
+
+        let store = await recordingStore()
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        if expectsRecordingStore && store == nil {
+            return
+        }
+        if let store, trigger == .startup || trigger == .toggleOn {
+            await sweepStaleArchivePackedAudio(store: store)
+        }
+
+        let activeTransport = await resolvedTransport()
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 0. Verify active iCloud account before any fetch or upload (U14, AC1, AC2, AC3).
+        let accountHash: String
+        do {
+            guard let resolved = try await resolveAccount(using: activeTransport, generation: currentGen) else {
+                return
+            }
+            accountHash = resolved
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let classified = CloudSyncTransportError.classify(error)
+            if classified.category == .notAuthenticated {
+                await activeTransport.resetState()
+                applySignedOut(resetTransportState: false, cancelActivePass: false)
+                return
+            }
+            if classified.isRetryable {
+                transientWaitReason = waitReason(for: classified)
+                scheduleRetry(for: classified, generation: currentGen)
+            } else {
+                transientWaitReason = waitReason(for: classified)
+            }
+            publishStatus()
+            return
+        }
+
+        var encounteredRetryableError: CloudSyncTransportError?
+        var encounteredWaitReason: String?
+        didResetKeysInCurrentPass = false
+        quotaExceededInCurrentPass = false
+        failedTextDrainNoteIDsInCurrentPass.removeAll()
+
+        // 0. Resolve any renamed/deleted people into dirty own meetings referencing them in localcalls.sqlite.
+        if let store {
+            await drainDirtyPeople(store: store, generation: currentGen)
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 1. Fetch incoming changes (skipped when triggered solely by local recording/edit events).
+        if Self.includesFetch(trigger) {
+            do {
+                try await performFetch(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .fetchFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.category == .quotaExceeded {
+                    scheduleQuotaRetry(for: classified, generation: currentGen)
+                    publishStatus()
+                    return
+                }
+                if classified.isRetryable {
+                    encounteredRetryableError = classified
+                }
+                encounteredWaitReason = waitReason(for: classified)
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 2. Drain pending own text uploads newest-first before audio so text never waits for audio (U8, U10),
+        //    respecting 1-hour quota cooldown (U14, AC4).
+        var attemptedUploads = false
+        let inQuotaCooldown: Bool
+        if let quotaDeadline = quotaRetryNotBefore {
+            let remaining = quotaDeadline.timeIntervalSince(now())
+            if remaining > 0 {
+                if quotaRetryTask == nil {
+                    scheduleQuotaRetryWake(after: remaining, generation: currentGen)
+                }
+                inQuotaCooldown = true
+            } else {
+                quotaRetryNotBefore = nil
+                inQuotaCooldown = false
+            }
+        } else {
+            inQuotaCooldown = false
+        }
+
+        if !inQuotaCooldown {
+            if let store {
+                await requeueModifiedOwnAudioMeetings(accountHash: accountHash, store: store)
+            }
+            attemptedUploads = true
+            do {
+                try await performUploads(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .uploadFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.category == .quotaExceeded {
+                    scheduleQuotaRetry(for: classified, generation: currentGen)
+                } else {
+                    if classified.isRetryable && encounteredRetryableError == nil {
+                        encounteredRetryableError = classified
+                    }
+                    if encounteredWaitReason == nil {
+                        encounteredWaitReason = waitReason(for: classified)
+                    }
+                }
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 3. Pack, upload, readback-verify, and publish verified audio for own new meetings newest-first (U10, U14).
+        if let store, !inQuotaCooldown, !quotaExceededInCurrentPass {
+            do {
+                try await performAudioUploads(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .audioUploadFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.category == .quotaExceeded {
+                    scheduleQuotaRetry(for: classified, generation: currentGen)
+                } else {
+                    if classified.isRetryable && encounteredRetryableError == nil {
+                        encounteredRetryableError = classified
+                    }
+                    if encounteredWaitReason == nil {
+                        encounteredWaitReason = waitReason(for: classified)
+                    }
+                }
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 4. Delete superseded `Audio` records only after their replacement `Meeting` revision is saved (U10, U14).
+        do {
+            try await performAudioDeletions(
+                using: activeTransport,
+                accountHash: accountHash,
+                trigger: trigger,
+                generation: currentGen
+            )
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let classified = CloudSyncTransportError.classify(error)
+            emitLog(.init(
+                kind: .audioDeleteFailed,
+                errorDomain: classified.domain,
+                errorCode: classified.code,
+                errorCategory: classified.category,
+                triggerCode: trigger.rawValue
+            ))
+            if classified.category == .userDeletedZone {
+                await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                return
+            }
+            if classified.category == .notAuthenticated {
+                await activeTransport.resetState()
+                applySignedOut(resetTransportState: false, cancelActivePass: false)
+                return
+            }
+            if classified.isRetryable && encounteredRetryableError == nil {
+                encounteredRetryableError = classified
+            }
+            if encounteredWaitReason == nil {
+                encounteredWaitReason = waitReason(for: classified)
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 5. Download received meeting audio newest-first for active account while keeping >= 1 GB free (R4, AE1, U10, U11, U14).
+        if let store {
+            do {
+                try await performAudioDownloads(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .audioDownloadFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.isRetryable && encounteredRetryableError == nil {
+                    encounteredRetryableError = classified
+                }
+                if encounteredWaitReason == nil {
+                    encounteredWaitReason = waitReason(for: classified)
+                }
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 6. Migrate old local meetings one at a time, newest-first, strictly after new meetings (U1-U6, U9).
+        if !inQuotaCooldown, !quotaExceededInCurrentPass, !processingActive,
+           isArchiveAllowed(for: accountHash) {
+            let archiveTask = Task<Void, Error> { [weak self] in
+                guard let self else { return }
+                try await self.performArchiveMigration(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            }
+            activeArchiveTask = archiveTask
+            let archiveResult = await withTaskCancellationHandler {
+                await archiveTask.result
+            } onCancel: {
+                archiveTask.cancel()
+            }
+            if activeArchiveTask == archiveTask {
+                activeArchiveTask = nil
+            }
+            if case .failure(let error) = archiveResult {
+                if error is CancellationError {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                    // Yielded cleanly to processingActive; leave pass status clean.
+                } else {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                    let classified = CloudSyncTransportError.classify(error)
+                    emitLog(.init(
+                        kind: .audioUploadFailed,
+                        errorDomain: classified.domain,
+                        errorCode: classified.code,
+                        errorCategory: classified.category,
+                        triggerCode: trigger.rawValue
+                    ))
+                    if classified.category == .userDeletedZone {
+                        await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                        return
+                    }
+                    if classified.category == .notAuthenticated {
+                        await activeTransport.resetState()
+                        applySignedOut(resetTransportState: false, cancelActivePass: false)
+                        return
+                    }
+                    if classified.category == .quotaExceeded {
+                        scheduleQuotaRetry(for: classified, generation: currentGen)
+                    } else {
+                        if classified.isRetryable && encounteredRetryableError == nil {
+                            encounteredRetryableError = classified
+                        }
+                        if encounteredWaitReason == nil {
+                            encounteredWaitReason = waitReason(for: classified)
+                        }
+                    }
+                }
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        if attemptedUploads && !quotaExceededInCurrentPass && encounteredRetryableError == nil && encounteredWaitReason == nil {
+            quotaRetryNotBefore = nil
+            quotaRetryTask?.cancel()
+            quotaRetryTask = nil
+        }
+
+        if let retryable = encounteredRetryableError {
+            transientWaitReason = encounteredWaitReason ?? waitReason(for: retryable)
+            scheduleRetry(for: retryable, generation: currentGen)
+        } else if let waitReason = encounteredWaitReason {
+            transientWaitReason = waitReason
+            retryNotBefore = nil
+            retryTask?.cancel()
+            retryTask = nil
+        } else if quotaExceededInCurrentPass || quotaRetryNotBefore != nil {
+            consecutiveRetryCount = 0
+            retryNotBefore = nil
+            retryTask?.cancel()
+            retryTask = nil
+            transientWaitReason = CloudSyncStatus.storageFullMessage
+        } else {
+            consecutiveRetryCount = 0
+            retryNotBefore = nil
+            transientWaitReason = nil
+            retryTask?.cancel()
+            retryTask = nil
+        }
+        publishStatus()
+    }
+
+    // MARK: - Key Reset & Remote Data Deletion (U14)
+
+    private func handleEncryptedDataReset(
+        accountHash: String,
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        trigger: CloudSyncTrigger
+    ) async throws {
+        emitLog(.init(kind: .encryptedDataReset, triggerCode: trigger.rawValue))
+        failedTextDrainNoteIDsInCurrentPass.removeAll()
+        await transport.resetState()
+
+        // U14 / AC5: Durably re-queue all own meetings for this account and restart the 7-day
+        // verification countdown BEFORE recreating zones so a transient network failure during
+        // `ensureZones()` can never lose the re-upload queue.
+        let requeued = try await database.requeueOwnSyncMeetingsAfterKeyReset(accountHash: accountHash, now: now())
+        if let store, !requeued.recordingIDs.isEmpty {
+            try? await store.clearPackedAudioVerification(for: requeued.recordingIDs)
+        }
+
+        // Clear any stale quota cooldown so re-uploads start immediately into the recreated zone.
+        quotaRetryNotBefore = nil
+        quotaRetryTask?.cancel()
+        quotaRetryTask = nil
+
+        try await transport.ensureZones()
+        emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
+    }
+
+    private func handleUserDeletedZone(
+        using transport: any CloudSyncTransport,
+        trigger: CloudSyncTrigger
+    ) async {
+        // U14: When the owner deletes app data in iCloud Settings, turn sync OFF
+        // without touching any local meetings, words, or audio files.
+        generation &+= 1
+        isEnabled = false
+        disabledByRemoteDeletion = true
+        cancelBackgroundTasks(includeActivePass: false)
+        accountState = nil
+        activeAccountHash = nil
+        transientWaitReason = nil
+        consecutiveRetryCount = 0
+        retryNotBefore = nil
+        quotaRetryNotBefore = nil
+        try? await database.recoverUploadingSyncMeetings(now: now())
+        await transport.resetState()
+        emitLog(.init(kind: .userDeletedZone, triggerCode: trigger.rawValue))
+        publishStatus()
+    }
+
+    // MARK: - Fetch
+
+    private func performFetch(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64,
+        forceReset: Bool = false
+    ) async throws {
+        guard isEnabled, generation == currentGen, !Task.isCancelled else { return }
+        let resetForSchema = forceReset || needsSchemaResetFetch(for: accountHash)
+        if resetForSchema && !forceReset {
+            emitLog(.init(kind: .fetchResetForSchema, format: supportedFormat, triggerCode: trigger.rawValue))
+        }
+
+        let batch: CloudSyncFetchBatch
+        do {
+            batch = try await transport.fetchChanges(resetState: resetForSchema)
+        } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+            guard !didResetKeysInCurrentPass else { throw error }
+            didResetKeysInCurrentPass = true
+            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+            batch = try await transport.fetchChanges(resetState: true)
+        }
+
+        guard isEnabled, generation == currentGen, !Task.isCancelled else {
+            await transport.rollbackFetchState()
+            return
+        }
+
+        let writerID: String
+        do {
+            writerID = try loadOrCreateWriterID()
+        } catch {
+            await transport.rollbackFetchState()
+            throw error
+        }
+        let transfer = SyncMeetingTransfer(database: database, store: store)
+        var appliedCount = 0
+        var unknownTypeCount = 0
+        var seenNeedsUpdateInFullReset: Set<String> = []
+        var sawLocalImportFailure = false
+
+        for record in batch.records {
+            guard isEnabled, generation == currentGen, !Task.isCancelled else {
+                await transport.rollbackFetchState()
+                return
+            }
+            guard record.zoneName == CloudSyncZones.contentZoneName else { continue }
+            guard supportedRecordTypes.contains(record.recordType) else {
+                unknownTypeCount += 1
+                continue
+            }
+            guard record.recordType == CloudSyncSchema.meetingRecordType else { continue }
+            guard let metadata = record.metadata else { continue }
+
+            if metadata.minReader > supportedFormat {
+                let idKey = metadata.noteID.uuidString
+                needsUpdateIDs.insert(idKey)
+                seenNeedsUpdateInFullReset.insert(idKey)
+                persistNeedsUpdate(for: accountHash)
+                try? await database.markSyncMeetingNeedsUpdate(metadata.noteID, minReader: metadata.minReader, now: now())
+                emitLog(.init(kind: .fetchNeedsUpdate, minReader: metadata.minReader, triggerCode: trigger.rawValue))
+                continue
+            }
+
+            let package = SyncMeetingPackage(metadata: metadata, compressedContent: record.compressedContent)
+            do {
+                let result = try await transfer.importPackage(
+                    package,
+                    accountHash: accountHash,
+                    localWriter: writerID,
+                    maxSupportedFormat: supportedFormat,
+                    now: now()
+                )
+                switch result {
+                case .applied(let noteID):
+                    // Persist serverRecordArchive ONLY after importPackage accepted the server record.
+                    if let archive = record.serverRecordArchive {
+                        try? database.setSyncStateValue(archive, forKey: Self.serverRecordKey(for: metadata.noteID))
+                    }
+                    appliedCount += 1
+                    needsUpdateIDs.remove(noteID.uuidString)
+                    await reconcileReceivedAudioMetadata(noteID: noteID, audioRefs: metadata.audio, store: store)
+                    await reconcileOwnAudioStageIfNeeded(noteID: noteID, accountHash: accountHash, localWriter: writerID, store: store)
+                    onMeetingImported(noteID)
+                case .unchanged(let noteID):
+                    if didAcceptServerRecord(noteID, serverMeta: metadata) {
+                        if let archive = record.serverRecordArchive {
+                            try? database.setSyncStateValue(archive, forKey: Self.serverRecordKey(for: metadata.noteID))
+                        }
+                        needsUpdateIDs.remove(noteID.uuidString)
+                        await reconcileReceivedAudioMetadata(noteID: noteID, audioRefs: metadata.audio, store: store)
+                        await reconcileOwnAudioStageIfNeeded(noteID: noteID, accountHash: accountHash, localWriter: writerID, store: store)
+                    } else if (try? database.syncMeeting(noteID))?.archive == true {
+                        // Stale/lower-revision foreign record was rejected: never cache its change tag so
+                        // a queued archive meeting (e.g. after encryptedDataReset) cannot overwrite it.
+                        try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: metadata.noteID))
+                    }
+                case .requiresUpdate(let noteID, let minReader):
+                    let idKey = noteID.uuidString
+                    needsUpdateIDs.insert(idKey)
+                    seenNeedsUpdateInFullReset.insert(idKey)
+                    persistNeedsUpdate(for: accountHash)
+                    try? await database.markSyncMeetingNeedsUpdate(noteID, minReader: minReader, now: now())
+                    emitLog(.init(kind: .fetchNeedsUpdate, minReader: minReader, triggerCode: trigger.rawValue))
+                case .tombstoneIgnored:
+                    // U9: Keep the local card intact, but record the remote tombstone in `syncMeetings`
+                    // so archive migration never resurrects a deleted server record.
+                    await recordRemoteTombstone(metadata, accountHash: accountHash)
+                    emitLog(.init(kind: .archiveSkippedTombstone, revision: metadata.revision, triggerCode: trigger.rawValue))
+                case .deletedNotShown, .locallyDeleted, .recordingInProgress:
+                    break
+                }
+            } catch SyncTransferError.invalidPackage, SyncTransferError.checksumMismatch, SyncTransferError.compressionFailed {
+                // Permanently malformed payload: skip without stalling subsequent records.
+                let classified = CloudSyncTransportError.classify(SyncTransferError.checksumMismatch)
+                emitLog(.init(
+                    kind: .fetchFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+            } catch is CancellationError {
+                await transport.rollbackFetchState()
+                throw CancellationError()
+            } catch {
+                // Local persistence/store failure: roll back fetch position so unimported records replay.
+                sawLocalImportFailure = true
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .fetchFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                break
+            }
+        }
+
+        guard isEnabled, generation == currentGen, !Task.isCancelled, !sawLocalImportFailure else {
+            await transport.rollbackFetchState()
+            if sawLocalImportFailure {
+                throw CloudSyncTransportError(domain: "transfer", code: 2, category: .networkTransient)
+            }
+            return
+        }
+
+        if resetForSchema {
+            needsUpdateIDs = seenNeedsUpdateInFullReset
+        }
+        persistNeedsUpdate(for: accountHash)
+
+        // Commit CloudKit fetch checkpoint ONLY after every record in the batch was durably imported.
+        await transport.commitFetchState(batch.stateSerialization)
+        persistCurrentSchemaWatermark(for: accountHash)
+
+        if unknownTypeCount > 0 {
+            emitLog(.init(kind: .fetchSkippedUnknownType, count: unknownTypeCount, triggerCode: trigger.rawValue))
+        }
+        emitLog(.init(kind: .fetchCompleted, count: appliedCount, triggerCode: trigger.rawValue))
+    }
+
+    // MARK: - Dirty People Resolution & Upload
+
+    private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        guard let dirtyPeople = try? await database.pendingDirtyPeople(), !dirtyPeople.isEmpty else { return }
+        guard let recordingPeople = try? await database.writer.read({ try MeetDatabase.recordingPeople($0) }) else { return }
+
+        for entry in dirtyPeople {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let recordings: [UUID]
+            do {
+                recordings = try await store.meetingsReferencing(externalID: entry.personID.uuidString)
+            } catch {
+                continue
+            }
+            let localWriter = try? loadOrCreateWriterID()
+            for recordingID in recordings {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let noteID = RecordingNote.id(recordingID)
+                guard let sync = try? database.syncMeeting(noteID),
+                      sync.origin == .own,
+                      !sync.accountHash.isEmpty,
+                      sync.stage != .needsUpdate,
+                      !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
+                if let revision = try? await database.writer.read({ db -> Int64? in
+                    guard try !MeetDatabase.editLocked(noteID, in: db) else { return nil }
+                    return try MeetDatabase.recordingRevision(recordingID, in: db)
+                }),
+                   let run = try? await store.analysisRun(for: recordingID),
+                   run.status == .complete,
+                   let review = try? await store.review(run.key),
+                   let recording = try? await store.recording(recordingID) {
+                    if let text = try? await RecordingTranscript(
+                        review: review,
+                        names: recordingPeople.names,
+                        showVoiceNames: true
+                    ).text() {
+                        let seconds = Int(recording.durationUS / 1_000_000)
+                        try? await database.updateRecording(recordingID, status: .ready, seconds: seconds, text: text, revision: revision)
+                    }
+                }
+                _ = try? await database.markOwnSyncMeetingDirty(noteID, dirtyAt: entry.dirtyAt, now: now())
+            }
+            try? await database.removeDirtyPerson(entry.personID)
+        }
+    }
+
+    private enum UploadMeetingOutcome: Equatable, Sendable {
+        case saved(hasMoreDirty: Bool)
+        case stoppedForRemote
+    }
+
+    private func performUploads(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, generation == currentGen, !Task.isCancelled else { return }
+        var earliestReadyAt: Date?
+        var firstLocalAudioError: Error?
+
+        func recordCoalesceDeadline(_ date: Date) {
+            if let existing = earliestReadyAt {
+                if date < existing { earliestReadyAt = date }
+            } else {
+                earliestReadyAt = date
+            }
+        }
+
+        while true {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let queue = try await database.pendingUploadSyncMeetings(accountHash: accountHash)
+            guard !queue.isEmpty else {
+                coalesceTask?.cancel()
+                coalesceTask = nil
+                coalesceDeadline = nil
+                return
+            }
+
+            let writerID = try loadOrCreateWriterID()
+            let transfer = SyncMeetingTransfer(database: database, store: store)
+            earliestReadyAt = nil
+
+            var shouldRestartAfterKeyReset = false
+            for queued in queue {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                // Re-read the fresh row so any meeting already uploaded (or updated) by a nested
+                // `drainReadyTextUploads` during a prior item's audio pack never re-uploads with a stale revision.
+                guard let item = try? database.syncMeeting(queued.noteID),
+                      item.origin == .own,
+                      item.accountHash == accountHash,
+                      item.stage == .pending || item.stage == .uploading || item.stage == .quotaWait,
+                      item.stage != .needsUpdate,
+                      !needsUpdateIDs.contains(item.noteID.uuidString) else { continue }
+
+                // U9 / AC8: Never overwrite an archive meeting whose adopted server version belongs to another writer.
+                if item.archive && !item.writer.isEmpty && item.writer != writerID {
+                    try? await database.clearDirtyAndMarkSynced(item.noteID, now: now())
+                    continue
+                }
+
+                // AC2: Coalesce bursts of edits within `editCoalesceSeconds` into one upload.
+                if editCoalesceSeconds > 0,
+                   let dirtyAt = item.dirtyAt,
+                   let dirtyDate = PlaudTime.parseUTC(dirtyAt) {
+                    let readyAt = dirtyDate.addingTimeInterval(editCoalesceSeconds)
+                    if readyAt > now() {
+                        recordCoalesceDeadline(readyAt)
+                        continue
+                    }
+                }
+
+                // For an already-synced meeting whose audio changed (trim, split, restore, merge, continuation),
+                // pack, upload, and readback-verify the new audio first so text + new audio publish in ONE new revision (AC1, U10).
+                // When `audioRefs` is empty (e.g. after key reset), upload text first so text never waits for audio (U10, U14).
+                if item.revision > 0,
+                   !item.audioRefs.isEmpty,
+                   let store,
+                   (try? await meetingNeedsAudioSync(
+                       noteID: item.noteID,
+                       publishedAudio: item.audioRefs,
+                       store: store,
+                       isArchive: item.archive
+                   )) == true {
+                    let resetBefore = didResetKeysInCurrentPass
+                    do {
+                        try await uploadAudioForMeeting(
+                            item,
+                            accountHash: accountHash,
+                            writerID: writerID,
+                            transfer: transfer,
+                            store: store,
+                            transport: transport,
+                            rollbackStage: .pending,
+                            trigger: trigger,
+                            generation: currentGen
+                        )
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch let error as CloudSyncTransportError where error.domain != "audio" {
+                        throw error
+                    } catch {
+                        let classified = CloudSyncTransportError.classify(error)
+                        emitLog(.init(
+                            kind: .audioUploadFailed,
+                            errorDomain: classified.domain,
+                            errorCode: classified.code,
+                            errorCategory: classified.category,
+                            triggerCode: trigger.rawValue
+                        ))
+                        if firstLocalAudioError == nil { firstLocalAudioError = error }
+                    }
+                    if !resetBefore && didResetKeysInCurrentPass {
+                        shouldRestartAfterKeyReset = true
+                        break
+                    }
+                    if editCoalesceSeconds > 0,
+                       let refreshed = try? database.syncMeeting(item.noteID),
+                       refreshed.stage == .pending,
+                       let dirtyAt = refreshed.dirtyAt,
+                       let dirtyDate = PlaudTime.parseUTC(dirtyAt) {
+                        let readyAt = dirtyDate.addingTimeInterval(editCoalesceSeconds)
+                        if readyAt > now() { recordCoalesceDeadline(readyAt) }
+                    }
+                    continue
+                }
+
+                do {
+                    let outcome = try await uploadOneMeeting(
+                        item,
+                        accountHash: accountHash,
+                        writerID: writerID,
+                        transfer: transfer,
+                        store: store,
+                        transport: transport,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                    if case .saved(let hasMoreDirty) = outcome,
+                       hasMoreDirty,
+                       editCoalesceSeconds > 0,
+                       let refreshed = try? database.syncMeeting(item.noteID),
+                       let dirtyAt = refreshed.dirtyAt,
+                       let dirtyDate = PlaudTime.parseUTC(dirtyAt) {
+                        let readyAt = dirtyDate.addingTimeInterval(editCoalesceSeconds)
+                        recordCoalesceDeadline(max(readyAt, now().addingTimeInterval(0.001)))
+                    }
+                } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+                    guard !didResetKeysInCurrentPass else { throw error }
+                    didResetKeysInCurrentPass = true
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    shouldRestartAfterKeyReset = true
+                    break
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    let classified = CloudSyncTransportError.classify(error)
+                    if !Self.isPassWideUploadError(classified) {
+                        failedTextDrainNoteIDsInCurrentPass.insert(item.noteID)
+                    }
+                    throw error
+                }
+            }
+            if !shouldRestartAfterKeyReset {
+                break
+            }
+        }
+
+        if let earliestReadyAt {
+            scheduleCoalesceWake(until: earliestReadyAt, generation: currentGen)
+        } else {
+            coalesceTask?.cancel()
+            coalesceTask = nil
+            coalesceDeadline = nil
+        }
+
+        if let firstLocalAudioError {
+            throw firstLocalAudioError
+        }
+    }
+
+    @discardableResult
+    private func uploadOneMeeting(
+        _ initial: SyncMeetingRecord,
+        accountHash: String,
+        writerID: String,
+        transfer: SyncMeetingTransfer,
+        store: MeetingStore?,
+        transport: any CloudSyncTransport,
+        forcedAudioRefs: [SyncAudioRef]? = nil,
+        expectedPartsDigest: String? = nil,
+        rollbackStage: SyncMeetingStage = .pending,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws -> UploadMeetingOutcome {
+        var current = initial
+        // U9 / AC8: Never overwrite an archive meeting whose adopted server version belongs to another writer.
+        if current.archive && !current.writer.isEmpty && current.writer != writerID {
+            try? await database.clearDirtyAndMarkSynced(current.noteID, now: now())
+            return .stoppedForRemote
+        }
+        var startingDirtySeq = current.dirtySeq
+        var nextRevision: Int64 = current.revision == 0 ? 1 : current.revision + 1
+        var baseRevision: Int64? = current.revision == 0 ? nil : current.revision
+        var baseWriter: String? = current.revision == 0 ? nil : current.writer
+        var activeAudio: [SyncAudioRef] = forcedAudioRefs ?? current.audioRefs
+        var supersededAudioNames = Set(initial.audioRefs.map(\.recordName))
+        // For an unconfirmed archive meeting (revision == 0) or non-own writer, never load a cached server
+        // change tag so CloudKit enforces insert-only semantics (U9) and never overwrites a foreign record.
+        var serverArchive: Data? = (current.archive && (current.revision == 0 || current.writer != writerID))
+            ? nil
+            : (try? database.syncStateValue(forKey: Self.serverRecordKey(for: current.noteID)))
+
+        for attempt in 0...Self.maxConflictRetries {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return .stoppedForRemote }
+
+            if attempt > 0, let latest = try? database.syncMeeting(current.noteID) {
+                startingDirtySeq = latest.dirtySeq
+            }
+
+            let liveBeforeExport = store != nil ? await currentPartsDigest(for: current.noteID, store: store!) : nil
+            let liveRecBeforeExport = store != nil ? await currentRecordingDigest(for: current.noteID, store: store!) : nil
+            if let expectedPartsDigest, store != nil, liveBeforeExport != expectedPartsDigest {
+                // Parts changed after audio packing (e.g. concurrent trim before a zoneNotFound retry):
+                // never publish stale `forcedAudioRefs` paired with newly edited text or digest.
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                return .stoppedForRemote
+            }
+            let exportedPartsDigest = expectedPartsDigest ?? liveBeforeExport
+            let exportedRecordingDigest = liveRecBeforeExport
+            let package: SyncMeetingPackage
+            do {
+                package = try await transfer.exportPackage(
+                    noteID: current.noteID,
+                    writer: writerID,
+                    revision: nextRevision,
+                    baseRevision: baseRevision,
+                    baseWriter: baseWriter,
+                    audio: activeAudio
+                )
+            } catch SyncTransferError.notFound, SyncTransferError.notReady, SyncTransferError.recordingStoreRequired {
+                return .stoppedForRemote
+            } catch SyncTransferError.changedDuringAssembly {
+                throw CloudSyncTransportError(domain: "transfer", code: 1, category: .networkTransient, retryAfterSeconds: 2.0)
+            }
+            if let store, await currentPartsDigest(for: current.noteID, store: store) != exportedPartsDigest {
+                if expectedPartsDigest != nil {
+                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                    return .stoppedForRemote
+                }
+                throw CloudSyncTransportError(domain: "transfer", code: 1, category: .networkTransient, retryAfterSeconds: 1.0)
+            }
+
+            // Re-check after async export so disabling mid-export never writes `.uploading` or calls transport (AC1).
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return .stoppedForRemote }
+
+            // U6: Identical content (and unchanged audio) is never re-uploaded.
+            if forcedAudioRefs == nil,
+               current.revision > 0,
+               current.deletedAt == nil,
+               !current.contentSHA256.isEmpty,
+               package.metadata.contentSHA256 == current.contentSHA256,
+               package.metadata.audio == current.audioRefs {
+                let needsAudio = (try? await meetingNeedsAudioSync(
+                    noteID: current.noteID,
+                    publishedAudio: current.audioRefs,
+                    store: store,
+                    isArchive: current.archive
+                )) ?? false
+                if !needsAudio {
+                    let unchangedRecord = SyncMeetingRecord(
+                        noteID: current.noteID,
+                        accountHash: current.accountHash,
+                        origin: .own,
+                        revision: current.revision,
+                        writer: current.writer,
+                        baseRevision: current.baseRevision,
+                        baseWriter: current.baseWriter,
+                        contentSHA256: current.contentSHA256,
+                        format: current.format,
+                        minReader: current.minReader,
+                        stage: .synced,
+                        deletedAt: nil,
+                        lastAccepted: current.lastAccepted,
+                        sortTime: current.sortTime,
+                        updatedAt: MeetDatabase.timestamp(now()),
+                        audioRefs: current.audioRefs,
+                        archive: current.archive
+                    )
+                    let hasMore = try await database.saveSyncMeetingAfterUpload(
+                        unchangedRecord,
+                        startingDirtySeq: startingDirtySeq,
+                        enqueueAudioDeletions: [],
+                        now: now()
+                    )
+                    if let exportedPartsDigest {
+                        persistPartsDigest(exportedPartsDigest, for: current.noteID)
+                    }
+                    if let exportedRecordingDigest {
+                        persistRecordingDigest(exportedRecordingDigest, for: current.noteID)
+                    }
+                    emitLog(.init(kind: .uploadSkippedUnchanged, revision: current.revision, triggerCode: trigger.rawValue))
+                    return .saved(hasMoreDirty: hasMore)
+                }
+            }
+
+            if forcedAudioRefs == nil {
+                try await database.updateSyncMeetingStage(current.noteID, stage: .uploading, now: now())
+                // Re-check after async stage write so disabling before transport never transmits a meeting (AC1).
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                    return .stoppedForRemote
+                }
+            }
+
+            let outgoing = CloudSyncOutgoingMeeting(
+                metadata: package.metadata,
+                compressedContent: package.compressedContent,
+                serverRecordArchive: serverArchive
+            )
+
+            let saveResult: CloudSyncSaveResult
+            do {
+                saveResult = try await transport.saveMeeting(outgoing)
+            } catch is CancellationError {
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                throw CancellationError()
+            } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                try await transport.ensureZones()
+                emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
+                if attempt < Self.maxConflictRetries {
+                    continue
+                }
+                throw error
+            } catch let error as CloudSyncTransportError where error.category == .quotaExceeded {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                    throw CancellationError()
+                }
+                // U14 / AC4: Keep the meeting durably queued until space returns.
+                let nextStage: SyncMeetingStage = (forcedAudioRefs == nil || rollbackStage == .pending) ? .quotaWait : .audioPending
+                try? await database.updateSyncMeetingStage(current.noteID, stage: nextStage, now: now())
+                throw error
+            } catch {
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                throw error
+            }
+
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                return .stoppedForRemote
+            }
+
+            switch saveResult {
+            case .saved(let savedArchive, let stateData):
+                if let savedArchive {
+                    try? database.setSyncStateValue(savedArchive, forKey: Self.serverRecordKey(for: current.noteID))
+                }
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                let livePartsDigest = store != nil ? await currentPartsDigest(for: current.noteID, store: store!) : nil
+                let liveRecordingDigest = store != nil ? await currentRecordingDigest(for: current.noteID, store: store!) : nil
+                let partsChangedDuringSave = store != nil && livePartsDigest != exportedPartsDigest
+                let recordingChangedDuringSave = store != nil && liveRecordingDigest != exportedRecordingDigest
+                let finalStage: SyncMeetingStage
+                if partsChangedDuringSave {
+                    finalStage = .audioPending
+                } else if recordingChangedDuringSave {
+                    finalStage = .pending
+                } else if forcedAudioRefs != nil {
+                    finalStage = .synced
+                } else {
+                    let needsAudio = (try? await meetingNeedsAudioSync(
+                        noteID: current.noteID,
+                        publishedAudio: package.metadata.audio,
+                        store: store,
+                        isArchive: current.archive
+                    )) ?? false
+                    finalStage = needsAudio ? .audioPending : .synced
+                }
+                let updatedRecord = SyncMeetingRecord(
+                    noteID: current.noteID,
+                    accountHash: accountHash,
+                    origin: .own,
+                    revision: package.metadata.revision,
+                    writer: writerID,
+                    baseRevision: package.metadata.baseRevision,
+                    baseWriter: package.metadata.baseWriter,
+                    contentSHA256: package.metadata.contentSHA256,
+                    format: package.metadata.format,
+                    minReader: package.metadata.minReader,
+                    stage: finalStage,
+                    deletedAt: nil,
+                    lastAccepted: current.lastAccepted,
+                    sortTime: current.sortTime,
+                    updatedAt: MeetDatabase.timestamp(now()),
+                    audioRefs: package.metadata.audio,
+                    archive: current.archive
+                )
+                let toDelete: [String]
+                if forcedAudioRefs != nil {
+                    let kept = Set(package.metadata.audio.map(\.recordName))
+                    toDelete = Array(supersededAudioNames.subtracting(kept)).sorted()
+                } else {
+                    toDelete = []
+                }
+                let hasMore = try await database.saveSyncMeetingAfterUpload(
+                    updatedRecord,
+                    startingDirtySeq: startingDirtySeq,
+                    enqueueAudioDeletions: toDelete,
+                    now: now()
+                )
+                if let exportedPartsDigest, (finalStage == .synced || partsChangedDuringSave) {
+                    // Always record the digest of the snapshot that was ACTUALLY published, never a
+                    // concurrent post-save edit, so subsequent passes detect any edit made in flight.
+                    persistPartsDigest(exportedPartsDigest, for: current.noteID)
+                }
+                if let exportedRecordingDigest, (finalStage == .synced || recordingChangedDuringSave || partsChangedDuringSave) {
+                    persistRecordingDigest(exportedRecordingDigest, for: current.noteID)
+                }
+                emitLog(.init(kind: .uploadCompleted, revision: updatedRecord.revision, triggerCode: trigger.rawValue))
+                return .saved(hasMoreDirty: hasMore)
+
+            case .conflict(let serverRecord, let stateData):
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                emitLog(.init(kind: .uploadConflict, revision: nextRevision, triggerCode: trigger.rawValue))
+
+                if let serverMeta = serverRecord.metadata, serverMeta.minReader > supportedFormat {
+                    if current.archive {
+                        try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: current.noteID))
+                    }
+                    needsUpdateIDs.insert(current.noteID.uuidString)
+                    persistNeedsUpdate(for: accountHash)
+                    try? await database.markSyncMeetingNeedsUpdate(current.noteID, minReader: serverMeta.minReader, now: now())
+                    emitLog(.init(kind: .fetchNeedsUpdate, minReader: serverMeta.minReader, triggerCode: trigger.rawValue))
+                    return .stoppedForRemote
+                }
+
+                // U9 / C6 / AC8: Archive uploads NEVER overwrite an existing foreign, deleted, or unparseable
+                // server record, and NEVER cache an unaccepted server change tag for retries.
+                // Only our own record left after a crash (same `writer`, live, readable) adopts serverArchive.
+                if current.archive {
+                    guard let serverMeta = serverRecord.metadata else {
+                        try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: current.noteID))
+                        try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                        return .stoppedForRemote
+                    }
+                    if let deletedAt = serverMeta.deletedAt, !deletedAt.isEmpty {
+                        try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: current.noteID))
+                        await recordRemoteTombstone(serverMeta, accountHash: accountHash)
+                        emitLog(.init(kind: .archiveSkippedTombstone, revision: serverMeta.revision, triggerCode: trigger.rawValue))
+                        return .stoppedForRemote
+                    }
+                    if serverMeta.writer != writerID {
+                        try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: current.noteID))
+                        if let compressed = serverRecord.compressedContent {
+                            let serverPackage = SyncMeetingPackage(metadata: serverMeta, compressedContent: compressed)
+                            let importResult = try await transfer.importPackage(
+                                serverPackage,
+                                accountHash: accountHash,
+                                localWriter: writerID,
+                                maxSupportedFormat: supportedFormat,
+                                now: now()
+                            )
+                            switch importResult {
+                            case .applied(let noteID):
+                                if let archive = serverRecord.serverRecordArchive {
+                                    try? database.setSyncStateValue(archive, forKey: Self.serverRecordKey(for: current.noteID))
+                                }
+                                needsUpdateIDs.remove(noteID.uuidString)
+                                onMeetingImported(noteID)
+                                emitLog(.init(kind: .archiveAdoptedRemote, revision: serverMeta.revision, triggerCode: trigger.rawValue))
+                            case .unchanged(let noteID):
+                                if didAcceptServerRecord(noteID, serverMeta: serverMeta) {
+                                    if let archive = serverRecord.serverRecordArchive {
+                                        try? database.setSyncStateValue(archive, forKey: Self.serverRecordKey(for: current.noteID))
+                                    }
+                                    needsUpdateIDs.remove(noteID.uuidString)
+                                    emitLog(.init(kind: .archiveAdoptedRemote, revision: serverMeta.revision, triggerCode: trigger.rawValue))
+                                } else {
+                                    // Foreign server record was rejected as stale (e.g. lower revision after zone reset):
+                                    // keep server_record cleared and roll back `.uploading` so subsequent retries
+                                    // never overwrite the foreign server record with a cached change tag (U9 / AC8).
+                                    try? database.setSyncStateValue(nil, forKey: Self.serverRecordKey(for: current.noteID))
+                                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                                }
+                            case .requiresUpdate(let noteID, let minReader):
+                                needsUpdateIDs.insert(noteID.uuidString)
+                                persistNeedsUpdate(for: accountHash)
+                                try? await database.markSyncMeetingNeedsUpdate(noteID, minReader: minReader, now: now())
+                                emitLog(.init(kind: .fetchNeedsUpdate, minReader: minReader, triggerCode: trigger.rawValue))
+                            case .tombstoneIgnored:
+                                await recordRemoteTombstone(serverMeta, accountHash: accountHash)
+                                emitLog(.init(kind: .archiveSkippedTombstone, revision: serverMeta.revision, triggerCode: trigger.rawValue))
+                            case .deletedNotShown, .locallyDeleted, .recordingInProgress:
+                                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                            }
+                        } else {
+                            // CloudKit serverRecordChanged may omit CKAsset bytes: fetch the full server record
+                            // instead of ever caching its change tag or writing over it.
+                            try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                            try? await performFetch(
+                                using: transport,
+                                store: store,
+                                accountHash: accountHash,
+                                trigger: trigger,
+                                generation: currentGen,
+                                forceReset: false
+                            )
+                            if (try? database.syncMeeting(current.noteID))?.stage != .synced {
+                                try? await performFetch(
+                                    using: transport,
+                                    store: store,
+                                    accountHash: accountHash,
+                                    trigger: trigger,
+                                    generation: currentGen,
+                                    forceReset: true
+                                )
+                            }
+                        }
+                        return .stoppedForRemote
+                    }
+                }
+
+                // Confirmed safe to rebase onto server record (Project 1 non-archive, or own archive writer).
+                if let archive = serverRecord.serverRecordArchive {
+                    serverArchive = archive
+                    try? database.setSyncStateValue(archive, forKey: Self.serverRecordKey(for: current.noteID))
+                }
+
+                // U6 / U9 (own writer): Rebase onto server record, preserve unknown fields, advance revision.
+                if let serverMeta = serverRecord.metadata {
+                    // Identical content AND audio already exist on the server; adopt server version without re-uploading.
+                    if serverMeta.deletedAt == nil && !serverMeta.contentSHA256.isEmpty
+                        && serverMeta.contentSHA256 == package.metadata.contentSHA256
+                        && serverMeta.audio == package.metadata.audio {
+                        let livePartsDigest = store != nil ? await currentPartsDigest(for: current.noteID, store: store!) : nil
+                        let liveRecordingDigest = store != nil ? await currentRecordingDigest(for: current.noteID, store: store!) : nil
+                        let partsChangedDuringSave = store != nil && livePartsDigest != exportedPartsDigest
+                        let recordingChangedDuringSave = store != nil && liveRecordingDigest != exportedRecordingDigest
+                        let finalStage: SyncMeetingStage
+                        if partsChangedDuringSave {
+                            finalStage = .audioPending
+                        } else if recordingChangedDuringSave {
+                            finalStage = .pending
+                        } else if forcedAudioRefs != nil {
+                            finalStage = .synced
+                        } else {
+                            let needsAudio = (try? await meetingNeedsAudioSync(
+                                noteID: current.noteID,
+                                publishedAudio: serverMeta.audio,
+                                store: store,
+                                isArchive: current.archive
+                            )) ?? false
+                            finalStage = needsAudio ? .audioPending : .synced
+                        }
+                        let adopted = SyncMeetingRecord(
+                            noteID: current.noteID,
+                            accountHash: accountHash,
+                            origin: .own,
+                            revision: serverMeta.revision,
+                            writer: serverMeta.writer,
+                            baseRevision: serverMeta.baseRevision,
+                            baseWriter: serverMeta.baseWriter,
+                            contentSHA256: serverMeta.contentSHA256,
+                            format: serverMeta.format,
+                            minReader: serverMeta.minReader,
+                            stage: finalStage,
+                            deletedAt: nil,
+                            lastAccepted: current.lastAccepted,
+                            sortTime: current.sortTime,
+                            updatedAt: MeetDatabase.timestamp(now()),
+                            audioRefs: serverMeta.audio,
+                            archive: current.archive
+                        )
+                        let toDelete: [String]
+                        if forcedAudioRefs != nil {
+                            let kept = Set(serverMeta.audio.map(\.recordName))
+                            toDelete = Array(supersededAudioNames.subtracting(kept)).sorted()
+                        } else {
+                            toDelete = []
+                        }
+                        let hasMore = try await database.saveSyncMeetingAfterUpload(
+                            adopted,
+                            startingDirtySeq: startingDirtySeq,
+                            enqueueAudioDeletions: toDelete,
+                            now: now()
+                        )
+                        if let exportedPartsDigest, (finalStage == .synced || partsChangedDuringSave) {
+                            persistPartsDigest(exportedPartsDigest, for: current.noteID)
+                        }
+                        if let exportedRecordingDigest, (finalStage == .synced || recordingChangedDuringSave || partsChangedDuringSave) {
+                            persistRecordingDigest(exportedRecordingDigest, for: current.noteID)
+                        }
+                        emitLog(.init(kind: .uploadSkippedUnchanged, revision: adopted.revision, triggerCode: trigger.rawValue))
+                        return .saved(hasMoreDirty: hasMore)
+                    }
+                    baseRevision = serverMeta.revision
+                    baseWriter = serverMeta.writer
+                    nextRevision = max(nextRevision + 1, serverMeta.revision + 1)
+                    if let forcedAudioRefs {
+                        supersededAudioNames.formUnion(serverMeta.audio.map(\.recordName))
+                        activeAudio = forcedAudioRefs
+                    } else {
+                        activeAudio = serverMeta.audio
+                    }
+                    current = SyncMeetingRecord(
+                        noteID: current.noteID,
+                        accountHash: accountHash,
+                        origin: .own,
+                        revision: serverMeta.revision,
+                        writer: serverMeta.writer,
+                        baseRevision: serverMeta.baseRevision,
+                        baseWriter: serverMeta.baseWriter,
+                        contentSHA256: serverMeta.contentSHA256,
+                        format: serverMeta.format,
+                        minReader: serverMeta.minReader,
+                        stage: rollbackStage,
+                        deletedAt: serverMeta.deletedAt,
+                        lastAccepted: current.lastAccepted,
+                        sortTime: current.sortTime,
+                        updatedAt: MeetDatabase.timestamp(now()),
+                        audioRefs: serverMeta.audio,
+                        archive: current.archive
+                    )
+                } else {
+                    nextRevision += 1
+                }
+                try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+            }
+        }
+        throw CloudSyncTransportError(domain: "ck", code: 14, category: .networkTransient, retryAfterSeconds: 5.0)
+    }
+
+    // MARK: - Audio Upload, Verification & Deletion (U10)
+
+    private func meetingNeedsAudioSync(
+        noteID: UUID,
+        publishedAudio: [SyncAudioRef],
+        store: MeetingStore?,
+        isArchive: Bool = false
+    ) async throws -> Bool {
+        guard let store,
+              let note = try database.note(noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+            return false
+        }
+        let recording: StoredRecording
+        do {
+            recording = try await store.recording(recordingID)
+        } catch {
+            return false
+        }
+        guard recording.outcome != .recording else { return false }
+        let nonEmptyChannels = [Channel.mic, .remote].filter { ch in
+            recording.tracks.first(where: { $0.channel == ch })?.parts.isEmpty == false
+        }
+        guard !nonEmptyChannels.isEmpty else { return false }
+        let refsByChannel = Dictionary(uniqueKeysWithValues: publishedAudio.map { ($0.channel, $0) })
+        for channel in nonEmptyChannels {
+            guard let expectedFrames = try? await store.trackFrameCount(for: recordingID, channel: channel),
+                  expectedFrames > 0 else {
+                continue
+            }
+            if let ref = refsByChannel[channel.rawValue],
+               let packed = try? await store.packedAudio(for: recordingID, channel: channel),
+               (packed.state != .remote || isArchive),
+               packed.verifiedAt != nil,
+               packed.frames == expectedFrames,
+               packed.sha256.lowercased() == ref.sha256.lowercased(),
+               ref.frames == expectedFrames {
+                continue
+            }
+            if isArchive {
+                // U5: If no WAV part is readable (missing folder or all WAVs damaged), transfer text only.
+                if (try? await store.hasReadableAudioParts(for: recordingID, channel: channel)) != true {
+                    continue
+                }
+            }
+            return true
+        }
+        return false
+    }
+
+    /// Restores `.audioPending` if an own meeting's text Rev 1 was fetched back from iCloud after a crash
+    /// between server save and local stage commit, so its audio never gets dropped from the upload queue.
+    /// Never flips a foreign-adopted server record (`sync.writer != localWriter`) back into upload.
+    private func reconcileOwnAudioStageIfNeeded(
+        noteID: UUID,
+        accountHash: String,
+        localWriter: String,
+        store: MeetingStore?
+    ) async {
+        guard let store,
+              let sync = try? database.syncMeeting(noteID),
+              sync.origin == .own,
+              sync.accountHash == accountHash,
+              sync.stage == .synced,
+              sync.deletedAt == nil,
+              !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else {
+            return
+        }
+        let needsAudio = (try? await meetingNeedsAudioSync(
+            noteID: noteID,
+            publishedAudio: sync.audioRefs,
+            store: store,
+            isArchive: sync.archive
+        )) ?? false
+        if needsAudio {
+            try? await database.updateSyncMeetingStage(noteID, stage: .audioPending, now: now())
+        }
+    }
+
+    private func recordRemoteTombstone(_ metadata: SyncMeetingMetadata, accountHash: String) async {
+        let existing = try? database.syncMeeting(metadata.noteID)
+        let sortTime: String
+        if let existing, !existing.sortTime.isEmpty {
+            sortTime = existing.sortTime
+        } else if let note = try? database.note(metadata.noteID) {
+            sortTime = note.start
+        } else {
+            sortTime = ""
+        }
+        let tombstoneRecord = SyncMeetingRecord(
+            noteID: metadata.noteID,
+            accountHash: accountHash,
+            origin: existing?.origin ?? .own,
+            revision: metadata.revision,
+            writer: metadata.writer,
+            baseRevision: metadata.baseRevision,
+            baseWriter: metadata.baseWriter,
+            contentSHA256: "",
+            format: metadata.format,
+            minReader: metadata.minReader,
+            stage: .synced,
+            deletedAt: metadata.deletedAt,
+            lastAccepted: existing?.lastAccepted,
+            sortTime: sortTime,
+            updatedAt: MeetDatabase.timestamp(now()),
+            audioRefs: metadata.audio,
+            archive: existing?.archive ?? true
+        )
+        try? await database.saveSyncMeeting(tombstoneRecord)
+    }
+
+    /// Returns true only for pass-wide transport/auth/quota/reset errors that should stop the
+    /// active pass; per-meeting export/transfer/record rejections stay isolated to that meeting.
+    private static func isPassWideUploadError(_ classified: CloudSyncTransportError) -> Bool {
+        switch classified.category {
+        case .encryptedDataReset, .quotaExceeded, .notAuthenticated, .userDeletedZone:
+            return true
+        case .networkTransient, .rateLimited, .accountTemporarilyUnavailable:
+            return classified.domain != "transfer"
+        case .serverRecordChanged, .zoneNotFound, .missingEntitlement, .unknownItem, .other:
+            return false
+        }
+    }
+
+    /// Uploads any ready text-only pending meetings between audio tracks so new meeting text
+    /// never waits behind an existing audio upload/download queue (R2, U8, U10).
+    /// Runs strictly serialized on the active pass's account and generation, respects edit
+    /// coalescing, never recurses into audio packing, and isolates per-meeting failures so
+    /// healthy audio uploads and downloads keep making progress.
+    private func drainReadyTextUploads(
+        excluding excludingNoteID: UUID? = nil,
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        if let quotaDeadline = quotaRetryNotBefore, quotaDeadline.timeIntervalSince(now()) > 0 {
+            return
+        }
+        let queue = try await database.pendingUploadSyncMeetings(accountHash: accountHash)
+        guard !queue.isEmpty else { return }
+
+        let writerID = try loadOrCreateWriterID()
+        let transfer = SyncMeetingTransfer(database: database, store: store)
+        var earliestReadyAt: Date?
+
+        func recordCoalesceDeadline(_ date: Date) {
+            if let existing = earliestReadyAt {
+                if date < existing { earliestReadyAt = date }
+            } else {
+                earliestReadyAt = date
+            }
+        }
+
+        for queued in queue {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            guard queued.noteID != excludingNoteID,
+                  !failedTextDrainNoteIDsInCurrentPass.contains(queued.noteID) else { continue }
+            guard let item = try? database.syncMeeting(queued.noteID),
+                  item.origin == .own,
+                  item.accountHash == accountHash,
+                  item.stage == .pending || item.stage == .uploading || item.stage == .quotaWait,
+                  item.stage != .needsUpdate,
+                  !needsUpdateIDs.contains(item.noteID.uuidString) else { continue }
+
+            if item.archive && !item.writer.isEmpty && item.writer != writerID {
+                try? await database.clearDirtyAndMarkSynced(item.noteID, now: now())
+                continue
+            }
+
+            if editCoalesceSeconds > 0,
+               let dirtyAt = item.dirtyAt,
+               let dirtyDate = PlaudTime.parseUTC(dirtyAt) {
+                let readyAt = dirtyDate.addingTimeInterval(editCoalesceSeconds)
+                if readyAt > now() {
+                    recordCoalesceDeadline(readyAt)
+                    continue
+                }
+            }
+
+            // Skip edited meetings that require re-packing audio first; those run in the normal pass.
+            if item.revision > 0,
+               !item.audioRefs.isEmpty,
+               let store,
+               (try? await meetingNeedsAudioSync(
+                   noteID: item.noteID,
+                   publishedAudio: item.audioRefs,
+                   store: store,
+                   isArchive: item.archive
+               )) == true {
+                if pendingPassTrigger == nil {
+                    pendingPassTrigger = .localChange
+                }
+                continue
+            }
+
+            do {
+                let outcome = try await uploadOneMeeting(
+                    item,
+                    accountHash: accountHash,
+                    writerID: writerID,
+                    transfer: transfer,
+                    store: store,
+                    transport: transport,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+                if case .saved(let hasMoreDirty) = outcome {
+                    if hasMoreDirty,
+                       editCoalesceSeconds > 0,
+                       let refreshed = try? database.syncMeeting(item.noteID),
+                       let dirtyAt = refreshed.dirtyAt,
+                       let dirtyDate = PlaudTime.parseUTC(dirtyAt) {
+                        let readyAt = dirtyDate.addingTimeInterval(editCoalesceSeconds)
+                        recordCoalesceDeadline(max(readyAt, now().addingTimeInterval(0.001)))
+                    }
+                    if pendingPassTrigger == nil,
+                       (try? database.syncMeeting(item.noteID))?.stage == .audioPending {
+                        pendingPassTrigger = .recordingReady
+                    }
+                }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                let classified = CloudSyncTransportError.classify(error)
+                if Self.isPassWideUploadError(classified) {
+                    throw error
+                }
+                failedTextDrainNoteIDsInCurrentPass.insert(item.noteID)
+                emitLog(.init(
+                    kind: .uploadFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+            }
+        }
+
+        if let earliestReadyAt,
+           coalesceDeadline == nil || earliestReadyAt < coalesceDeadline! {
+            scheduleCoalesceWake(until: earliestReadyAt, generation: currentGen)
+        }
+    }
+
+    private func performAudioUploads(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        let writerID = try loadOrCreateWriterID()
+        let transfer = SyncMeetingTransfer(database: database, store: store)
+        let pageSize = 100
+        var cursor: (sortTime: String, noteID: UUID)?
+        var firstError: Error?
+
+        while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+            let queue = try await database.pendingAudioUploadSyncMeetings(
+                accountHash: accountHash,
+                after: cursor,
+                limit: pageSize
+            )
+            if queue.isEmpty { break }
+
+            for item in queue {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                guard item.origin == .own,
+                      item.accountHash == accountHash,
+                      item.stage == .audioPending,
+                      !needsUpdateIDs.contains(item.noteID.uuidString) else { continue }
+                do {
+                    try await drainReadyTextUploads(
+                        excluding: item.noteID,
+                        using: transport,
+                        store: store,
+                        accountHash: accountHash,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+                    guard !didResetKeysInCurrentPass else { throw error }
+                    didResetKeysInCurrentPass = true
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    if pendingPassTrigger == nil { pendingPassTrigger = .retry }
+                    return
+                }
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                do {
+                    try await uploadAudioForMeeting(
+                        item,
+                        accountHash: accountHash,
+                        writerID: writerID,
+                        transfer: transfer,
+                        store: store,
+                        transport: transport,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch let error as CloudSyncTransportError where error.domain != "audio" {
+                    // Transport-wide CloudKit/network failure (offline, quota, rate limit, auth): stop this pass.
+                    throw error
+                } catch {
+                    // Per-meeting local file or readback failure: record and continue so other healthy meetings upload.
+                    let classified = CloudSyncTransportError.classify(error)
+                    emitLog(.init(
+                        kind: .audioUploadFailed,
+                        errorDomain: classified.domain,
+                        errorCode: classified.code,
+                        errorCategory: classified.category,
+                        triggerCode: trigger.rawValue
+                    ))
+                    if firstError == nil { firstError = error }
+                }
+            }
+
+            guard queue.count == pageSize, let last = queue.last else { break }
+            cursor = (last.sortTime, last.noteID)
+        }
+
+        if let firstError { throw firstError }
+    }
+
+    /// Shared track compression, upload, readback SHA-256 verification, and `verifiedAt` recording
+    /// used by both new-meeting and archive-meeting audio uploads (U10).
+    private func packAndVerifyAudioTracks(
+        noteID: UUID,
+        recordingID: UUID,
+        channels: [Channel],
+        stopOnProcessing: Bool,
+        accountHash: String,
+        store: MeetingStore,
+        transport: any CloudSyncTransport,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws -> (refs: [SyncAudioRef], partsDigest: String?)? {
+        func shouldContinue() -> Bool {
+            isEnabled && !recordingActive && (!stopOnProcessing || !processingActive) && generation == currentGen && !Task.isCancelled
+        }
+        let partsBefore = try? await store.partsSignature(for: recordingID)
+        var verifiedRefs: [SyncAudioRef] = []
+        for channel in channels {
+            guard shouldContinue() else {
+                if stopOnProcessing { throw CancellationError() }
+                return nil
+            }
+            let packed: PackedAudio
+            do {
+                guard let ensured = try await store.ensurePackedTrack(recordingID, channel: channel) else { continue }
+                packed = ensured
+            } catch MeetingAudioError.recordingInProgress {
+                if stopOnProcessing { throw CancellationError() }
+                return nil
+            } catch MeetingAudioError.busy {
+                throw CloudSyncTransportError(domain: "audio", code: 3, category: .networkTransient, retryAfterSeconds: 2.0)
+            }
+
+            guard shouldContinue() else {
+                if stopOnProcessing { throw CancellationError() }
+                return nil
+            }
+            let (localSHA, fileBytes) = try CloudSyncSchema.fileDigestAndSize(at: packed.file)
+            guard localSHA == packed.sha256.lowercased(), fileBytes > 0 else {
+                throw CloudSyncTransportError(domain: "audio", code: 4, category: .networkTransient, retryAfterSeconds: 2.0)
+            }
+
+            let recordName = SyncAudioRef.recordName(noteID: noteID, channel: channel.rawValue, sha256: localSHA)
+            let audioMeta = CloudSyncAudioMetadata(
+                format: SyncMeetingFormat.current,
+                sha256: localSHA,
+                bytes: fileBytes,
+                frames: packed.frames
+            )
+
+            if packed.verifiedAt == nil {
+                try await saveAudioWithZoneNotFoundRecovery(
+                    recordName: recordName,
+                    metadata: audioMeta,
+                    fileURL: packed.file,
+                    transport: transport,
+                    trigger: trigger
+                )
+                emitLog(.init(kind: .audioUploaded, bytes: fileBytes, frames: packed.frames, triggerCode: trigger.rawValue))
+
+                guard shouldContinue() else {
+                    if stopOnProcessing { throw CancellationError() }
+                    return nil
+                }
+
+                // U10 / AC2: Read back the uploaded file from CloudKit into a temporary file and verify SHA-256
+                // before writing `verifiedAt` or advertising the track in `Meeting`.
+                let readback = try await transport.fetchAudio(recordName: recordName)
+                defer { try? FileManager.default.removeItem(at: readback.fileURL) }
+
+                let (readbackSHA, readbackBytes) = try CloudSyncSchema.fileDigestAndSize(at: readback.fileURL)
+                guard readback.metadata.sha256.lowercased() == localSHA,
+                      readback.metadata.bytes == fileBytes,
+                      readback.metadata.frames == packed.frames,
+                      readbackSHA == localSHA,
+                      readbackBytes == fileBytes else {
+                    emitLog(.init(kind: .audioVerifyFailed, bytes: readbackBytes, frames: packed.frames, triggerCode: trigger.rawValue))
+                    throw CloudSyncTransportError(domain: "audio", code: 2, category: .networkTransient)
+                }
+
+                guard shouldContinue() else {
+                    if stopOnProcessing { throw CancellationError() }
+                    return nil
+                }
+                try await store.markPackedAudioVerified(recordingID, channel: channel, sha256: localSHA, at: now())
+                emitLog(.init(kind: .audioVerified, bytes: fileBytes, frames: packed.frames, triggerCode: trigger.rawValue))
+            }
+
+            verifiedRefs.append(SyncAudioRef(
+                channel: channel.rawValue,
+                recordName: recordName,
+                sha256: localSHA,
+                bytes: fileBytes,
+                frames: packed.frames
+            ))
+            // Drain any newly ready meeting text immediately after each audio track finishes
+            // so new text never waits behind remaining tracks or meetings in the audio queue.
+            try await drainReadyTextUploads(
+                excluding: noteID,
+                using: transport,
+                store: store,
+                accountHash: accountHash,
+                trigger: trigger,
+                generation: currentGen
+            )
+        }
+        guard shouldContinue() else {
+            if stopOnProcessing { throw CancellationError() }
+            return nil
+        }
+        return (verifiedRefs, partsBefore)
+    }
+
+    private func uploadAudioForMeeting(
+        _ item: SyncMeetingRecord,
+        accountHash: String,
+        writerID: String,
+        transfer: SyncMeetingTransfer,
+        store: MeetingStore,
+        transport: any CloudSyncTransport,
+        rollbackStage: SyncMeetingStage = .audioPending,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard item.accountHash == accountHash else { return }
+        if item.archive && !item.writer.isEmpty && item.writer != writerID {
+            try? await database.clearDirtyAndMarkSynced(item.noteID, now: now())
+            return
+        }
+        guard let note = try database.note(item.noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+            try await database.updateSyncMeetingStage(item.noteID, stage: .synced, now: now())
+            return
+        }
+        let recording: StoredRecording
+        do {
+            recording = try await store.recording(recordingID)
+        } catch MeetingAudioError.missingMeeting {
+            return
+        }
+        guard recording.outcome != .recording else { return }
+
+        if item.archive {
+            // U3 / U6: Respect free-disk guard and conflicting edit journal before re-packing edited archive audio.
+            if (try? await store.hasConflictingJournal(for: recordingID)) == true {
+                return
+            }
+            if let estimate = try? await store.archiveAudioEstimate(for: recordingID) {
+                guard let freeBytes = availableDiskBytes(store.storageRoot),
+                      freeBytes > Self.minimumFreeDiskBytes,
+                      freeBytes - estimate.estimatedBytes > Self.minimumFreeDiskBytes else {
+                    try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                    emitLog(.init(kind: .archiveDeferredLowSpace, bytes: estimate.estimatedBytes, triggerCode: trigger.rawValue))
+                    return
+                }
+            }
+        }
+
+        var channels = [Channel.mic, .remote].filter { ch in
+            recording.tracks.first(where: { $0.channel == ch })?.parts.isEmpty == false
+        }
+        if item.archive {
+            var readable: [Channel] = []
+            for ch in channels {
+                if (try? await store.hasReadableAudioParts(for: recordingID, channel: ch)) == true {
+                    readable.append(ch)
+                }
+            }
+            channels = readable
+        }
+        if channels.isEmpty {
+            if item.archive {
+                let currentSig = try? await store.partsSignature(for: recordingID)
+                _ = try await uploadOneMeeting(
+                    item,
+                    accountHash: accountHash,
+                    writerID: writerID,
+                    transfer: transfer,
+                    store: store,
+                    transport: transport,
+                    forcedAudioRefs: [],
+                    expectedPartsDigest: currentSig,
+                    rollbackStage: rollbackStage,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            } else {
+                try await database.updateSyncMeetingStage(item.noteID, stage: .synced, now: now())
+            }
+            return
+        }
+
+        for zoneAttempt in 0...1 {
+            do {
+                guard let verified = try await packAndVerifyAudioTracks(
+                    noteID: item.noteID,
+                    recordingID: recordingID,
+                    channels: channels,
+                    stopOnProcessing: item.archive,
+                    accountHash: accountHash,
+                    store: store,
+                    transport: transport,
+                    trigger: trigger,
+                    generation: currentGen
+                ) else {
+                    if item.archive {
+                        try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                    }
+                    return
+                }
+
+                // If `parts` changed while packing, abort publication so mismatched audio+text is never saved.
+                if (try? await store.partsSignature(for: recordingID)) != verified.partsDigest {
+                    if item.archive {
+                        try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                    }
+                    throw CloudSyncTransportError(domain: "audio", code: 3, category: .networkTransient, retryAfterSeconds: 1.0)
+                }
+
+                // Publish updated `Meeting` revision carrying the verified `audio` refs (and enqueue old refs for deletion).
+                let latest = (try? database.syncMeeting(item.noteID)) ?? item
+                let outcome = try await uploadOneMeeting(
+                    latest,
+                    accountHash: accountHash,
+                    writerID: writerID,
+                    transfer: transfer,
+                    store: store,
+                    transport: transport,
+                    forcedAudioRefs: verified.refs,
+                    expectedPartsDigest: verified.partsDigest,
+                    rollbackStage: rollbackStage,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+                if item.archive {
+                    let postSave = try? database.syncMeeting(item.noteID)
+                    let audioPublished = (outcome != .stoppedForRemote)
+                        && (postSave?.stage != .audioPending)
+                        && (postSave?.audioRefs == verified.refs)
+                    try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: audioPublished)
+                    if audioPublished {
+                        emitLog(.init(kind: .archivePackedEvicted, count: verified.refs.count, triggerCode: trigger.rawValue))
+                    }
+                }
+                return
+            } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                if item.archive {
+                    try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                }
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+                guard !didResetKeysInCurrentPass else { throw error }
+                didResetKeysInCurrentPass = true
+                // Zone keys were reset: re-queue own meetings for this account, wipe their verified state,
+                // recreate zones, and re-verify ALL tracks from Track 1 so no reference from the deleted
+                // zone can ever be published.
+                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                if zoneAttempt == 0 {
+                    continue
+                }
+                throw error
+            } catch {
+                if item.archive {
+                    try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                }
+                throw error
+            }
+        }
+    }
+
+    // MARK: - Archive Migration (U1-U6, U9)
+
+    /// Metadata-only check (SQLite `parts` + `packedAudio`, zero WAV reads) that detects timeline edits
+    /// (trim, split, restore, continuation join) on already-synced own meetings so new audio uploads (U6, AC7).
+    /// Requeues directly to `.audioPending` when `revision > 0` so new trimmed text and new verified audio
+    /// publish atomically together rather than publishing trimmed text with stale audio references.
+    private func requeueModifiedOwnAudioMeetings(accountHash: String, store: MeetingStore) async {
+        guard let writerID = try? loadOrCreateWriterID() else { return }
+        guard let synced = try? await database.syncedOwnAudioSyncMeetings(accountHash: accountHash),
+              !synced.isEmpty else { return }
+        let owned = synced.filter { !($0.record.archive && !$0.record.writer.isEmpty && $0.record.writer != writerID) }
+        guard !owned.isEmpty else { return }
+        guard let currentSignatures = try? await store.partsSignatures(for: owned.map(\.recordingID)) else { return }
+
+        for (record, recordingID) in owned {
+            if (try? await store.hasConflictingJournal(for: recordingID)) == true {
+                continue
+            }
+            let currentSig = currentSignatures[recordingID]
+            let storedSig = loadPartsDigest(for: record.noteID)
+            let nextStage: SyncMeetingStage = record.revision > 0 ? .audioPending : .pending
+            if let storedSig {
+                if storedSig != currentSig {
+                    try? await store.clearPackedAudioVerification(for: [recordingID])
+                    try? await database.updateSyncMeetingStage(record.noteID, stage: nextStage, now: now())
+                }
+                continue
+            }
+            // Backfill baseline digest or detect an edit that already deleted/invalidated `packedAudio`.
+            var invalidated = false
+            if !record.audioRefs.isEmpty {
+                for ref in record.audioRefs {
+                    guard let ch = Channel(rawValue: ref.channel) else { continue }
+                    let packed = try? await store.packedAudio(for: recordingID, channel: ch)
+                    let expectedFrames = try? await store.trackFrameCount(for: recordingID, channel: ch)
+                    if packed == nil || expectedFrames != ref.frames || packed?.frames != ref.frames {
+                        invalidated = true
+                        break
+                    }
+                }
+            }
+            if invalidated {
+                try? await store.clearPackedAudioVerification(for: [recordingID])
+                try? await database.updateSyncMeetingStage(record.noteID, stage: nextStage, now: now())
+            } else if let currentSig {
+                persistPartsDigest(currentSig, for: record.noteID)
+            }
+        }
+    }
+
+    /// Sweeps any local `.m4a` left behind after a crash between Rev 2 publication/DB update and eviction (U2, AC3).
+    private func sweepStaleArchivePackedAudio(store: MeetingStore) async {
+        guard let candidateIDs = try? await store.meetingsWithLocalPackedAudioFiles(), !candidateIDs.isEmpty else { return }
+        for recordingID in candidateIDs {
+            let noteID = RecordingNote.id(recordingID)
+            guard let sync = try? database.syncMeeting(noteID),
+                  sync.origin == .own,
+                  sync.archive else { continue }
+            if sync.stage == .synced {
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: true)
+            }
+        }
+    }
+
+    private func performArchiveMigration(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled else { return }
+        if let store {
+            await sweepStaleArchivePackedAudio(store: store)
+        }
+
+        let writerID = try loadOrCreateWriterID()
+        let transfer = SyncMeetingTransfer(database: database, store: store)
+        var skippedInPass = Set<UUID>()
+        var firstError: Error?
+
+        while isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled {
+            if let store, (try? await store.hasActiveProcessing()) == true {
+                return
+            }
+            // U1 / AC1: Always yield immediately if a new (`archive = false`) meeting needs uploading.
+            // Do not re-trigger `pendingPassTrigger` here: Steps 2-3 already drained ready new meetings
+            // for this pass, and any newly arriving recording calls `recordingBecameReady` directly.
+            if (try? await database.hasPendingNewSyncMeetings(accountHash: accountHash)) == true {
+                return
+            }
+
+            let excluded = skippedInPass.union(needsUpdateIDs.compactMap(UUID.init(uuidString:)))
+            let candidates = try await database.nextArchiveSyncCandidates(
+                accountHash: accountHash,
+                excluding: excluded,
+                limit: 25
+            )
+            guard !candidates.isEmpty else { break }
+
+            var processedOne = false
+            let skippedBefore = skippedInPass.count
+            for candidate in candidates {
+                guard isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                if let store, (try? await store.hasActiveProcessing()) == true {
+                    return
+                }
+                if (try? await database.hasPendingNewSyncMeetings(accountHash: accountHash)) == true {
+                    return
+                }
+
+                let audioEstimate: MeetingStore.ArchiveAudioEstimate?
+                if let recordingID = candidate.recordingID {
+                    guard let store else {
+                        skippedInPass.insert(candidate.noteID)
+                        continue
+                    }
+                    // U1 / U6: Only closed, completed, non-synthetic, non-deleted meetings without conflicting journal.
+                    let eligible = (try? await store.isArchiveEligible(recordingID)) ?? false
+                    if !eligible {
+                        skippedInPass.insert(candidate.noteID)
+                        continue
+                    }
+
+                    // U3 / AC5: Require strictly more than 1 GB free beyond this meeting's compressed copy.
+                    let estimate: MeetingStore.ArchiveAudioEstimate
+                    do {
+                        estimate = try await store.archiveAudioEstimate(for: recordingID)
+                    } catch MeetingAudioError.missingMeeting {
+                        skippedInPass.insert(candidate.noteID)
+                        continue
+                    }
+                    guard let freeBytes = availableDiskBytes(store.storageRoot),
+                          freeBytes > Self.minimumFreeDiskBytes,
+                          freeBytes - estimate.estimatedBytes > Self.minimumFreeDiskBytes else {
+                        // Clean up any leftover unpublished m4a from a prior interrupted attempt so it never sits on disk.
+                        if candidate.existing != nil {
+                            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                        }
+                        emitLog(.init(kind: .archiveDeferredLowSpace, bytes: estimate.estimatedBytes, triggerCode: trigger.rawValue))
+                        if let firstError { throw firstError }
+                        return
+                    }
+                    audioEstimate = estimate
+                } else {
+                    // U1 / U2 / U3 / U9: Audio-less PLAUD card migrates text-only with empty `audio`.
+                    let diskURL = store?.storageRoot
+                        ?? database.fileURL?.deletingLastPathComponent()
+                        ?? FileManager.default.temporaryDirectory
+                    guard let freeBytes = availableDiskBytes(diskURL),
+                          freeBytes > Self.minimumFreeDiskBytes else {
+                        emitLog(.init(kind: .archiveDeferredLowSpace, bytes: 0, triggerCode: trigger.rawValue))
+                        if let firstError { throw firstError }
+                        return
+                    }
+                    audioEstimate = nil
+                }
+
+                processedOne = true
+                do {
+                    if let recordingID = candidate.recordingID, let store, let estimate = audioEstimate {
+                        try await uploadOneArchiveMeeting(
+                            candidate,
+                            recordingID: recordingID,
+                            estimate: estimate,
+                            accountHash: accountHash,
+                            writerID: writerID,
+                            transfer: transfer,
+                            store: store,
+                            transport: transport,
+                            trigger: trigger,
+                            generation: currentGen
+                        )
+                    } else {
+                        try await uploadOneArchivePlaudMeeting(
+                            candidate,
+                            accountHash: accountHash,
+                            writerID: writerID,
+                            transfer: transfer,
+                            store: store,
+                            transport: transport,
+                            trigger: trigger,
+                            generation: currentGen
+                        )
+                    }
+                    // If the meeting remains non-synced (e.g. unparseable conflict, missing-content remote
+                    // record, or concurrent edit), skip it for the rest of this pass so other archive
+                    // meetings make progress and this pass never loops indefinitely.
+                    if (try? database.syncMeeting(candidate.noteID))?.stage != .synced {
+                        skippedInPass.insert(candidate.noteID)
+                    }
+                    // Delete any superseded server Audio records right away (e.g. after editing an archived meeting).
+                    if candidate.recordingID != nil, !(try await database.pendingAudioDeletions(limit: 1)).isEmpty {
+                        try? await performAudioDeletions(
+                            using: transport,
+                            accountHash: accountHash,
+                            trigger: trigger,
+                            generation: currentGen
+                        )
+                    }
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch MeetingAudioError.diskFull {
+                    emitLog(.init(kind: .archiveDeferredLowSpace, bytes: audioEstimate?.estimatedBytes ?? 0, triggerCode: trigger.rawValue))
+                    if let firstError { throw firstError }
+                    return
+                } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                    guard isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled else {
+                        throw CancellationError()
+                    }
+                    guard !didResetKeysInCurrentPass else { throw error }
+                    didResetKeysInCurrentPass = true
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    if (try? await database.hasPendingNewSyncMeetings(accountHash: accountHash)) == true {
+                        pendingPassTrigger = .retry
+                        return
+                    }
+                    skippedInPass.removeAll()
+                    break
+                } catch let error as CloudSyncTransportError where error.domain != "audio" && error.category != .other && error.category != .unknownItem {
+                    // Transport-wide CloudKit failure (quota, auth, deleted zone, offline, rate limit): stop pass.
+                    throw error
+                } catch {
+                    // U2 / AC3 / AC6: Per-meeting failure — local m4a already removed, meeting stays queued for retry,
+                    // take the next archive meeting without stalling the rest of the archive.
+                    let classified = CloudSyncTransportError.classify(error)
+                    emitLog(.init(
+                        kind: candidate.recordingID == nil ? .uploadFailed : .audioUploadFailed,
+                        errorDomain: classified.domain,
+                        errorCode: classified.code,
+                        errorCategory: classified.category,
+                        triggerCode: trigger.rawValue
+                    ))
+                    skippedInPass.insert(candidate.noteID)
+                    if firstError == nil { firstError = error }
+                }
+                break
+            }
+
+            if !processedOne && skippedInPass.count == skippedBefore {
+                break
+            }
+        }
+
+        if let firstError { throw firstError }
+    }
+
+    private func uploadOneArchivePlaudMeeting(
+        _ candidate: ArchiveSyncCandidate,
+        accountHash: String,
+        writerID: String,
+        transfer: SyncMeetingTransfer,
+        store: MeetingStore?,
+        transport: any CloudSyncTransport,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        let record = try await database.enqueueArchiveSyncMeeting(
+            noteID: candidate.noteID,
+            accountHash: accountHash,
+            sortTime: candidate.sortTime,
+            now: now()
+        )
+        guard record.origin == .own,
+              record.accountHash == accountHash,
+              record.archive,
+              record.deletedAt == nil,
+              (record.writer.isEmpty || record.writer == writerID) else {
+            return
+        }
+        if record.stage == .synced {
+            return
+        }
+        if record.stage == .audioPending {
+            try await database.updateSyncMeetingStage(candidate.noteID, stage: .synced, now: now())
+            return
+        }
+        guard record.stage == .pending || record.stage == .uploading || record.stage == .quotaWait else {
+            return
+        }
+        _ = try await uploadOneMeeting(
+            record,
+            accountHash: accountHash,
+            writerID: writerID,
+            transfer: transfer,
+            store: store,
+            transport: transport,
+            trigger: trigger,
+            generation: currentGen
+        )
+    }
+
+    private func uploadOneArchiveMeeting(
+        _ candidate: ArchiveSyncCandidate,
+        recordingID: UUID,
+        estimate: MeetingStore.ArchiveAudioEstimate,
+        accountHash: String,
+        writerID: String,
+        transfer: SyncMeetingTransfer,
+        store: MeetingStore,
+        transport: any CloudSyncTransport,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        var record = try await database.enqueueArchiveSyncMeeting(
+            noteID: candidate.noteID,
+            accountHash: accountHash,
+            sortTime: candidate.sortTime,
+            now: now()
+        )
+        guard record.origin == .own,
+              record.accountHash == accountHash,
+              record.archive,
+              (record.writer.isEmpty || record.writer == writerID) else {
+            return
+        }
+
+        // U5: Identify channels that actually have readable WAV parts. Missing folder or all-unreadable
+        // WAVs result in text-only transfer (`readableChannels == []`).
+        var readableChannels: [Channel] = []
+        if estimate.hasLocalFolder {
+            for ch in estimate.channels {
+                if (try? await store.hasReadableAudioParts(for: recordingID, channel: ch)) == true {
+                    readableChannels.append(ch)
+                }
+            }
+        }
+
+        // Phase 1: Upload text Rev 1 (with U9 never-overwrite conflict handling).
+        if record.stage == .pending || record.stage == .uploading || record.stage == .quotaWait {
+            let outcome = try await uploadOneMeeting(
+                record,
+                accountHash: accountHash,
+                writerID: writerID,
+                transfer: transfer,
+                store: store,
+                transport: transport,
+                trigger: trigger,
+                generation: currentGen
+            )
+            if outcome == .stoppedForRemote {
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                return
+            }
+            guard let refreshed = try database.syncMeeting(candidate.noteID) else { return }
+            record = refreshed
+        }
+
+        guard isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled else {
+            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            throw CancellationError()
+        }
+
+        if record.stage == .synced {
+            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: true)
+            return
+        }
+        guard record.stage == .audioPending else { return }
+        guard record.writer.isEmpty || record.writer == writerID else { return }
+
+        // U5: Text-only when no channel has readable audio (missing folder or all WAVs corrupted).
+        if readableChannels.isEmpty {
+            let currentSig = try? await store.partsSignature(for: recordingID)
+            if !record.audioRefs.isEmpty || loadPartsDigest(for: candidate.noteID) != currentSig {
+                _ = try await uploadOneMeeting(
+                    record,
+                    accountHash: accountHash,
+                    writerID: writerID,
+                    transfer: transfer,
+                    store: store,
+                    transport: transport,
+                    forcedAudioRefs: [],
+                    expectedPartsDigest: currentSig,
+                    rollbackStage: .audioPending,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } else {
+                try await database.updateSyncMeetingStage(candidate.noteID, stage: .synced, now: now())
+                if let currentSig {
+                    persistPartsDigest(currentSig, for: candidate.noteID)
+                }
+            }
+            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            return
+        }
+
+        // U6: Re-check conflicting journal before packing.
+        if (try? await store.hasConflictingJournal(for: recordingID)) == true {
+            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            throw CloudSyncTransportError(domain: "audio", code: 3, category: .networkTransient, retryAfterSeconds: 2.0)
+        }
+
+        // Phase 2: Pack, upload, readback-verify, publish Rev 2, then ALWAYS remove local m4a (U2, AC3).
+        do {
+            guard let verified = try await packAndVerifyAudioTracks(
+                noteID: candidate.noteID,
+                recordingID: recordingID,
+                channels: readableChannels,
+                stopOnProcessing: true,
+                accountHash: accountHash,
+                store: store,
+                transport: transport,
+                trigger: trigger,
+                generation: currentGen
+            ) else {
+                throw CancellationError()
+            }
+
+            // If `parts` changed while packing, discard the stale m4a and retry rather than publishing
+            // new text paired with pre-edit audio.
+            if (try? await store.partsSignature(for: recordingID)) != verified.partsDigest {
+                throw CloudSyncTransportError(domain: "audio", code: 3, category: .networkTransient, retryAfterSeconds: 1.0)
+            }
+
+            let latest = (try? database.syncMeeting(candidate.noteID)) ?? record
+            guard latest.writer.isEmpty || latest.writer == writerID else {
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+                return
+            }
+            let outcome = try await uploadOneMeeting(
+                latest,
+                accountHash: accountHash,
+                writerID: writerID,
+                transfer: transfer,
+                store: store,
+                transport: transport,
+                forcedAudioRefs: verified.refs,
+                expectedPartsDigest: verified.partsDigest,
+                rollbackStage: .audioPending,
+                trigger: trigger,
+                generation: currentGen
+            )
+            let postSaveStage = (try? database.syncMeeting(candidate.noteID))?.stage
+            if case .saved = outcome, postSaveStage == .synced {
+                // U2 / AC3: Mark packedAudio `.remote` (keeping verifiedAt, keepOriginal, unreadableParts)
+                // and remove local `.m4a` so both copies never stay on disk together.
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: true)
+                emitLog(.init(kind: .archivePackedEvicted, count: verified.refs.count, triggerCode: trigger.rawValue))
+            } else {
+                // Either foreign record stopped publication or a concurrent edit happened during `saveMeeting`
+                // (`postSaveStage == .audioPending`); remove the old m4a so the new edit packs fresh.
+                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            }
+        } catch {
+            // U2 / AC3: Failed or cancelled upload MUST also remove local `.m4a`.
+            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: false)
+            throw error
+        }
+    }
+
+    private func saveAudioWithZoneNotFoundRecovery(
+        recordName: String,
+        metadata: CloudSyncAudioMetadata,
+        fileURL: URL,
+        transport: any CloudSyncTransport,
+        trigger: CloudSyncTrigger
+    ) async throws {
+        for attempt in 0...1 {
+            do {
+                try await transport.saveAudio(recordName: recordName, metadata: metadata, fileURL: fileURL)
+                return
+            } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                try await transport.ensureZones()
+                emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
+                if attempt == 0 { continue }
+                throw error
+            }
+        }
+    }
+
+    private func performAudioDeletions(
+        using transport: any CloudSyncTransport,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        let deletions = try await database.pendingAudioDeletions()
+        guard !deletions.isEmpty else { return }
+        for recordName in deletions {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            if let noteID = UUID(uuidString: String(recordName.prefix(36))),
+               let sync = try? database.syncMeeting(noteID),
+               !sync.accountHash.isEmpty,
+               sync.accountHash != accountHash {
+                continue
+            }
+            if try await database.isAudioRecordReferenced(recordName) {
+                try await database.removeAudioDeletion(recordName)
+                continue
+            }
+            try await transport.deleteAudio(recordName: recordName)
+            try await database.removeAudioDeletion(recordName)
+            emitLog(.init(kind: .audioDeleted, triggerCode: trigger.rawValue))
+        }
+    }
+
+    // MARK: - Audio Download (R4, AE1, U10, U11)
+
+    /// Fast O(1) check against the already-verified `packedAudio` record so periodic polls
+    /// never re-decode or re-hash files that already passed full verification on download.
+    private static func isDownloadedPackedAudioReady(_ existing: PackedAudio, matching ref: SyncAudioRef) -> Bool {
+        existing.state != .remote
+            && existing.sha256.lowercased() == ref.sha256.lowercased()
+            && existing.frames == ref.frames
+            && FileManager.default.fileExists(atPath: existing.file.path)
+    }
+
+    private func reconcileReceivedAudioMetadata(
+        noteID: UUID,
+        audioRefs: [SyncAudioRef],
+        store: MeetingStore?
+    ) async {
+        guard let store,
+              !audioRefs.isEmpty,
+              (try? await database.isReceivedSyncMeeting(noteID)) == true,
+              let note = try? database.note(noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+            return
+        }
+        for ref in audioRefs {
+            guard let channel = Channel(rawValue: ref.channel), ref.frames > 0 else { continue }
+            if let existing = try? await store.packedAudio(for: recordingID, channel: channel),
+               Self.isDownloadedPackedAudioReady(existing, matching: ref) {
+                continue
+            }
+            _ = try? await store.registerRemotePackedAudio(
+                recordingID,
+                channel: channel,
+                sha256: ref.sha256,
+                frames: ref.frames
+            )
+        }
+    }
+
+    private func performAudioDownloads(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+        let pageSize = 100
+        var cursor: (sortTime: String, noteID: UUID)?
+        var firstError: Error?
+
+        while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+            let meetings = try await database.receivedSyncMeetingsWithAudio(
+                accountHash: accountHash,
+                after: cursor,
+                limit: pageSize
+            )
+            if meetings.isEmpty { break }
+
+            for item in meetings {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                guard item.accountHash == accountHash else { continue }
+                guard let note = try database.note(item.noteID),
+                      let recordingID = RecordingNote.recordingID(note.plaudID) else { continue }
+                await reconcileReceivedAudioMetadata(noteID: item.noteID, audioRefs: item.audioRefs, store: store)
+
+                for ref in item.audioRefs {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                    guard let channel = Channel(rawValue: ref.channel), ref.frames > 0 else { continue }
+
+                    if let existing = try? await store.packedAudio(for: recordingID, channel: channel),
+                       Self.isDownloadedPackedAudioReady(existing, matching: ref) {
+                        continue
+                    }
+
+                    // R4 / AE1 / AC3: Do not auto-download if less than 1 GB free space would remain.
+                    guard let freeBytes = availableDiskBytes(store.storageRoot),
+                          freeBytes >= Self.minimumFreeDiskBytes,
+                          freeBytes - ref.bytes >= Self.minimumFreeDiskBytes else {
+                        emitLog(.init(kind: .audioDownloadDeferredLowSpace, bytes: ref.bytes, triggerCode: trigger.rawValue))
+                        if let firstError { throw firstError }
+                        return
+                    }
+
+                    do {
+                        try await downloadAndInstallAudio(
+                            recordingID: recordingID,
+                            channel: channel,
+                            ref: ref,
+                            accountHash: accountHash,
+                            transport: transport,
+                            store: store,
+                            trigger: trigger,
+                            generation: currentGen
+                        )
+                        do {
+                            try await drainReadyTextUploads(
+                                using: transport,
+                                store: store,
+                                accountHash: accountHash,
+                                trigger: trigger,
+                                generation: currentGen
+                            )
+                        } catch let error as CloudSyncTransportError where error.category == .quotaExceeded {
+                            scheduleQuotaRetry(for: error, generation: currentGen)
+                        } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+                            guard !didResetKeysInCurrentPass else { throw error }
+                            didResetKeysInCurrentPass = true
+                            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                            if pendingPassTrigger == nil { pendingPassTrigger = .retry }
+                            return
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch MeetingAudioError.invalidPackedAudio {
+                        // Corrupted remote file (AC2): leave `.remote`, keep trying other healthy tracks/meetings.
+                        if firstError == nil {
+                            firstError = CloudSyncTransportError(domain: "audio", code: 5, category: .networkTransient)
+                        }
+                    } catch {
+                        let classified = CloudSyncTransportError.classify(error)
+                        if classified.category == .unknownItem {
+                            if firstError == nil { firstError = classified }
+                            continue
+                        }
+                        throw error
+                    }
+                }
+            }
+
+            guard meetings.count == pageSize, let last = meetings.last else { break }
+            cursor = (last.sortTime, last.noteID)
+        }
+        if let firstError { throw firstError }
+    }
+
+    private func downloadAndInstallAudio(
+        recordingID: UUID,
+        channel: Channel,
+        ref: SyncAudioRef,
+        accountHash: String,
+        transport: any CloudSyncTransport,
+        store: MeetingStore,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        let key = AudioDownloadKey(
+            recordingID: recordingID,
+            channel: channel,
+            sha256: ref.sha256.lowercased(),
+            accountHash: accountHash
+        )
+        if let existingTask = inFlightAudioDownloads[key] {
+            try await existingTask.value
+            return
+        }
+
+        let task = Task<Void, Error> { [weak self] in
+            let downloaded = try await transport.fetchAudio(recordName: ref.recordName)
+            defer { try? FileManager.default.removeItem(at: downloaded.fileURL) }
+
+            try Task.checkCancellation()
+            let (actualSHA, actualBytes) = try CloudSyncSchema.fileDigestAndSize(at: downloaded.fileURL)
+            guard downloaded.metadata.sha256.lowercased() == ref.sha256.lowercased(),
+                  downloaded.metadata.bytes == ref.bytes,
+                  downloaded.metadata.frames == ref.frames,
+                  actualSHA == ref.sha256.lowercased(),
+                  actualBytes == ref.bytes else {
+                await self?.emitLog(.init(
+                    kind: .audioVerifyFailed,
+                    bytes: actualBytes,
+                    frames: ref.frames,
+                    triggerCode: trigger.rawValue
+                ))
+                throw MeetingAudioError.invalidPackedAudio
+            }
+
+            try Task.checkCancellation()
+            if let stillValid = await self?.isDownloadGenerationActive(currentGen, accountHash: accountHash), !stillValid {
+                throw CancellationError()
+            }
+
+            _ = try await store.installDownloadedPackedAudio(
+                recordingID,
+                channel: channel,
+                from: downloaded.fileURL,
+                expectedSHA256: ref.sha256,
+                expectedFrames: ref.frames
+            )
+            await self?.emitLog(.init(
+                kind: .audioDownloaded,
+                bytes: ref.bytes,
+                frames: ref.frames,
+                triggerCode: trigger.rawValue
+            ))
+        }
+        inFlightAudioDownloads[key] = task
+        defer {
+            if inFlightAudioDownloads[key] == task {
+                inFlightAudioDownloads[key] = nil
+            }
+        }
+        try await task.value
+    }
+
+    private func isDownloadGenerationActive(_ expectedGen: UInt64, accountHash: String) -> Bool {
+        isEnabled && generation == expectedGen && activeAccount() == accountHash
+    }
+
+    // MARK: - Helpers
+
+    private func resolvedTransport() async -> any CloudSyncTransport {
+        if let transport { return transport }
+        let created = transportFactory()
+        transport = created
+        await created.setAccountEventHandler { [weak self] event in
+            guard let self else { return }
+            Task { await self.handleAccountEvent(event) }
+        }
+        return created
+    }
+
+    private func scheduleRetry(for error: CloudSyncTransportError, generation currentGen: UInt64) {
+        consecutiveRetryCount += 1
+        let delaySeconds: Double
+        if let retryAfter = error.retryAfterSeconds, retryAfter > 0 {
+            // Respect the full server-provided Retry-After window without truncating it.
+            delaySeconds = retryAfter
+        } else {
+            let exponent = Double(max(0, consecutiveRetryCount - 1))
+            delaySeconds = min(retryBaseSeconds * pow(2.0, exponent), retryMaxSeconds)
+        }
+        retryNotBefore = now().addingTimeInterval(delaySeconds)
+        emitLog(.init(
+            kind: .retryScheduled,
+            errorDomain: error.domain,
+            errorCode: error.code,
+            errorCategory: error.category,
+            retryDelaySeconds: Int(delaySeconds.rounded())
+        ))
+        scheduleRetryWake(after: delaySeconds, generation: currentGen)
+    }
+
+    private func scheduleRetryWake(after delaySeconds: Double, generation currentGen: UInt64) {
+        retryTask?.cancel()
+        let duration = Duration.seconds(max(0.001, delaySeconds))
+        let sleeper = sleep
+        retryTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.retryTick(generation: currentGen)
+        }
+    }
+
+    private func scheduleCoalesceWake(until deadline: Date, generation currentGen: UInt64) {
+        if let currentDeadline = coalesceDeadline,
+           coalesceTask != nil,
+           abs(currentDeadline.timeIntervalSince(deadline)) < 0.001 {
+            return
+        }
+        coalesceTask?.cancel()
+        coalesceDeadline = deadline
+        let delaySeconds = max(0.001, deadline.timeIntervalSince(now()))
+        let duration = Duration.seconds(delaySeconds)
+        let sleeper = sleep
+        coalesceTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.coalesceTick(generation: currentGen)
+        }
+    }
+
+    private func coalesceTick(generation currentGen: UInt64) async {
+        guard isEnabled, generation == currentGen else { return }
+        coalesceTask = nil
+        coalesceDeadline = nil
+        schedulePass(trigger: .editCoalesced, generation: currentGen)
+    }
+
+    private func retryTick(generation currentGen: UInt64) async {
+        guard isEnabled, generation == currentGen else { return }
+        retryTask = nil
+        if let deadline = retryNotBefore, now() < deadline {
+            scheduleRetryWake(after: deadline.timeIntervalSince(now()), generation: currentGen)
+            return
+        }
+        retryNotBefore = nil
+        schedulePass(trigger: .retry, generation: currentGen)
+    }
+
+    private func scheduleQuotaRetry(for error: CloudSyncTransportError, generation currentGen: UInt64) {
+        quotaExceededInCurrentPass = true
+        let delaySeconds = max(quotaRetrySeconds, error.retryAfterSeconds ?? 0)
+        quotaRetryNotBefore = now().addingTimeInterval(delaySeconds)
+        transientWaitReason = CloudSyncStatus.storageFullMessage
+        emitLog(.init(
+            kind: .quotaWaitScheduled,
+            errorDomain: error.domain,
+            errorCode: error.code,
+            errorCategory: error.category,
+            retryDelaySeconds: Int(delaySeconds.rounded())
+        ))
+        scheduleQuotaRetryWake(after: delaySeconds, generation: currentGen)
+    }
+
+    private func scheduleQuotaRetryWake(after delaySeconds: Double, generation currentGen: UInt64) {
+        quotaRetryTask?.cancel()
+        let duration = Duration.seconds(max(0.001, delaySeconds))
+        let sleeper = sleep
+        quotaRetryTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.quotaRetryTick(generation: currentGen)
+        }
+    }
+
+    private func quotaRetryTick(generation currentGen: UInt64) async {
+        guard isEnabled, generation == currentGen else { return }
+        quotaRetryTask = nil
+        if let deadline = quotaRetryNotBefore, now() < deadline {
+            scheduleQuotaRetryWake(after: deadline.timeIntervalSince(now()), generation: currentGen)
+            return
+        }
+        quotaRetryNotBefore = nil
+        schedulePass(trigger: .retry, generation: currentGen)
+    }
+
+    private func waitReason(for error: CloudSyncTransportError) -> String {
+        switch error.category {
+        case .networkTransient: CloudSyncStatus.waitingForNetworkMessage
+        case .rateLimited, .zoneNotFound, .encryptedDataReset, .userDeletedZone, .serverRecordChanged, .accountTemporarilyUnavailable, .missingEntitlement, .unknownItem, .other:
+            CloudSyncStatus.waitingForICloudMessage
+        case .quotaExceeded: CloudSyncStatus.storageFullMessage
+        case .notAuthenticated: CloudSyncStatus.signInRequiredMessage
+        }
+    }
+
+    private func loadOrCreateWriterID() throws -> String {
+        if let existing = try database.syncStateValue(forKey: Self.writerIDKey),
+           let text = String(data: existing, encoding: .utf8),
+           !text.isEmpty {
+            return text
+        }
+        let created = UUID().uuidString
+        try database.setSyncStateValue(Data(created.utf8), forKey: Self.writerIDKey)
+        return created
+    }
+
+    private func loadLastAccountHash() -> String? {
+        guard let data = try? database.syncStateValue(forKey: Self.lastAccountHashKey),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    private func persistLastAccountHash(_ accountHash: String) {
+        guard !accountHash.isEmpty else { return }
+        try? database.setSyncStateValue(Data(accountHash.utf8), forKey: Self.lastAccountHashKey)
+    }
+
+    private func loadArchiveAccountHash() -> String? {
+        guard let data = try? database.syncStateValue(forKey: Self.archiveAccountHashKey),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    private func persistArchiveAccountHashIfUnset(_ accountHash: String) {
+        guard !accountHash.isEmpty, loadArchiveAccountHash() == nil else { return }
+        try? database.setSyncStateValue(Data(accountHash.utf8), forKey: Self.archiveAccountHashKey)
+    }
+
+    private func isArchiveAllowed(for accountHash: String) -> Bool {
+        guard !accountHash.isEmpty, let archiveHash = loadArchiveAccountHash() else { return false }
+        return archiveHash == accountHash
+    }
+
+    private func loadPartsDigest(for noteID: UUID) -> String? {
+        guard let data = try? database.syncStateValue(forKey: Self.partsDigestKey(for: noteID)),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    private func persistPartsDigest(_ digest: String, for noteID: UUID) {
+        try? database.setSyncStateValue(Data(digest.utf8), forKey: Self.partsDigestKey(for: noteID))
+    }
+
+    private func currentPartsDigest(for noteID: UUID, store: MeetingStore) async -> String? {
+        guard let note = try? database.note(noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+            return nil
+        }
+        return try? await store.partsSignature(for: recordingID)
+    }
+
+    private static func partsDigestKey(for noteID: UUID) -> String {
+        "parts_digest:\(noteID.uuidString)"
+    }
+
+    private func loadRecordingDigest(for noteID: UUID) -> String? {
+        guard let data = try? database.syncStateValue(forKey: Self.recordingDigestKey(for: noteID)),
+              let text = String(data: data, encoding: .utf8),
+              !text.isEmpty else {
+            return nil
+        }
+        return text
+    }
+
+    private func persistRecordingDigest(_ digest: String, for noteID: UUID) {
+        try? database.setSyncStateValue(Data(digest.utf8), forKey: Self.recordingDigestKey(for: noteID))
+    }
+
+    private func currentRecordingDigest(for noteID: UUID, store: MeetingStore) async -> String? {
+        guard let note = try? database.note(noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+            return nil
+        }
+        return try? await store.recordingStateSignature(for: recordingID)
+    }
+
+    private static func recordingDigestKey(for noteID: UUID) -> String {
+        "recording_digest:\(noteID.uuidString)"
+    }
+
+    private func needsSchemaResetFetch(for accountHash: String) -> Bool {
+        let raw = (try? database.syncStateValue(forKey: Self.schemaWatermarkKey(for: accountHash)))
+            ?? (try? database.syncStateValue(forKey: Self.schemaWatermarkKey))
+        guard let data = raw,
+              let stored = try? JSONDecoder().decode(SyncSchemaWatermark.self, from: data) else {
+            return false
+        }
+        let storedTypes = Set(stored.recordTypes)
+        return supportedFormat > stored.maxFormat || !supportedRecordTypes.isSubset(of: storedTypes)
+    }
+
+    private func persistCurrentSchemaWatermark(for accountHash: String) {
+        let watermark = SyncSchemaWatermark(
+            maxFormat: supportedFormat,
+            recordTypes: supportedRecordTypes.sorted()
+        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(watermark) {
+            try? database.setSyncStateValue(data, forKey: Self.schemaWatermarkKey(for: accountHash))
+        }
+    }
+
+    private func loadLegacyPersistedNeedsUpdate() {
+        if let data = try? database.syncStateValue(forKey: Self.needsUpdateIDsKey),
+           let ids = try? JSONDecoder().decode([String].self, from: data) {
+            needsUpdateIDs = Set(ids)
+        } else {
+            needsUpdateIDs = []
+        }
+    }
+
+    private func loadPersistedNeedsUpdate(for accountHash: String, migrateLegacy: Bool = false) {
+        if let data = try? database.syncStateValue(forKey: Self.needsUpdateKey(for: accountHash)),
+           let ids = try? JSONDecoder().decode([String].self, from: data) {
+            needsUpdateIDs = Set(ids)
+            return
+        }
+        if migrateLegacy,
+           let legacyData = try? database.syncStateValue(forKey: Self.needsUpdateIDsKey),
+           let ids = try? JSONDecoder().decode([String].self, from: legacyData) {
+            needsUpdateIDs = Set(ids)
+            persistNeedsUpdate(for: accountHash)
+            try? database.setSyncStateValue(nil, forKey: Self.needsUpdateIDsKey)
+            return
+        }
+        needsUpdateIDs = []
+    }
+
+    private func persistNeedsUpdate(for accountHash: String) {
+        let key = Self.needsUpdateKey(for: accountHash)
+        if needsUpdateIDs.isEmpty {
+            try? database.setSyncStateValue(nil, forKey: key)
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        if let data = try? encoder.encode(needsUpdateIDs.sorted()) {
+            try? database.setSyncStateValue(data, forKey: key)
+        }
+    }
+
+    private static func schemaWatermarkKey(for accountHash: String) -> String {
+        "sync_schema_watermark:\(accountHash)"
+    }
+
+    private static func needsUpdateKey(for accountHash: String) -> String {
+        "sync_needs_update_ids:\(accountHash)"
+    }
+
+    /// True only when local `syncMeetings` actually holds the exact `(writer, revision, deletedAt)`
+    /// of `serverMeta`, distinguishing an already-accepted identical server version from a rejected
+    /// stale/lower-revision foreign record (U9 / AC8).
+    private func didAcceptServerRecord(_ noteID: UUID, serverMeta: SyncMeetingMetadata) -> Bool {
+        guard let local = try? database.syncMeeting(noteID) else { return false }
+        return local.writer == serverMeta.writer
+            && local.revision == serverMeta.revision
+            && local.deletedAt == serverMeta.deletedAt
+    }
+
+    private static func serverRecordKey(for noteID: UUID) -> String {
+        "server_record:\(noteID.uuidString)"
+    }
+
+    private func emitLog(_ event: CloudSyncLogEvent) {
+        logSink(event)
+    }
+
+    private func publishStatus() {
+        onStatusChange(currentStatus())
+    }
+}

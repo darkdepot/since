@@ -160,9 +160,20 @@ struct MeetApp: App {
         defaults = .standard
         profile = OwnerProfileModel.app()
         calendars = CalendarModel.live()
-        general = GeneralSettingsModel.live()
-        showsMenuBarExtra = ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] != "1"
-        if ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1" {
+        let isUnitTesting = ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1"
+        #if DEBUG
+        let cloudSyncConfiguration: CloudSyncConfiguration? = nil
+        #else
+        let cloudSyncConfiguration = CloudSyncConfiguration.resolve(
+            infoDictionary: Bundle.main.infoDictionary,
+            bundleIdentifier: Bundle.main.bundleIdentifier,
+            isDebug: false,
+            isUnitTesting: isUnitTesting
+        )
+        #endif
+        general = GeneralSettingsModel.live(iCloudSyncAvailable: cloudSyncConfiguration != nil)
+        showsMenuBarExtra = !isUnitTesting
+        if isUnitTesting {
             let model = MeetModel(databaseOpener: { try MeetDatabase(url: nil) })
             self.model = model
             self.updater = AppUpdater(configuration: nil, relaunchCoordinator: model.updateRelaunchCoordinator)
@@ -189,6 +200,6 @@ struct MeetApp: App {
             self.model = model
             self.updater = AppUpdater(configuration: nil, relaunchCoordinator: model.updateRelaunchCoordinator)
         }
-        model.startBackgroundWork(calendars: calendars, general: general)
+        model.startBackgroundWork(calendars: calendars, general: general, cloudSyncConfiguration: cloudSyncConfiguration)
     }
 }

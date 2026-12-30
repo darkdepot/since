@@ -2016,8 +2016,21 @@ import WhisprCore
         try await q1.process(meeting: recID)
         try await folderA.db.beginRecording(recID, for: nil, at: Date(timeIntervalSince1970: 1_798_538_400), callApp: "Zoom")
         try await folderA.db.attachRecording(recID)
+        try await refreshTranscript(in: folderA, recordingID: recID)
 
-        // Continuation 1 at 3s. Gap across boundary 1 is only 0.2s (2.9s -> 3.1s).
+        // Transfer rev 1 (before continuations) to Mac B and locally name "Первая" (whole turn).
+        let pkg0 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let importedRev0 = try await folderB.transfer.importPackage(pkg0)
+        XCTAssertEqual(importedRev0, .applied(noteID: noteID))
+        let run0B = try await folderB.store.analysisRun(for: recID)
+        let turns0B = try await folderB.store.review(run0B.key).meeting.turns.filter { $0.channel == .remote }
+        XCTAssertEqual(turns0B.map(\.text), ["Первая"])
+        let speakerFirst = try folderB.db.createSpeaker(named: "Вера Первая")
+        try await folderB.store.assign(.new(speakerFirst.displayName), to: .turn(turns0B[0].id),
+                                       in: run0B.key, externalID: speakerFirst.id.uuidString)
+        try await refreshTranscript(in: folderB, recordingID: recID)
+
+        // Continuation 1 at 3s. Gap across boundary 1 is only 0.2s (2.9s -> 3.1s, well under 1.5s).
         try await writeAudioSegment(id: cont1ID, seconds: 3)
         let offset1 = try await folderA.store.recording(recID).durationUS
         try await folderA.store.appendRecording(cont1ID, to: recID, at: offset1)
@@ -2033,10 +2046,27 @@ import WhisprCore
             voiceNamingEnabled: false
         )
         try await q2.process(meeting: recID)
+        try await refreshTranscript(in: folderA, recordingID: recID)
 
-        // Continuation 2 at 6s. Gap across boundary 2 is also only 0.2s (5.9s -> 6.1s), so
-        // losing EITHER boundary merges adjacent words into one turn.
-        try await writeAudioSegment(id: cont2ID, seconds: 3)
+        // Transfer rev 2 after continuation 1 to Mac B: "Первая" must stay separate and keep its local name,
+        // then locally name "Вторая" before continuation 2 arrives.
+        let pkg1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 2,
+                                                            baseRevision: 1, baseWriter: "mac-a")
+        let importedRev1 = try await folderB.transfer.importPackage(pkg1)
+        XCTAssertEqual(importedRev1, .applied(noteID: noteID))
+        let run1B = try await folderB.store.analysisRun(for: recID)
+        let review1B = try await folderB.store.review(run1B.key)
+        let turns1B = review1B.meeting.turns.filter { $0.channel == .remote }
+        XCTAssertEqual(turns1B.map(\.text), ["Первая", "Вторая"])
+        XCTAssertEqual(review1B.authors[turns1B[0].id]?.externalID, speakerFirst.id.uuidString)
+        let speakerSecond = try folderB.db.createSpeaker(named: "Глеб Вторая")
+        try await folderB.store.assign(.new(speakerSecond.displayName), to: .turn(turns1B[1].id),
+                                       in: run1B.key, externalID: speakerSecond.id.uuidString)
+        try await refreshTranscript(in: folderB, recordingID: recID)
+
+        // Continuation 2 at 6s (longer 8s segment). Gap across boundary 2 is also only 0.2s (5.9s -> 6.1s),
+        // so losing EITHER boundary merges adjacent words into one turn and breaks speaker preservation.
+        try await writeAudioSegment(id: cont2ID, seconds: 8)
         let offset2 = try await folderA.store.recording(recID).durationUS
         try await folderA.store.appendRecording(cont2ID, to: recID, at: offset2)
         let q3 = ProcessingQueue(
@@ -2045,16 +2075,17 @@ import WhisprCore
                 track.channel == .remote ? ([
                     TimedWord(text: "Первая", span: Span(2 * self.sec, 2_900_000)!),
                     TimedWord(text: "Вторая", span: Span(offset1 + 100_000, offset1 + 2_900_000)!),
-                    TimedWord(text: "Третья", span: Span(offset2 + 100_000, offset2 + 2 * self.sec)!)
+                    TimedWord(text: "Третья", span: Span(offset2 + 100_000, offset2 + 7 * self.sec)!)
                 ], 0) : ([], 0)
             },
-            diarize: { _, _, _ in [Activity(group: 1, span: Span(2 * self.sec, offset2 + 2 * self.sec)!)] },
+            diarize: { _, _, _ in [Activity(group: 1, span: Span(2 * self.sec, offset2 + 7 * self.sec)!)] },
             voiceNamingEnabled: false
         )
         try await q3.process(meeting: recID)
         try await refreshTranscript(in: folderA, recordingID: recID)
 
-        let pkg = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let pkg = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 3,
+                                                           baseRevision: 2, baseWriter: "mac-a")
         let importedAC6 = try await folderB.transfer.importPackage(pkg)
         XCTAssertEqual(importedAC6, .applied(noteID: noteID))
 
@@ -2062,6 +2093,21 @@ import WhisprCore
         let reviewB = try await folderB.store.review(runB.key)
         let remoteTurnsB = reviewB.meeting.turns.filter { $0.channel == .remote }
         XCTAssertEqual(remoteTurnsB.map(\.text), ["Первая", "Вторая", "Третья"])
+        XCTAssertEqual(reviewB.authors[remoteTurnsB[0].id]?.externalID, speakerFirst.id.uuidString)
+        XCTAssertEqual(reviewB.authors[remoteTurnsB[1].id]?.externalID, speakerSecond.id.uuidString)
+        let transcriptB = try XCTUnwrap(try folderB.db.note(noteID)).transcript
+        XCTAssertTrue(transcriptB.contains("Вера Первая"))
+        XCTAssertTrue(transcriptB.contains("Глеб Вторая"))
+        XCTAssertTrue(transcriptB.contains("Третья"))
+
+        // Fresh third Mac importing rev 2 also keeps all 3 turns separate.
+        let folderC = try await makeFolder("sync-ac6-c")
+        defer { Task { try? await folderC.close() } }
+        let importedC = try await folderC.transfer.importPackage(pkg)
+        XCTAssertEqual(importedC, .applied(noteID: noteID))
+        let runC = try await folderC.store.analysisRun(for: recID)
+        let remoteTurnsC = try await folderC.store.review(runC.key).meeting.turns.filter { $0.channel == .remote }
+        XCTAssertEqual(remoteTurnsC.map(\.text), ["Первая", "Вторая", "Третья"])
 
         // Negative control: stripping recordingJoins merges all 3 words into a single turn!
         var strippedContent = try SyncMeetingContent.decompress(try XCTUnwrap(pkg.compressedContent))
@@ -2309,5 +2355,977 @@ import WhisprCore
         let secondRecID = try await controllerA.editRecording(recID, .split(at: 6 * sec))
         XCTAssertNotEqual(secondRecID, recID)
         XCTAssertNotNil(try folderA.db.note(RecordingNote.id(secondRecID)))
+    }
+
+    // MARK: - Transfer Audio Status, Own-Copy Merge, and Concurrent Export Tests
+
+    func testForwardingReceivedCardWithoutAudioDoesNotMarkDamageWhileRealDamagePreserved() async throws {
+        let folderA = try await makeFolder("forward-no-audio-a")
+        let folderB = try await makeFolder("forward-no-audio-b")
+        let folderC = try await makeFolder("forward-no-audio-c")
+        defer { Task { try? await folderA.close(); try? await folderB.close(); try? await folderC.close() } }
+
+        // 1. Clean meeting recorded on Mac A, imported on Mac B without local WAVs.
+        let (recID, noteID, _) = try await recordAndProcess(
+            in: folderA,
+            lines: [(nil, 0, 2, "Начало"), (1, 3, 6, "Ответ")]
+        )
+        let originalRec = try await folderA.store.recording(recID)
+        let expectedPartCounts = Dictionary(uniqueKeysWithValues: originalRec.tracks.map { ($0.channel, $0.parts.count) })
+
+        let rev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let importB1 = try await folderB.transfer.importPackage(rev1)
+        XCTAssertEqual(importB1, .applied(noteID: noteID))
+
+        // Forward from Mac B with NO local meeting folder at all.
+        _ = try await folderB.db.setSummary(id: noteID, markdown: "Итог с Mac B без звука")
+        let rev2 = try await folderB.transfer.exportPackage(noteID: noteID, writer: "mac-b", revision: 2,
+                                                            baseRevision: 1, baseWriter: "mac-a")
+        let importC2 = try await folderC.transfer.importPackage(rev2)
+        XCTAssertEqual(importC2, .applied(noteID: noteID))
+        let recC2 = try await folderC.store.recording(recID)
+        XCTAssertEqual(recC2.outcome, .saved)
+        for track in recC2.tracks {
+            XCTAssertEqual(track.parts.count, expectedPartCounts[track.channel])
+            XCTAssertFalse(track.audioGaps.contains { $0.reason == .unreadable })
+        }
+
+        // Re-importing Mac B's own forwarded B2 with localWriter="mac-b" must keep origin=.received
+        // so exporting B3 to Mac C still does NOT mark undownloaded audio as damaged (Round 1 Finding 3).
+        _ = try await folderB.transfer.importPackage(rev2, localWriter: "mac-b")
+        XCTAssertEqual(try folderB.db.syncMeeting(noteID)?.origin, .received)
+
+        // Also create Meetings/<id> and register remote packedAudio on Mac B (simulating partial/undownloaded audio),
+        // then forward rev 3 -> Mac C still must NOT see any audio marked unreadable!
+        try FileManager.default.createDirectory(at: folderB.store.disk.folder(recID), withIntermediateDirectories: true)
+        let remoteFrames = originalRec.tracks.first { $0.channel == .remote }?.parts.reduce(Int64(0)) { $0 + Int64($1.sampleCount) } ?? 0
+        _ = try await folderB.store.registerRemotePackedAudio(
+            recID, channel: .remote, sha256: String(repeating: "a", count: 64), frames: remoteFrames
+        )
+        _ = try await folderB.db.setSummary(id: noteID, markdown: "Итог с Mac B с нескачанным звуком")
+        let rev3 = try await folderB.transfer.exportPackage(noteID: noteID, writer: "mac-b", revision: 3,
+                                                            baseRevision: 2, baseWriter: "mac-b")
+        let importC3 = try await folderC.transfer.importPackage(rev3)
+        XCTAssertEqual(importC3, .applied(noteID: noteID))
+        let recC3 = try await folderC.store.recording(recID)
+        XCTAssertEqual(recC3.outcome, .saved)
+        for track in recC3.tracks {
+            XCTAssertEqual(track.parts.count, expectedPartCounts[track.channel])
+            XCTAssertFalse(track.audioGaps.contains { $0.reason == .unreadable })
+        }
+
+        // Also verify re-import of B2 on a fresh received folder with NO folder & NO packedAudio keeps .received.
+        let folderBNoAudio = try await makeFolder("forward-no-audio-b2")
+        let folderCNoAudio = try await makeFolder("forward-no-audio-c2")
+        defer { Task { try? await folderBNoAudio.close(); try? await folderCNoAudio.close() } }
+        _ = try await folderBNoAudio.transfer.importPackage(rev1)
+        _ = try await folderBNoAudio.db.setSummary(id: noteID, markdown: "Переслано без папки")
+        let b2Fresh = try await folderBNoAudio.transfer.exportPackage(noteID: noteID, writer: "mac-b2", revision: 2,
+                                                                      baseRevision: 1, baseWriter: "mac-a")
+        _ = try await folderBNoAudio.transfer.importPackage(b2Fresh, localWriter: "mac-b2")
+        XCTAssertEqual(try folderBNoAudio.db.syncMeeting(noteID)?.origin, .received)
+        let b3Fresh = try await folderBNoAudio.transfer.exportPackage(noteID: noteID, writer: "mac-b2", revision: 3,
+                                                                      baseRevision: 2, baseWriter: "mac-b2")
+        _ = try await folderCNoAudio.transfer.importPackage(b3Fresh)
+        let recCNoAudio = try await folderCNoAudio.store.recording(recID)
+        XCTAssertEqual(recCNoAudio.outcome, .saved)
+        for track in recCNoAudio.tracks {
+            XCTAssertEqual(track.parts.count, expectedPartCounts[track.channel])
+            XCTAssertFalse(track.audioGaps.contains { $0.reason == .unreadable })
+        }
+
+        // 2. Truly corrupted WAV on Mac A IS marked unreadable on export AND preserved when forwarded through Mac B to Mac C.
+        let folderD = try await makeFolder("forward-damaged-d")
+        let folderE = try await makeFolder("forward-damaged-e")
+        defer { Task { try? await folderD.close(); try? await folderE.close() } }
+        let damagedPart = try XCTUnwrap(originalRec.tracks.first { $0.channel == .remote }?.parts.first)
+        try Data("corrupt-wav-payload".utf8).write(to: damagedPart.file)
+
+        let damagedRev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 4,
+                                                                   baseRevision: 3, baseWriter: "mac-b")
+        let importD = try await folderD.transfer.importPackage(damagedRev1)
+        XCTAssertEqual(importD, .applied(noteID: noteID))
+        let forwardedDamaged = try await folderD.transfer.exportPackage(noteID: noteID, writer: "mac-d", revision: 5,
+                                                                        baseRevision: 4, baseWriter: "mac-a")
+        let importE = try await folderE.transfer.importPackage(forwardedDamaged)
+        XCTAssertEqual(importE, .applied(noteID: noteID))
+
+        let recE = try await folderE.store.recording(recID)
+        XCTAssertEqual(recE.outcome, .partial)
+        let remoteE = try XCTUnwrap(recE.tracks.first { $0.channel == .remote })
+        XCTAssertTrue(remoteE.audioGaps.contains { $0.kind == .loss && $0.reason == .unreadable && $0.span.startUS == damagedPart.startUS })
+        XCTAssertFalse(remoteE.parts.contains { $0.number == damagedPart.number })
+        let micE = try XCTUnwrap(recE.tracks.first { $0.channel == .mic })
+        XCTAssertEqual(micE.parts.count, expectedPartCounts[.mic])
+        XCTAssertFalse(micE.audioGaps.contains { $0.reason == .unreadable })
+    }
+
+    func testOwnOlderCopyPreservesPostExportNamesAndForeignNewerCopyAppliesUpdates() async throws {
+        // Part A: Own meeting with a queued `.pending` syncMeetings row (lastAccepted == nil)
+        // must preserve post-export group & line speaker assignments when importing its own older copy.
+        let folderA = try await makeFolder("own-copy-pending-a")
+        defer { Task { try? await folderA.close() } }
+
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            lines: [
+                (nil, 0, 2, "Начало"),
+                (1, 3, 5, "Первая фраза"),
+                (nil, 6, 7, "Ага"),
+                (2, 8, 10, "Вторая фраза")
+            ]
+        )
+        let ownFile = root.appending(path: "own-pending.sncm")
+        _ = try await folderA.transfer.exportToFile(noteID: noteID, to: ownFile, writer: "mac-a", revision: 1)
+
+        // Simulate queued upload record (`origin: .own`, `stage: .pending`, `revision: 0`, `lastAccepted: nil`).
+        try await folderA.db.writer.write { db in
+            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+                noteID: noteID,
+                accountHash: "",
+                origin: .own,
+                revision: 0,
+                writer: "",
+                baseRevision: nil,
+                baseWriter: nil,
+                contentSHA256: "",
+                format: SyncMeetingFormat.current,
+                minReader: SyncMeetingFormat.current,
+                stage: .pending,
+                deletedAt: nil,
+                lastAccepted: nil,
+                sortTime: "",
+                updatedAt: MeetDatabase.timestamp(Date())
+            ), in: db)
+        }
+
+        let groupSpeaker = try folderA.db.createSpeaker(named: "Клара Группа")
+        let lineSpeaker = try folderA.db.createSpeaker(named: "Роман Строка")
+        let revBefore = try await folderA.store.review(key)
+        let remoteTurns = revBefore.meeting.turns.filter { $0.channel == .remote }
+        XCTAssertEqual(remoteTurns.count, 2)
+        try await folderA.store.assign(.new(groupSpeaker.displayName), to: .group(1),
+                                       in: key, externalID: groupSpeaker.id.uuidString)
+        try await folderA.store.assign(.new(lineSpeaker.displayName), to: .turn(remoteTurns[1].id),
+                                       in: key, externalID: lineSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        _ = try await folderA.transfer.importFromFile(at: ownFile, localWriter: "mac-a")
+        XCTAssertEqual(try folderA.db.syncMeeting(noteID)?.origin, .own)
+        let revAfter = try await folderA.store.review(key)
+        XCTAssertEqual(revAfter.groupNames[1]?.externalID, groupSpeaker.id.uuidString)
+        XCTAssertEqual(revAfter.authors[remoteTurns[1].id]?.externalID, lineSpeaker.id.uuidString)
+        let transcriptAfter = try XCTUnwrap(try folderA.db.note(noteID)).transcript
+        XCTAssertTrue(transcriptAfter.contains("Клара Группа"))
+        XCTAssertTrue(transcriptAfter.contains("Роман Строка"))
+
+        // Part B (main risk): Importing a FOREIGN newer copy from Mac B onto Mac A (even when Mac A
+        // has no `lastAccepted` yet) MUST apply Mac B's newer speaker edits while keeping `origin == .own`.
+        let folderOwn = try await makeFolder("own-copy-foreign-own")
+        let folderPeer = try await makeFolder("own-copy-foreign-peer")
+        defer { Task { try? await folderOwn.close(); try? await folderPeer.close() } }
+
+        let (ownRecID, ownNoteID, ownKey) = try await recordAndProcess(
+            in: folderOwn,
+            lines: [(nil, 0, 2, "Привет"), (1, 3, 6, "Реплика партнёра")]
+        )
+        let rev1 = try await folderOwn.transfer.exportPackage(noteID: ownNoteID, writer: "mac-a", revision: 1)
+        let peerImport = try await folderPeer.transfer.importPackage(rev1)
+        XCTAssertEqual(peerImport, .applied(noteID: ownNoteID))
+
+        let peerSpeaker = try folderPeer.db.createSpeaker(named: "Борис Сосед")
+        try await folderPeer.store.assign(.new(peerSpeaker.displayName), to: .group(1),
+                                          in: ownKey, externalID: peerSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderPeer, recordingID: ownRecID)
+        let rev2FromPeer = try await folderPeer.transfer.exportPackage(noteID: ownNoteID, writer: "mac-b", revision: 2,
+                                                                       baseRevision: 1, baseWriter: "mac-a")
+
+        let ownImport = try await folderOwn.transfer.importPackage(rev2FromPeer, localWriter: "mac-a")
+        XCTAssertEqual(ownImport, .applied(noteID: ownNoteID))
+        XCTAssertEqual(try folderOwn.db.syncMeeting(ownNoteID)?.origin, .own)
+        let ownRevAfter = try await folderOwn.store.review(ownKey)
+        XCTAssertEqual(ownRevAfter.groupNames[1]?.name, "Борис Сосед")
+        XCTAssertTrue(try XCTUnwrap(try folderOwn.db.note(ownNoteID)).transcript.contains("Борис Сосед"))
+
+        // Part C (Round 1 Finding 1): First reverse import of summary-only B2 on Mac A must NOT erase
+        // speaker names assigned on Mac A after exporting A1 (even with localWriter="mac-a" and lastAccepted=nil).
+        let folderOwnC = try await makeFolder("own-copy-summary-own")
+        let folderPeerC = try await makeFolder("own-copy-summary-peer")
+        defer { Task { try? await folderOwnC.close(); try? await folderPeerC.close() } }
+        let (recC, noteC, keyC) = try await recordAndProcess(
+            in: folderOwnC,
+            lines: [(nil, 0, 2, "Старт"), (1, 3, 6, "Фраза")]
+        )
+        let revC1 = try await folderOwnC.transfer.exportPackage(noteID: noteC, writer: "mac-a", revision: 1)
+        _ = try await folderPeerC.transfer.importPackage(revC1)
+        _ = try await folderPeerC.db.setSummary(id: noteC, markdown: "Итог от Mac B")
+        let revC2SummaryOnly = try await folderPeerC.transfer.exportPackage(noteID: noteC, writer: "mac-b", revision: 2,
+                                                                            baseRevision: 1, baseWriter: "mac-a")
+
+        let localCSpeaker = try folderOwnC.db.createSpeaker(named: "Вера Локальная")
+        try await folderOwnC.store.assign(.new(localCSpeaker.displayName), to: .group(1),
+                                          in: keyC, externalID: localCSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderOwnC, recordingID: recC)
+
+        _ = try await folderOwnC.transfer.importPackage(revC2SummaryOnly, localWriter: "mac-a")
+        let revCAfter = try await folderOwnC.store.review(keyC)
+        XCTAssertEqual(revCAfter.groupNames[1]?.externalID, localCSpeaker.id.uuidString)
+        XCTAssertTrue(try XCTUnwrap(try folderOwnC.db.note(noteC)).transcript.contains("Вера Локальная"))
+        XCTAssertEqual(try folderOwnC.db.summary(noteC)?.body, "Итог от Mac B")
+
+        // Part D (Round 1 Finding 2 + Finding 4): Two consecutive foreign versions B2 -> B3 (baseWriter == writer == "mac-b")
+        // imported on Mac A WITHOUT localWriter (with pending row & lastAccepted=nil) MUST apply B3's speaker name,
+        // AND crashing after afterRecordingDB + retrying must still update notes.transcript with the new name!
+        struct CrashAfterRec: Error {}
+        let folderOwnD = try await makeFolder("own-copy-retry-own")
+        let folderPeerD = try await makeFolder("own-copy-retry-peer")
+        defer { Task { try? await folderOwnD.close(); try? await folderPeerD.close() } }
+        let (recD, noteD, keyD) = try await recordAndProcess(
+            in: folderOwnD,
+            lines: [(nil, 0, 2, "Старт"), (1, 3, 6, "Фраза D")]
+        )
+        let revD1 = try await folderOwnD.transfer.exportPackage(noteID: noteD, writer: "mac-a", revision: 1)
+        try await folderOwnD.db.writer.write { db in
+            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+                noteID: noteD, accountHash: "", origin: .own, revision: 0, writer: "",
+                baseRevision: nil, baseWriter: nil, contentSHA256: "",
+                format: SyncMeetingFormat.current, minReader: SyncMeetingFormat.current,
+                stage: .pending, deletedAt: nil, lastAccepted: nil, sortTime: "",
+                updatedAt: MeetDatabase.timestamp(Date())
+            ), in: db)
+        }
+        _ = try await folderPeerD.transfer.importPackage(revD1)
+        _ = try await folderPeerD.db.setSummary(id: noteD, markdown: "B2 итог")
+        _ = try await folderPeerD.transfer.exportPackage(noteID: noteD, writer: "mac-b", revision: 2,
+                                                         baseRevision: 1, baseWriter: "mac-a")
+        let speakerD = try folderPeerD.db.createSpeaker(named: "Денис ВтораяВерсия")
+        try await folderPeerD.store.assign(.new(speakerD.displayName), to: .group(1),
+                                           in: keyD, externalID: speakerD.id.uuidString)
+        try await refreshTranscript(in: folderPeerD, recordingID: recD)
+        let revD3 = try await folderPeerD.transfer.exportPackage(noteID: noteD, writer: "mac-b", revision: 3,
+                                                                 baseRevision: 2, baseWriter: "mac-b")
+
+        // Simulate crash after afterRecordingDB on first import (without localWriter), then retry.
+        do {
+            _ = try await folderOwnD.transfer.importPackage(revD3) { step in
+                if step == .afterRecordingDB { throw CrashAfterRec() }
+            }
+            XCTFail("Expected simulated crash after afterRecordingDB")
+        } catch is CrashAfterRec {}
+        let retryD3 = try await folderOwnD.transfer.importPackage(revD3)
+        XCTAssertEqual(retryD3, .applied(noteID: noteD))
+        XCTAssertEqual(try folderOwnD.db.syncMeeting(noteD)?.origin, .own)
+        let revDAfter = try await folderOwnD.store.review(keyD)
+        XCTAssertEqual(revDAfter.groupNames[1]?.name, "Денис ВтораяВерсия")
+        XCTAssertTrue(try XCTUnwrap(try folderOwnD.db.note(noteD)).transcript.contains("Денис ВтораяВерсия"))
+    }
+
+    func testConcurrentExportsToSameFileProduceCompleteReadablePackage() async throws {
+        let folderA = try await makeFolder("concurrent-export-a")
+        let folderB = try await makeFolder("concurrent-export-b")
+        let folderVerify = try await makeFolder("concurrent-export-verify")
+        defer { Task { try? await folderA.close(); try? await folderB.close(); try? await folderVerify.close() } }
+
+        let (_, noteID, _) = try await recordAndProcess(
+            in: folderA,
+            lines: [(nil, 0, 2, "Первая реплика"), (1, 3, 6, "Вторая реплика")]
+        )
+        _ = try await folderA.db.setSummary(id: noteID, markdown: String(repeating: "Итог версии A. ", count: 200))
+        let pkgA = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+
+        _ = try await folderB.transfer.importPackage(pkgA)
+        _ = try await folderB.db.setSummary(id: noteID, markdown: String(repeating: "Итог версии B. ", count: 250))
+
+        let exportDir = root.appending(path: "concurrent-exports")
+        try FileManager.default.createDirectory(at: exportDir, withIntermediateDirectories: true)
+        let symlinkDir = root.appending(path: "concurrent-exports-link")
+        try FileManager.default.createSymbolicLink(at: symlinkDir, withDestinationURL: exportDir)
+
+        let targetReal = exportDir.appending(path: "shared.sncm")
+        let targetViaLink = symlinkDir.appending(path: "shared.sncm")
+
+        for round in 1...12 {
+            let revA = Int64(round * 2 - 1)
+            let revB = Int64(round * 2)
+            let transferA = folderA.transfer
+            let transferB = folderB.transfer
+
+            let exported = try await withThrowingTaskGroup(of: SyncMeetingPackage.self) { group in
+                group.addTask {
+                    try await transferA.exportToFile(noteID: noteID, to: targetReal, writer: "mac-a", revision: revA)
+                }
+                group.addTask {
+                    try await transferB.exportToFile(noteID: noteID, to: targetViaLink, writer: "mac-b", revision: revB,
+                                                     baseRevision: 1, baseWriter: "mac-a")
+                }
+                var results: [SyncMeetingPackage] = []
+                for try await pkg in group {
+                    results.append(pkg)
+                }
+                return results
+            }
+            XCTAssertEqual(exported.count, 2)
+
+            let readBack = try SyncMeetingPackage.read(from: targetReal)
+            XCTAssertTrue(exported.contains(readBack), "Round \(round): file must match one complete exported package")
+            let decompressed = try SyncMeetingContent.decompress(
+                try XCTUnwrap(readBack.compressedContent),
+                expectedSHA256: readBack.metadata.contentSHA256
+            )
+            XCTAssertEqual(decompressed.meet["notes"]?.count, 1)
+
+            let leftoverTemps = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
+                .filter { $0.lastPathComponent.hasSuffix(".tmp") }
+            XCTAssertEqual(leftoverTemps, [])
+        }
+
+        // The final file must also import cleanly end-to-end into a fresh folder.
+        let imported = try await folderVerify.transfer.importFromFile(at: targetReal)
+        XCTAssertEqual(imported, .applied(noteID: noteID))
+    }
+
+    func testReadRejectsOversizedSparseFileWithoutLoadingContentsAndReadsNormalFile() async throws {
+        let folderA = try await makeFolder("size-limit-a")
+        let folderB = try await makeFolder("size-limit-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let (_, noteID, _) = try await recordAndProcess(
+            in: folderA,
+            lines: [(nil, 0, 2, "Привет"), (1, 3, 6, "Обычный пакет")]
+        )
+
+        // Normal file reads and imports as before.
+        let normalFile = root.appending(path: "normal.sncm")
+        let exported = try await folderA.transfer.exportToFile(noteID: noteID, to: normalFile, writer: "mac-a", revision: 1)
+        let readNormal = try SyncMeetingPackage.read(from: normalFile)
+        XCTAssertEqual(readNormal, exported)
+        let importedNormal = try await folderB.transfer.importFromFile(at: normalFile)
+        XCTAssertEqual(importedNormal, .applied(noteID: noteID))
+
+        // Sparse file 1 byte over the derived limit, with a valid SNCM header so only an upfront
+        // size check rejects it before loading the body into memory.
+        let validEnvelopePrefix = try SyncMeetingPackage.tombstone(
+            noteID: noteID, revision: 2, writer: "mac-a", baseRevision: 1, baseWriter: "mac-a"
+        ).encodeFileData()
+        let limitOverByOne = Int64(SyncMeetingPackage.maxFileLength) + 1
+        let boundarySparse = root.appending(path: "boundary-oversized.sncm")
+        try validEnvelopePrefix.write(to: boundarySparse)
+        let boundaryFD = open(boundarySparse.path, O_RDWR | O_CLOEXEC)
+        XCTAssertGreaterThanOrEqual(boundaryFD, 0)
+        XCTAssertEqual(ftruncate(boundaryFD, limitOverByOne), 0)
+        close(boundaryFD)
+
+        do {
+            _ = try SyncMeetingPackage.read(from: boundarySparse)
+            XCTFail("Expected oversized file (limit + 1) to be rejected with invalidPackage")
+            return
+        } catch let error as SyncTransferError {
+            guard case .invalidPackage = error else {
+                XCTFail("Expected SyncTransferError.invalidPackage, got \(error)")
+                return
+            }
+        }
+
+        // Non-regular paths (such as a directory) are rejected cleanly with invalidPackage.
+        let dirPath = root.appending(path: "not-a-file.sncm")
+        try FileManager.default.createDirectory(at: dirPath, withIntermediateDirectories: true)
+        do {
+            _ = try SyncMeetingPackage.read(from: dirPath)
+            XCTFail("Expected directory path to be rejected")
+        } catch let error as SyncTransferError {
+            guard case .invalidPackage = error else {
+                XCTFail("Expected SyncTransferError.invalidPackage, got \(error)")
+                return
+            }
+        }
+
+        // Multi-gigabyte sparse file (4 GiB, zero data blocks allocated) must fail immediately
+        // without reading its contents into memory.
+        let hugeSparse = root.appending(path: "huge-sparse.sncm")
+        let hugeFD = open(hugeSparse.path, O_RDWR | O_CREAT | O_TRUNC | O_CLOEXEC, 0o600)
+        XCTAssertGreaterThanOrEqual(hugeFD, 0)
+        let fourGiB: Int64 = 4 * 1024 * 1024 * 1024
+        XCTAssertEqual(ftruncate(hugeFD, fourGiB), 0)
+        var st = stat()
+        XCTAssertEqual(fstat(hugeFD, &st), 0)
+        XCTAssertEqual(st.st_size, fourGiB)
+        XCTAssertEqual(st.st_blocks, 0)
+        close(hugeFD)
+
+        let started = ContinuousClock.now
+        do {
+            _ = try SyncMeetingPackage.read(from: hugeSparse)
+            XCTFail("Expected 4 GiB sparse file to be rejected")
+        } catch let error as SyncTransferError {
+            guard case .invalidPackage = error else {
+                XCTFail("Expected SyncTransferError.invalidPackage, got \(error)")
+                return
+            }
+        }
+        let elapsed = ContinuousClock.now - started
+        XCTAssertLessThan(elapsed, .seconds(1), "Oversized sparse file must be rejected without reading contents")
+
+        do {
+            _ = try await folderB.transfer.importFromFile(at: hugeSparse)
+            XCTFail("Expected importFromFile to reject oversized sparse file")
+        } catch let error as SyncTransferError {
+            guard case .invalidPackage = error else {
+                XCTFail("Expected SyncTransferError.invalidPackage, got \(error)")
+                return
+            }
+        }
+    }
+
+    func testFirstReverseImportCrashAfterRecordingDBRetryMatchesCleanImportAndSearch() async throws {
+        struct CrashAfterRec: Error {}
+
+        let recID = UUID()
+        let startedAt = Date(timeIntervalSince1970: 1_798_538_400)
+        let fixedNow = Date(timeIntervalSince1970: 1_798_541_000)
+        let lines: [(voice: Int?, startSec: Int64, endSec: Int64, text: String)] = [
+            (nil, 0, 2, "Начало звонка"),
+            (1, 3, 6, "Первая реплика партнёра"),
+            (nil, 7, 9, "Понял"),
+            (2, 11, 15, "Вторая реплика гостя")
+        ]
+
+        let folderSeed = try await makeFolder("rev-crash-seed")
+        let (_, noteID, keySeed) = try await recordAndProcess(
+            in: folderSeed, recordingID: recID, startedAt: startedAt, lines: lines
+        )
+        let rev1 = try await folderSeed.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        try await folderSeed.close()
+
+        // Clone the exact origin folder (same runID, localcalls.sqlite, meet.sqlite, and WAV files)
+        // so clean import and crash-retry start from bit-for-bit identical origin state.
+        let cleanDir = root.appending(path: "rev-crash-clean")
+        let crashDir = root.appending(path: "rev-crash-retry")
+        try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
+        try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
+
+        let cleanDB = try MeetDatabase(url: cleanDir.appending(path: "meet.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
+                                    transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
+
+        let crashDB = try MeetDatabase(url: crashDir.appending(path: "meet.sqlite"))
+        let crashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
+                                    transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
+
+        let folderPeer = try await makeFolder("rev-crash-peer")
+        defer {
+            Task {
+                try? await folderClean.close()
+                try? await folderCrash.close()
+                try? await folderPeer.close()
+            }
+        }
+        let keyClean = keySeed
+
+        // Import rev1 into peer Mac B, assign both a named speaker and an email-only person, and export rev2.
+        let peerImport = try await folderPeer.transfer.importPackage(rev1, now: fixedNow)
+        XCTAssertEqual(peerImport, .applied(noteID: noteID))
+
+        let peerRun = try await folderPeer.store.analysisRun(for: recID)
+        let namedSpeaker = try folderPeer.db.createSpeaker(named: "Борис Сосед")
+        let emailOnlyPerson = try folderPeer.db.savePerson(email: "guest@example.test", PersonChanges(name: "")).person
+        let peerReview = try await folderPeer.store.review(peerRun.key)
+        let remoteTurns = peerReview.meeting.turns.filter { $0.channel == .remote }
+        XCTAssertEqual(remoteTurns.count, 2)
+        try await folderPeer.store.assign(.new(namedSpeaker.displayName), to: .group(1),
+                                          in: peerRun.key, externalID: namedSpeaker.id.uuidString)
+        try await folderPeer.store.assign(.new(emailOnlyPerson.displayName), to: .turn(remoteTurns[1].id),
+                                          in: peerRun.key, externalID: emailOnlyPerson.id.uuidString)
+        try await refreshTranscript(in: folderPeer, recordingID: recID)
+        let rev2 = try await folderPeer.transfer.exportPackage(
+            noteID: noteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        // Reference clean first reverse import on Mac A.
+        let cleanResult = try await folderClean.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(cleanResult, .applied(noteID: noteID))
+
+        // Interrupted first reverse import on Mac A: crashes right after writing localcalls.sqlite.
+        do {
+            _ = try await folderCrash.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow) { step in
+                if step == .afterRecordingDB { throw CrashAfterRec() }
+            }
+            XCTFail("Expected simulated crash after recording DB")
+        } catch is CrashAfterRec {}
+        XCTAssertNil(try folderCrash.db.syncMeeting(noteID))
+        XCTAssertFalse(try XCTUnwrap(try folderCrash.db.note(noteID)).transcript.contains("Борис Сосед"))
+
+        // Retry after crash must yield the exact same card text, names, search hits, and sync state as clean import.
+        let retryResult = try await folderCrash.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(retryResult, .applied(noteID: noteID))
+
+        let cleanNote = try XCTUnwrap(try folderClean.db.note(noteID))
+        let crashNote = try XCTUnwrap(try folderCrash.db.note(noteID))
+        XCTAssertEqual(crashNote, cleanNote)
+        XCTAssertEqual(crashNote.transcript, cleanNote.transcript)
+        XCTAssertTrue(crashNote.transcript.contains("Борис Сосед"))
+        XCTAssertTrue(crashNote.transcript.contains("guest@example.test"))
+
+        XCTAssertEqual(try folderCrash.db.syncMeeting(noteID), try folderClean.db.syncMeeting(noteID))
+        XCTAssertEqual(try folderCrash.db.syncMeeting(noteID)?.origin, .own)
+
+        let crashRun = try await folderCrash.store.analysisRun(for: recID)
+        let cleanReviewAfter = try await folderClean.store.review(keyClean)
+        let crashReviewAfter = try await folderCrash.store.review(crashRun.key)
+        XCTAssertEqual(crashReviewAfter.groupNames[1]?.name, "Борис Сосед")
+        XCTAssertEqual(crashReviewAfter.groupNames[1]?.externalID, cleanReviewAfter.groupNames[1]?.externalID)
+        XCTAssertEqual(crashReviewAfter.meeting.turns.map(crashReviewAfter.author),
+                       cleanReviewAfter.meeting.turns.map(cleanReviewAfter.author))
+
+        // Full-text search reflects the assigned names after retry.
+        XCTAssertEqual(try folderClean.db.search("Борис").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.search("Борис").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.appSearch("Борис").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.search("guest").map(\.id), [noteID])
+
+        // Local edits made before first reverse import remain preserved across crash + retry.
+        let folderLocal = try await makeFolder("rev-crash-local-preserve")
+        let folderPeerSummary = try await makeFolder("rev-crash-peer-summary")
+        defer { Task { try? await folderLocal.close(); try? await folderPeerSummary.close() } }
+        let (localRecID, localNoteID, localKey) = try await recordAndProcess(
+            in: folderLocal, lines: [(nil, 0, 2, "Старт"), (1, 3, 6, "Фраза")]
+        )
+        let localRev1 = try await folderLocal.transfer.exportPackage(noteID: localNoteID, writer: "mac-a", revision: 1)
+        _ = try await folderPeerSummary.transfer.importPackage(localRev1, now: fixedNow)
+        _ = try await folderPeerSummary.db.setSummary(id: localNoteID, markdown: "Итог с другого Mac")
+        let summaryOnlyRev2 = try await folderPeerSummary.transfer.exportPackage(
+            noteID: localNoteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        let localSpeaker = try folderLocal.db.createSpeaker(named: "Вера Местная")
+        try await folderLocal.store.assign(.new(localSpeaker.displayName), to: .group(1),
+                                           in: localKey, externalID: localSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderLocal, recordingID: localRecID)
+        try folderLocal.db.rename(localNoteID, to: "Местное название")
+
+        do {
+            _ = try await folderLocal.transfer.importPackage(summaryOnlyRev2, localWriter: "mac-a", now: fixedNow) { step in
+                if step == .afterRecordingDB { throw CrashAfterRec() }
+            }
+            XCTFail("Expected simulated crash after recording DB")
+        } catch is CrashAfterRec {}
+        let retryLocal = try await folderLocal.transfer.importPackage(summaryOnlyRev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(retryLocal, .applied(noteID: localNoteID))
+
+        let localNoteAfter = try XCTUnwrap(try folderLocal.db.note(localNoteID))
+        XCTAssertEqual(localNoteAfter.title, "Местное название")
+        XCTAssertTrue(localNoteAfter.transcript.contains("Вера Местная"))
+        XCTAssertEqual(try folderLocal.db.summary(localNoteID)?.body, "Итог с другого Mac")
+        XCTAssertEqual(try folderLocal.db.search("Вера").map(\.id), [localNoteID])
+    }
+
+    func testFirstReverseImportMergesDifferentVoicesAcrossRecordingCardSearchAndCrashRetry() async throws {
+        struct CrashAfterRec: Error {}
+
+        let recID = UUID()
+        let startedAt = Date(timeIntervalSince1970: 1_798_538_400)
+        let fixedNow = Date(timeIntervalSince1970: 1_798_542_000)
+        let lines: [(voice: Int?, startSec: Int64, endSec: Int64, text: String)] = [
+            (nil, 0, 2, "Начало звонка"),
+            (1, 3, 6, "Реплика первого голоса"),
+            (nil, 7, 9, "Понял"),
+            (2, 11, 15, "Реплика второго голоса")
+        ]
+
+        // Seed Mac A with two unnamed voices and export rev1.
+        let folderSeed = try await makeFolder("merge-voices-seed")
+        let (_, noteID, key) = try await recordAndProcess(
+            in: folderSeed, recordingID: recID, startedAt: startedAt, lines: lines
+        )
+        let rev1 = try await folderSeed.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+
+        // Mac A signs voice 1 BEFORE first reverse import.
+        let speakerAnna = try folderSeed.db.createSpeaker(named: "Алина Первая")
+        try await folderSeed.store.assign(.new(speakerAnna.displayName), to: .group(1),
+                                          in: key, externalID: speakerAnna.id.uuidString)
+        try await refreshTranscript(in: folderSeed, recordingID: recID)
+        try await folderSeed.close()
+
+        // Clone Mac A so clean import and crash-retry start from bit-for-bit identical state.
+        let cleanDir = root.appending(path: "merge-voices-clean")
+        let crashDir = root.appending(path: "merge-voices-crash")
+        try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
+        try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
+
+        let cleanDB = try MeetDatabase(url: cleanDir.appending(path: "meet.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
+                                    transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
+
+        let crashDB = try MeetDatabase(url: crashDir.appending(path: "meet.sqlite"))
+        let crashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
+                                    transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
+
+        // Mac B imports rev1, signs voice 2, and exports rev2.
+        let folderPeer = try await makeFolder("merge-voices-peer")
+        defer {
+            Task {
+                try? await folderClean.close()
+                try? await folderCrash.close()
+                try? await folderPeer.close()
+            }
+        }
+        let peerImport = try await folderPeer.transfer.importPackage(rev1, now: fixedNow)
+        XCTAssertEqual(peerImport, .applied(noteID: noteID))
+        let speakerBoris = try folderPeer.db.createSpeaker(named: "Богдан Второй")
+        try await folderPeer.store.assign(.new(speakerBoris.displayName), to: .group(2),
+                                          in: key, externalID: speakerBoris.id.uuidString)
+        try await refreshTranscript(in: folderPeer, recordingID: recID)
+        let rev2 = try await folderPeer.transfer.exportPackage(
+            noteID: noteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        // 1. Clean first reverse import on Mac A: BOTH names appear in recording, card, and search.
+        let cleanResult = try await folderClean.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(cleanResult, .applied(noteID: noteID))
+
+        let cleanReview = try await folderClean.store.review(key)
+        XCTAssertEqual(cleanReview.groupNames[1]?.externalID, speakerAnna.id.uuidString)
+        XCTAssertEqual(cleanReview.groupNames[2]?.externalID, speakerBoris.id.uuidString)
+        XCTAssertEqual(cleanReview.groupNames[1]?.name, "Алина Первая")
+        XCTAssertEqual(cleanReview.groupNames[2]?.name, "Богдан Второй")
+
+        let cleanNote = try XCTUnwrap(try folderClean.db.note(noteID))
+        XCTAssertTrue(cleanNote.transcript.contains("Алина Первая"))
+        XCTAssertTrue(cleanNote.transcript.contains("Богдан Второй"))
+        XCTAssertEqual(try folderClean.db.search("Алина").map(\.id), [noteID])
+        XCTAssertEqual(try folderClean.db.search("Богдан").map(\.id), [noteID])
+        XCTAssertEqual(try folderClean.db.appSearch("Алина").map(\.id), [noteID])
+        XCTAssertEqual(try folderClean.db.appSearch("Богдан").map(\.id), [noteID])
+        XCTAssertEqual(try folderClean.db.syncMeeting(noteID)?.origin, .own)
+
+        // 2. Interrupted right after recording DB write, then retried -> identical result.
+        do {
+            _ = try await folderCrash.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow) { step in
+                if step == .afterRecordingDB { throw CrashAfterRec() }
+            }
+            XCTFail("Expected simulated crash after recording DB")
+        } catch is CrashAfterRec {}
+        XCTAssertNil(try folderCrash.db.syncMeeting(noteID))
+        XCTAssertFalse(try XCTUnwrap(try folderCrash.db.note(noteID)).transcript.contains("Богдан Второй"))
+
+        let retryResult = try await folderCrash.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(retryResult, .applied(noteID: noteID))
+
+        let crashNote = try XCTUnwrap(try folderCrash.db.note(noteID))
+        XCTAssertEqual(crashNote, cleanNote)
+        XCTAssertEqual(try folderCrash.db.syncMeeting(noteID), try folderClean.db.syncMeeting(noteID))
+        let crashReview = try await folderCrash.store.review(key)
+        XCTAssertEqual(crashReview.groupNames[1]?.externalID, speakerAnna.id.uuidString)
+        XCTAssertEqual(crashReview.groupNames[2]?.externalID, speakerBoris.id.uuidString)
+        XCTAssertEqual(crashReview.meeting.turns.map(crashReview.author),
+                       cleanReview.meeting.turns.map(cleanReview.author))
+        XCTAssertEqual(try folderCrash.db.search("Алина").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.search("Богдан").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.appSearch("Алина").map(\.id), [noteID])
+        XCTAssertEqual(try folderCrash.db.appSearch("Богдан").map(\.id), [noteID])
+
+        // 3. Same voice signed differently on two Macs -> previous behavior (incoming wins).
+        let folderConflictA = try await makeFolder("merge-voices-conflict-a")
+        let folderConflictB = try await makeFolder("merge-voices-conflict-b")
+        defer {
+            Task {
+                try? await folderConflictA.close()
+                try? await folderConflictB.close()
+            }
+        }
+        let (conflictRecID, conflictNoteID, conflictKey) = try await recordAndProcess(
+            in: folderConflictA, startedAt: startedAt, lines: lines
+        )
+        let conflictRev1 = try await folderConflictA.transfer.exportPackage(noteID: conflictNoteID, writer: "mac-a", revision: 1)
+        _ = try await folderConflictB.transfer.importPackage(conflictRev1, now: fixedNow)
+
+        let localConflictSpeaker = try folderConflictA.db.createSpeaker(named: "Дарья Местная")
+        try await folderConflictA.store.assign(.new(localConflictSpeaker.displayName), to: .group(1),
+                                               in: conflictKey, externalID: localConflictSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderConflictA, recordingID: conflictRecID)
+
+        let peerConflictSpeaker = try folderConflictB.db.createSpeaker(named: "Егор Входящий")
+        try await folderConflictB.store.assign(.new(peerConflictSpeaker.displayName), to: .group(1),
+                                               in: conflictKey, externalID: peerConflictSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderConflictB, recordingID: conflictRecID)
+        let conflictRev2 = try await folderConflictB.transfer.exportPackage(
+            noteID: conflictNoteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        let conflictImport = try await folderConflictA.transfer.importPackage(conflictRev2, localWriter: "mac-a", now: fixedNow)
+        XCTAssertEqual(conflictImport, .applied(noteID: conflictNoteID))
+
+        let conflictReview = try await folderConflictA.store.review(conflictKey)
+        XCTAssertEqual(conflictReview.groupNames[1]?.externalID, peerConflictSpeaker.id.uuidString)
+        XCTAssertEqual(conflictReview.groupNames[1]?.name, "Егор Входящий")
+        let conflictNote = try XCTUnwrap(try folderConflictA.db.note(conflictNoteID))
+        XCTAssertTrue(conflictNote.transcript.contains("Егор Входящий"))
+        XCTAssertFalse(conflictNote.transcript.contains("Дарья Местная"))
+        XCTAssertEqual(try folderConflictA.db.search("Егор").map(\.id), [conflictNoteID])
+        XCTAssertEqual(try folderConflictA.db.search("Дарья"), [])
+
+        // 4. End-to-end P1 regression: Mac A manually signs voice 1 BEFORE export, Mac B forgets
+        // that person and signs voice 2 -> Mac A's first reverse import must NOT resurrect voice 1
+        // in recording, card, or search (both clean and after recording-DB crash retry).
+        let folderDelSeed = try await makeFolder("merge-voices-forget-seed")
+        let (delRecID, delNoteID, delKey) = try await recordAndProcess(
+            in: folderDelSeed, startedAt: startedAt, lines: lines
+        )
+        let deletedSpeaker = try folderDelSeed.db.createSpeaker(named: "Жанна Удалённая")
+        try await folderDelSeed.store.assign(.new(deletedSpeaker.displayName), to: .group(1),
+                                             in: delKey, externalID: deletedSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderDelSeed, recordingID: delRecID)
+        let delRev1 = try await folderDelSeed.transfer.exportPackage(noteID: delNoteID, writer: "mac-a", revision: 1)
+        try await folderDelSeed.close()
+
+        let delCleanDir = root.appending(path: "merge-voices-forget-clean")
+        let delCrashDir = root.appending(path: "merge-voices-forget-crash")
+        try FileManager.default.copyItem(at: folderDelSeed.root, to: delCleanDir)
+        try FileManager.default.copyItem(at: folderDelSeed.root, to: delCrashDir)
+        let delCleanDB = try MeetDatabase(url: delCleanDir.appending(path: "meet.sqlite"))
+        let delCleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: delCleanDir.appending(path: "LocalCalls")))
+        let folderDelClean = FolderRig(root: delCleanDir, db: delCleanDB, store: delCleanStore,
+                                       transfer: SyncMeetingTransfer(database: delCleanDB, store: delCleanStore))
+        let delCrashDB = try MeetDatabase(url: delCrashDir.appending(path: "meet.sqlite"))
+        let delCrashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: delCrashDir.appending(path: "LocalCalls")))
+        let folderDelCrash = FolderRig(root: delCrashDir, db: delCrashDB, store: delCrashStore,
+                                       transfer: SyncMeetingTransfer(database: delCrashDB, store: delCrashStore))
+        let folderDelPeer = try await makeFolder("merge-voices-forget-peer")
+        defer {
+            Task {
+                try? await folderDelClean.close()
+                try? await folderDelCrash.close()
+                try? await folderDelPeer.close()
+            }
+        }
+
+        _ = try await folderDelPeer.transfer.importPackage(delRev1, now: fixedNow)
+        _ = try await folderDelPeer.store.forget(externalID: deletedSpeaker.id.uuidString)
+        let peerNewSpeaker = try folderDelPeer.db.createSpeaker(named: "Захар Новый")
+        try await folderDelPeer.store.assign(.new(peerNewSpeaker.displayName), to: .group(2),
+                                             in: delKey, externalID: peerNewSpeaker.id.uuidString)
+        try await refreshTranscript(in: folderDelPeer, recordingID: delRecID)
+        let delRev2 = try await folderDelPeer.transfer.exportPackage(
+            noteID: delNoteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        _ = try await folderDelClean.transfer.importPackage(delRev2, localWriter: "mac-a", now: fixedNow)
+        do {
+            _ = try await folderDelCrash.transfer.importPackage(delRev2, localWriter: "mac-a", now: fixedNow) { step in
+                if step == .afterRecordingDB { throw CrashAfterRec() }
+            }
+            XCTFail("Expected simulated crash after recording DB")
+        } catch is CrashAfterRec {}
+        _ = try await folderDelCrash.transfer.importPackage(delRev2, localWriter: "mac-a", now: fixedNow)
+
+        for rig in [folderDelClean, folderDelCrash] {
+            let rev = try await rig.store.review(delKey)
+            XCTAssertNil(rev.groupNames[1])
+            XCTAssertEqual(rev.groupNames[2]?.externalID, peerNewSpeaker.id.uuidString)
+            let note = try XCTUnwrap(try rig.db.note(delNoteID))
+            XCTAssertFalse(note.transcript.contains("Жанна Удалённая"))
+            XCTAssertTrue(note.transcript.contains("Захар Новый"))
+            XCTAssertEqual(try rig.db.search("Жанна"), [])
+            XCTAssertEqual(try rig.db.search("Захар").map(\.id), [delNoteID])
+        }
+        XCTAssertEqual(try folderDelCrash.db.note(delNoteID), try folderDelClean.db.note(delNoteID))
+        XCTAssertEqual(try folderDelCrash.db.syncMeeting(delNoteID), try folderDelClean.db.syncMeeting(delNoteID))
+    }
+
+    func testReceiverMergesDisjointSpeakerNamesAcrossMacsAndKeepsLocalOnSameVoiceConflict() async throws {
+        let folderA = try await makeFolder("merge-receiver-a")
+        let folderB = try await makeFolder("merge-receiver-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let startedAt = Date(timeIntervalSince1970: 1_798_700_000)
+        let lines: [(Int?, Int64, Int64, String)] = [
+            (nil, 0, 2, "Opening remark"),
+            (1, 3, 6, "First remote voice line"),
+            (2, 7, 10, "Second remote voice line"),
+            (3, 11, 14, "Third remote voice line"),
+            (1, 15, 18, "First remote voice second turn")
+        ]
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            startedAt: startedAt,
+            lines: lines
+        )
+        let rev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let import1 = try await folderB.transfer.importPackage(rev1)
+        XCTAssertEqual(import1, .applied(noteID: noteID))
+
+        // On receiving Mac B: sign voice 1 ("Clara Local") and voice 2 ("Owen Local").
+        let claraLocal = try folderB.db.createSpeaker(named: "Clara Local")
+        let owenLocal = try folderB.db.createSpeaker(named: "Owen Local")
+        try await folderB.store.assign(.new(claraLocal.displayName), to: .group(1),
+                                       in: key, externalID: claraLocal.id.uuidString)
+        try await folderB.store.assign(.new(owenLocal.displayName), to: .group(2),
+                                       in: key, externalID: owenLocal.id.uuidString)
+        try await refreshTranscript(in: folderB, recordingID: recID)
+
+        // On origin Mac A: sign conflicting voice 2 ("Victor Remote") and disjoint voice 3 ("Maya Remote").
+        let victorRemote = try folderA.db.createSpeaker(named: "Victor Remote")
+        let mayaRemote = try folderA.db.createSpeaker(named: "Maya Remote")
+        try await folderA.store.assign(.new(victorRemote.displayName), to: .group(2),
+                                       in: key, externalID: victorRemote.id.uuidString)
+        try await folderA.store.assign(.new(mayaRemote.displayName), to: .group(3),
+                                       in: key, externalID: mayaRemote.id.uuidString)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+        let rev2 = try await folderA.transfer.exportPackage(
+            noteID: noteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+
+        let import2 = try await folderB.transfer.importPackage(rev2)
+        XCTAssertEqual(import2, .applied(noteID: noteID))
+
+        // AC3: Disjoint voices from both Macs (Clara Local + Maya Remote) are visible together.
+        // AC4: Conflicting voice 2 keeps receiving Mac's local name (Owen Local, NOT Victor Remote).
+        let review2B = try await folderB.store.review(key)
+        XCTAssertEqual(review2B.groupNames[1]?.externalID, claraLocal.id.uuidString)
+        XCTAssertEqual(review2B.groupNames[1]?.name, "Clara Local")
+        XCTAssertEqual(review2B.groupNames[2]?.externalID, owenLocal.id.uuidString)
+        XCTAssertEqual(review2B.groupNames[2]?.name, "Owen Local")
+        XCTAssertEqual(review2B.groupNames[3]?.externalID, mayaRemote.id.uuidString)
+        XCTAssertEqual(review2B.groupNames[3]?.name, "Maya Remote")
+
+        let note2B = try XCTUnwrap(try folderB.db.note(noteID))
+        XCTAssertTrue(note2B.transcript.contains("Clara Local"))
+        XCTAssertTrue(note2B.transcript.contains("Owen Local"))
+        XCTAssertTrue(note2B.transcript.contains("Maya Remote"))
+        XCTAssertFalse(note2B.transcript.contains("Victor Remote"))
+        XCTAssertEqual(try folderB.db.search("Clara").map(\.id), [noteID])
+        XCTAssertEqual(try folderB.db.search("Owen").map(\.id), [noteID])
+        XCTAssertEqual(try folderB.db.search("Maya").map(\.id), [noteID])
+        XCTAssertEqual(try folderB.db.search("Victor"), [])
+
+        // Subsequent Rev 3: Mac A changes untouched voice 3 -> "Nora Remote" while keeping voice 2 = Victor Remote.
+        // Mac B must still keep local voice 1 & voice 2 AND adopt updated voice 3.
+        let noraRemote = try folderA.db.createSpeaker(named: "Nora Remote")
+        try await folderA.store.assign(.new(noraRemote.displayName), to: .group(3),
+                                       in: key, externalID: noraRemote.id.uuidString)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+        let rev3 = try await folderA.transfer.exportPackage(
+            noteID: noteID, writer: "mac-a", revision: 3, baseRevision: 2, baseWriter: "mac-a"
+        )
+        let import3 = try await folderB.transfer.importPackage(rev3)
+        XCTAssertEqual(import3, .applied(noteID: noteID))
+
+        let review3B = try await folderB.store.review(key)
+        XCTAssertEqual(review3B.groupNames[1]?.externalID, claraLocal.id.uuidString)
+        XCTAssertEqual(review3B.groupNames[2]?.externalID, owenLocal.id.uuidString)
+        XCTAssertEqual(review3B.groupNames[3]?.externalID, noraRemote.id.uuidString)
+        let note3B = try XCTUnwrap(try folderB.db.note(noteID))
+        XCTAssertTrue(note3B.transcript.contains("Clara Local"))
+        XCTAssertTrue(note3B.transcript.contains("Owen Local"))
+        XCTAssertTrue(note3B.transcript.contains("Nora Remote"))
+        XCTAssertFalse(note3B.transcript.contains("Victor Remote"))
+
+        // Also verify same-voice conflict when ONLY a single voice exists (pure AC4): local name stays
+        // and transcript is never overwritten with incoming name.
+        let folderSoloA = try await makeFolder("merge-solo-a")
+        let folderSoloB = try await makeFolder("merge-solo-b")
+        defer { Task { try? await folderSoloA.close(); try? await folderSoloB.close() } }
+        let (soloRecID, soloNoteID, soloKey) = try await recordAndProcess(
+            in: folderSoloA,
+            startedAt: startedAt,
+            lines: [(nil, 0, 2, "Hi"), (1, 3, 6, "Solo remote utterance")]
+        )
+        let soloRev1 = try await folderSoloA.transfer.exportPackage(noteID: soloNoteID, writer: "mac-a", revision: 1)
+        _ = try await folderSoloB.transfer.importPackage(soloRev1)
+
+        let localSolo = try folderSoloB.db.createSpeaker(named: "Helena Local")
+        try await folderSoloB.store.assign(.new(localSolo.displayName), to: .group(1),
+                                           in: soloKey, externalID: localSolo.id.uuidString)
+        try await refreshTranscript(in: folderSoloB, recordingID: soloRecID)
+
+        let remoteSolo = try folderSoloA.db.createSpeaker(named: "Marcus Remote")
+        try await folderSoloA.store.assign(.new(remoteSolo.displayName), to: .group(1),
+                                           in: soloKey, externalID: remoteSolo.id.uuidString)
+        try await refreshTranscript(in: folderSoloA, recordingID: soloRecID)
+        let soloRev2 = try await folderSoloA.transfer.exportPackage(
+            noteID: soloNoteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        _ = try await folderSoloB.transfer.importPackage(soloRev2)
+
+        let soloReviewB = try await folderSoloB.store.review(soloKey)
+        XCTAssertEqual(soloReviewB.groupNames[1]?.externalID, localSolo.id.uuidString)
+        let soloNoteB = try XCTUnwrap(try folderSoloB.db.note(soloNoteID))
+        XCTAssertTrue(soloNoteB.transcript.contains("Helena Local"))
+        XCTAssertFalse(soloNoteB.transcript.contains("Marcus Remote"))
+
+        // Verify Undo history preservation (both group and multi-step line edits) after merging disjoint updates:
+        // Rev 1 has Voice 1 = Anna; Mac B re-signs Voice 1 -> Vera and edits a line twice (Olga -> Pavel);
+        // Mac A signs Voice 2 = Boris (Rev 2). After import on Mac B:
+        // - Voice 1 = Vera, Voice 2 = Boris, line = Pavel.
+        // - Undo steps back cleanly: line -> Olga, then Voice 1 -> Anna (never unnamed!).
+        let folderUndoA = try await makeFolder("merge-undo-a")
+        let folderUndoB = try await makeFolder("merge-undo-b")
+        defer { Task { try? await folderUndoA.close(); try? await folderUndoB.close() } }
+        let (undoRecID, undoNoteID, undoKey) = try await recordAndProcess(
+            in: folderUndoA,
+            startedAt: startedAt,
+            lines: [
+                (nil, 0, 2, "Intro"),
+                (1, 3, 6, "First voice turn"),
+                (2, 7, 10, "Second voice turn"),
+                (1, 11, 14, "Line to edit twice")
+            ]
+        )
+        let anna = try folderUndoA.db.createSpeaker(named: "Anna Accepted")
+        try await folderUndoA.store.assign(.new(anna.displayName), to: .group(1),
+                                           in: undoKey, externalID: anna.id.uuidString)
+        try await refreshTranscript(in: folderUndoA, recordingID: undoRecID)
+        let undoRev1 = try await folderUndoA.transfer.exportPackage(noteID: undoNoteID, writer: "mac-a", revision: 1)
+        _ = try await folderUndoB.transfer.importPackage(undoRev1)
+
+        let vera = try folderUndoB.db.createSpeaker(named: "Vera Local")
+        let olga = try folderUndoB.db.createSpeaker(named: "Olga LineOne")
+        let pavel = try folderUndoB.db.createSpeaker(named: "Pavel LineTwo")
+        try await folderUndoB.store.assign(.new(vera.displayName), to: .group(1),
+                                           in: undoKey, externalID: vera.id.uuidString)
+        let undoReviewBefore = try await folderUndoB.store.review(undoKey)
+        let editedLineTurn = try XCTUnwrap(undoReviewBefore.meeting.turns.filter { $0.channel == .remote }.last)
+        try await folderUndoB.store.assign(.new(olga.displayName), to: .turn(editedLineTurn.id),
+                                           in: undoKey, externalID: olga.id.uuidString)
+        try await folderUndoB.store.assign(.new(pavel.displayName), to: .turn(editedLineTurn.id),
+                                           in: undoKey, externalID: pavel.id.uuidString)
+        try await refreshTranscript(in: folderUndoB, recordingID: undoRecID)
+
+        let boris = try folderUndoA.db.createSpeaker(named: "Boris Remote")
+        try await folderUndoA.store.assign(.new(boris.displayName), to: .group(2),
+                                           in: undoKey, externalID: boris.id.uuidString)
+        try await refreshTranscript(in: folderUndoA, recordingID: undoRecID)
+        let undoRev2 = try await folderUndoA.transfer.exportPackage(
+            noteID: undoNoteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        let undoImport2 = try await folderUndoB.transfer.importPackage(undoRev2)
+        XCTAssertEqual(undoImport2, .applied(noteID: undoNoteID))
+
+        let afterMerge = try await folderUndoB.store.review(undoKey)
+        XCTAssertEqual(afterMerge.groupNames[1]?.externalID, vera.id.uuidString)
+        XCTAssertEqual(afterMerge.groupNames[2]?.externalID, boris.id.uuidString)
+        XCTAssertEqual(afterMerge.authors[editedLineTurn.id]?.externalID, pavel.id.uuidString)
+
+        // Undo 1: Pavel -> Olga (multi-step line edit history preserved!)
+        try await folderUndoB.store.undoAssignment(in: undoKey)
+        let afterUndo1 = try await folderUndoB.store.review(undoKey)
+        XCTAssertEqual(afterUndo1.authors[editedLineTurn.id]?.externalID, olga.id.uuidString)
+        XCTAssertEqual(afterUndo1.groupNames[1]?.externalID, vera.id.uuidString)
+
+        // Undo 2: Olga -> Vera (falls back to voice 1 group)
+        try await folderUndoB.store.undoAssignment(in: undoKey)
+        let afterUndo2 = try await folderUndoB.store.review(undoKey)
+        XCTAssertNil(afterUndo2.authors[editedLineTurn.id])
+        XCTAssertEqual(afterUndo2.author(of: editedLineTurn), "Vera Local")
+
+        // Undo 3: Vera -> Anna (previous accepted group name preserved!)
+        try await folderUndoB.store.undoAssignment(in: undoKey)
+        let afterUndo3 = try await folderUndoB.store.review(undoKey)
+        XCTAssertEqual(afterUndo3.groupNames[1]?.externalID, anna.id.uuidString,
+                       "Undoing local group edit after merge must restore prior accepted name Anna")
+        XCTAssertEqual(afterUndo3.groupNames[2]?.externalID, boris.id.uuidString)
     }
 }

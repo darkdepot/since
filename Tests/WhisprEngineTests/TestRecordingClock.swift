@@ -4,6 +4,23 @@ import Testing
 import WhisprCore
 @testable import WhisprMeetings
 
+/// Runs test tasks whose synchronous hooks wait on semaphores on a dedicated queue
+/// so they never occupy a thread of Swift's cooperative pool.
+final class TestBlockingExecutor: TaskExecutor, @unchecked Sendable {
+    private let queue: DispatchQueue
+
+    init(_ label: String) {
+        queue = DispatchQueue(label: "test.\(label)")
+    }
+
+    func enqueue(_ job: consuming ExecutorJob) {
+        let unowned = UnownedJob(job)
+        queue.async {
+            unowned.runSynchronously(on: self.asUnownedTaskExecutor())
+        }
+    }
+}
+
 /// Only the owning test advances recording time. A deadline may already have
 /// passed when its sleeping task first gets scheduled.
 final class TestRecordingClock: RecordingDeadlineClock, Sendable {

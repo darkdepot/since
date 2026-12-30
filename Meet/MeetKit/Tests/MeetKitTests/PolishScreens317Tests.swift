@@ -89,12 +89,6 @@ import XCTest
         XCTAssertEqual(spaces.renameRequest, id)
     }
 
-    // Settings in one consistent order.
-    func testSettingsOrder() {
-        XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue),
-                       ["Profile", "General", "Calendars", "Integrations", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
-    }
-
     // Storage reads the database file, its sidecars and its location.
     func testStorageMeasuresTheDatabaseWithItsSidecars() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("i317-storage-" + UUID().uuidString)

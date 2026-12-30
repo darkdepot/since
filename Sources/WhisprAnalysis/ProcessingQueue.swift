@@ -138,7 +138,8 @@ public actor ProcessingQueue {
         excluding: Set<UUID> = [],
         modelVersion: String = VoiceMemory.modelVersion,
         embedProvider: () async throws -> (@Sendable ([Int16]) throws -> [Float]?),
-        yieldToRecording: Bool = true
+        yieldToRecording: Bool = true,
+        reusingSource: (meeting: UUID, parts: [AudioPart], packed: PackedAudio?, source: MeetingStore.RemoteSampleSource)? = nil
     ) async throws {
         try Task.checkCancellation()
         if yieldToRecording {
@@ -158,7 +159,13 @@ public actor ProcessingQueue {
                 guard !(try await store.hasActiveRecording()) else { return }
             }
             let source: MeetingStore.RemoteSampleSource
-            if let existing = currentSource, existing.meeting == work.meeting {
+            if let reused = reusingSource,
+               reused.meeting == work.meeting,
+               reused.packed == work.packedAudio,
+               reused.parts.count == work.parts.count,
+               zip(reused.parts, work.parts).allSatisfy({ $0.file == $1.file && $0.sha256 == $1.sha256 && $0.sampleCount == $1.sampleCount }) {
+                source = reused.source
+            } else if let existing = currentSource, existing.meeting == work.meeting {
                 source = existing.source
             } else {
                 source = MeetingStore.RemoteSampleSource(parts: work.parts, packed: work.packedAudio,
@@ -187,6 +194,8 @@ public actor ProcessingQueue {
         let remoteParts = recording.tracks.first(where: { $0.channel == .remote })?.parts ?? []
         guard !remoteParts.isEmpty else { return [:] }
         let remotePacked = try await store.packedAudio(for: recording.id, channel: .remote)
+        let source = MeetingStore.RemoteSampleSource(parts: remoteParts, packed: remotePacked,
+                                                     onPackedVerify: onPackedVerify)
         var cachedEmbed: (@Sendable ([Int16]) throws -> [Float]?)?
         func loadEmbed() async throws -> (@Sendable ([Int16]) throws -> [Float]?) {
             if let cachedEmbed { return cachedEmbed }
@@ -195,14 +204,16 @@ public actor ProcessingQueue {
             return embed
         }
         do {
-            try await syncPendingVoiceFingerprints(embedProvider: loadEmbed, yieldToRecording: false)
+            try await syncPendingVoiceFingerprints(
+                embedProvider: loadEmbed,
+                yieldToRecording: false,
+                reusingSource: (recording.id, remoteParts, remotePacked, source)
+            )
             try Task.checkCancellation()
             let memory = try await store.voiceMemory()
             guard !memory.isEmpty else { return [:] }
             let rejections = try await store.voiceRejections()
             let embed = try await loadEmbed()
-            let source = MeetingStore.RemoteSampleSource(parts: remoteParts, packed: remotePacked,
-                                                         onPackedVerify: onPackedVerify)
             var names: [Int: String] = [:]
             for (voice, intervals) in eligible {
                 try Task.checkCancellation()

@@ -132,16 +132,19 @@ extension MeetDatabase {
     }
 
     func beginRecording(_ id: UUID, for meeting: MeetMeeting?, at start: Date, callApp: String? = nil,
-                        continuation: RecordingContinuation? = nil) async throws {
+                        continuation: RecordingContinuation? = nil,
+                        syncEligible: Bool = false,
+                        syncAccountHash: String? = nil) async throws {
         try await writer.write { db in
             if let meeting { try Self.store(meeting, in: db, profileColor: self.profileColor()) }
             let app = meeting == nil ? callApp?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
             let name = app?.isEmpty == true ? nil : app
             let title = meeting == nil ? RecordingNote.callTitle(name) : nil
+            let startTimestamp = Self.timestamp(start)
             try db.execute(sql: """
                 INSERT INTO recordingIntents(recordingID, meetingID, startedAt, callTitle, callApp)
                 VALUES (?, ?, ?, ?, ?)
-                """, arguments: [id.uuidString, meeting?.id.uuidString, Self.timestamp(start), title, name])
+                """, arguments: [id.uuidString, meeting?.id.uuidString, startTimestamp, title, name])
             if let link = continuation {
                 guard id == link.id, id != link.original, try !Self.isDeleted(RecordingNote.source(link.original), in: db)
                 else { throw MeetReadError.notFound }
@@ -151,6 +154,20 @@ extension MeetDatabase {
                 try db.execute(sql: """
                     INSERT INTO recordingContinuations(recordingID,noteID,offsetUS,gapUS) VALUES (?,?,?,?)
                     """, arguments: [id.uuidString, RecordingNote.id(link.original).uuidString, link.offsetUS, link.gapUS])
+            } else if syncEligible {
+                let resolvedHash: String
+                if let hash = syncAccountHash, !hash.isEmpty {
+                    resolvedHash = hash
+                } else {
+                    resolvedHash = Self.pendingSyncAccountHash
+                }
+                try Self.enqueueOwnSyncMeeting(
+                    noteID: RecordingNote.id(id),
+                    accountHash: resolvedHash,
+                    sortTime: startTimestamp,
+                    now: start,
+                    in: db
+                )
             }
         }
     }
@@ -158,6 +175,10 @@ extension MeetDatabase {
     private static func cancelRecordingIntent(_ raw: String, in db: Database) throws {
         try db.execute(sql: "DELETE FROM recordingContinuations WHERE recordingID=? AND completed=0", arguments: [raw])
         try db.execute(sql: "DELETE FROM recordingIntents WHERE recordingID=?", arguments: [raw])
+        if let id = UUID(uuidString: raw) {
+            try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=? AND origin='own' AND revision=0",
+                           arguments: [RecordingNote.id(id).uuidString])
+        }
     }
 
     func cancelRecordingIntent(_ id: UUID) async throws {
@@ -209,16 +230,22 @@ extension MeetDatabase {
 
     func updateRecording(_ id: UUID, status: TranscriptStatus, seconds: Int, text: String = "", revision: Int64? = nil) async throws {
         let hash = status == .ready ? Self.hash(text) : ""
-        try await writer.write { db in
+        let noteID = RecordingNote.id(id)
+        let dirty = try await writer.write { db -> Bool in
             let source = RecordingNote.source(id)
-            guard try !Self.isDeleted(source, in: db), try !Self.editLocked(RecordingNote.id(id), in: db) else { return }
-            if let revision, try Self.recordingRevision(id, in: db) != revision { return }
+            guard try !Self.isDeleted(source, in: db), try !Self.editLocked(noteID, in: db) else { return false }
+            if let revision, try Self.recordingRevision(id, in: db) != revision { return false }
             try db.execute(sql: """
                 UPDATE notes SET transcriptStatus=?, durationSeconds=?, transcript=?, transcriptSHA256=?
                 WHERE id=? AND plaudID=? AND
                     (transcriptStatus<>? OR durationSeconds<>? OR transcript<>? OR transcriptSHA256<>?)
-                """, arguments: [status.rawValue, seconds, text, hash, RecordingNote.id(id).uuidString, source,
+                """, arguments: [status.rawValue, seconds, text, hash, noteID.uuidString, source,
                                  status.rawValue, seconds, text, hash])
+            if status == .ready && db.changesCount > 0 {
+                return try Self.markOwnSyncMeetingDirty(noteID, at: syncClock(), in: db)
+            }
+            return false
         }
+        if dirty { notifySyncDirty() }
     }
 }

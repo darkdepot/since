@@ -20,6 +20,83 @@ All build, signing, notarization, packaging, and Sparkle appcast steps live in `
 | `APP_STORE_CONNECT_API_ISSUER_ID` | App Store Connect API Issuer ID (UUID). |
 | `SPARKLE_PRIVATE_ED_KEY` | Single-line Ed25519 private key exported with Sparkle `generate_keys -x`. Passed to `generate_appcast` via stdin only. |
 | `SPARKLE_PUBLIC_ED_KEY` | Matching 32-byte base64 Ed25519 public key embedded into `Since.app` (`SUPublicEDKey`). |
+| `ICLOUD_CONTAINER` | Optional (paired with `DEVELOPER_ID_PROFILE_BASE64`). CloudKit container identifier (for example, `iCloud.com.example.since`). Leave both unset to build without iCloud sync. |
+| `DEVELOPER_ID_PROFILE_BASE64` | Optional (paired with `ICLOUD_CONTAINER`). Base64-encoded macOS Developer ID provisioning profile (`base64 -i Since_Developer_ID.provisionprofile \| tr -d '\n'`). |
+
+## Optional iCloud sync setup
+
+Set both `ICLOUD_CONTAINER` and `DEVELOPER_ID_PROFILE_BASE64` in the `release` environment to ship Since with iCloud sync enabled. Leave both empty to build without iCloud sync; setting only one fails before archiving.
+
+### 1. Create the Developer ID provisioning profile
+
+1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since (`io.darkdepot.meet`), enable **iCloud** with **CloudKit**, attach your iCloud container, and enable **Push Notifications** (required for the `com.apple.developer.aps-environment` entitlement used by CloudKit sync).
+2. Under **Profiles**, create a **Developer ID** provisioning profile for macOS targeting that App ID and select the same `Developer ID Application` certificate stored in `DEVELOPER_ID_CERTIFICATE_P12_BASE64`.
+3. Download the `.provisionprofile` file, encode it without newlines (`base64 -i Since_Developer_ID.provisionprofile | tr -d '\n'`), and save it to `DEVELOPER_ID_PROFILE_BASE64` alongside `ICLOUD_CONTAINER`.
+
+During a release build, `script/release.sh` validates the profile before archiving (not expired, matches `APPLE_TEAM_ID`, Developer ID with `ProvisionsAllDevices`, matches the app bundle ID, allows `ICLOUD_CONTAINER`, `CloudKit`, and `Production`, and contains the signing certificate), installs it temporarily for the app target only, verifies the built app embeds the same profile and `Production` CloudKit entitlements, and removes the temporary profile on exit (both on success and on error) without touching other profiles on the Mac.
+
+### 2. Deploy the CloudKit schema to Production
+
+Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the `Meeting` and `Audio` record types must exist in Production before the first iCloud-enabled release. Since stores records only in each user's private database (in custom zones `content` and `audio` created automatically by the app).
+
+1. Create a CloudKit Management Token in **CloudKit Console** (**Tokens › CloudKit Management Tokens**) and save it locally:
+
+```sh
+xcrun cktool save-token
+```
+
+2. Save the schema below to `since-schema.ckdb`:
+
+```text
+DEFINE SCHEMA
+
+    RECORD TYPE Meeting (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        audio           ENCRYPTED STRING,
+        baseRevision    ENCRYPTED INT64,
+        baseWriter      ENCRYPTED STRING,
+        content         ASSET,
+        contentSHA256   ENCRYPTED STRING,
+        deletedAt       ENCRYPTED STRING,
+        format          ENCRYPTED INT64,
+        minReader       ENCRYPTED INT64,
+        revision        ENCRYPTED INT64,
+        writer          ENCRYPTED STRING
+    );
+
+    RECORD TYPE Audio (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        bytes           ENCRYPTED INT64,
+        file            ASSET,
+        format          ENCRYPTED INT64,
+        frames          ENCRYPTED INT64,
+        sha256          ENCRYPTED STRING
+    );
+```
+
+3. Import the schema into **Development** with `cktool`:
+
+```sh
+xcrun cktool import-schema \
+  --team-id "<APPLE_TEAM_ID>" \
+  --container-id "<ICLOUD_CONTAINER>" \
+  --environment development \
+  --validate \
+  --file since-schema.ckdb
+```
+
+4. Open **CloudKit Console** for your container, verify both `Meeting` and `Audio` record types in **Development**, and choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
+5. Repeat these steps whenever a future release introduces new record types or fields (CloudKit Production schema deployments are additive).
 
 ## How to cut a release
 

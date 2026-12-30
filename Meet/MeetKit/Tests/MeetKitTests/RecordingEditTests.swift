@@ -1597,7 +1597,6 @@ extension RecordingEditTests {
             try await f.store.disk.db.write { db in
                 try db.execute(sql: "UPDATE runs SET status='failed' WHERE id=?", arguments: [nextRun.id.uuidString])
             }
-            f.controller.scheduler?.include(meeting: f.id)
         }
 
         let expectedStatus: TranscriptStatus = initialRunStatus == .failed ? .failed : .processing
@@ -1646,9 +1645,8 @@ extension RecordingEditTests {
                       "Live piece D must remain in backup while continuation run is \(initialRunStatus.rawValue)")
 
         // Let the continuation run complete in the same session without restarting the app (even while A still fails).
-        if initialRunStatus == .queued {
-            f.controller.scheduler?.include(meeting: f.id)
-        } else {
+        f.controller.scheduler?.include(meeting: f.id)
+        if initialRunStatus == .failed {
             await f.controller.retry(f.id)
         }
 

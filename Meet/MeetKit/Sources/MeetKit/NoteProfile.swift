@@ -76,12 +76,23 @@ extension MeetDatabase {
                                        icon: CardIcon? = nil, materializing meeting: MeetMeeting?) throws -> NoteFeedItem {
         let title = try title.map { try Self.validatedCardText($0, field: "title") }
         let description = try description.map { try Self.validatedCardText($0, field: "description") }
-        return try writer.write { db in try writeCard(target, title: title, description: description, icon: icon, materializing: meeting, in: db) }
+        let (result, syncDirty) = try writer.write { db -> (NoteFeedItem, Bool) in
+            var dirty = false
+            let item = try writeCard(target, title: title, description: description, icon: icon, materializing: meeting, syncDirty: &dirty, in: db)
+            return (item, dirty)
+        }
+        if syncDirty { notifySyncDirty() }
+        return result
     }
     /// The body of `updateCard` inside the caller's write transaction; title and
     /// description are already validated.
     func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: MeetMeeting?,
                    in db: Database) throws -> NoteFeedItem {
+        var ignoredDirty = false
+        return try writeCard(target, title: title, description: description, icon: icon, materializing: meeting, syncDirty: &ignoredDirty, in: db)
+    }
+    func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: MeetMeeting?,
+                   syncDirty: inout Bool, in db: Database) throws -> NoteFeedItem {
         if let meeting, case .reference(let reference) = target, meeting.id.uuidString == reference,
            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ? UNION ALL SELECT 1 FROM meetings WHERE id = ?)",
                              arguments: [reference, reference]) == false {
@@ -109,7 +120,15 @@ extension MeetDatabase {
         case .clear?: value = ""
         case nil: value = nil
         }
-        if let title { try Self.storeTitle(title, seq: Self.nextWriteSequence(in: db), for: card.id, in: db) }
+        if let title {
+            let previousTitle = try String.fetchOne(db, sql: "SELECT title FROM noteTitles WHERE id = ?", arguments: [card.id.uuidString])
+            try Self.storeTitle(title, seq: Self.nextWriteSequence(in: db), for: card.id, in: db)
+            if previousTitle != title {
+                if try Self.markOwnSyncMeetingDirty(card.id, at: syncClock(), in: db) {
+                    syncDirty = true
+                }
+            }
+        }
         if description != nil || value != nil {
             try Self.ensureProfile(card.id, color: card.tileColor, in: db)
         }

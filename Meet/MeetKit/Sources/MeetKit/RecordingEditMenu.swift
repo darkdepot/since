@@ -194,6 +194,7 @@ struct TrimmedPieceRow: Equatable, Identifiable, Sendable {
 extension MeetModel {
     /// «Undo split» and «Restore trimmed…» for the open card; empty for other cards.
     func recordingEditActions(for note: NoteFeedItem) -> [MeetGlassMenuItem] {
+        guard note.recording?.isReceivedSync != true else { return [] }
         let state = selectedRecordingEdits
         guard let recording = state.recordingID, recording == note.recording?.recordingID, let controller = recordings,
               controller.store != nil, !controller.resetting else { return [] }
