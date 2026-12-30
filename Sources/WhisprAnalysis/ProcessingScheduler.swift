@@ -20,6 +20,8 @@ public final class ProcessingScheduler {
     private var recordingActive = false
     private var excluded: Set<UUID> = []
     private var deletionsInProgress: Set<UUID> = []
+    public var onProcessingActiveChanged: (@MainActor (Bool) -> Void)?
+    public var isProcessing: Bool { active != nil }
 
     public convenience init(queue: ProcessingQueue, excluding meetings: Set<UUID> = [],
                             voiceMemoryEnabled: Bool = false) {
@@ -182,7 +184,11 @@ public final class ProcessingScheduler {
             }
         }
         active = (meeting, task)
-        defer { active = nil }
+        onProcessingActiveChanged?(true)
+        defer {
+            active = nil
+            onProcessingActiveChanged?(false)
+        }
         update(.modelFailure(runID: run.id, failure: nil))
         do {
             // Deletion and the observer both cancel this task. Join it through catalog cleanup.

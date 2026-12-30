@@ -13,6 +13,7 @@ import WhisprMeetings
                 devices: @escaping () async -> RecordingDevices = { await RecordingDevices.read() }) {
         let key = transcript.key, turn = line.turn
         toggle(line.id, meeting: key.meetingID, controller: controller, failure: "Couldn’t play this line.", devices: devices) { store, output in
+            try await controller.ensureAudioReady(for: key.meetingID, channel: turn.channel)
             try await store.play(turn, in: key, outputDeviceID: output)
         }
     }
@@ -48,9 +49,13 @@ import WhisprMeetings
             } catch {
                 // Another excerpt of this meeting took the output (the trim window): the line stops quietly.
                 guard !Task.isCancelled, !(error is CancellationError) else { return }
-                self.error = error is RecordingPreferences.Failure
-                    ? "Output unavailable. Choose an output in Recording settings."
-                    : failure
+                if error is RecordingPreferences.Failure {
+                    self.error = "Output unavailable. Choose an output in Recording settings."
+                } else if error as? MeetingAudioError == .audioNotDownloaded {
+                    self.error = "Audio is not downloaded yet."
+                } else {
+                    self.error = failure
+                }
                 await releaseListener()
             }
         }

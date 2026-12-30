@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 import WhisprMeetings
 
 extension MeetDatabase {
@@ -219,6 +220,7 @@ extension MeetDatabase {
         } else {
             calendarContext = SplitCalendarContext()
         }
+        let syncDirty = OSAllocatedUnfairLock(initialState: false)
         try await notesModel.changeCards(deferringFlushForLockedOperation: edit.operation) { [projections, secondStartUS, calendarContext, quotePlan, gapPlan, merged] db, texts in
             let op = edit.operation.uuidString, id = source.uuidString
             let card = RecordingNote.id(source)
@@ -235,6 +237,8 @@ extension MeetDatabase {
             try db.execute(sql: "INSERT INTO recordingEdits VALUES (?,?,?,?,?,?)",
                            arguments: [op, edit.kind.rawValue, id, edit.meetingID.uuidString, edit.cutUS,
                                        try JSONEncoder().encode(edit.people)])
+            let editNow = self.syncClock()
+            let sourceSync = try Self.syncMeeting(card, in: db)
             if let second, let secondStartUS {
                 let next = RecordingNote.id(second)
                 // Use the engine's source-timeline start for the second half so a split after
@@ -243,8 +247,9 @@ extension MeetDatabase {
                 let lockStartUS: Int64 = row["startUS"]
                 let delta = secondStartUS - lockStartUS + gapPlan.gapsUS(from: lockStartUS, to: secondStartUS)
                 let date = start.addingTimeInterval(Double(delta) / 1_000_000)
+                let secondStartStamp = Self.timestamp(date)
                 try db.execute(sql: "INSERT INTO notes(id,plaudID,title,start) VALUES (?,?,?,?)",
-                               arguments: [next.uuidString, RecordingNote.source(second), RecordingNote.callTitle(nil), Self.timestamp(date)])
+                               arguments: [next.uuidString, RecordingNote.source(second), RecordingNote.callTitle(nil), secondStartStamp])
                 try Self.ensureProfile(next, color: self.profileColor(), in: db)
                 try Self.applyGapEditPlan(gapPlan, in: db)
                 // A pause without stored gaps leaves the second part without an event.
@@ -257,6 +262,23 @@ extension MeetDatabase {
                                    arguments: [second.uuidString, piece.id.uuidString])
                 }
                 for recording in ids { try Self.hideSummary(recording, operation: op, in: db) }
+                // Preserve the source meeting's account binding and archive flag so a split child
+                // created under another iCloud account can never leak into the archive queue (AC9),
+                // and coalesce/upload own split parts via the dirty re-upload path.
+                if let sourceSync, !sourceSync.accountHash.isEmpty {
+                    try Self.enqueueOwnSyncMeeting(
+                        noteID: next,
+                        accountHash: sourceSync.accountHash,
+                        sortTime: secondStartStamp,
+                        now: editNow,
+                        dirtyAt: sourceSync.origin == .own ? Self.timestamp(editNow) : nil,
+                        archive: sourceSync.archive,
+                        in: db
+                    )
+                    if sourceSync.origin == .own {
+                        syncDirty.withLock { $0 = true }
+                    }
+                }
             } else {
                 let lockStartUS: Int64 = row["startUS"]
                 let delta = position.startUS - lockStartUS + gapPlan.gapsUS(from: lockStartUS, to: position.startUS)
@@ -286,7 +308,11 @@ extension MeetDatabase {
                     """, arguments: [seconds, text, Self.hash(text), RecordingNote.id(recording).uuidString])
             }
             try Self.applyQuoteEditPlan(quotePlan, in: db)
+            if try Self.markOwnSyncMeetingDirty(card, at: editNow, in: db) {
+                syncDirty.withLock { $0 = true }
+            }
         }
+        if syncDirty.withLock({ $0 }) { notifySyncDirty() }
     }
 
     /// An explicit merge, not a deletion, which would erase the second card's texts first.
@@ -301,7 +327,9 @@ extension MeetDatabase {
         if freshSummary { try CardTextTable.summaries.move(db, other, card) }
         try texts.erase(other)
         // Only the second card's calendar link goes; the event and the first card's link stay.
+        try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=?", arguments: [other.uuidString])
         try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID=?", arguments: [other.uuidString])
+        try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=? AND origin='own' AND revision=0", arguments: [other.uuidString])
         try db.execute(sql: "DELETE FROM notes WHERE id=?", arguments: [other.uuidString])
         try db.execute(sql: "UPDATE recordingPieces SET recordingID=? WHERE recordingID=?",
                        arguments: [first.uuidString, second.uuidString])

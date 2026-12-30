@@ -100,10 +100,9 @@ extension MeetDatabase {
         guard !jobs.isEmpty else { return true }
         var backupData = [String: (baseUS: Int64, entries: [MeetingStore.BackupTranscriptEntry])]()
         var readyJobs = [ErasureJob]()
-        var waitingForTranscript = false
+        var waitingMeetings = Set<UUID>()
         if let store {
             try await store.requireNoPendingSplit()
-            var waitingMeetings = Set<UUID>()
             for job in jobs {
                 var jobWaiting = false
                 for meeting in job.backupMeetings {
@@ -119,9 +118,7 @@ extension MeetDatabase {
                         jobWaiting = true
                     }
                 }
-                if jobWaiting {
-                    waitingForTranscript = true
-                } else {
+                if !jobWaiting {
                     readyJobs.append(job)
                 }
             }
@@ -174,7 +171,7 @@ extension MeetDatabase {
                 }
             }
         }
-        return !waitingForTranscript
+        return waitingMeetings.isEmpty
     }
 
     private static func cleanBackup(_ copy: DatabaseQueue, recording: String, piece: String, live: Database,

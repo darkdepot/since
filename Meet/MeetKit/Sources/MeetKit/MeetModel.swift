@@ -1,10 +1,12 @@
 import Foundation
 import AppKit
+import CloudKit
 import SwiftUI
 import Combine
 import Observation
 import GRDB
 import OSLog
+import WhisprMeetings
 
 @MainActor public protocol FeedPreferences: AnyObject {
     var firstLaunch: Date { get }
@@ -649,12 +651,14 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
             controller.observeCallHints()
             recordings = controller
             wireRecordingCalendarContext()
+            wireRecordingCloudSync()
         }
         recordingWork = Task { [weak self] in
             var pending = request
             await controller.run {
                 if let pending { self?.record(pending) }
                 pending = nil
+                self?.cloudSyncRecordingStoreReady()
             }
             if pending != nil && controller.libraryUnavailable { controller.startFailed = true }
             self?.recordingWork = nil
@@ -805,6 +809,14 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     @ObservationIgnored private var timeSettingsSubscription: AnyCancellable?
     private var summaryPromptTemplate = SummaryPresentation.defaultPrompt
     @ObservationIgnored private var summarySettingsSubscription: AnyCancellable?
+    @ObservationIgnored private var cloudSync: CloudSyncService?
+    @ObservationIgnored private var cloudSyncToggleSubscription: AnyCancellable?
+    @ObservationIgnored private var cloudSyncWakeSubscription: AnyCancellable?
+    @ObservationIgnored private var cloudSyncAccountSubscription: AnyCancellable?
+    @ObservationIgnored private var cloudSyncActiveAccountHash: String?
+    @ObservationIgnored private var cloudSyncSettings: GeneralSettingsModel?
+    @ObservationIgnored private var cloudSyncConfiguration: CloudSyncConfiguration?
+    @ObservationIgnored private var cloudSyncServiceFactory: ((CloudSyncConfiguration, MeetDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
     let source: any PlaudSource
     @ObservationIgnored private var importer: PlaudImporter?
     private let preferences: any FeedPreferences
@@ -1012,6 +1024,10 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
                 registerHeaderDrafts()
                 rebuildImporter()
                 if let calendarModel { configureMeetings(calendarModel, force: true) }
+                if let cloudSyncSettings, let cloudSyncConfiguration {
+                    configureCloudSync(cloudSyncSettings, configuration: cloudSyncConfiguration,
+                                       serviceFactory: cloudSyncServiceFactory)
+                }
                 if opened.wasCreated {
                     preferences.lastSync = nil; preferences.lastFullScan = nil; lastSync = nil
                     hasConnectedPlaud = plaudPreviouslyConnected
@@ -1204,11 +1220,13 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// The app session starts the timers with the app, before any window, and they
     /// run until Meet quits: a closed window keeps Plaud sync, calendar reconcile and
     /// Calendar's own refreshes going. Views and tests without a session call `run()`.
-    public func startBackgroundWork(calendars: CalendarModel, general: GeneralSettingsModel) {
+    public func startBackgroundWork(calendars: CalendarModel, general: GeneralSettingsModel,
+                                    cloudSyncConfiguration: CloudSyncConfiguration? = nil) {
         guard !disablesBackgroundWork, backgroundWork == nil else { return }
         connectRecordings()
         configureTimeSettings(general)
         configureSummarySettings(general)
+        configureCloudSync(general, configuration: cloudSyncConfiguration)
         calendars.configureTimeSettings(general)
         configureMeetings(calendars)
         backgroundWork = Task { [weak self] in
@@ -1694,6 +1712,128 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
     public func configureSummarySettings(_ settings: GeneralSettingsModel) {
         summarySettingsSubscription = settings.$summaryPrompt.sink { [weak self] in self?.summaryPromptTemplate = $0 }
+    }
+    public func configureCloudSync(_ settings: GeneralSettingsModel, configuration: CloudSyncConfiguration?) {
+        configureCloudSync(settings, configuration: configuration, serviceFactory: nil)
+    }
+    func configureCloudSync(
+        _ settings: GeneralSettingsModel,
+        configuration: CloudSyncConfiguration?,
+        serviceFactory: ((CloudSyncConfiguration, MeetDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
+    ) {
+        cloudSyncSettings = settings
+        cloudSyncConfiguration = configuration
+        cloudSyncServiceFactory = serviceFactory
+        cloudSyncToggleSubscription = nil
+        cloudSyncWakeSubscription = nil
+        cloudSyncAccountSubscription = nil
+        cloudSyncActiveAccountHash = nil
+        guard let configuration, let database, settings.iCloudSyncAvailable else {
+            if let existing = cloudSync {
+                cloudSync = nil
+                Task { await existing.setEnabled(false) }
+            }
+            wireRecordingCloudSync()
+            return
+        }
+        let storeProvider: @Sendable () async -> MeetingStore? = { [weak self] in
+            await self?.currentRecordingStore()
+        }
+        let statusHandler: @Sendable (CloudSyncStatus) -> Void = { [weak self, weak settings] status in
+            Task { @MainActor in
+                self?.cloudSyncActiveAccountHash = status.activeAccountHash
+                if status.disabledByRemoteDeletion {
+                    settings?.disableICloudSync(reason: status.waitReason ?? CloudSyncStatus.cloudDataDeletedMessage)
+                } else {
+                    settings?.iCloudSyncWaitReason = status.waitReason
+                }
+            }
+        }
+        let importedHandler: @Sendable (UUID) -> Void = { [weak self] noteID in
+            Task { @MainActor in self?.cloudSyncDidImport(noteID: noteID) }
+        }
+        let service = serviceFactory?(configuration, database, storeProvider, statusHandler, importedHandler)
+            ?? CloudSyncService.live(
+                containerIdentifier: configuration.containerIdentifier,
+                database: database,
+                recordingStore: storeProvider,
+                onStatusChange: statusHandler,
+                onMeetingImported: importedHandler
+            )
+        cloudSync = service
+        wireRecordingCloudSync()
+        if recordings?.activeID != nil {
+            Task { await service.setRecordingActive(true) }
+        }
+        if recordings?.scheduler?.isProcessing == true {
+            Task { await service.setProcessingActive(true) }
+        }
+        var isFirstEmission = true
+        cloudSyncToggleSubscription = settings.$iCloudSyncEnabled.sink { [weak self] enabled in
+            let trigger: CloudSyncTrigger = isFirstEmission ? .startup : .toggleOn
+            isFirstEmission = false
+            if !enabled {
+                self?.cloudSyncActiveAccountHash = nil
+            }
+            Task { await service.setEnabled(enabled, trigger: trigger) }
+        }
+        cloudSyncWakeSubscription = NSWorkspace.shared.notificationCenter
+            .publisher(for: NSWorkspace.didWakeNotification)
+            .sink { _ in
+                Task { await service.systemDidWake() }
+            }
+        cloudSyncAccountSubscription = NotificationCenter.default
+            .publisher(for: .CKAccountChanged)
+            .sink { _ in
+                Task { await service.accountStatusDidChange() }
+            }
+    }
+    private func wireRecordingCloudSync() {
+        recordings?.isSyncEnabled = { [weak self] in
+            guard let self, let settings = self.cloudSyncSettings, self.cloudSync != nil else { return false }
+            return settings.iCloudSyncAvailable && settings.iCloudSyncEnabled
+        }
+        recordings?.syncAccountHash = { [weak self] in
+            self?.cloudSyncActiveAccountHash
+        }
+        recordings?.onRecordingReady = { [weak self] noteID in
+            guard let service = self?.cloudSync else { return }
+            Task { await service.recordingBecameReady(noteID: noteID) }
+        }
+        recordings?.onRecordingActiveChanged = { [weak self] active in
+            guard let service = await self?.cloudSync else { return }
+            await service.setRecordingActive(active)
+        }
+        recordings?.onProcessingActiveChanged = { [weak self] active in
+            guard let service = await self?.cloudSync else { return }
+            await service.setProcessingActive(active)
+        }
+        recordings?.ensureAudioAvailable = { [weak self] recordingID, channel in
+            guard let service = await self?.cloudSync else {
+                throw MeetingAudioError.audioNotDownloaded
+            }
+            try await service.downloadAudioOnDemand(recordingID: recordingID, channel: channel)
+        }
+        if let service = cloudSync {
+            database?.setSyncDirtyNotifier { [weak service] in
+                guard let service else { return }
+                Task { await service.localMeetingsChanged() }
+            }
+        } else {
+            database?.setSyncDirtyNotifier(nil)
+        }
+    }
+    private func currentRecordingStore() -> MeetingStore? {
+        recordings?.store
+    }
+    private func cloudSyncRecordingStoreReady() {
+        guard let service = cloudSync else { return }
+        Task { await service.recordingStoreReady() }
+    }
+    private func cloudSyncDidImport(noteID: UUID) {
+        guard let note = try? database?.note(noteID),
+              let recordingID = RecordingNote.recordingID(note.plaudID) else { return }
+        recordings?.bumpTranscriptVersion(for: recordingID)
     }
     public func configureMeetings(_ calendars: CalendarModel, force: Bool = false) {
         guard force || calendarModel !== calendars else { return }

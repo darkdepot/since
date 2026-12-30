@@ -660,16 +660,486 @@ import WhisprCore
     let unreadableAfterCorrupt = try await sourceStore.unreadableParts(for: key.meetingID)
     #expect(unreadableAfterCorrupt == Set((0..<3).map { SyncUnreadablePart(channel: .remote, number: $0) }))
 
-    // Mark source's mic packedAudio as undownloaded (.remote) -> mic parts also become unreadable, DB & Quarantine untouched.
+    // Mark source's mic packedAudio as undownloaded (.remote) -> mic parts are NOT marked damaged,
+    // while the genuinely corrupted remote parts stay unreadable; DB & Quarantine stay untouched.
     _ = try await sourceStore.registerRemotePackedAudio(
         key.meetingID, channel: .mic, sha256: micPacked.sha256, frames: micPacked.frames
     )
     let unreadableWithRemoteMic = try await sourceStore.unreadableParts(for: key.meetingID)
-    #expect(unreadableWithRemoteMic.count == 6)
+    #expect(unreadableWithRemoteMic == unreadableAfterCorrupt)
     let afterSource = try await sourceStore.recording(key.meetingID)
     #expect(afterSource.outcome == .saved)
     #expect(afterSource.tracks.allSatisfy { $0.audioGaps.isEmpty })
     #expect(!FileManager.default.fileExists(atPath: sourceStore.disk.folder(key.meetingID).appending(path: "Quarantine").path))
+}
+
+@Test func ownOlderCopyPreservesPostExportAssignmentsWhileForeignUpdateApplies() async throws {
+    let fixtureA = ReviewFixture()
+    let fixtureB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureA.root)
+        try? FileManager.default.removeItem(at: fixtureB.root)
+    }
+    let storeA = try await MeetingStore.open(in: fixtureA.directory, deadlineClock: TestRecordingClock())
+    let storeB = try await MeetingStore.open(in: fixtureB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeA.close()
+            try? await storeB.close()
+        }
+    }
+
+    let key = try await fixtureA.record(storeA)
+    try await fixtureA.queue(storeA).process(meeting: key.meetingID)
+    let exportedV1 = try await storeA.exportSyncRecording(key.meetingID)
+
+    // Mac A names a speaker locally AFTER export, then re-imports its own older snapshot with preserveOwnLocal.
+    let localExt = UUID().uuidString
+    try await storeA.assign(.new("Олег Местный"), to: .group(2), in: key, externalID: localExt)
+    let ownResult = try await storeA.importSyncRecording(exportedV1, preserveOwnLocal: true)
+    if case .unchanged = ownResult {} else { Issue.record("Expected .unchanged for own older copy, got \(ownResult)") }
+    #expect(try await storeA.review(key).groupNames[2]?.externalID == localExt)
+
+    // Meanwhile Mac B imports v1, assigns a newer speaker name, and exports v2;
+    // importing that foreign v2 on Mac A without preserveOwnLocal applies Mac B's newer assignment.
+    _ = try await storeB.importSyncRecording(exportedV1)
+    let remoteExt = UUID().uuidString
+    try await storeB.assign(.new("Нина Удалённая"), to: .group(2), in: key, externalID: remoteExt)
+    let exportedV2 = try await storeB.exportSyncRecording(key.meetingID)
+    let foreignResult = try await storeA.importSyncRecording(exportedV2, preserveOwnLocal: false)
+    if case .applied = foreignResult {} else { Issue.record("Expected .applied for foreign update, got \(foreignResult)") }
+    #expect(try await storeA.review(key).groupNames[2]?.externalID == remoteExt)
+}
+
+@Test func firstReverseImportMergesDifferentVoicesKeepsIncomingOnConflictAndRespectsRejections() async throws {
+    let fixtureA = ReviewFixture()
+    let fixtureB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureA.root)
+        try? FileManager.default.removeItem(at: fixtureB.root)
+    }
+    let storeA = try await MeetingStore.open(in: fixtureA.directory, deadlineClock: TestRecordingClock())
+    let storeB = try await MeetingStore.open(in: fixtureB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeA.close()
+            try? await storeB.close()
+        }
+    }
+
+    let sec: Int64 = 1_000_000
+    let recorder = try await storeA.createRecording()
+    for ch in [Channel.mic, .remote] {
+        for s in 0..<10 {
+            try await recorder.requireAccepted(Array(repeating: Int16(400), count: 24_000),
+                                               channel: ch, startUS: Int64(s) * sec)
+            try await recorder.requireCheckpoint(ch, atLeast: Int64(s + 1) * sec)
+        }
+    }
+    _ = try await recorder.waitForClose(endUS: 10 * sec)
+    let queue = ProcessingQueue(
+        store: storeA,
+        transcribe: { track, _ in
+            if track.channel == .mic {
+                return ([TimedWord(text: "Начало", span: Span(0, 1 * sec)!),
+                         TimedWord(text: "Понял", span: Span(4 * sec, 5 * sec)!)], 0)
+            }
+            return ([
+                TimedWord(text: "Первая", span: Span(1 * sec, 3 * sec)!),
+                TimedWord(text: "Вторая", span: Span(6 * sec, 8 * sec)!)
+            ], 0)
+        },
+        diarize: { _, _, _ in
+            [Activity(group: 1, span: Span(1 * sec, 3 * sec)!),
+             Activity(group: 2, span: Span(6 * sec, 8 * sec)!)]
+        }
+    )
+    try await queue.process(meeting: recorder.id)
+    let key = try await storeA.analysisRun(for: recorder.id).key
+
+    let exportedV1 = try await storeA.exportSyncRecording(recorder.id)
+    _ = try await storeB.importSyncRecording(exportedV1)
+
+    // 1. Disjoint voices on the same run: Mac A names voice 1, Mac B names voice 2.
+    let extAnna = UUID().uuidString
+    let extBoris = UUID().uuidString
+    try await storeA.assign(.new("Анна"), to: .group(1), in: key, externalID: extAnna)
+    try await storeB.assign(.new("Борис"), to: .group(2), in: key, externalID: extBoris)
+    let exportedV2 = try await storeB.exportSyncRecording(recorder.id)
+
+    let mergedResult = try await storeA.importSyncRecording(
+        exportedV2,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    guard case .applied(_, let hadLocal) = mergedResult else {
+        Issue.record("Expected .applied, got \(mergedResult)")
+        return
+    }
+    #expect(hadLocal)
+    let reviewAfterMerge = try await storeA.review(key)
+    #expect(reviewAfterMerge.groupNames[1]?.externalID == extAnna)
+    #expect(reviewAfterMerge.groupNames[2]?.externalID == extBoris)
+
+    // Retry of the same first reverse import (simulating crash before syncMeetings was saved)
+    // leaves both names intact and writes zero rows.
+    let changesBeforeRetry = try await storeA.disk.db.writeWithoutTransaction { $0.totalChangesCount }
+    let retryResult = try await storeA.importSyncRecording(
+        exportedV2,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let changesAfterRetry = try await storeA.disk.db.writeWithoutTransaction { $0.totalChangesCount }
+    guard case .unchanged(_, let retryHasLocal) = retryResult else {
+        Issue.record("Expected .unchanged on retry, got \(retryResult)")
+        return
+    }
+    #expect(retryHasLocal)
+    #expect(changesAfterRetry == changesBeforeRetry)
+
+    // 2. Same voice signed differently: incoming wins (existing behavior).
+    let extViktor = UUID().uuidString
+    try await storeB.assign(.new("Виктор"), to: .group(1), in: key, externalID: extViktor)
+    let exportedV3Conflict = try await storeB.exportSyncRecording(recorder.id)
+    let conflictResult = try await storeA.importSyncRecording(
+        exportedV3Conflict,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    guard case .applied(_, let conflictHadLocal) = conflictResult else {
+        Issue.record("Expected .applied on conflict, got \(conflictResult)")
+        return
+    }
+    #expect(!conflictHadLocal)
+    let reviewAfterConflict = try await storeA.review(key)
+    #expect(reviewAfterConflict.groupNames[1]?.externalID == extViktor)
+    #expect(reviewAfterConflict.groupNames[2]?.externalID == extBoris)
+
+    // 3. Incoming explicit voiceRejection on voice 1 must NOT be resurrected by local assignment for that same person.
+    let fixtureR1 = ReviewFixture()
+    let fixtureR2 = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureR1.root)
+        try? FileManager.default.removeItem(at: fixtureR2.root)
+    }
+    let storeR1 = try await MeetingStore.open(in: fixtureR1.directory, deadlineClock: TestRecordingClock())
+    let storeR2 = try await MeetingStore.open(in: fixtureR2.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeR1.close()
+            try? await storeR2.close()
+        }
+    }
+    _ = try await storeR1.importSyncRecording(exportedV1)
+    let autoExt = UUID().uuidString
+    try await storeR1.disk.db.write { db in
+        try db.execute(sql: "INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 1, ?)",
+                       arguments: [key.runID.uuidString, autoExt])
+    }
+    let snapWithVoiceName = try await storeR1.exportSyncRecording(recorder.id)
+    _ = try await storeR2.importSyncRecording(snapWithVoiceName)
+    // Mac A confirms auto-matched person on voice 1; Mac B rejects that person on voice 1 and names voice 2.
+    try await storeR1.assign(.new("АвтоИмя"), to: .group(1), in: key, externalID: autoExt)
+    try await storeR2.rejectVoiceName(autoExt, for: 1, in: key)
+    try await storeR2.assign(.new("Борис"), to: .group(2), in: key, externalID: extBoris)
+    let rejectedSnap = try await storeR2.exportSyncRecording(recorder.id)
+    _ = try await storeR1.importSyncRecording(
+        rejectedSnap,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewAfterReject = try await storeR1.review(key)
+    #expect(reviewAfterReject.groupNames[1] == nil)
+    #expect(reviewAfterReject.voiceNames[1] == nil)
+    #expect(reviewAfterReject.groupNames[2]?.externalID == extBoris)
+
+    // 4. Different run does NOT merge local assignments under preserveLocalSpeakerSuperset.
+    let fixtureDiffA = ReviewFixture()
+    let fixtureDiffB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureDiffA.root)
+        try? FileManager.default.removeItem(at: fixtureDiffB.root)
+    }
+    let storeDiffA = try await MeetingStore.open(in: fixtureDiffA.directory, deadlineClock: TestRecordingClock())
+    let storeDiffB = try await MeetingStore.open(in: fixtureDiffB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeDiffA.close()
+            try? await storeDiffB.close()
+        }
+    }
+    _ = try await storeDiffA.importSyncRecording(exportedV1)
+    _ = try await storeDiffB.importSyncRecording(exportedV1)
+    try await storeDiffA.assign(.new("Анна"), to: .group(1), in: key, externalID: extAnna)
+    var newRunSnap = exportedV1
+    let newRunID = UUID().uuidString
+    newRunSnap.tables["runs"]?[0]["id"] = .string(newRunID)
+    for table in ["words", "activity", "echoParts", "turns", "voiceGroups", "voiceNames", "clippedWords", "recordingJoins", "assignments", "voiceRejections"] {
+        if var rows = newRunSnap.tables[table] {
+            for i in rows.indices { rows[i]["run"] = .string(newRunID) }
+            newRunSnap.tables[table] = rows
+        }
+    }
+    _ = try await storeDiffB.importSyncRecording(newRunSnap)
+    let newRunKey = ReviewKey(meetingID: recorder.id, runID: UUID(uuidString: newRunID)!)
+    try await storeDiffB.assign(.new("Борис"), to: .group(2), in: newRunKey, externalID: extBoris)
+    let exportedNewRun = try await storeDiffB.exportSyncRecording(recorder.id)
+    _ = try await storeDiffA.importSyncRecording(
+        exportedNewRun,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewAfterNewRun = try await storeDiffA.review(newRunKey)
+    #expect(reviewAfterNewRun.groupNames[1] == nil)
+    #expect(reviewAfterNewRun.groupNames[2]?.externalID == extBoris)
+
+    // 5. Disjoint line override (voice 1 turn on A + voice 2 group on B) merges cleanly,
+    // while local line override on voice 1 does NOT clobber incoming group assignment on voice 1.
+    let fixtureLineA = ReviewFixture()
+    let fixtureLineB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureLineA.root)
+        try? FileManager.default.removeItem(at: fixtureLineB.root)
+    }
+    let storeLineA = try await MeetingStore.open(in: fixtureLineA.directory, deadlineClock: TestRecordingClock())
+    let storeLineB = try await MeetingStore.open(in: fixtureLineB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeLineA.close()
+            try? await storeLineB.close()
+        }
+    }
+    _ = try await storeLineA.importSyncRecording(exportedV1)
+    _ = try await storeLineB.importSyncRecording(exportedV1)
+    let lineTurns = try await storeLineA.review(key).meeting.turns.filter { $0.channel == .remote }
+    #expect(lineTurns.count == 2)
+    try await storeLineA.assign(.new("Анна Строка"), to: .turn(lineTurns[0].id), in: key, externalID: extAnna)
+    try await storeLineB.assign(.new("Борис Группа"), to: .group(2), in: key, externalID: extBoris)
+    let snapLineDisjoint = try await storeLineB.exportSyncRecording(recorder.id)
+    _ = try await storeLineA.importSyncRecording(
+        snapLineDisjoint,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewLineDisjoint = try await storeLineA.review(key)
+    #expect(reviewLineDisjoint.authors[lineTurns[0].id]?.externalID == extAnna)
+    #expect(reviewLineDisjoint.groupNames[2]?.externalID == extBoris)
+
+    // Now Mac B assigns group 1 -> incoming group 1 replaces local line override on voice 1.
+    try await storeLineB.assign(.new("Виктор Группа1"), to: .group(1), in: key, externalID: extViktor)
+    let snapLineConflict = try await storeLineB.exportSyncRecording(recorder.id)
+    _ = try await storeLineA.importSyncRecording(
+        snapLineConflict,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewLineConflict = try await storeLineA.review(key)
+    #expect(reviewLineConflict.authors[lineTurns[0].id] == nil)
+    #expect(reviewLineConflict.groupNames[1]?.externalID == extViktor)
+    #expect(reviewLineConflict.groupNames[2]?.externalID == extBoris)
+
+    // 6. Person forgotten on Mac B (removed from voiceNames) is NOT resurrected on Mac A.
+    let fixtureForgetA = ReviewFixture()
+    let fixtureForgetB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureForgetA.root)
+        try? FileManager.default.removeItem(at: fixtureForgetB.root)
+    }
+    let storeForgetA = try await MeetingStore.open(in: fixtureForgetA.directory, deadlineClock: TestRecordingClock())
+    let storeForgetB = try await MeetingStore.open(in: fixtureForgetB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeForgetA.close()
+            try? await storeForgetB.close()
+        }
+    }
+    _ = try await storeForgetA.importSyncRecording(snapWithVoiceName)
+    _ = try await storeForgetB.importSyncRecording(snapWithVoiceName)
+    try await storeForgetA.assign(.new("АвтоИмя"), to: .group(1), in: key, externalID: autoExt)
+    _ = try await storeForgetB.forget(externalID: autoExt)
+    try await storeForgetB.assign(.new("Борис"), to: .group(2), in: key, externalID: extBoris)
+    let snapAfterForget = try await storeForgetB.exportSyncRecording(recorder.id)
+    _ = try await storeForgetA.importSyncRecording(
+        snapAfterForget,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewAfterForget = try await storeForgetA.review(key)
+    #expect(reviewAfterForget.groupNames[1] == nil)
+    #expect(reviewAfterForget.voiceNames[1] == nil)
+    #expect(reviewAfterForget.groupNames[2]?.externalID == extBoris)
+
+    // 7. Review Finding 1 (P1): Manually assigned name BEFORE export, then forgotten on Mac B
+    // (without voiceNames) is NOT resurrected when exportedBaseline is supplied.
+    let fixtureManA = ReviewFixture()
+    let fixtureManB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureManA.root)
+        try? FileManager.default.removeItem(at: fixtureManB.root)
+    }
+    let storeManA = try await MeetingStore.open(in: fixtureManA.directory, deadlineClock: TestRecordingClock())
+    let storeManB = try await MeetingStore.open(in: fixtureManB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeManA.close()
+            try? await storeManB.close()
+        }
+    }
+    _ = try await storeManA.importSyncRecording(exportedV1)
+    try await storeManA.assign(.new("Удалённый"), to: .group(1), in: key, externalID: extAnna)
+    let exportedWithManual = try await storeManA.exportSyncRecording(recorder.id)
+    let exportedBaseline = try await storeManA.recordingFingerprints(for: exportedWithManual)
+    _ = try await storeManB.importSyncRecording(exportedWithManual)
+    _ = try await storeManB.forget(externalID: extAnna)
+    try await storeManB.assign(.new("Борис"), to: .group(2), in: key, externalID: extBoris)
+    let snapManB = try await storeManB.exportSyncRecording(recorder.id)
+    _ = try await storeManA.importSyncRecording(
+        snapManB,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true,
+        exportedBaseline: exportedBaseline
+    )
+    let reviewManAfter = try await storeManA.review(key)
+    #expect(reviewManAfter.groupNames[1] == nil)
+    #expect(reviewManAfter.groupNames[2]?.externalID == extBoris)
+
+    // 8. Review Finding 2 (P2): Incoming line override ("Only this line") on voice 1 prevents merging
+    // local group assignment for the SAME voice 1 (second turn of voice 1 stays unnamed).
+    let fixtureSameA = ReviewFixture()
+    let fixtureSameB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureSameA.root)
+        try? FileManager.default.removeItem(at: fixtureSameB.root)
+    }
+    let storeSameA = try await MeetingStore.open(in: fixtureSameA.directory, deadlineClock: TestRecordingClock())
+    let storeSameB = try await MeetingStore.open(in: fixtureSameB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeSameA.close()
+            try? await storeSameB.close()
+        }
+    }
+    let recSame = try await storeSameA.createRecording()
+    for ch in [Channel.mic, .remote] {
+        for s in 0..<10 {
+            try await recSame.requireAccepted(Array(repeating: Int16(400), count: 24_000),
+                                              channel: ch, startUS: Int64(s) * sec)
+            try await recSame.requireCheckpoint(ch, atLeast: Int64(s + 1) * sec)
+        }
+    }
+    _ = try await recSame.waitForClose(endUS: 10 * sec)
+    let qSame = ProcessingQueue(
+        store: storeSameA,
+        transcribe: { track, _ in
+            if track.channel == .mic {
+                return ([TimedWord(text: "Пауза", span: Span(4 * sec, 5 * sec)!)], 0)
+            }
+            return ([
+                TimedWord(text: "Первая", span: Span(1 * sec, 3 * sec)!),
+                TimedWord(text: "Вторая", span: Span(6 * sec, 8 * sec)!)
+            ], 0)
+        },
+        diarize: { _, _, _ in
+            [Activity(group: 1, span: Span(1 * sec, 3 * sec)!),
+             Activity(group: 1, span: Span(6 * sec, 8 * sec)!)]
+        }
+    )
+    try await qSame.process(meeting: recSame.id)
+    let keySame = try await storeSameA.analysisRun(for: recSame.id).key
+    let snapSameV1 = try await storeSameA.exportSyncRecording(recSame.id)
+    _ = try await storeSameB.importSyncRecording(snapSameV1)
+    let sameTurns = try await storeSameB.review(keySame).meeting.turns.filter { $0.channel == .remote }
+    #expect(sameTurns.count == 2)
+    try await storeSameA.assign(.new("Анна Группа1"), to: .group(1), in: keySame, externalID: extAnna)
+    try await storeSameB.assign(.new("Борис Строка1"), to: .turn(sameTurns[0].id), in: keySame, externalID: extBoris)
+    let snapSameV2 = try await storeSameB.exportSyncRecording(recSame.id)
+    _ = try await storeSameA.importSyncRecording(
+        snapSameV2,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    let reviewSameAfter = try await storeSameA.review(keySame)
+    #expect(reviewSameAfter.groupNames[1] == nil)
+    #expect(reviewSameAfter.authors[sameTurns[0].id]?.externalID == extBoris)
+    #expect(reviewSameAfter.authors[sameTurns[1].id] == nil)
+
+    // 9. Review Finding 3 (P2): Chronological undo order and group history are preserved across merge.
+    let fixtureUndoA = ReviewFixture()
+    let fixtureUndoB = ReviewFixture()
+    defer {
+        try? FileManager.default.removeItem(at: fixtureUndoA.root)
+        try? FileManager.default.removeItem(at: fixtureUndoB.root)
+    }
+    let storeUndoA = try await MeetingStore.open(in: fixtureUndoA.directory, deadlineClock: TestRecordingClock())
+    let storeUndoB = try await MeetingStore.open(in: fixtureUndoB.directory, deadlineClock: TestRecordingClock())
+    defer {
+        Task {
+            try? await storeUndoA.close()
+            try? await storeUndoB.close()
+        }
+    }
+    let recUndo = try await storeUndoA.createRecording()
+    for ch in [Channel.mic, .remote] {
+        for s in 0..<12 {
+            try await recUndo.requireAccepted(Array(repeating: Int16(400), count: 24_000),
+                                              channel: ch, startUS: Int64(s) * sec)
+            try await recUndo.requireCheckpoint(ch, atLeast: Int64(s + 1) * sec)
+        }
+    }
+    _ = try await recUndo.waitForClose(endUS: 12 * sec)
+    let qUndo = ProcessingQueue(
+        store: storeUndoA,
+        transcribe: { track, _ in
+            if track.channel == .mic { return ([], 0) }
+            return ([
+                TimedWord(text: "Раз", span: Span(1 * sec, 2 * sec)!),
+                TimedWord(text: "Два", span: Span(4 * sec, 5 * sec)!),
+                TimedWord(text: "Три", span: Span(8 * sec, 9 * sec)!)
+            ], 0)
+        },
+        diarize: { _, _, _ in
+            [Activity(group: 1, span: Span(1 * sec, 2 * sec)!),
+             Activity(group: 2, span: Span(4 * sec, 5 * sec)!),
+             Activity(group: 3, span: Span(8 * sec, 9 * sec)!)]
+        }
+    )
+    try await qUndo.process(meeting: recUndo.id)
+    let keyUndo = try await storeUndoA.analysisRun(for: recUndo.id).key
+    let snapUndoV1 = try await storeUndoA.exportSyncRecording(recUndo.id)
+    _ = try await storeUndoB.importSyncRecording(snapUndoV1)
+    let extFirst = UUID().uuidString
+    // Mac A signs voice 2 first, then voice 1 (old), then voice 1 (final); Mac B signs voice 3.
+    try await storeUndoA.assign(.new("Второй"), to: .group(2), in: keyUndo, externalID: extBoris)
+    try await storeUndoA.assign(.new("ПервыйСтарый"), to: .group(1), in: keyUndo, externalID: extFirst)
+    try await storeUndoA.assign(.new("ПервыйНовый"), to: .group(1), in: keyUndo, externalID: extAnna)
+    try await storeUndoB.assign(.new("Третий"), to: .group(3), in: keyUndo, externalID: extViktor)
+    let snapUndoV2 = try await storeUndoB.exportSyncRecording(recUndo.id)
+    _ = try await storeUndoA.importSyncRecording(
+        snapUndoV2,
+        lastAccepted: nil,
+        preserveOwnLocal: false,
+        preserveLocalSpeakerSuperset: true
+    )
+    try await storeUndoA.undoAssignment(in: keyUndo)
+    let afterUndo1 = try await storeUndoA.review(keyUndo)
+    #expect(afterUndo1.groupNames[1]?.externalID == extFirst)
+    #expect(afterUndo1.groupNames[2]?.externalID == extBoris)
+    #expect(afterUndo1.groupNames[3]?.externalID == extViktor)
+    try await storeUndoA.undoAssignment(in: keyUndo)
+    let afterUndo2 = try await storeUndoA.review(keyUndo)
+    #expect(afterUndo2.groupNames[1] == nil)
+    #expect(afterUndo2.groupNames[2]?.externalID == extBoris)
+    #expect(afterUndo2.groupNames[3]?.externalID == extViktor)
 }
 
 @Test func deletedRecordingLeavesZeroTextInEngineDatabaseTablesAndRawBytes() async throws {

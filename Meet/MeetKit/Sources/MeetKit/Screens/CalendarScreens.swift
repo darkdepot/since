@@ -16,6 +16,12 @@ struct GeneralScreen: View {
                 if let detail = model.loginDetail {
                     MeetRowDescription(text: detail).padding(.horizontal, MeetSpace.s250).padding(.bottom, MeetSpace.s200)
                 }
+                if model.iCloudSyncAvailable {
+                    MeetCardDivider()
+                    MeetSettingsRow(title: "Sync with iCloud", detail: model.iCloudSyncDetail) {
+                        MeetToggle(label: "Sync with iCloud", isOn: $model.iCloudSyncEnabled)
+                    }
+                }
                 MeetCardDivider()
                 MeetSettingsRow(title: "Appearance") { MeetAppearanceControl(selection: $model.appearance) }
                 MeetCardDivider()

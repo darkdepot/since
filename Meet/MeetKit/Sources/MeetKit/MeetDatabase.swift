@@ -3,6 +3,7 @@ import CryptoKit
 import SQLiteData
 import GRDB
 import OSLog
+import os
 import Darwin
 
 public enum TranscriptStatus: String, Codable, Sendable, QueryBindable { case ready, processing, none, recording, failed }
@@ -56,13 +57,16 @@ public struct MeetNoteSummary: Identifiable, Sendable, Equatable {
     public let durationSeconds: Int
     public let transcriptStatus: TranscriptStatus
     public let callApp: String?
+    public let isReceivedSync: Bool
     /// Parsed once: the feed sorts and groups by it on every change.
     public let date: Date
 
     public init(id: UUID, plaudID: String, title: String, plaudTitle: String, manualTitle: String?, start: String,
-                durationSeconds: Int, transcriptStatus: TranscriptStatus, callApp: String? = nil) {
+                durationSeconds: Int, transcriptStatus: TranscriptStatus, callApp: String? = nil,
+                isReceivedSync: Bool = false) {
         self.id = id; self.plaudID = plaudID; self.title = title; self.plaudTitle = plaudTitle; self.manualTitle = manualTitle
         self.start = start; self.durationSeconds = durationSeconds; self.transcriptStatus = transcriptStatus; self.callApp = callApp
+        self.isReceivedSync = isReceivedSync
         date = PlaudTime.parseUTC(start) ?? .distantPast
     }
 }
@@ -82,6 +86,8 @@ public final class MeetDatabase: Sendable {
     public let wasCreated: Bool
     let writer: any DatabaseWriter
     let profileColor: @Sendable () -> NoteTileColor
+    let syncClock: @Sendable () -> Date
+    private let syncDirtyNotifier = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
     private let instanceLock: AgentInstanceLock?
     @MainActor public lazy var notesModel = NotesModel(database: self)
     public static var latestMigration: String { migrator.migrations.last! }
@@ -90,8 +96,10 @@ public final class MeetDatabase: Sendable {
 
     /// nil opens an isolated in-memory database, including for app unit tests.
     public init(url: URL? = MeetDatabase.defaultURL, instanceLock: AgentInstanceLock? = nil,
-                profileColor: @escaping @Sendable () -> NoteTileColor = { NoteTileColor.allCases.randomElement()! }) throws {
+                profileColor: @escaping @Sendable () -> NoteTileColor = { NoteTileColor.allCases.randomElement()! },
+                syncClock: @escaping @Sendable () -> Date = { Date() }) throws {
         self.profileColor = profileColor
+        self.syncClock = syncClock
         if url?.standardizedFileURL == Self.defaultURL.standardizedFileURL {
             self.instanceLock = try instanceLock ?? AgentInstanceLock()
         } else { self.instanceLock = instanceLock }
@@ -123,6 +131,7 @@ public final class MeetDatabase: Sendable {
     /// No data writes or migrations. SQLite may create/update WAL coordination sidecars.
     public init(readOnlyAt url: URL) throws {
         profileColor = { .gray }
+        syncClock = { Date() }
         instanceLock = nil
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MeetReadError.openMeet
@@ -155,6 +164,15 @@ public final class MeetDatabase: Sendable {
         let expected = Set(migrator.migrations)
         guard applied.subtracting(expected).subtracting([markerMigration]).isEmpty else { throw MeetReadError.updateHelper }
         guard expected.isSubset(of: applied) else { throw MeetReadError.updateDatabase }
+    }
+
+    func setSyncDirtyNotifier(_ handler: (@Sendable () -> Void)?) {
+        syncDirtyNotifier.withLock { $0 = handler }
+    }
+
+    func notifySyncDirty() {
+        let handler = syncDirtyNotifier.withLock { $0 }
+        handler?()
     }
 
     static var migrator: DatabaseMigrator {
@@ -533,6 +551,9 @@ public final class MeetDatabase: Sendable {
         registerContinuationPieces(&migrator)
         registerSyncMeetingsMigration(&migrator)
         registerFTSSecureDeleteMigration(&migrator)
+        registerSyncAudioMigration(&migrator)
+        registerSyncDirtyMigration(&migrator)
+        registerSyncArchiveMigration(&migrator)
         return migrator
     }
 
@@ -576,10 +597,11 @@ public final class MeetDatabase: Sendable {
     /// `gone` make the note `none` instead of processing. With cached text, `gone` keeps
     /// the old status (nothing left to retry); otherwise the note retries as processing.
     @discardableResult public func save(recording: PlaudRecording, transcript: String?, empty: EmptyTranscript = .pending) throws -> MeetNote? {
-        try writer.write { db in
-            guard !recording.id.hasPrefix(RecordingNote.prefix), try !Self.isDeleted(recording.id, in: db) else { return nil }
+        let (note, syncDirty) = try writer.write { db -> (MeetNote?, Bool) in
+            guard !recording.id.hasPrefix(RecordingNote.prefix), try !Self.isDeleted(recording.id, in: db) else { return (nil, false) }
             guard let duration = Int(exactly: recording.duration.rounded(.towardZero)) else { throw PlaudError.invalidResponse }
-            let id = Self.noteID(for: recording.id).uuidString
+            let noteUUID = Self.noteID(for: recording.id)
+            let id = noteUUID.uuidString
             let old = try Row.fetchOne(db, sql: "SELECT * FROM notes WHERE id = ?", arguments: [id])
             let text = transcript.flatMap { $0.isEmpty ? nil : $0 } ?? (old?["transcript"] as String? ?? "")
             let hash = transcript?.isEmpty == false ? Self.hash(text) : (old?["transcriptSHA256"] as String? ?? "")
@@ -595,28 +617,42 @@ public final class MeetDatabase: Sendable {
                 ("transcriptStatus", status.rawValue.databaseValue), ("transcript", text.databaseValue),
                 ("transcriptSHA256", hash.databaseValue)
             ]
+            var dirty = false
             if let old {
                 let changed = values.filter { old[$0.0] as DatabaseValue != $0.1 }
                 if !changed.isEmpty {
                     try db.execute(sql: "UPDATE notes SET " + changed.map { "\($0.0) = ?" }.joined(separator: ", ") + " WHERE id = ?",
                                    arguments: StatementArguments(changed.map(\.1) + [id.databaseValue]))
+                    let oldText = old["transcript"] as String? ?? ""
+                    let transcriptChanged = text != oldText || status != oldStatus
+                    if transcriptChanged && status == .ready && !text.isEmpty,
+                       let sync = try Self.syncMeeting(noteUUID, in: db),
+                       sync.origin == .own,
+                       sync.revision > 0,
+                       sync.deletedAt == nil {
+                        dirty = try Self.markOwnSyncMeetingDirty(noteUUID, at: syncClock(), in: db)
+                    }
                 }
             } else {
                 try db.execute(sql: "INSERT INTO notes (id, " + values.map(\.0).joined(separator: ", ") + ") VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                                arguments: StatementArguments([id.databaseValue] + values.map(\.1)))
             }
-            if old == nil { try Self.ensureProfile(Self.noteID(for: recording.id), color: profileColor(), in: db) }
-            return try Self.fetchNote(id, in: db)
+            if old == nil { try Self.ensureProfile(noteUUID, color: profileColor(), in: db) }
+            return (try Self.fetchNote(id, in: db), dirty)
         }
+        if syncDirty { notifySyncDirty() }
+        return note
     }
     /// A reset keeps the row: a future sync can merge resets and edits by the same field.
     public func rename(_ id: UUID, to title: String) throws {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        try writer.write { db in
+        let dirty = try writer.write { db -> Bool in
             let old = try String.fetchOne(db, sql: "SELECT title FROM noteTitles WHERE id = ?", arguments: [id.uuidString])
-            guard title != (old ?? "") else { return }
+            guard title != (old ?? "") else { return false }
             try Self.storeTitle(title, seq: Self.nextWriteSequence(in: db), for: id, in: db)
+            return try Self.markOwnSyncMeetingDirty(id, at: syncClock(), in: db)
         }
+        if dirty { notifySyncDirty() }
     }
     public func notes() throws -> [MeetNote] { try writer.read(Self.fetchNotes) }
     public func note(_ id: UUID) throws -> MeetNote? {
@@ -666,6 +702,8 @@ public final class MeetDatabase: Sendable {
                     DELETE FROM recordingIntents;
                     DELETE FROM noteMeetings;
                     DELETE FROM syncMeetings;
+                    DELETE FROM syncAudioDeletions;
+                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*';
                     DELETE FROM notes;
                     DELETE FROM meetings;
                     DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB 'whispr:*';
@@ -724,6 +762,7 @@ public final class MeetDatabase: Sendable {
                 try texts.erase(id)
             }
             try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID IN (?, ?) OR noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, canonicalID, note.plaudID])
+            try db.execute(sql: "DELETE FROM syncState WHERE key IN (?, ?) OR key IN (SELECT 'exportedSpeakers:' || id FROM notes WHERE plaudID = ?)", arguments: ["exportedSpeakers:\(note.id.uuidString)", "exportedSpeakers:\(canonicalID)", note.plaudID])
             try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.plaudID])
             try db.execute(sql: "DELETE FROM noteTitles WHERE id = ? OR id IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, note.plaudID])
             try db.execute(sql: "DELETE FROM notes WHERE plaudID = ?", arguments: [note.plaudID])
@@ -794,10 +833,11 @@ public final class MeetDatabase: Sendable {
     }
     /// `filter` continues the WHERE clause (` AND …`).
     static func fetchNoteSummaries(_ db: Database, filter: String, arguments: StatementArguments) throws -> [MeetNoteSummary] {
-        try Row.fetchAll(db, sql: "SELECT notes.id, notes.plaudID, COALESCE(NULLIF(noteTitles.title, ''), notes.title) AS title, notes.title AS plaudTitle, NULLIF(noteTitles.title, '') AS manualTitle, notes.start, notes.durationSeconds, notes.transcriptStatus, notes.callApp FROM notes LEFT JOIN noteTitles ON noteTitles.id = notes.id WHERE notes.plaudID <> '' AND notes.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)\(filter) ORDER BY notes.start DESC, notes.id", arguments: arguments).compactMap { row in
+        try Row.fetchAll(db, sql: "SELECT notes.id, notes.plaudID, COALESCE(NULLIF(noteTitles.title, ''), notes.title) AS title, notes.title AS plaudTitle, NULLIF(noteTitles.title, '') AS manualTitle, notes.start, notes.durationSeconds, notes.transcriptStatus, notes.callApp, CASE WHEN syncMeetings.origin = 'received' THEN 1 ELSE 0 END AS isReceivedSync FROM notes LEFT JOIN noteTitles ON noteTitles.id = notes.id LEFT JOIN syncMeetings ON syncMeetings.noteID = notes.id WHERE notes.plaudID <> '' AND notes.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)\(filter) ORDER BY notes.start DESC, notes.id", arguments: arguments).compactMap { row in
             guard let id = Self.id(in: row) else { return nil }
             return MeetNoteSummary(id: id, plaudID: row["plaudID"], title: row["title"], plaudTitle: row["plaudTitle"], manualTitle: row["manualTitle"], start: row["start"],
-                durationSeconds: row["durationSeconds"], transcriptStatus: TranscriptStatus(rawValue: row["transcriptStatus"]) ?? .processing, callApp: row["callApp"])
+                durationSeconds: row["durationSeconds"], transcriptStatus: TranscriptStatus(rawValue: row["transcriptStatus"]) ?? .processing, callApp: row["callApp"],
+                isReceivedSync: (row["isReceivedSync"] as Int) != 0)
         }
     }
     private static func id(in row: Row) -> UUID? {

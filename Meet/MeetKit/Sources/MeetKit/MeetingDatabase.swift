@@ -1,5 +1,6 @@
 import Foundation
 import GRDB
+import os
 
 /// One database state with its cards (newest first) and their indexes.
 struct ResolvedMeetings: Sendable {
@@ -141,12 +142,18 @@ extension MeetDatabase {
     }
     /// Materialization and link replacement are indivisible. A concurrently deleted recording cannot leave a link.
     @MainActor public func link(noteID: UUID, to event: CalendarEvent, kind: MeetingLink = .manual) async throws {
+        let syncDirty = OSAllocatedUnfairLock(initialState: false)
         try await notesModel.changeCards { db, texts in
             guard try Self.noteExists(noteID, db) else { return }
             let meeting = MeetMeeting(event: event)
-            try Self.store(meeting, in: db, profileColor: self.profileColor())
-            try Self.store(NoteMeeting(noteID: noteID, meetingID: meeting.id, link: kind), in: db, texts: texts)
+            if try Self.store(meeting, in: db, profileColor: self.profileColor(), syncClock: self.syncClock) {
+                syncDirty.withLock { $0 = true }
+            }
+            if try Self.store(NoteMeeting(noteID: noteID, meetingID: meeting.id, link: kind), in: db, texts: texts, syncClock: self.syncClock) {
+                syncDirty.withLock { $0 = true }
+            }
         }
+        if syncDirty.withLock({ $0 }) { notifySyncDirty() }
     }
     /// A calendar meeting (upcoming, ongoing or past) gets its `meetings` row
     /// when its card is first opened, as `link` stores it: the id is deterministic
@@ -168,10 +175,14 @@ extension MeetDatabase {
         }
     }
     @MainActor public func attach(noteID: UUID, to meetingID: UUID) async throws {
+        let syncDirty = OSAllocatedUnfairLock(initialState: false)
         try await notesModel.changeCards { db, texts in
             guard try Self.noteExists(noteID, db), try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM meetings WHERE id = ?)", arguments: [meetingID.uuidString]) == true else { return }
-            try Self.store(NoteMeeting(noteID: noteID, meetingID: meetingID, link: .manual), in: db, texts: texts)
+            if try Self.store(NoteMeeting(noteID: noteID, meetingID: meetingID, link: .manual), in: db, texts: texts, syncClock: self.syncClock) {
+                syncDirty.withLock { $0 = true }
+            }
         }
+        if syncDirty.withLock({ $0 }) { notifySyncDirty() }
     }
 
     struct SplitCalendarContext: Sendable {
@@ -267,28 +278,43 @@ extension MeetDatabase {
     /// or delete a meeting rolls back and runs again through `changeCards`, which
     /// flushes the editor first and follows the moved card.
     @MainActor func reconcile(_ input: ReconcileInput) async throws {
-        let tables = notesModel.registeredTables, color = profileColor
+        let tables = notesModel.registeredTables, color = profileColor, clock = syncClock
+        let syncDirty = OSAllocatedUnfairLock(initialState: false)
         do {
-            try await writer.write { db in
-                try Self.applyReconcile(input, in: db, texts: CardTextTransaction(database: db, tables: tables, refusesTextChanges: true), profileColor: color)
+            let dirty = try await writer.write { db in
+                try Self.applyReconcile(input, in: db, texts: CardTextTransaction(database: db, tables: tables, refusesTextChanges: true), profileColor: color, syncClock: clock)
             }
+            if dirty { syncDirty.withLock { $0 = true } }
         } catch is CardTextTransaction.NeedsEditorBoundary {
-            try await notesModel.changeCards { db, texts in try Self.applyReconcile(input, in: db, texts: texts, profileColor: color) }
+            try await notesModel.changeCards { db, texts in
+                if try Self.applyReconcile(input, in: db, texts: texts, profileColor: color, syncClock: clock) {
+                    syncDirty.withLock { $0 = true }
+                }
+            }
         }
+        if syncDirty.withLock({ $0 }) { notifySyncDirty() }
     }
+    @discardableResult
     private static func applyReconcile(_ input: ReconcileInput, in db: Database, texts: CardTextTransaction,
-                                       profileColor: @Sendable () -> NoteTileColor) throws {
+                                       profileColor: @Sendable () -> NoteTileColor,
+                                       syncClock: @Sendable () -> Date) throws -> Bool {
+        var syncDirty = false
         let state = try fetchMeetingSnapshot(db)
         var next = MeetingReconciliation.apply(state, input)
         let pending = try String.fetchSet(db, sql: "SELECT meetingID FROM recordingIntents WHERE meetingID IS NOT NULL")
         let missing = Set(state.meetings.map(\.id)).subtracting(next.meetings.map(\.id))
         next.meetings += state.meetings.filter { missing.contains($0.id) && pending.contains($0.id.uuidString) }
         // People first: the owner's addresses must be known before any link is written.
-        try reconcilePeople(input.events, enabledIDs: input.enabledIDs, at: input.now, in: db)
+        if try reconcilePeople(input.events, enabledIDs: input.enabledIDs, at: syncClock(), in: db) {
+            syncDirty = true
+        }
         let owner = try ownerEmails(in: db)
         let meetings = Set(next.meetings.map(\.id)), notes = Set(next.links.map(\.noteID))
         for link in state.links where !notes.contains(link.noteID) {
             try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID = ?", arguments: [link.noteID.uuidString])
+            if try markOwnSyncMeetingDirty(link.noteID, at: syncClock(), in: db) {
+                syncDirty = true
+            }
         }
         for meeting in state.meetings where !meetings.contains(meeting.id) {
             if try texts.hasText(meeting.id) { continue }
@@ -296,30 +322,53 @@ extension MeetDatabase {
             try texts.requireEditorBoundary()
             try db.execute(sql: "DELETE FROM meetings WHERE id = ?", arguments: [meeting.id.uuidString])
         }
-        for meeting in next.meetings { try store(meeting, in: db, profileColor: profileColor(), owner: owner) }
+        for meeting in next.meetings {
+            if try store(meeting, in: db, profileColor: profileColor(), owner: owner, syncClock: syncClock) {
+                syncDirty = true
+            }
+        }
         for link in next.links {
-            try store(link, in: db, texts: texts)
+            if try store(link, in: db, texts: texts, syncClock: syncClock) {
+                syncDirty = true
+            }
         }
         // Automatic space placement runs inside `store` (meeting rows) and `store(link)` (a recording joins a meeting).
+        return syncDirty
     }
     /// `owner`: the owner's addresses when the caller already read them in this transaction.
     /// Every path that stores a meeting (reconcile, open, link, Plaud auto-link, agent writes on
     /// live events) gives a new meeting, or one whose invitees changed, an automatic space;
     /// a card that already has a row keeps it.
-    static func store(_ meeting: MeetMeeting, in db: Database, profileColor: NoteTileColor, owner: Set<String>? = nil) throws {
+    @discardableResult
+    static func store(_ meeting: MeetMeeting, in db: Database, profileColor: NoteTileColor,
+                      owner: Set<String>? = nil, syncClock: @Sendable () -> Date = { Date() }) throws -> Bool {
         let attendees = String(decoding: try JSONEncoder().encode(meeting.attendees), as: UTF8.self)
         let values: [(String, DatabaseValue)] = [("calendarItemExternalID", meeting.calendarItemExternalID.databaseValue), ("occurrenceStart", meeting.occurrenceStart.databaseValue), ("calendarID", meeting.calendarID.databaseValue), ("calendarTitle", meeting.calendarTitle.databaseValue), ("title", meeting.title.databaseValue), ("start", meeting.start.databaseValue), ("end", meeting.end.databaseValue), ("attendees", attendees.databaseValue)]
         let changed = try upsert(table: "meetings", key: "id", id: meeting.id, values: values, in: db)
+        var syncDirty = false
+        if !changed.inserted && !changed.columns.isEmpty {
+            if try markOwnSyncMeetingsDirty(forMeeting: meeting.id, at: syncClock(), in: db) {
+                syncDirty = true
+            }
+        }
         try ensureProfile(meeting.id, color: profileColor, in: db)
         // Every path that stores a meeting from an event (reconcile, manual and
         // automatic links, agent writes on live events) rebuilds its people.
-        if let participants = meeting.participants { try storeMeetingPeople(meeting.id, participants, owner: owner, in: db) }
+        if let participants = meeting.participants,
+           try storeMeetingPeople(meeting.id, participants, at: syncClock(), owner: owner, in: db) {
+            syncDirty = true
+        }
         if changed.inserted || changed.columns.contains("attendees") || changed.columns.contains("calendarID") {
             try SpacePlacement.place(meetingID: meeting.id, at: Date(), in: db)
         }
+        return syncDirty
     }
-    static func store(_ link: NoteMeeting, in db: Database, texts: CardTextTransaction) throws {
-        let previous = try String.fetchOne(db, sql: "SELECT meetingID FROM noteMeetings WHERE noteID = ?", arguments: [link.noteID.uuidString])
+    @discardableResult
+    static func store(_ link: NoteMeeting, in db: Database, texts: CardTextTransaction,
+                      syncClock: @Sendable () -> Date = { Date() }) throws -> Bool {
+        let previousRow = try Row.fetchOne(db, sql: "SELECT meetingID, link FROM noteMeetings WHERE noteID = ?", arguments: [link.noteID.uuidString])
+        let previous: String? = previousRow?["meetingID"]
+        let previousLink: String? = previousRow?["link"]
         // Coming up uses the first PLAUD link unless a local recording exists. Insertion order
         // retains that order without changing the schema. A changed relationship
         // rejoins at the end; refreshing the same link keeps its position.
@@ -332,6 +381,10 @@ extension MeetDatabase {
             // A recording without a space that joins a meeting gets an automatic space.
             try SpacePlacement.place(meetingID: link.meetingID, at: Date(), in: db)
         }
+        if previous != link.meetingID.uuidString || previousLink != link.link.rawValue {
+            return try markOwnSyncMeetingDirty(link.noteID, at: syncClock(), in: db)
+        }
+        return false
     }
     /// Whether the row was new, and which columns an existing row changed.
     @discardableResult

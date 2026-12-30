@@ -32,6 +32,66 @@ public struct SyncMeetingRecord: Equatable, Sendable {
     public let lastAccepted: SyncLastAccepted?
     public let sortTime: String
     public let updatedAt: String
+    public let audioRefs: [SyncAudioRef]
+    public let archive: Bool
+    public let dirtySeq: Int64
+    public let dirtyAt: String?
+
+    public init(
+        noteID: UUID,
+        accountHash: String,
+        origin: SyncMeetingOrigin,
+        revision: Int64,
+        writer: String,
+        baseRevision: Int64?,
+        baseWriter: String?,
+        contentSHA256: String,
+        format: Int,
+        minReader: Int,
+        stage: SyncMeetingStage,
+        deletedAt: String?,
+        lastAccepted: SyncLastAccepted?,
+        sortTime: String,
+        updatedAt: String,
+        audioRefs: [SyncAudioRef] = [],
+        archive: Bool = false,
+        dirtySeq: Int64 = 0,
+        dirtyAt: String? = nil
+    ) {
+        self.noteID = noteID
+        self.accountHash = accountHash
+        self.origin = origin
+        self.revision = revision
+        self.writer = writer
+        self.baseRevision = baseRevision
+        self.baseWriter = baseWriter
+        self.contentSHA256 = contentSHA256
+        self.format = format
+        self.minReader = minReader
+        self.stage = stage
+        self.deletedAt = deletedAt
+        self.lastAccepted = lastAccepted
+        self.sortTime = sortTime
+        self.updatedAt = updatedAt
+        self.audioRefs = audioRefs
+        self.archive = archive
+        self.dirtySeq = dirtySeq
+        self.dirtyAt = dirtyAt
+    }
+}
+
+public struct ArchiveSyncCandidate: Equatable, Sendable {
+    public let noteID: UUID
+    public let recordingID: UUID?
+    public let sortTime: String
+    public let existing: SyncMeetingRecord?
+
+    public init(noteID: UUID, recordingID: UUID?, sortTime: String, existing: SyncMeetingRecord?) {
+        self.noteID = noteID
+        self.recordingID = recordingID
+        self.sortTime = sortTime
+        self.existing = existing
+    }
 }
 
 /// Compact snapshot of the last accepted field values from sync, used for 3-way merge
@@ -96,12 +156,22 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     public var recordingGroupAssignmentDigests: [String: String]?
     public var recordingLineEditDigests: [String]?
     public var recordingVoiceRejectionDigests: [String]?
+    /// Last accepted display name per canonical local person ID, so renames on the origin Mac
+    /// propagate to unmodified people on receiving Macs without overwriting local renames (U13).
+    public var peopleNames: [String: String]?
     /// Highest accepted revision per writer (including ancestor baseWriter watermarks)
     /// so stale files from prior writers cannot roll back newer versions.
     public var seenRevisions: [String: Int64]
 }
 
 extension MeetDatabase {
+    public static let lastSyncAccountHashKey = "sync_last_account_hash"
+    public static let archiveSyncAccountHashKey = "sync_archive_account_hash"
+    /// Sentinel stored in `syncMeetings.accountHash` when a new recording starts with sync enabled
+    /// before the current session's iCloud account is confirmed (offline launch, temporary outage,
+    /// signed out, or immediately after toggle-on). Distinct from legacy empty `accountHash == ""`.
+    public static let pendingSyncAccountHash = "pending-account"
+
     static func registerSyncMeetingsMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v28-sync-meetings") { db in
             try db.execute(sql: """
@@ -136,6 +206,94 @@ extension MeetDatabase {
                     plaudID TEXT PRIMARY KEY NOT NULL
                 ) STRICT;
                 """)
+        }
+    }
+
+    static func registerSyncAudioMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v31-sync-audio") { db in
+            try db.execute(sql: """
+                ALTER TABLE syncMeetings ADD COLUMN audioRefs TEXT NOT NULL DEFAULT '[]';
+                CREATE TABLE syncAudioDeletions (
+                    recordName TEXT PRIMARY KEY NOT NULL,
+                    createdAt TEXT NOT NULL
+                ) STRICT;
+                """)
+        }
+    }
+
+    static func registerSyncDirtyMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v32-sync-dirty") { db in
+            try db.execute(sql: """
+                ALTER TABLE syncMeetings ADD COLUMN dirtySeq INTEGER NOT NULL DEFAULT 0 CHECK(dirtySeq >= 0);
+                ALTER TABLE syncMeetings ADD COLUMN dirtyAt TEXT;
+                CREATE TABLE syncDirtyPeople (
+                    personID TEXT PRIMARY KEY NOT NULL,
+                    dirtyAt TEXT NOT NULL
+                ) STRICT;
+                """)
+        }
+    }
+
+    static func registerSyncArchiveMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v33-sync-archive") { db in
+            try db.execute(sql: """
+                ALTER TABLE syncMeetings ADD COLUMN archive INTEGER NOT NULL DEFAULT 0 CHECK(archive IN (0, 1));
+                CREATE INDEX syncMeetings_archive_queue ON syncMeetings(archive, stage, sortTime DESC, noteID);
+                """)
+            // Backfill account bindings for meetings split before RecordingEdits propagated
+            // syncMeetings rows so a split child from another account can never enter the archive queue (AC9).
+            let splitRows = try Row.fetchAll(db, sql: """
+                SELECT source, target FROM recordingEdits WHERE kind = 'split'
+                """)
+            var parentByChild: [String: String] = [:]
+            for row in splitRows {
+                let source: String = row["source"]
+                let target: String = row["target"]
+                parentByChild[target] = source
+            }
+            if !parentByChild.isEmpty {
+                let mergedTargets = Set(try String.fetchAll(db, sql: "SELECT target FROM recordingEdits WHERE kind = 'merge'"))
+                let candidates = try Row.fetchAll(db, sql: """
+                    SELECT id, plaudID, start FROM notes
+                    WHERE plaudID GLOB 'whispr:*'
+                      AND id NOT IN (SELECT noteID FROM syncMeetings)
+                      AND plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                    """)
+                for row in candidates {
+                    guard let rawNoteID: String = row["id"],
+                          let plaudID: String = row["plaudID"],
+                          let recID = RecordingNote.recordingID(plaudID),
+                          !mergedTargets.contains(recID.uuidString) else { continue }
+                    var cursor = recID.uuidString
+                    var visited: Set<String> = [cursor]
+                    while let parentRec = parentByChild[cursor], visited.insert(parentRec).inserted {
+                        guard let parentUUID = UUID(uuidString: parentRec) else { break }
+                        let parentNoteID = RecordingNote.id(parentUUID)
+                        if let parentSync = try Self.syncMeeting(parentNoteID, in: db),
+                           !parentSync.accountHash.isEmpty {
+                            let sortTime: String = row["start"]
+                            try db.execute(sql: """
+                                INSERT OR IGNORE INTO syncMeetings (
+                                    noteID, accountHash, origin, revision, writer,
+                                    baseRevision, baseWriter, contentSHA256, format, minReader,
+                                    stage, deletedAt, lastAccepted, sortTime, updatedAt, audioRefs,
+                                    dirtySeq, dirtyAt, archive
+                                ) VALUES (?, ?, 'own', 0, '', NULL, NULL, '', ?, ?, 'pending', NULL, NULL, ?, ?, '[]', 0, NULL, ?)
+                                """, arguments: [
+                                    rawNoteID,
+                                    parentSync.accountHash,
+                                    SyncMeetingFormat.current,
+                                    SyncMeetingFormat.current,
+                                    sortTime,
+                                    parentSync.updatedAt,
+                                    parentSync.archive ? 1 : 0
+                                ])
+                            break
+                        }
+                        cursor = parentRec
+                    }
+                }
+            }
         }
     }
 
@@ -187,6 +345,695 @@ extension MeetDatabase {
         }
     }
 
+    /// Own closed and processed meetings ready to upload for the confirmed account:
+    /// non-archive meetings first, plus already-migrated archive meetings marked dirty by late edits,
+    /// ordered newest first (U8, R2, U14, U1). Never matches rows with an empty/unknown or pending `accountHash`.
+    public func pendingUploadSyncMeetings(
+        accountHash: String,
+        limit: Int = 100
+    ) async throws -> [SyncMeetingRecord] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT s.* FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'own'
+                  AND s.accountHash = ?
+                  AND s.deletedAt IS NULL
+                  AND (s.archive = 0 OR (s.archive = 1 AND s.revision > 0 AND s.dirtyAt IS NOT NULL))
+                  AND s.stage IN ('pending', 'uploading', 'quotaWait')
+                  AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB 'whispr:*') AND n.transcriptStatus = 'none'))
+                  AND n.plaudID <> ''
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                ORDER BY s.archive ASC, s.sortTime DESC, s.noteID ASC
+                LIMIT ?
+                """, arguments: [accountHash, limit]).compactMap(Self.decodeSyncMeeting)
+        }
+    }
+
+    /// True if any non-archive (`archive = 0`) own meeting for `accountHash` is awaiting text or audio upload (U1, AC1).
+    public func hasPendingNewSyncMeetings(accountHash: String) async throws -> Bool {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return false }
+        return try await writer.read { db in
+            try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE s.origin = 'own'
+                      AND s.accountHash = ?
+                      AND s.deletedAt IS NULL
+                      AND s.archive = 0
+                      AND s.stage IN ('pending', 'uploading', 'audioPending', 'quotaWait')
+                      AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB 'whispr:*') AND n.transcriptStatus = 'none'))
+                      AND n.plaudID <> ''
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                )
+                """, arguments: [accountHash]) == true
+        }
+    }
+
+    /// Returns eligible archive meetings (already-queued `archive = 1` rows plus un-enqueued ready `whispr:*` notes
+    /// and audio-less PLAUD cards with `ready`/`none` transcript status) ordered newest-first (`sortTime DESC, noteID ASC`),
+    /// excluding deleted, edit-locked, merge-target, and `excludedNoteIDs` entries (U1, U6, AC1, AC4).
+    public func nextArchiveSyncCandidates(
+        accountHash: String,
+        excluding excludedNoteIDs: Set<UUID> = [],
+        limit: Int = 50
+    ) async throws -> [ArchiveSyncCandidate] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT noteID, plaudID, sortTime, isExisting FROM (
+                    SELECT s.noteID AS noteID, n.plaudID AS plaudID, s.sortTime AS sortTime, 1 AS isExisting
+                    FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE s.origin = 'own'
+                      AND s.accountHash = ?
+                      AND s.deletedAt IS NULL
+                      AND s.archive = 1
+                      AND NOT (s.revision > 0 AND s.dirtyAt IS NOT NULL)
+                      AND s.stage IN ('pending', 'uploading', 'audioPending', 'quotaWait')
+                      AND n.plaudID <> ''
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                      AND (
+                          (
+                              n.plaudID GLOB 'whispr:*'
+                              AND n.transcriptStatus = 'ready'
+                              AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
+                              AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
+                          )
+                          OR (
+                              NOT (n.plaudID GLOB 'whispr:*')
+                              AND n.transcriptStatus IN ('ready', 'none')
+                          )
+                      )
+                    UNION ALL
+                    SELECT n.id AS noteID, n.plaudID AS plaudID, n.start AS sortTime, 0 AS isExisting
+                    FROM notes n
+                    WHERE n.plaudID <> ''
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                      AND n.id NOT IN (SELECT noteID FROM syncMeetings)
+                      AND (
+                          (
+                              n.plaudID GLOB 'whispr:*'
+                              AND n.transcriptStatus = 'ready'
+                              AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
+                              AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
+                          )
+                          OR (
+                              NOT (n.plaudID GLOB 'whispr:*')
+                              AND n.transcriptStatus IN ('ready', 'none')
+                          )
+                      )
+                )
+                ORDER BY sortTime DESC, noteID ASC
+                """, arguments: [accountHash])
+            // Defense-in-depth for any un-enqueued split child whose ancestor belongs to a different account (AC9).
+            var parentByChild: [String: String]?
+            var result: [ArchiveSyncCandidate] = []
+            result.reserveCapacity(min(limit, rows.count))
+            for row in rows {
+                guard result.count < limit else { break }
+                guard let rawNoteID: String = row["noteID"],
+                      let noteID = UUID(uuidString: rawNoteID),
+                      !excludedNoteIDs.contains(noteID),
+                      let plaudID: String = row["plaudID"] else { continue }
+                let recordingID = RecordingNote.recordingID(plaudID)
+                if plaudID.hasPrefix(RecordingNote.prefix) {
+                    guard recordingID != nil else { continue }
+                } else {
+                    guard MeetDatabase.noteID(for: plaudID) == noteID else { continue }
+                }
+                let sortTime: String = row["sortTime"]
+                let isExisting: Int = row["isExisting"]
+                if isExisting == 0, let recordingID {
+                    if parentByChild == nil {
+                        let splitRows = try Row.fetchAll(db, sql: "SELECT source, target FROM recordingEdits WHERE kind = 'split'")
+                        var map: [String: String] = [:]
+                        for splitRow in splitRows {
+                            let source: String = splitRow["source"]
+                            let target: String = splitRow["target"]
+                            map[target] = source
+                        }
+                        parentByChild = map
+                    }
+                    if let map = parentByChild, !map.isEmpty {
+                        var cursor = recordingID.uuidString
+                        var visited: Set<String> = [cursor]
+                        var foreignAccount = false
+                        while let parentRec = map[cursor], visited.insert(parentRec).inserted {
+                            guard let parentUUID = UUID(uuidString: parentRec) else { break }
+                            if let parentSync = try Self.syncMeeting(RecordingNote.id(parentUUID), in: db),
+                               !parentSync.accountHash.isEmpty {
+                                foreignAccount = parentSync.accountHash != accountHash
+                                break
+                            }
+                            cursor = parentRec
+                        }
+                        if foreignAccount { continue }
+                    }
+                }
+                let existing = isExisting == 1 ? try Self.syncMeeting(noteID, in: db) : nil
+                result.append(ArchiveSyncCandidate(
+                    noteID: noteID,
+                    recordingID: recordingID,
+                    sortTime: sortTime,
+                    existing: existing
+                ))
+            }
+            return result
+        }
+    }
+
+    /// Inserts an archive row into `syncMeetings` (`archive = true`, `stage = .pending`) if absent,
+    /// returning the current row for `noteID` (U1).
+    public func enqueueArchiveSyncMeeting(
+        noteID: UUID,
+        accountHash: String,
+        sortTime: String,
+        now: Date = Date()
+    ) async throws -> SyncMeetingRecord {
+        try await writer.write { db in
+            if let existing = try Self.syncMeeting(noteID, in: db) {
+                return existing
+            }
+            let record = SyncMeetingRecord(
+                noteID: noteID,
+                accountHash: accountHash,
+                origin: .own,
+                revision: 0,
+                writer: "",
+                baseRevision: nil,
+                baseWriter: nil,
+                contentSHA256: "",
+                format: SyncMeetingFormat.current,
+                minReader: SyncMeetingFormat.current,
+                stage: .pending,
+                deletedAt: nil,
+                lastAccepted: nil,
+                sortTime: sortTime,
+                updatedAt: Self.timestamp(now),
+                audioRefs: [],
+                archive: true
+            )
+            try Self.saveSyncMeeting(record, in: db)
+            return record
+        }
+    }
+
+    /// Own synced audio meetings for `accountHash` (used for metadata-only detection of `parts` edits, U6).
+    public func syncedOwnAudioSyncMeetings(accountHash: String) async throws -> [(record: SyncMeetingRecord, recordingID: UUID)] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT s.*, n.plaudID AS notePlaudID FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'own'
+                  AND s.accountHash = ?
+                  AND s.stage = 'synced'
+                  AND s.deletedAt IS NULL
+                  AND n.transcriptStatus = 'ready'
+                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                  AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
+                """, arguments: [accountHash])
+            return rows.compactMap { row in
+                guard let record = Self.decodeSyncMeeting(row),
+                      let plaudID: String = row["notePlaudID"],
+                      let recordingID = RecordingNote.recordingID(plaudID) else { return nil }
+                return (record, recordingID)
+            }
+        }
+    }
+
+    /// Claims own recordings queued while the session account was not yet confirmed
+    /// (`accountHash == pendingSyncAccountHash`) for the first confirmed account.
+    /// Never modifies rows already bound to another account or legacy pre-update rows (`accountHash == ""`).
+    @discardableResult
+    public func claimPendingAccountSyncMeetings(
+        for accountHash: String,
+        now: Date = Date()
+    ) async throws -> Int {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return 0 }
+        return try await writer.write { db in
+            try db.execute(sql: """
+                UPDATE syncMeetings
+                SET accountHash = ?, updatedAt = ?
+                WHERE origin = 'own' AND accountHash = ?
+                """, arguments: [accountHash, Self.timestamp(now), Self.pendingSyncAccountHash])
+            return db.changesCount
+        }
+    }
+
+    /// Own non-archive meetings for the confirmed account whose text is uploaded and whose audio tracks await
+    /// packing/upload/readback (U10, U14, U1). Ignores empty and `pending-account` rows.
+    public func pendingAudioUploadSyncMeetings(
+        accountHash: String,
+        after cursor: (sortTime: String, noteID: UUID)? = nil,
+        limit: Int = 100
+    ) async throws -> [SyncMeetingRecord] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            if let cursor {
+                return try Row.fetchAll(db, sql: """
+                    SELECT s.* FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE s.origin = 'own'
+                      AND s.accountHash = ?
+                      AND s.archive = 0
+                      AND s.stage = 'audioPending'
+                      AND n.transcriptStatus = 'ready'
+                      AND n.plaudID GLOB 'whispr:*'
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                      AND (s.sortTime < ? OR (s.sortTime = ? AND s.noteID > ?))
+                    ORDER BY s.sortTime DESC, s.noteID ASC
+                    LIMIT ?
+                    """, arguments: [accountHash, cursor.sortTime, cursor.sortTime, cursor.noteID.uuidString, limit]).compactMap(Self.decodeSyncMeeting)
+            }
+            return try Row.fetchAll(db, sql: """
+                SELECT s.* FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'own'
+                  AND s.accountHash = ?
+                  AND s.archive = 0
+                  AND s.stage = 'audioPending'
+                  AND n.transcriptStatus = 'ready'
+                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                ORDER BY s.sortTime DESC, s.noteID ASC
+                LIMIT ?
+                """, arguments: [accountHash, limit]).compactMap(Self.decodeSyncMeeting)
+        }
+    }
+
+    /// Received meetings for the confirmed account with advertised remote `Audio` records, ordered newest first (R4, U10, U14).
+    /// Supports keyset pagination so collections larger than `limit` never starve older meetings.
+    public func receivedSyncMeetingsWithAudio(
+        accountHash: String,
+        after cursor: (sortTime: String, noteID: UUID)? = nil,
+        limit: Int = 100
+    ) async throws -> [SyncMeetingRecord] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            if let cursor {
+                return try Row.fetchAll(db, sql: """
+                    SELECT s.* FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE s.origin = 'received'
+                      AND s.accountHash = ?
+                      AND s.audioRefs <> '[]'
+                      AND n.plaudID GLOB 'whispr:*'
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                      AND (s.sortTime < ? OR (s.sortTime = ? AND s.noteID > ?))
+                    ORDER BY s.sortTime DESC, s.noteID ASC
+                    LIMIT ?
+                    """, arguments: [accountHash, cursor.sortTime, cursor.sortTime, cursor.noteID.uuidString, limit]).compactMap(Self.decodeSyncMeeting)
+            }
+            return try Row.fetchAll(db, sql: """
+                SELECT s.* FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'received'
+                  AND s.accountHash = ?
+                  AND s.audioRefs <> '[]'
+                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                ORDER BY s.sortTime DESC, s.noteID ASC
+                LIMIT ?
+                """, arguments: [accountHash, limit]).compactMap(Self.decodeSyncMeeting)
+        }
+    }
+
+    /// Persists the updated sync record and atomically enqueues any superseded `Audio` records for deletion (U10).
+    /// When `startingDirtySeq` is supplied, preserves `.pending` and the latest `dirtySeq`/`dirtyAt` if new edits
+    /// arrived concurrently while this upload was in flight. Returns `true` when newer dirty edits remain pending.
+    @discardableResult
+    public func saveSyncMeetingAfterUpload(
+        _ record: SyncMeetingRecord,
+        startingDirtySeq: Int64,
+        enqueueAudioDeletions recordNames: [String],
+        now: Date = Date()
+    ) async throws -> Bool {
+        let timestamp = Self.timestamp(now)
+        return try await writer.write { db in
+            let current = try Self.syncMeeting(record.noteID, in: db)
+            let hasConcurrentEdit = (current?.dirtySeq ?? startingDirtySeq) > startingDirtySeq
+            let stage: SyncMeetingStage = (hasConcurrentEdit && record.stage != .needsUpdate) ? .pending : record.stage
+            let dirtySeq = current?.dirtySeq ?? startingDirtySeq
+            let dirtyAt: String? = hasConcurrentEdit ? (current?.dirtyAt ?? timestamp) : nil
+            let nextRecord = SyncMeetingRecord(
+                noteID: record.noteID,
+                accountHash: record.accountHash,
+                origin: record.origin,
+                revision: record.revision,
+                writer: record.writer,
+                baseRevision: record.baseRevision,
+                baseWriter: record.baseWriter,
+                contentSHA256: record.contentSHA256,
+                format: record.format,
+                minReader: record.minReader,
+                stage: stage,
+                deletedAt: record.deletedAt,
+                lastAccepted: record.lastAccepted,
+                sortTime: record.sortTime,
+                updatedAt: timestamp,
+                audioRefs: record.audioRefs,
+                archive: record.archive,
+                dirtySeq: dirtySeq,
+                dirtyAt: dirtyAt
+            )
+            try Self.saveSyncMeeting(nextRecord, in: db)
+            for name in recordNames where !name.isEmpty {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO syncAudioDeletions(recordName, createdAt)
+                    VALUES (?, ?)
+                    """, arguments: [name, timestamp])
+            }
+            return hasConcurrentEdit
+        }
+    }
+
+    /// Persists the updated sync record and atomically enqueues any superseded `Audio` records for deletion (U10).
+    public func saveSyncMeeting(
+        _ record: SyncMeetingRecord,
+        enqueueAudioDeletions recordNames: [String],
+        now: Date = Date()
+    ) async throws {
+        let timestamp = Self.timestamp(now)
+        try await writer.write { db in
+            try Self.saveSyncMeeting(record, in: db)
+            for name in recordNames where !name.isEmpty {
+                try db.execute(sql: """
+                    INSERT OR IGNORE INTO syncAudioDeletions(recordName, createdAt)
+                    VALUES (?, ?)
+                    """, arguments: [name, timestamp])
+            }
+        }
+    }
+
+    /// Shared dirty update for own synced meetings matching `whereClause`, keeping the earliest `dirtyAt`.
+    @discardableResult
+    private static func markOwnSyncMeetingsDirty(
+        whereClause: String,
+        filterArgument: String,
+        dirtyAt dirtyAtTimestamp: String,
+        now: Date,
+        in db: Database
+    ) throws -> Bool {
+        let stamp = Self.timestamp(now)
+        try db.execute(sql: """
+            UPDATE syncMeetings
+            SET stage = CASE
+                    WHEN revision > 0 AND stage IN ('synced', 'audioPending', 'failed', 'quotaWait') THEN 'pending'
+                    ELSE stage
+                END,
+                dirtySeq = dirtySeq + 1,
+                dirtyAt = CASE
+                    WHEN revision > 0 THEN CASE
+                        WHEN dirtyAt IS NULL OR ? < dirtyAt THEN ?
+                        ELSE dirtyAt
+                    END
+                    ELSE dirtyAt
+                END,
+                updatedAt = ?
+            WHERE origin = 'own'
+              AND accountHash <> ''
+              AND deletedAt IS NULL
+              AND stage <> 'needsUpdate'
+              AND NOT (
+                  archive = 1
+                  AND writer <> ''
+                  AND EXISTS (
+                      SELECT 1 FROM syncState
+                      WHERE key = 'sync_writer_id'
+                        AND CAST(value AS TEXT) <> ''
+                        AND CAST(value AS TEXT) <> writer
+                  )
+              )
+              AND \(whereClause)
+            """, arguments: [dirtyAtTimestamp, dirtyAtTimestamp, stamp, filterArgument])
+        return db.changesCount > 0
+    }
+
+    /// Marks an existing own synced meeting dirty so edits coalesce and re-upload (R5, U6).
+    /// Pre-sync meetings (absent from `syncMeetings`) and received meetings are never marked.
+    @discardableResult
+    static func markOwnSyncMeetingDirty(_ noteID: UUID, at date: Date, in db: Database) throws -> Bool {
+        try markOwnSyncMeetingsDirty(
+            whereClause: "noteID = ?",
+            filterArgument: noteID.uuidString,
+            dirtyAt: Self.timestamp(date),
+            now: date,
+            in: db
+        )
+    }
+
+    /// Marks an existing own synced meeting dirty using the earliest of its current `dirtyAt` and `dirtyAtTimestamp`.
+    @discardableResult
+    static func markOwnSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date, in db: Database) throws -> Bool {
+        try markOwnSyncMeetingsDirty(
+            whereClause: "noteID = ?",
+            filterArgument: noteID.uuidString,
+            dirtyAt: dirtyAtTimestamp,
+            now: now,
+            in: db
+        )
+    }
+
+    /// Marks an existing own synced meeting dirty and notifies `CloudSyncService` after commit.
+    @discardableResult
+    public func markOwnSyncMeetingDirty(_ noteID: UUID, at date: Date? = nil) async throws -> Bool {
+        let effectiveDate = date ?? syncClock()
+        let changed = try await writer.write { db in
+            try Self.markOwnSyncMeetingDirty(noteID, at: effectiveDate, in: db)
+        }
+        if changed { notifySyncDirty() }
+        return changed
+    }
+
+    @discardableResult
+    func markOwnSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date? = nil) async throws -> Bool {
+        let effectiveDate = now ?? syncClock()
+        return try await writer.write { db in
+            try Self.markOwnSyncMeetingDirty(noteID, dirtyAt: dirtyAtTimestamp, now: effectiveDate, in: db)
+        }
+    }
+
+    /// Marks all own synced meetings linked to a calendar meeting dirty.
+    @discardableResult
+    static func markOwnSyncMeetingsDirty(forMeeting meetingID: UUID, at date: Date, in db: Database) throws -> Bool {
+        try markOwnSyncMeetingsDirty(
+            whereClause: "noteID IN (SELECT noteID FROM noteMeetings WHERE meetingID = ?)",
+            filterArgument: meetingID.uuidString,
+            dirtyAt: Self.timestamp(date),
+            now: date,
+            in: db
+        )
+    }
+
+    /// Marks all own synced meetings mentioning `personID` via calendar participants dirty,
+    /// and durably records `personID` in `syncDirtyPeople` so `CloudSyncService` can also
+    /// mark own synced meetings referencing `personID` in `localcalls.sqlite`.
+    @discardableResult
+    static func markOwnSyncMeetingsDirty(forPerson personID: UUID, at date: Date, in db: Database) throws -> Bool {
+        guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM syncMeetings WHERE origin = 'own' AND accountHash <> '')") == true else {
+            return false
+        }
+        let stamp = Self.timestamp(date)
+        try markOwnSyncMeetingsDirty(
+            whereClause: """
+                noteID IN (
+                    SELECT nm.noteID
+                    FROM noteMeetings nm
+                    JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
+                    WHERE mp.personID = ?
+                )
+                """,
+            filterArgument: personID.uuidString,
+            dirtyAt: stamp,
+            now: date,
+            in: db
+        )
+        try db.execute(sql: """
+            INSERT OR IGNORE INTO syncDirtyPeople(personID, dirtyAt)
+            VALUES (?, ?)
+            """, arguments: [personID.uuidString, stamp])
+        return true
+    }
+
+    public func pendingDirtyPeople(limit: Int = 100) async throws -> [(personID: UUID, dirtyAt: String)] {
+        try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT personID, dirtyAt FROM syncDirtyPeople
+                ORDER BY dirtyAt ASC, personID ASC
+                LIMIT ?
+                """, arguments: [limit]).compactMap { row in
+                    guard let id = UUID(uuidString: row["personID"]) else { return nil }
+                    return (personID: id, dirtyAt: row["dirtyAt"])
+                }
+        }
+    }
+
+    public func removeDirtyPerson(_ personID: UUID) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "DELETE FROM syncDirtyPeople WHERE personID = ?", arguments: [personID.uuidString])
+        }
+    }
+
+    public func pendingAudioDeletions(limit: Int = 100) async throws -> [String] {
+        try await writer.read { db in
+            try String.fetchAll(db, sql: """
+                SELECT recordName FROM syncAudioDeletions
+                ORDER BY createdAt ASC, recordName ASC
+                LIMIT ?
+                """, arguments: [limit])
+        }
+    }
+
+    public func removeAudioDeletion(_ recordName: String) async throws {
+        try await writer.write { db in
+            try db.execute(sql: "DELETE FROM syncAudioDeletions WHERE recordName = ?", arguments: [recordName])
+        }
+    }
+
+    /// True if any active row in `syncMeetings` currently references `recordName` in its `audioRefs`.
+    public func isAudioRecordReferenced(_ recordName: String) async throws -> Bool {
+        try await writer.read { db in
+            let rows = try String.fetchAll(db, sql: "SELECT audioRefs FROM syncMeetings WHERE audioRefs <> '[]'")
+            for raw in rows {
+                guard let refs = try? JSONDecoder().decode([SyncAudioRef].self, from: Data(raw.utf8)) else { continue }
+                if refs.contains(where: { $0.recordName == recordName }) { return true }
+            }
+            return false
+        }
+    }
+
+    /// Enqueues a newly started (or split-created) own recording for cloud sync once processing finishes (R2, U8, U14).
+    /// Binds only the explicitly confirmed in-session `accountHash` (never a stale hash from a prior session).
+    static func enqueueOwnSyncMeeting(
+        noteID: UUID,
+        accountHash: String,
+        sortTime: String,
+        now: Date,
+        dirtyAt: String? = nil,
+        archive: Bool = false,
+        in db: Database
+    ) throws {
+        guard try syncMeeting(noteID, in: db) == nil else { return }
+        let record = SyncMeetingRecord(
+            noteID: noteID,
+            accountHash: accountHash,
+            origin: .own,
+            revision: 0,
+            writer: "",
+            baseRevision: nil,
+            baseWriter: nil,
+            contentSHA256: "",
+            format: SyncMeetingFormat.current,
+            minReader: SyncMeetingFormat.current,
+            stage: .pending,
+            deletedAt: nil,
+            lastAccepted: nil,
+            sortTime: sortTime,
+            updatedAt: Self.timestamp(now),
+            audioRefs: [],
+            archive: archive,
+            dirtySeq: 0,
+            dirtyAt: dirtyAt
+        )
+        try saveSyncMeeting(record, in: db)
+    }
+
+    /// Re-queues all own meetings for `accountHash` after an iCloud encrypted data key reset (U14, AC5)
+    /// and clears their stale archived `CKRecord` system fields without deleting any local meeting data.
+    public func requeueOwnSyncMeetingsAfterKeyReset(
+        accountHash: String,
+        now: Date = Date()
+    ) async throws -> (noteIDs: [UUID], recordingIDs: [UUID]) {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return ([], []) }
+        return try await writer.write { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT s.noteID, n.plaudID FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'own'
+                  AND s.accountHash = ?
+                  AND s.deletedAt IS NULL
+                  AND n.plaudID <> ''
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                """, arguments: [accountHash])
+            let updatedAt = Self.timestamp(now)
+            var noteIDs: [UUID] = []
+            var recordingIDs: [UUID] = []
+            for row in rows {
+                guard let rawNoteID: String = row["noteID"],
+                      let noteID = UUID(uuidString: rawNoteID) else { continue }
+                noteIDs.append(noteID)
+                if let plaudID: String = row["plaudID"],
+                   let recordingID = RecordingNote.recordingID(plaudID) {
+                    recordingIDs.append(recordingID)
+                }
+                try db.execute(sql: """
+                    UPDATE syncMeetings
+                    SET stage = 'pending', contentSHA256 = '', audioRefs = '[]', dirtyAt = NULL, updatedAt = ?
+                    WHERE noteID = ? AND origin = 'own' AND accountHash = ?
+                    """, arguments: [updatedAt, rawNoteID, accountHash])
+                try db.execute(
+                    sql: "DELETE FROM syncState WHERE key = ?",
+                    arguments: ["server_record:\(rawNoteID)"]
+                )
+            }
+            return (noteIDs, recordingIDs)
+        }
+    }
+
+    /// Resets any own rows left in `.uploading` after an unexpected termination back to `.pending`.
+    public func recoverUploadingSyncMeetings(now: Date = Date()) async throws {
+        try await writer.write { db in
+            try db.execute(sql: """
+                UPDATE syncMeetings
+                SET stage = 'pending', updatedAt = ?
+                WHERE origin = 'own' AND stage = 'uploading'
+                """, arguments: [Self.timestamp(now)])
+        }
+    }
+
+    public func saveSyncMeeting(_ record: SyncMeetingRecord) async throws {
+        try await writer.write { db in
+            try Self.saveSyncMeeting(record, in: db)
+        }
+    }
+
+    public func updateSyncMeetingStage(_ noteID: UUID, stage: SyncMeetingStage, now: Date = Date()) async throws {
+        try await writer.write { db in
+            try db.execute(sql: """
+                UPDATE syncMeetings
+                SET stage = ?, updatedAt = ?
+                WHERE noteID = ?
+                """, arguments: [stage.rawValue, Self.timestamp(now), noteID.uuidString])
+        }
+    }
+
+    func clearDirtyAndMarkSynced(_ noteID: UUID, now: Date = Date()) async throws {
+        try await writer.write { db in
+            try db.execute(sql: """
+                UPDATE syncMeetings
+                SET stage = 'synced', dirtyAt = NULL, updatedAt = ?
+                WHERE noteID = ?
+                """, arguments: [Self.timestamp(now), noteID.uuidString])
+        }
+    }
+
+    public func markSyncMeetingNeedsUpdate(_ noteID: UUID, minReader: Int, now: Date = Date()) async throws {
+        try await writer.write { db in
+            try db.execute(sql: """
+                UPDATE syncMeetings
+                SET stage = 'needsUpdate',
+                    minReader = MAX(minReader, ?),
+                    updatedAt = ?
+                WHERE noteID = ?
+                """, arguments: [minReader, Self.timestamp(now), noteID.uuidString])
+        }
+    }
+
     public func syncStateValue(forKey key: String) throws -> Data? {
         try writer.read { db in
             try Data.fetchOne(db, sql: "SELECT value FROM syncState WHERE key = ?", arguments: [key])
@@ -214,6 +1061,11 @@ extension MeetDatabase {
         let lastAccepted = acceptedText.flatMap { text in
             try? JSONDecoder().decode(SyncLastAccepted.self, from: Data(text.utf8))
         }
+        let audioText: String? = row["audioRefs"]
+        let audioRefs = audioText.flatMap { text in
+            try? JSONDecoder().decode([SyncAudioRef].self, from: Data(text.utf8))
+        } ?? []
+        let archiveFlag: Int = row["archive"] ?? 0
         return SyncMeetingRecord(
             noteID: noteID,
             accountHash: row["accountHash"],
@@ -229,24 +1081,30 @@ extension MeetDatabase {
             deletedAt: row["deletedAt"],
             lastAccepted: lastAccepted,
             sortTime: row["sortTime"],
-            updatedAt: row["updatedAt"]
+            updatedAt: row["updatedAt"],
+            audioRefs: audioRefs,
+            archive: archiveFlag != 0,
+            dirtySeq: row["dirtySeq"] ?? 0,
+            dirtyAt: row["dirtyAt"]
         )
     }
 
     static func saveSyncMeeting(_ record: SyncMeetingRecord, in db: Database) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let acceptedText: String?
         if let lastAccepted = record.lastAccepted {
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             acceptedText = String(decoding: try encoder.encode(lastAccepted), as: UTF8.self)
         } else {
             acceptedText = nil
         }
+        let audioText = String(decoding: try encoder.encode(record.audioRefs), as: UTF8.self)
         try db.execute(sql: """
             INSERT INTO syncMeetings(
                 noteID, accountHash, origin, revision, writer, baseRevision, baseWriter,
-                contentSHA256, format, minReader, stage, deletedAt, lastAccepted, sortTime, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                contentSHA256, format, minReader, stage, deletedAt, lastAccepted, sortTime, updatedAt, audioRefs,
+                dirtySeq, dirtyAt, archive
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(noteID) DO UPDATE SET
                 accountHash = excluded.accountHash,
                 origin = excluded.origin,
@@ -261,7 +1119,11 @@ extension MeetDatabase {
                 deletedAt = excluded.deletedAt,
                 lastAccepted = excluded.lastAccepted,
                 sortTime = excluded.sortTime,
-                updatedAt = excluded.updatedAt
+                updatedAt = excluded.updatedAt,
+                audioRefs = excluded.audioRefs,
+                dirtySeq = excluded.dirtySeq,
+                dirtyAt = excluded.dirtyAt,
+                archive = excluded.archive
             """, arguments: [
                 record.noteID.uuidString,
                 record.accountHash,
@@ -277,7 +1139,11 @@ extension MeetDatabase {
                 record.deletedAt,
                 acceptedText,
                 record.sortTime,
-                record.updatedAt
+                record.updatedAt,
+                audioText,
+                record.dirtySeq,
+                record.dirtyAt,
+                record.archive ? 1 : 0
             ])
     }
 }

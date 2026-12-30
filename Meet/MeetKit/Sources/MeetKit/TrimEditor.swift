@@ -59,6 +59,7 @@ enum TrimRules {
     static func availability(recording: MeetNoteSummary?, recordingID: UUID?, source: TrimSourceState?,
                              continuing: String?, libraryReady: Bool, editing: Bool) -> TrimAvailability {
         guard let recording else { return .hidden }
+        if recording.isReceivedSync { return .hidden }
         guard recordingID != nil else { return .unavailable(foreignReason) }
         if case .received = source { return .hidden }
         if case .loaded(let facts) = source, facts.voiceReference { return .hidden }

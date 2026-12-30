@@ -20,6 +20,29 @@ All build, signing, notarization, packaging, and Sparkle appcast steps live in `
 | `APP_STORE_CONNECT_API_ISSUER_ID` | App Store Connect API Issuer ID (UUID). |
 | `SPARKLE_PRIVATE_ED_KEY` | Single-line Ed25519 private key exported with Sparkle `generate_keys -x`. Passed to `generate_appcast` via stdin only. |
 | `SPARKLE_PUBLIC_ED_KEY` | Matching 32-byte base64 Ed25519 public key embedded into `Since.app` (`SUPublicEDKey`). |
+| `ICLOUD_CONTAINER` | Optional (paired with `DEVELOPER_ID_PROFILE_BASE64`). CloudKit container identifier (for example, `iCloud.com.example.since`). Leave both unset to build without iCloud sync. |
+| `DEVELOPER_ID_PROFILE_BASE64` | Optional (paired with `ICLOUD_CONTAINER`). Base64-encoded macOS Developer ID provisioning profile (`base64 -i Since_Developer_ID.provisionprofile \| tr -d '\n'`). |
+
+## Optional iCloud sync setup
+
+Set both `ICLOUD_CONTAINER` and `DEVELOPER_ID_PROFILE_BASE64` in the `release` environment to ship Since with iCloud sync enabled. Leave both empty to build without iCloud sync; setting only one fails before archiving.
+
+### 1. Create the Developer ID provisioning profile
+
+1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since, enable **iCloud** with **CloudKit**, and attach your iCloud container.
+2. Under **Profiles**, create a **Developer ID** provisioning profile for macOS targeting that App ID and select the same `Developer ID Application` certificate stored in `DEVELOPER_ID_CERTIFICATE_P12_BASE64`.
+3. Download the `.provisionprofile` file, encode it without newlines (`base64 -i Since_Developer_ID.provisionprofile | tr -d '\n'`), and save it to `DEVELOPER_ID_PROFILE_BASE64` alongside `ICLOUD_CONTAINER`.
+
+During a release build, `script/release.sh` validates the profile before archiving (not expired, matches `APPLE_TEAM_ID`, Developer ID with `ProvisionsAllDevices`, matches the app bundle ID, allows `ICLOUD_CONTAINER`, `CloudKit`, and `Production`, and contains the signing certificate), installs it temporarily for the app target only, verifies the built app embeds the same profile and `Production` CloudKit entitlements, and removes the temporary profile on exit (both on success and on error) without touching other profiles on the Mac.
+
+### 2. Deploy the CloudKit schema to Production
+
+Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the Production CloudKit schema must exist before the first iCloud-enabled release:
+
+1. Run a development or test build against the container so CloudKit creates the required record types and fields in **Development**.
+2. Open **CloudKit Console** for your container and inspect the schema in **Development**.
+3. Choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
+4. Repeat this step whenever a future release introduces new record types or fields (CloudKit Production schema deployments are additive).
 
 ## How to cut a release
 

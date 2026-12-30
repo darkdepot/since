@@ -62,6 +62,25 @@ extension TrimEditorModel {
         XCTAssertFalse(TrimAvailability.hidden.shown)
     }
 
+    func testReceivedSyncRecordingHasNoTrimOrSplitEntryEvenBeforeFactsLoad() {
+        let received = MeetNoteSummary(
+            id: UUID(),
+            plaudID: RecordingNote.source(UUID()),
+            title: "Synced Call",
+            plaudTitle: "Synced Call",
+            manualTitle: nil,
+            start: "2026-12-17T11:30:00Z",
+            durationSeconds: 1800,
+            transcriptStatus: .ready,
+            isReceivedSync: true
+        )
+        XCTAssertEqual(availability(received, .loading), .hidden)
+        XCTAssertEqual(availability(received, .loaded(facts())), .hidden)
+        XCTAssertEqual(availability(received, .missing, library: false), .hidden)
+        XCTAssertEqual(availability(summary(), .received), .hidden)
+        XCTAssertFalse(availability(received, .loading).shown)
+    }
+
     func testEntriesAreGreyWhileThisMeetingIsBeingRecorded() {
         XCTAssertEqual(availability(summary(), now: true), .unavailable(TrimRules.recordingReason))
         XCTAssertEqual(availability(summary(.recording), .loading), .unavailable(TrimRules.recordingReason))

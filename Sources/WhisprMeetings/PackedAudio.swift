@@ -81,7 +81,8 @@ package enum PackedAudioCodec {
         parts: [AudioPart],
         channel: Channel,
         totalFrames: Int64,
-        to destination: URL
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
     ) throws -> (sha256: String, unreadableGaps: [AudioGap], unreadablePartNumbers: Set<Int>) {
         guard totalFrames > 0 else { throw MeetingAudioError.invalidBuffer }
         var output = aacFormat()
@@ -129,6 +130,7 @@ package enum PackedAudioCodec {
         func writeSamples(_ slice: ArraySlice<Int16>) throws {
             var offset = slice.startIndex
             while offset < slice.endIndex {
+                if isCancelled() { throw CancellationError() }
                 let end = min(slice.endIndex, offset + 8_192)
                 let count = end - offset
                 let status = slice[offset..<end].withUnsafeBytes { bytes -> OSStatus in
@@ -160,6 +162,7 @@ package enum PackedAudioCodec {
         var unreadablePartNumbers: Set<Int> = []
 
         for part in parts {
+            if isCancelled() { throw CancellationError() }
             let start = try PCMClock.frame(part.startUS)
             guard start >= cursor else { throw MeetingAudioError.invalidBuffer }
             let partEnd = start + Int64(part.sampleCount)
@@ -207,13 +210,21 @@ package enum PackedAudioCodec {
     }
 
     /// Verifies file integrity (SHA-256, AAC format, exact frame count, and full sequential decode).
-    package static func verifyIntegrity(file: URL, expectedSHA256: String, expectedFrames: Int64) throws {
+    package static func verifyIntegrity(
+        file: URL,
+        expectedSHA256: String,
+        expectedFrames: Int64,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        if isCancelled() { throw CancellationError() }
         guard expectedFrames > 0 else { throw MeetingAudioError.invalidPackedAudio }
         let actualSHA256 = try PartFile.digestFile(file)
+        if isCancelled() { throw CancellationError() }
         guard actualSHA256 == expectedSHA256 else { throw MeetingAudioError.invalidPackedAudio }
         let reader = try PackedAudioReader(verifiedFile: file, expectedFrames: expectedFrames)
         var decoded: Int64 = 0
         while decoded < expectedFrames {
+            if isCancelled() { throw CancellationError() }
             let chunk = Int(min(Int64(PCMClock.rate), expectedFrames - decoded))
             let samples = try reader.readSequential(count: chunk)
             guard samples.count == chunk else { throw MeetingAudioError.invalidPackedAudio }
@@ -238,8 +249,10 @@ package enum PackedAudioCodec {
         parts: [AudioPart],
         channel: Channel,
         totalFrames: Int64,
-        unreadablePartNumbers: Set<Int> = []
+        unreadablePartNumbers: Set<Int> = [],
+        isCancelled: () -> Bool = { false }
     ) throws {
+        if isCancelled() { throw CancellationError() }
         guard totalFrames > 0 else { throw MeetingAudioError.invalidPackedAudio }
         let reader = try PackedAudioReader(verifiedFile: file, expectedFrames: totalFrames)
         var source = TimelineSource(parts: parts, channel: channel, unreadablePartNumbers: unreadablePartNumbers)
@@ -250,6 +263,7 @@ package enum PackedAudioCodec {
             count: Int(min(Int64(PCMClock.rate), totalFrames))
         )
         while let original = currentOriginal {
+            if isCancelled() { throw CancellationError() }
             let windowFrames = original.count
             let nextStart = cursor + Int64(windowFrames)
             let nextOriginal: [Int16]? = nextStart < totalFrames
@@ -543,7 +557,7 @@ final class PackedTrackSession: @unchecked Sendable {
     private enum State {
         case unopened
         case none
-        case remote
+        case remote(unreadableParts: Set<Int>)
         case ready(PackedAudioReader)
         case failed(Error)
     }
@@ -556,14 +570,19 @@ final class PackedTrackSession: @unchecked Sendable {
     }
 
     /// Returns `nil` when this track has no `packedAudio` row.
-    /// Throws `.audioNotDownloaded` for `.remote` or `.invalidPackedAudio` if the m4a is missing/corrupted.
+    /// For `.remote` tracks, parts already recorded in `unreadableParts` render as digital silence
+    /// (matching the remote m4a) so local playback measurement on the origin Mac never aborts healthy parts
+    /// or quarantines the original WAV. Other missing parts throw `.audioNotDownloaded`.
     func readPart(_ part: AudioPart) throws -> [Int16]? {
         try lock.withLock {
             let reader: PackedAudioReader
             switch state {
             case .none:
                 return nil
-            case .remote:
+            case .remote(let unreadableParts):
+                if unreadableParts.contains(part.number) {
+                    return Array(repeating: 0, count: part.sampleCount)
+                }
                 throw MeetingAudioError.audioNotDownloaded
             case .failed(let error):
                 throw error
@@ -575,7 +594,10 @@ final class PackedTrackSession: @unchecked Sendable {
                     return nil
                 }
                 if packed.state == .remote {
-                    state = .remote
+                    state = .remote(unreadableParts: packed.unreadableParts)
+                    if packed.unreadableParts.contains(part.number) {
+                        return Array(repeating: 0, count: part.sampleCount)
+                    }
                     throw MeetingAudioError.audioNotDownloaded
                 }
                 do {

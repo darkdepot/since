@@ -92,7 +92,7 @@ import XCTest
     // Settings in one consistent order.
     func testSettingsOrder() {
         XCTAssertEqual(MeetSettingsSection.allCases.map(\.rawValue),
-                       ["Profile", "General", "Calendars", "Integrations", "Recording", "Spaces", "Labels", "Promise statuses", "Summary", "Storage"])
+                       ["Profile", "General", "Storage", "Calendars", "Integrations", "Recording", "Summary", "Spaces", "Labels", "Promise statuses"])
     }
 
     // Storage reads the database file, its sidecars and its location.

@@ -1050,13 +1050,10 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     #expect(seenSampleCounts.withLock { $0.suffix(2) } == [9 * PCMClock.rate, 2 * PCMClock.rate])
 }
 
-/// Collecting voices verifies a packed track at most once per pass across all windows and voices.
-@Test func voiceCollectionVerifiesPackedTrackAtMostOncePerPass() async throws {
-    let f = PackedFixture()
-    defer { f.remove() }
-    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
-    defer { Task { try? await store.close() } }
-
+private func makeThreeVoicePackedMeeting(
+    store: MeetingStore,
+    verifyCount: OSAllocatedUnfairLock<Int>
+) async throws -> (recording: StoredRecording, packed: PackedTrack, remoteParts: [AudioPart], queue: ProcessingQueue) {
     // 3 voices speaking 20s each (60s total) so each voice exercises multiple mix + fingerprint windows.
     let writer = try await store.createRecording()
     let rate = PCMClock.rate
@@ -1101,7 +1098,6 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     ]
     let micWords = [TimedWord(text: "Мик", span: Span(0, 1 * secUS)!)]
 
-    let verifyCount = OSAllocatedUnfairLock(initialState: 0)
     let queue = ProcessingQueue(
         store: store,
         transcribe: { track, _ in (track.channel == .mic ? micWords : remoteWords, 0) },
@@ -1115,17 +1111,33 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     try await store.assign(.new("Аглая"), to: .group(1), in: key, externalID: "aglaya-v1")
     try await store.assign(.new("Борис"), to: .group(2), in: key, externalID: "boris-v2")
     try await store.assign(.new("Влас"), to: .group(3), in: key, externalID: "vlas-v3")
-
     try removeAllWAVs(store, meeting: recording.id)
+    return (recording, packed, remoteParts, queue)
+}
+
+/// Collecting voices verifies a packed track at most once per pass across all windows and voices.
+@Test func voiceCollectionVerifiesPackedTrackAtMostOncePerPass() async throws {
+    let f = PackedFixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    defer { Task { try? await store.close() } }
+
+    let verifyCount = OSAllocatedUnfairLock(initialState: 0)
+    let (recording, packed, remoteParts, queue) = try await makeThreeVoicePackedMeeting(store: store, verifyCount: verifyCount)
 
     // 1. Direct RemoteSampleSource across 36 window reads verifies the packed track once.
-    let source = MeetingStore.RemoteSampleSource(parts: remoteParts, packed: packed.audio)
+    verifyCount.withLock { $0 = 0 }
+    let source = MeetingStore.RemoteSampleSource(
+        parts: remoteParts,
+        packed: packed.audio,
+        onPackedVerify: { _ in verifyCount.withLock { $0 += 1 } }
+    )
     for i in 0..<36 {
         let start = Int64(i) * secUS
         let read = source.samples(in: [Span(start, start + secUS)!])
-        #expect(read.unreadable == 0 && read.samples.count == rate)
+        #expect(read.unreadable == 0 && read.samples.count == PCMClock.rate)
     }
-    #expect(source.packedVerifyCount == 1)
+    #expect(verifyCount.withLock { $0 } == 1)
 
     // 2. Syncing voice fingerprints for all 3 voices verifies the packed track once for the pass.
     verifyCount.withLock { $0 = 0 }
@@ -1138,6 +1150,28 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let trial = try await store.createTrial(for: recording.id, mode: .offline, cleanEcho: false)
     try await queue.processTrial(trial)
     let review = try await store.review(trial)
+    #expect(review.voiceNames == [1: "aglaya-v1", 2: "boris-v2", 3: "vlas-v3"])
+    #expect(verifyCount.withLock { $0 } == 1)
+}
+
+/// Trial reprocessing on a packed meeting without precomputed voice fingerprints
+/// reuses one verified packed reader across fingerprint sync and voice matching (1 verification total).
+@Test func trialReprocessingWithoutReadyFingerprintVerifiesPackedTrackOnce() async throws {
+    let f = PackedFixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    defer { Task { try? await store.close() } }
+
+    let verifyCount = OSAllocatedUnfairLock(initialState: 0)
+    let (recording, _, _, queue) = try await makeThreeVoicePackedMeeting(store: store, verifyCount: verifyCount)
+    #expect(try await store.storedVoiceFingerprints().isEmpty)
+
+    // Reprocess directly without prior syncVoiceFingerprints(): packed remote track must be verified once.
+    verifyCount.withLock { $0 = 0 }
+    let trial = try await store.createTrial(for: recording.id, mode: .offline, cleanEcho: false)
+    try await queue.processTrial(trial)
+    let review = try await store.review(trial)
+    #expect(try await store.storedVoiceFingerprints().count == 3)
     #expect(review.voiceNames == [1: "aglaya-v1", 2: "boris-v2", 3: "vlas-v3"])
     #expect(verifyCount.withLock { $0 } == 1)
 }
@@ -1209,4 +1243,234 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     #expect(repackedMic.audio.state == .ready)
     #expect(!fm.fileExists(atPath: staleMicTmp.path))
     #expect(try Data(contentsOf: packedRemote.audio.file) == remoteBytes)
+}
+
+@Test func ensurePackedTrackReusesIntactFileAndMarkVerifiedEnforcesSHA256() async throws {
+    let f = PackedFixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    defer { Task { try? await store.close() } }
+
+    let recording = try await recordSyntheticMeeting(store, durationSeconds: 3, gapAtSecond: nil)
+    let first = try #require(try await store.ensurePackedTrack(recording.id, channel: .remote))
+    #expect(first.state == .ready)
+    #expect(first.verifiedAt == nil)
+
+    // Mark verified only succeeds for matching sha256.
+    await #expect(throws: MeetingAudioError.invalidPackedAudio) {
+        try await store.markPackedAudioVerified(
+            recording.id,
+            channel: .remote,
+            sha256: String(repeating: "a", count: 64),
+            at: Date(timeIntervalSince1970: 1_798_500_000)
+        )
+    }
+    #expect(try await store.packedAudio(for: recording.id, channel: .remote)?.verifiedAt == nil)
+
+    let verifiedDate = Date(timeIntervalSince1970: 1_798_500_123)
+    try await store.markPackedAudioVerified(recording.id, channel: .remote, sha256: first.sha256, at: verifiedDate)
+    let verified = try #require(try await store.packedAudio(for: recording.id, channel: .remote))
+    #expect(verified.verifiedAt == verifiedDate.timeIntervalSince1970)
+
+    // Calling ensurePackedTrack again reuses the existing verified file without re-encoding or clearing verifiedAt.
+    let reused = try #require(try await store.ensurePackedTrack(recording.id, channel: .remote))
+    #expect(reused.sha256 == first.sha256)
+    #expect(reused.verifiedAt == verifiedDate.timeIntervalSince1970)
+
+    // Clearing verifications resets verifiedAt across all tracks while leaving packed files intact.
+    try await store.clearAllPackedAudioVerifications()
+    let cleared = try #require(try await store.packedAudio(for: recording.id, channel: .remote))
+    #expect(cleared.verifiedAt == nil)
+    #expect(cleared.state == .ready)
+}
+
+@Test func installDownloadedPackedAudioVerifiesAtomicallyAndRejectsCorruption() async throws {
+    let source = PackedFixture()
+    let target = PackedFixture()
+    defer { source.remove(); target.remove() }
+
+    let sourceStore = try await MeetingStore.open(in: source.dir, deadlineClock: TestRecordingClock())
+    let targetStore = try await MeetingStore.open(in: target.dir, deadlineClock: TestRecordingClock())
+    defer { Task { try? await sourceStore.close(); try? await targetStore.close() } }
+
+    let recording = try await recordSyntheticMeeting(sourceStore, durationSeconds: 3, gapAtSecond: nil)
+    let queue = ProcessingQueue(
+        store: sourceStore,
+        transcribe: { track, _ in
+            ([TimedWord(text: track.channel == .mic ? "Hello" : "World", span: Span(500_000, 1_500_000)!)], 0)
+        },
+        diarize: { _, _, _ in [Activity(group: 1, span: Span(0, 3 * secUS)!)] }
+    )
+    try await queue.process(meeting: recording.id)
+    let packedRemote = try #require(try await sourceStore.packTrack(recording.id, channel: .remote))
+    let snapshot = try await sourceStore.exportSyncRecording(recording.id)
+
+    _ = try await targetStore.importSyncRecording(snapshot)
+    _ = try await targetStore.registerRemotePackedAudio(
+        recording.id,
+        channel: .remote,
+        sha256: packedRemote.audio.sha256,
+        frames: packedRemote.audio.frames
+    )
+
+    // Before download: reading samples throws audioNotDownloaded.
+    await #expect(throws: MeetingAudioError.audioNotDownloaded) {
+        _ = try await targetStore.samples(recording.id, channel: .remote, range: Span(0, 1 * secUS)!)
+    }
+
+    // Corrupted download (1 flipped byte) must be rejected without creating destination m4a or changing state.
+    let corruptedURL = target.root.appending(path: "corrupted.m4a")
+    var badBytes = try Data(contentsOf: packedRemote.audio.file)
+    badBytes[badBytes.count / 2] ^= 0xFF
+    try badBytes.write(to: corruptedURL)
+    await #expect(throws: MeetingAudioError.invalidPackedAudio) {
+        _ = try await targetStore.installDownloadedPackedAudio(
+            recording.id,
+            channel: .remote,
+            from: corruptedURL,
+            expectedSHA256: packedRemote.audio.sha256,
+            expectedFrames: packedRemote.audio.frames
+        )
+    }
+    let afterCorruption = try #require(try await targetStore.packedAudio(for: recording.id, channel: .remote))
+    #expect(afterCorruption.state == .remote)
+    #expect(afterCorruption.verifiedAt == nil)
+    #expect(!FileManager.default.fileExists(atPath: afterCorruption.file.path))
+
+    // Symlink source is also rejected.
+    let symlinkURL = target.root.appending(path: "link.m4a")
+    try FileManager.default.createSymbolicLink(at: symlinkURL, withDestinationURL: packedRemote.audio.file)
+    await #expect(throws: MeetingAudioError.invalidPackedAudio) {
+        _ = try await targetStore.installDownloadedPackedAudio(
+            recording.id,
+            channel: .remote,
+            from: symlinkURL,
+            expectedSHA256: packedRemote.audio.sha256,
+            expectedFrames: packedRemote.audio.frames
+        )
+    }
+
+    // Valid download cleans stale temp files, atomically installs remote.m4a, marks .ready, and enables sample reading.
+    let meetingDir = targetStore.disk.folder(recording.id)
+    try FileManager.default.createDirectory(at: meetingDir, withIntermediateDirectories: true)
+    let staleTmp = meetingDir.appending(path: ".remote-\(UUID().uuidString).tmp.m4a")
+    try Data("partial".utf8).write(to: staleTmp)
+
+    let installed = try await targetStore.installDownloadedPackedAudio(
+        recording.id,
+        channel: .remote,
+        from: packedRemote.audio.file,
+        expectedSHA256: packedRemote.audio.sha256,
+        expectedFrames: packedRemote.audio.frames
+    )
+    #expect(installed.state == .ready)
+    #expect(installed.sha256 == packedRemote.audio.sha256)
+    #expect(installed.frames == packedRemote.audio.frames)
+    #expect(!FileManager.default.fileExists(atPath: staleTmp.path))
+    #expect(FileManager.default.fileExists(atPath: installed.file.path))
+
+    let decoded = try await targetStore.samples(recording.id, channel: .remote, range: Span(0, 1 * secUS)!)
+    #expect(decoded.count == 24_000)
+    #expect(decoded.contains { abs(Int($0)) > 1_000 })
+
+    // Installing mic.m4a must NOT invalidate the already-measured playback level of remote.
+    let targetRecording = try await targetStore.recording(recording.id)
+    let remoteTrack = try #require(targetRecording.tracks.first { $0.channel == .remote })
+    _ = try await targetStore.levels.level(for: recording.id, track: remoteTrack)
+    #expect(await targetStore.levels.measured(for: recording.id, channel: .remote) != nil)
+    let packedMic = try #require(try await sourceStore.packTrack(recording.id, channel: .mic))
+    _ = try await targetStore.installDownloadedPackedAudio(
+        recording.id,
+        channel: .mic,
+        from: packedMic.audio.file,
+        expectedSHA256: packedMic.audio.sha256,
+        expectedFrames: packedMic.audio.frames
+    )
+    #expect(await targetStore.levels.measured(for: recording.id, channel: .remote) != nil)
+}
+
+@Test func archiveHelpersEvictM4AWithoutTouchingWAVsAndSurviveTaskCancellation() async throws {
+    let f = PackedFixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    defer { Task { try? await store.close() } }
+
+    let recording = try await recordSyntheticMeeting(store, durationSeconds: 4, gapAtSecond: nil)
+    // Incomplete (unprocessed) recording is not archive-eligible yet.
+    #expect(try await store.isArchiveEligible(recording.id) == false)
+
+    let queue = ProcessingQueue(
+        store: store,
+        transcribe: { track, _ in
+            ([TimedWord(text: track.channel == .mic ? "Hello" : "World", span: Span(0, 1 * secUS)!)], 0)
+        },
+        diarize: { _, _, _ in [Activity(group: 1, span: Span(0, 4 * secUS)!)] }
+    )
+    try await queue.process(meeting: recording.id)
+    #expect(try await store.isArchiveEligible(recording.id) == true)
+    #expect(try await store.hasConflictingJournal(for: recording.id) == false)
+    #expect(try await store.hasReadableAudioParts(for: recording.id, channel: .remote) == true)
+
+    let estimate = try await store.archiveAudioEstimate(for: recording.id)
+    #expect(estimate.hasLocalFolder == true)
+    #expect(estimate.channels == [.mic, .remote])
+    #expect(estimate.estimatedBytes > 0)
+
+    let sigBefore = try #require(try await store.partsSignature(for: recording.id))
+    let packed = try await store.packMeeting(recording.id)
+    let micPacked = try #require(packed[.mic])
+    let remotePacked = try #require(packed[.remote])
+    try await store.markPackedAudioVerified(recording.id, channel: .mic, sha256: micPacked.audio.sha256)
+    try await store.markPackedAudioVerified(recording.id, channel: .remote, sha256: remotePacked.audio.sha256)
+    #expect(try await store.meetingsWithReadyPackedAudio().contains(recording.id))
+
+    // Evicting after verified upload marks state .remote, preserves verifiedAt, removes .m4a, and keeps all WAVs.
+    try await store.evictArchivePackedAudio(recording.id, markRemote: true)
+    #expect(!FileManager.default.fileExists(atPath: micPacked.audio.file.path))
+    #expect(!FileManager.default.fileExists(atPath: remotePacked.audio.file.path))
+    for ch in [Channel.mic, .remote] {
+        let row = try #require(try await store.packedAudio(for: recording.id, channel: ch))
+        #expect(row.state == .remote)
+        #expect(row.verifiedAt != nil)
+        #expect(try await store.hasLocalPartFiles(recording.id, channel: ch) == true)
+    }
+    // Original WAV playback still works directly without m4a.
+    let wavSamples = try await store.samples(recording.id, channel: .remote, range: Span(0, 1 * secUS)!)
+    #expect(wavSamples.contains { abs(Int($0)) > 1_000 })
+    #expect(try await store.partsSignature(for: recording.id) == sigBefore)
+
+    // Evicting on failure/cancellation removes .m4a and .ready row even inside a cancelled Task.
+    let repacked = try #require(try await store.packTrack(recording.id, channel: .mic))
+    #expect(FileManager.default.fileExists(atPath: repacked.audio.file.path))
+    let cancelTask = Task {
+        withUnsafeCurrentTask { $0?.cancel() }
+        try await store.evictArchivePackedAudio(recording.id, channels: [.mic], markRemote: false)
+    }
+    try await cancelTask.value
+    #expect(!FileManager.default.fileExists(atPath: repacked.audio.file.path))
+    #expect(try await store.packedAudio(for: recording.id, channel: .mic) == nil)
+    // Remote's previously verified .remote row and all WAV files remain intact.
+    #expect(try await store.packedAudio(for: recording.id, channel: .remote)?.state == .remote)
+    #expect(try await store.hasLocalPartFiles(recording.id, channel: .mic) == true)
+
+    // F7: Evicting when `state == .remote` still cleans up any orphaned `.m4a` left by a prior crash,
+    // and `meetingsWithLocalPackedAudioFiles()` discovers it even when `packedAudio.state` is already `.remote`
+    // or when only a stale `.tmp.m4a` remains on disk.
+    let orphanM4A = store.disk.packedFile(recording.id, .remote)
+    try Data("orphan".utf8).write(to: orphanM4A)
+    #expect(FileManager.default.fileExists(atPath: orphanM4A.path))
+    #expect(try await store.meetingsWithReadyPackedAudio().contains(recording.id) == false)
+    #expect(try await store.meetingsWithLocalPackedAudioFiles().contains(recording.id) == true)
+    try await store.evictArchivePackedAudio(recording.id, channels: [.remote], markRemote: true)
+    #expect(!FileManager.default.fileExists(atPath: orphanM4A.path))
+    #expect(try await store.packedAudio(for: recording.id, channel: .remote)?.state == .remote)
+    #expect(try await store.meetingsWithLocalPackedAudioFiles().contains(recording.id) == false)
+
+    let staleTmpM4A = store.disk.folder(recording.id).appending(path: ".mic-\(UUID().uuidString).tmp.m4a")
+    try Data("stale-tmp".utf8).write(to: staleTmpM4A)
+    #expect(try await store.meetingsWithLocalPackedAudioFiles().contains(recording.id) == true)
+    try await store.evictArchivePackedAudio(recording.id, channels: [.mic], markRemote: true)
+    #expect(!FileManager.default.fileExists(atPath: staleTmpM4A.path))
+    #expect(try await store.hasLocalPartFiles(recording.id, channel: .mic) == true)
+    #expect(try await store.hasLocalPartFiles(recording.id, channel: .remote) == true)
 }

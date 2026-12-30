@@ -34,23 +34,27 @@ import AppKit
         let expected: [String: CGRect] = [
             "window-buttons": CGRect(x: 8, y: 14, width: 200, height: 24),
             "back": CGRect(x: 8, y: 58, width: 200, height: 32),
-            "heading": CGRect(x: 8, y: 112, width: 200, height: 18),
+            "heading-app": CGRect(x: 8, y: 112, width: 200, height: 18),
             "Profile": CGRect(x: 8, y: 134, width: 200, height: 32),
             "General": CGRect(x: 8, y: 167, width: 200, height: 32),
-            "Calendars": CGRect(x: 8, y: 200, width: 200, height: 32),
-            "Integrations": CGRect(x: 8, y: 233, width: 200, height: 32),
-            "Recording": CGRect(x: 8, y: 266, width: 200, height: 32),
-            "Spaces": CGRect(x: 8, y: 299, width: 200, height: 32),
-            "Labels": CGRect(x: 8, y: 332, width: 200, height: 32),
-            "Promise statuses": CGRect(x: 8, y: 365, width: 200, height: 32),
-            "Summary": CGRect(x: 8, y: 398, width: 200, height: 32),
-            "Storage": CGRect(x: 8, y: 431, width: 200, height: 32)
+            "Storage": CGRect(x: 8, y: 200, width: 200, height: 32),
+            "heading-meetings": CGRect(x: 8, y: 254, width: 200, height: 18),
+            "Calendars": CGRect(x: 8, y: 276, width: 200, height: 32),
+            "Integrations": CGRect(x: 8, y: 309, width: 200, height: 32),
+            "Recording": CGRect(x: 8, y: 342, width: 200, height: 32),
+            "Summary": CGRect(x: 8, y: 375, width: 200, height: 32),
+            "heading-organize": CGRect(x: 8, y: 429, width: 200, height: 18),
+            "Spaces": CGRect(x: 8, y: 451, width: 200, height: 32),
+            "Labels": CGRect(x: 8, y: 484, width: 200, height: 32),
+            "Promise statuses": CGRect(x: 8, y: 517, width: 200, height: 32)
         ]
         XCTAssertEqual(frames, expected)
         let ordinary = try shellFrames(MeetAppSidebar(settings: .constant(true), section: .constant(.integrations)),
                                        width: 216, height: 640)
         XCTAssertNil(ordinary["Recording"])
-        XCTAssertEqual(ordinary["Spaces"]?.minY, 266)
+        XCTAssertEqual(ordinary["Summary"]?.minY, 342)
+        XCTAssertEqual(ordinary["heading-organize"]?.minY, 396)
+        XCTAssertEqual(ordinary["Spaces"]?.minY, 418)
         XCTAssertEqual(Set(MeetSettingsSection.allCases.map(\.rawValue)), ["Profile", "General", "Calendars", "Labels", "Spaces", "Integrations", "Recording", "Summary", "Storage", "Promise statuses"])
     }
 

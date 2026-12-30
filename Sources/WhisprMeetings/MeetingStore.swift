@@ -4,6 +4,7 @@ import WhisprCore
 
 public struct MeetingStore: Sendable {
     package var root: URL { disk.root }
+    public var storageRoot: URL { disk.root }
     let disk: MeetingDatabase
     let deadlineClock: any RecordingDeadlineClock
     // S30 calibration: p95 was 191,313 µs across 20 synthetic phrases.
@@ -42,16 +43,37 @@ public struct MeetingStore: Sendable {
 
     static func io<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         try Task.checkCancellation()
+        return try await ioUninterrupted(work)
+    }
+
+    /// Executes catalog work off the caller's executor without aborting if the parent Task is already cancelled.
+    /// Used strictly for bounded cleanup (e.g. removing temporary archive m4a files on cancellation).
+    static func ioUninterrupted<T: Sendable>(_ work: @escaping @Sendable () throws -> T) async throws -> T {
         do {
             return try await withCheckedThrowingContinuation { reply in
                 DispatchQueue.global(qos: .utility).async { reply.resume(with: Result(catching: work)) }
             }
         }
+        catch let error as CancellationError { throw error }
         catch let error as MeetingAudioError { throw error }
         catch let error as POSIXError where error.code == .ENOSPC { throw MeetingAudioError.diskFull }
         catch let error as CocoaError where error.code == .fileWriteOutOfSpace { throw MeetingAudioError.diskFull }
         catch let error as DatabaseError where error.resultCode == .SQLITE_FULL { throw MeetingAudioError.diskFull }
         catch { throw MeetingAudioError.unavailable }
+    }
+
+    static func cancellableIO<T: Sendable>(
+        _ work: @escaping @Sendable (@escaping @Sendable () -> Bool) throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        let flag = CancellationFlag()
+        return try await withTaskCancellationHandler {
+            try await Self.io {
+                try work { flag.isCancelled }
+            }
+        } onCancel: {
+            flag.cancel()
+        }
     }
 
     /// Release the catalog for a subsequent open. Active recordings must be closed first.
@@ -187,7 +209,8 @@ public struct MeetingStore: Sendable {
     /// Never modifies local `parts`, `gaps`, or WAV files, and never overwrites an intact packed copy
     /// when source WAVs are missing or degraded. Returns `nil` when the track has no parts.
     public func packTrack(_ id: UUID, channel: Channel) async throws -> PackedTrack? {
-        try await Self.io {
+        try await Self.cancellableIO { isCancelled in
+            if isCancelled() { throw CancellationError() }
             guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
             defer { try? lease.close() }
             let snapshot = try disk.db.read { db -> (recording: StoredRecording, track: AudioTrack, position: TrackPosition, existing: PackedAudio?) in
@@ -252,7 +275,8 @@ public struct MeetingStore: Sendable {
                 parts: snapshot.track.parts,
                 channel: channel,
                 totalFrames: totalFrames,
-                to: temporary
+                to: temporary,
+                isCancelled: isCancelled
             )
             // Never degrade an existing intact packed copy with newly unreadable/missing source WAVs.
             if let existing = snapshot.existing,
@@ -265,8 +289,10 @@ public struct MeetingStore: Sendable {
                 parts: snapshot.track.parts,
                 channel: channel,
                 totalFrames: totalFrames,
-                unreadablePartNumbers: encoded.unreadablePartNumbers
+                unreadablePartNumbers: encoded.unreadablePartNumbers,
+                isCancelled: isCancelled
             )
+            if isCancelled() { throw CancellationError() }
 
             let destination = disk.packedFile(id, channel)
             let keepOriginal = !encoded.unreadableGaps.isEmpty
@@ -329,8 +355,284 @@ public struct MeetingStore: Sendable {
         return packed
     }
 
+    /// Returns the expected shared-timeline frame count for a track with at least one part, or `nil` if empty.
+    public func trackFrameCount(for id: UUID, channel: Channel) async throws -> Int64? {
+        try await Self.io {
+            try disk.db.read { db in
+                let recording = try disk.snapshot(id, in: db)
+                guard let track = recording.tracks.first(where: { $0.channel == channel }),
+                      let position = recording.positions.first(where: { $0.channel == channel }),
+                      !track.parts.isEmpty else {
+                    return nil
+                }
+                let frames = try PackedAudioCodec.trackFrameCount(track, position: position)
+                return frames > 0 ? frames : nil
+            }
+        }
+    }
+
+    /// Returns an existing intact local packed track if it matches the current track frame count,
+    /// avoiding redundant re-encoding (U16). Packs the track on demand if missing or outdated.
+    public func ensurePackedTrack(_ id: UUID, channel: Channel) async throws -> PackedAudio? {
+        let existing: PackedAudio? = try await Self.io {
+            let state = try disk.db.read { db -> (recording: StoredRecording, track: AudioTrack, position: TrackPosition, packed: PackedAudio?) in
+                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [id.uuidString]) else {
+                    throw MeetingAudioError.busy
+                }
+                let recording = try disk.snapshot(id, in: db)
+                guard recording.outcome != .recording else { throw MeetingAudioError.recordingInProgress }
+                guard let track = recording.tracks.first(where: { $0.channel == channel }),
+                      let position = recording.positions.first(where: { $0.channel == channel }) else {
+                    throw MeetingAudioError.missingMeeting
+                }
+                let packed = try MeetingDatabase.packedAudio(db, meeting: id, channel: channel, root: disk.root)
+                return (recording, track, position, packed)
+            }
+            guard !state.track.parts.isEmpty else { return nil }
+            let totalFrames = try PackedAudioCodec.trackFrameCount(state.track, position: state.position)
+            guard totalFrames > 0 else { return nil }
+            if let packed = state.packed,
+               packed.state != .remote,
+               packed.frames == totalFrames,
+               (try? PartFile.digestFile(packed.file)) == packed.sha256 {
+                return packed
+            }
+            return nil
+        }
+        if let existing { return existing }
+        return try await packTrack(id, channel: channel)?.audio
+    }
+
+    /// Records `verifiedAt` for a local packed track after server readback SHA-256 verification (U10).
+    public func markPackedAudioVerified(_ id: UUID, channel: Channel, sha256: String, at date: Date = Date()) async throws {
+        let normalized = sha256.lowercased()
+        guard normalized.count == 64, normalized.allSatisfy({ $0.isHexDigit }) else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        try await Self.io {
+            try disk.db.write { db in
+                guard let existing = try MeetingDatabase.packedAudio(db, meeting: id, channel: channel, root: disk.root),
+                      existing.state != .remote,
+                      existing.sha256.lowercased() == normalized else {
+                    throw MeetingAudioError.invalidPackedAudio
+                }
+                try db.execute(sql: """
+                    UPDATE packedAudio
+                    SET verifiedAt = ?
+                    WHERE meeting = ? AND channel = ? AND sha256 = ? AND state != 'remote'
+                    """, arguments: [date.timeIntervalSince1970, id.uuidString, channel.rawValue, existing.sha256])
+            }
+        }
+    }
+
+    /// Clears `verifiedAt` across all packed tracks (e.g. after iCloud encrypted data reset, U14).
+    public func clearAllPackedAudioVerifications() async throws {
+        try await Self.io {
+            try disk.db.write { db in
+                if try db.tableExists("packedAudio") {
+                    try db.execute(sql: "UPDATE packedAudio SET verifiedAt = NULL WHERE verifiedAt IS NOT NULL")
+                }
+            }
+        }
+    }
+
+    /// Atomically verifies and installs a downloaded packed m4a file for `channel` (U10, U11, AC1, AC2).
+    /// Copies into a hidden temporary file in the meeting folder, fsyncs, verifies SHA-256 and full AAC
+    /// frame decode, renames into place, and marks `packedAudio` as `.ready`.
+    /// Never writes or replaces the destination file or updates `packedAudio` if verification fails.
+    public func installDownloadedPackedAudio(
+        _ id: UUID,
+        channel: Channel,
+        from sourceFile: URL,
+        expectedSHA256: String,
+        expectedFrames: Int64
+    ) async throws -> PackedAudio {
+        let normalizedSHA = expectedSHA256.lowercased()
+        guard expectedFrames > 0,
+              normalizedSHA.count == 64,
+              normalizedSHA.allSatisfy({ $0.isHexDigit }) else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        let installed: PackedAudio = try await Self.cancellableIO { isCancelled in
+            if isCancelled() { throw CancellationError() }
+            guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
+            defer { try? lease.close() }
+
+            try disk.db.read { db in
+                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [id.uuidString]) else {
+                    throw MeetingAudioError.busy
+                }
+                guard let outcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [id.uuidString]) else {
+                    throw MeetingAudioError.missingMeeting
+                }
+                guard outcome != "recording" else { throw MeetingAudioError.recordingInProgress }
+                guard try Int.fetchOne(db, sql: "SELECT 1 FROM tracks WHERE meeting=? AND channel=?",
+                                       arguments: [id.uuidString, channel.rawValue]) != nil else {
+                    throw MeetingAudioError.missingMeeting
+                }
+            }
+
+            let meetingDir = disk.folder(id)
+            let meetingsRoot = meetingDir.deletingLastPathComponent()
+            for url in [meetingsRoot, meetingDir] {
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                    throw MeetingAudioError.unavailable
+                }
+            }
+            let createdDir = !(try MeetingDatabase.hasDirectory(meetingDir))
+            if createdDir {
+                try FileManager.default.createDirectory(at: meetingDir, withIntermediateDirectories: true)
+                try PartFile.syncDirectory(meetingsRoot)
+            }
+
+            let temporaryName = ".\(channel.rawValue)-\(UUID().uuidString).tmp.m4a"
+            let temporary = meetingDir.appending(path: temporaryName)
+            let activeKey = MeetingDatabase.ActivePackTemporary(meeting: id, name: temporaryName)
+            disk.activePackTemporaries.withLock { _ = $0.insert(activeKey) }
+            defer {
+                try? FileManager.default.removeItem(at: temporary)
+                disk.activePackTemporaries.withLock { _ = $0.remove(activeKey) }
+            }
+            try disk.cleanStalePackedTemporaries(in: meetingDir, meeting: id, channel: channel)
+
+            try Self.copyRegularFileDurably(from: sourceFile, to: temporary, isCancelled: isCancelled)
+            try PackedAudioCodec.verifyIntegrity(
+                file: temporary,
+                expectedSHA256: normalizedSHA,
+                expectedFrames: expectedFrames,
+                isCancelled: isCancelled
+            )
+            if isCancelled() { throw CancellationError() }
+
+            let destination = disk.packedFile(id, channel)
+            return try disk.db.write { db -> PackedAudio in
+                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [id.uuidString]) else {
+                    throw MeetingAudioError.busy
+                }
+                guard let outcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [id.uuidString]) else {
+                    throw MeetingAudioError.missingMeeting
+                }
+                guard outcome != "recording" else { throw MeetingAudioError.recordingInProgress }
+                guard try Int.fetchOne(db, sql: "SELECT 1 FROM tracks WHERE meeting=? AND channel=?",
+                                       arguments: [id.uuidString, channel.rawValue]) != nil else {
+                    throw MeetingAudioError.missingMeeting
+                }
+                guard rename(temporary.path, destination.path) == 0 else {
+                    throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+                }
+                try PartFile.syncDirectory(meetingDir)
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO packedAudio(meeting, channel, sha256, frames, verifiedAt, state, keepOriginal, unreadableParts)
+                    VALUES (?, ?, ?, ?, NULL, ?, 0, NULL)
+                    """, arguments: [id.uuidString, channel.rawValue, normalizedSHA, expectedFrames, PackedAudioState.ready.rawValue])
+                return PackedAudio(
+                    meeting: id,
+                    channel: channel,
+                    file: destination,
+                    sha256: normalizedSHA,
+                    frames: expectedFrames,
+                    verifiedAt: nil,
+                    state: .ready,
+                    keepOriginal: false
+                )
+            }
+        }
+        await levels.close(id, channel: channel)
+        return installed
+    }
+
+    private static func copyRegularFileDurably(
+        from source: URL,
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        guard source.isFileURL else { throw MeetingAudioError.invalidPackedAudio }
+        if isCancelled() { throw CancellationError() }
+        var srcInfo = stat()
+        guard lstat(source.path, &srcInfo) == 0, (srcInfo.st_mode & S_IFMT) == S_IFREG else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        // Fast path on APFS: zero-extra-space clonefile avoids duplicating large m4a bytes on disk.
+        if clonefile(source.path, destination.path, UInt32(CLONE_NOFOLLOW | CLONE_NOOWNERCOPY)) == 0 {
+            _ = chmod(destination.path, 0o600)
+            let dstFD = Darwin.open(destination.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+            guard dstFD >= 0 else { throw MeetingAudioError.unavailable }
+            defer { Darwin.close(dstFD) }
+            guard fcntl(dstFD, F_FULLFSYNC) == 0 else {
+                throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+            }
+            return
+        }
+        let srcFD = Darwin.open(source.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK)
+        guard srcFD >= 0 else {
+            if errno == ELOOP { throw MeetingAudioError.invalidPackedAudio }
+            throw MeetingAudioError.unavailable
+        }
+        defer { Darwin.close(srcFD) }
+        var info = stat()
+        guard fstat(srcFD, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        let dstFD = Darwin.open(destination.path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600)
+        guard dstFD >= 0 else {
+            throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+        }
+        var closedDst = false
+        defer { if !closedDst { Darwin.close(dstFD) } }
+        var buffer = [UInt8](repeating: 0, count: 64 * 1024)
+        while true {
+            if isCancelled() { throw CancellationError() }
+            let readCount = buffer.withUnsafeMutableBytes { raw in
+                Darwin.read(srcFD, raw.baseAddress!, raw.count)
+            }
+            if readCount < 0 {
+                if errno == EINTR { continue }
+                throw MeetingAudioError.unavailable
+            }
+            if readCount == 0 { break }
+            var offset = 0
+            while offset < readCount {
+                if isCancelled() { throw CancellationError() }
+                let written = buffer.withUnsafeBytes { raw in
+                    Darwin.write(dstFD, raw.baseAddress!.advanced(by: offset), readCount - offset)
+                }
+                if written < 0 {
+                    if errno == EINTR { continue }
+                    throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+                }
+                offset += written
+            }
+        }
+        guard fcntl(dstFD, F_FULLFSYNC) == 0 else {
+            throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+        }
+        guard Darwin.close(dstFD) == 0 else {
+            closedDst = true
+            throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+        }
+        closedDst = true
+    }
+
     public func packedAudio(for id: UUID, channel: Channel) async throws -> PackedAudio? {
         try await Self.io { try disk.packedAudio(id, channel) }
+    }
+
+    /// Clears `packedAudio.verifiedAt` for the given meetings so the 7-day original-removal
+    /// countdown restarts from zero (e.g. after an iCloud encrypted data key reset, U14).
+    /// Never deletes or alters audio files or meeting rows.
+    public func clearPackedAudioVerification(for meetingIDs: [UUID]) async throws {
+        guard !meetingIDs.isEmpty else { return }
+        try await Self.io {
+            try disk.db.write { db in
+                guard try db.tableExists("packedAudio") else { return }
+                for id in meetingIDs {
+                    try db.execute(
+                        sql: "UPDATE packedAudio SET verifiedAt = NULL WHERE meeting = ?",
+                        arguments: [id.uuidString]
+                    )
+                }
+            }
+        }
     }
 
     /// Verifies the stored packed m4a file against its recorded SHA-256 and exact frame count.
@@ -347,6 +649,51 @@ public struct MeetingStore: Sendable {
                 expectedSHA256: packed.sha256,
                 expectedFrames: packed.frames
             )
+        }
+    }
+
+    /// Returns closed meetings whose published run references `externalID` as a speaker or voice name.
+    public func meetingsReferencing(externalID: String) async throws -> [UUID] {
+        try await Self.io {
+            try disk.db.read { db in
+                let rows = try String.fetchAll(db, sql: """
+                    SELECT DISTINCT r.meeting
+                    FROM visibleRuns r
+                    JOIN meetings m ON m.id = r.meeting
+                    WHERE m.outcome != 'recording'
+                      AND r.meeting NOT IN (SELECT id FROM deletedMeetings)
+                      AND (
+                          EXISTS (SELECT 1 FROM people p WHERE p.meeting = r.meeting AND p.externalID = ?)
+                          OR EXISTS (SELECT 1 FROM voiceNames v WHERE v.run = r.id AND v.externalID = ?)
+                      )
+                    ORDER BY r.meeting
+                    """, arguments: [externalID, externalID])
+                return rows.compactMap(UUID.init(uuidString:))
+            }
+        }
+    }
+
+    /// Returns the stored recording-side speaker names (`people`) and recognized voice `externalID`s
+    /// (`voiceNames`) for `recordingID`.
+    public func recordingSpeakerBaseline(for recordingID: UUID) async throws -> (names: [String: String], voiceNameIDs: Set<String>) {
+        try await Self.io {
+            try disk.db.read { db in
+                var names: [String: String] = [:]
+                for row in try Row.fetchAll(db, sql: """
+                    SELECT externalID, name FROM people
+                    WHERE meeting = ? AND externalID IS NOT NULL
+                    """, arguments: [recordingID.uuidString]) {
+                    if let ext: String = row["externalID"], let name: String = row["name"] {
+                        names[ext] = name
+                    }
+                }
+                let voiceNameIDs = Set(try String.fetchAll(db, sql: """
+                    SELECT DISTINCT v.externalID FROM voiceNames v
+                    JOIN runs r ON r.id = v.run
+                    WHERE r.meeting = ? AND r.published = 1
+                    """, arguments: [recordingID.uuidString]))
+                return (names, voiceNameIDs)
+            }
         }
     }
 
@@ -375,6 +722,253 @@ public struct MeetingStore: Sendable {
                     state: .remote,
                     keepOriginal: false
                 )
+            }
+        }
+    }
+
+    public struct ArchiveAudioEstimate: Equatable, Sendable {
+        public let channels: [Channel]
+        public let estimatedBytes: Int64
+        public let hasLocalFolder: Bool
+
+        public init(channels: [Channel], estimatedBytes: Int64, hasLocalFolder: Bool) {
+            self.channels = channels
+            self.estimatedBytes = estimatedBytes
+            self.hasLocalFolder = hasLocalFolder
+        }
+    }
+
+    /// True if a split/trim/restore/merge/expiry journal conflicts with reading or packing `id` (U6).
+    public func hasConflictingJournal(for id: UUID) async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                try MeetingDatabase.hasConflictingJournal(db, meetings: [id.uuidString])
+            }
+        }
+    }
+
+    /// True if any transcription/diarization attempt is currently executing in the catalog (U4).
+    public func hasActiveProcessing() async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                try Int.fetchOne(db, sql: "SELECT 1 FROM attempts WHERE outcome IS NULL LIMIT 1") != nil
+            }
+        }
+    }
+
+    /// Pure SQLite check (zero WAV reads) confirming `id` is a closed, completed, non-synthetic,
+    /// non-deleted local recording without a conflicting edit journal (U1, U6).
+    public func isArchiveEligible(_ id: UUID) async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                let key = id.uuidString
+                guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [key]) else { return false }
+                guard let outcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [key]),
+                      outcome != "recording" else { return false }
+                guard try Int.fetchOne(db, sql: "SELECT 1 FROM deletedMeetings WHERE id=?", arguments: [key]) == nil else {
+                    return false
+                }
+                guard try Int.fetchOne(db, sql: "SELECT 1 FROM syntheticVoiceMeetings WHERE meeting=?", arguments: [key]) == nil else {
+                    return false
+                }
+                guard try Int.fetchOne(db, sql: "SELECT 1 FROM visibleRuns WHERE meeting=? AND status='complete'",
+                                       arguments: [key]) != nil else {
+                    return false
+                }
+                return true
+            }
+        }
+    }
+
+    /// Estimates the compressed M4A size (48 kbps AAC-LC + container margin) for one archive meeting
+    /// using SQLite metadata only (zero WAV reads, U3).
+    public func archiveAudioEstimate(for id: UUID) async throws -> ArchiveAudioEstimate {
+        try await Self.io {
+            let folderExists = FileManager.default.fileExists(atPath: disk.folder(id).path)
+            let (channels, estimatedBytes) = try disk.db.read { db -> ([Channel], Int64) in
+                let recording = try disk.snapshot(id, in: db)
+                var activeChannels: [Channel] = []
+                var totalEstimated: Int64 = 0
+                for ch in [Channel.mic, .remote] {
+                    guard let track = recording.tracks.first(where: { $0.channel == ch }),
+                          let position = recording.positions.first(where: { $0.channel == ch }),
+                          !track.parts.isEmpty else {
+                        continue
+                    }
+                    let frames = try PackedAudioCodec.trackFrameCount(track, position: position)
+                    guard frames > 0 else { continue }
+                    activeChannels.append(ch)
+                    // 48 kbps = 6,000 B/s at 24 kHz = 1 byte per 4 frames, plus 10% VBR/container margin + 64 KiB framing.
+                    let payload = (frames + 3) / 4
+                    let trackEstimate = payload + (payload / 10) + 65_536
+                    totalEstimated += trackEstimate
+                }
+                return (activeChannels, totalEstimated)
+            }
+            return ArchiveAudioEstimate(
+                channels: channels,
+                estimatedBytes: folderExists ? estimatedBytes : 0,
+                hasLocalFolder: folderExists
+            )
+        }
+    }
+
+    /// Checks whether `channel` has at least one intact readable WAV part file on disk (U5).
+    /// Read-only: never mutates `localcalls.sqlite` or quarantines damaged files.
+    public func hasReadableAudioParts(for id: UUID, channel: Channel) async throws -> Bool {
+        try await Self.io {
+            let meetingDir = disk.folder(id)
+            guard (try? MeetingDatabase.hasDirectory(meetingDir)) == true else { return false }
+            let recording = try disk.snapshot(id)
+            guard let track = recording.tracks.first(where: { $0.channel == channel }),
+                  !track.parts.isEmpty else {
+                return false
+            }
+            for part in track.parts {
+                if let inspected = try? PartFile.inspect(part.file, channel: channel),
+                   inspected.sha256 == part.sha256,
+                   inspected.sampleCount == part.sampleCount {
+                    return true
+                }
+            }
+            return false
+        }
+    }
+
+    /// Pure SQLite query returning meeting IDs that currently have a local `ready` packed M4A row.
+    public func meetingsWithReadyPackedAudio() async throws -> [UUID] {
+        try await Self.io {
+            try disk.db.read { db in
+                guard try db.tableExists("packedAudio") else { return [] }
+                return try String.fetchAll(db, sql: """
+                    SELECT DISTINCT meeting FROM packedAudio WHERE state = 'ready'
+                    """).compactMap(UUID.init(uuidString:))
+            }
+        }
+    }
+
+    /// Returns meeting IDs that either have a `ready` `packedAudio` row OR still have a local
+    /// compressed `.m4a` / stale `.tmp.m4a` file on disk in `Meetings/<id>/` (e.g. after a crash
+    /// between updating `packedAudio` to `remote`/deleting the row and removing the file).
+    /// Performs only shallow directory checks and never reads original WAV files.
+    public func meetingsWithLocalPackedAudioFiles() async throws -> [UUID] {
+        try await Self.io {
+            var found = Set<UUID>()
+            let readyIDs = try disk.db.read { db -> [UUID] in
+                guard try db.tableExists("packedAudio") else { return [] }
+                return try String.fetchAll(db, sql: """
+                    SELECT DISTINCT meeting FROM packedAudio WHERE state = 'ready'
+                    """).compactMap(UUID.init(uuidString:))
+            }
+            found.formUnion(readyIDs)
+
+            let meetingsDir = disk.root.appending(path: "Meetings")
+            if (try? FileManager.default.destinationOfSymbolicLink(atPath: meetingsDir.path)) == nil,
+               (try? MeetingDatabase.hasDirectory(meetingsDir)) == true,
+               let folders = try? FileManager.default.contentsOfDirectory(
+                   at: meetingsDir,
+                   includingPropertiesForKeys: nil,
+                   options: []
+               ) {
+                let packedNames: Set<String> = [
+                    "\(Channel.mic.rawValue).m4a",
+                    "\(Channel.remote.rawValue).m4a"
+                ]
+                for folder in folders {
+                    guard let id = UUID(uuidString: folder.lastPathComponent), !found.contains(id) else { continue }
+                    guard (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil else { continue }
+                    var folderStat = stat()
+                    guard lstat(folder.path, &folderStat) == 0, (folderStat.st_mode & S_IFMT) == S_IFDIR else { continue }
+                    guard let entries = try? FileManager.default.contentsOfDirectory(
+                        at: folder,
+                        includingPropertiesForKeys: nil,
+                        options: []
+                    ) else { continue }
+                    for entry in entries {
+                        let name = entry.lastPathComponent
+                        guard packedNames.contains(name)
+                            || MeetingDatabase.isTemporaryPackedFile(name, channel: .mic)
+                            || MeetingDatabase.isTemporaryPackedFile(name, channel: .remote) else {
+                            continue
+                        }
+                        var entryStat = stat()
+                        if lstat(entry.path, &entryStat) == 0, (entryStat.st_mode & S_IFMT) == S_IFREG {
+                            found.insert(id)
+                            break
+                        }
+                    }
+                }
+            }
+            return Array(found)
+        }
+    }
+
+    /// Removes local packed `.m4a` files for an archive meeting without ever touching original WAVs (U2, U7, AC3).
+    /// Removes files BEFORE committing the SQLite state transition so a crash at any point leaves
+    /// `state = 'ready'` discoverable by the startup sweep with zero orphaned `.m4a` files.
+    /// Runs to completion even if the caller's Task was cancelled.
+    public func evictArchivePackedAudio(
+        _ id: UUID,
+        channels: [Channel] = [.mic, .remote],
+        markRemote: Bool
+    ) async throws {
+        try await Self.ioUninterrupted {
+            guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
+            defer { try? lease.close() }
+            // Step 1: Identify channels eligible for local m4a removal (only `ready`, or `remote` on crash cleanup).
+            let removableChannels: [Channel] = try disk.db.read { db in
+                guard try db.tableExists("packedAudio") else { return channels }
+                return try channels.filter { ch in
+                    guard let packed = try MeetingDatabase.packedAudio(db, meeting: id, channel: ch, root: disk.root) else {
+                        return true
+                    }
+                    return packed.state == .ready || (markRemote && packed.state == .remote)
+                }
+            }
+            // Step 2: Remove `.m4a` and stale `.tmp.m4a` files FIRST, then fsync directory.
+            let meetingDir = disk.folder(id)
+            var safeDir = true
+            for url in [meetingDir.deletingLastPathComponent(), meetingDir] {
+                if (try? FileManager.default.destinationOfSymbolicLink(atPath: url.path)) != nil {
+                    safeDir = false
+                    break
+                }
+            }
+            if safeDir, (try? MeetingDatabase.hasDirectory(meetingDir)) == true {
+                let fm = FileManager.default
+                var removed = false
+                for ch in removableChannels {
+                    let file = disk.packedFile(id, ch)
+                    var info = stat()
+                    if lstat(file.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
+                        do {
+                            try fm.removeItem(at: file)
+                            removed = true
+                        } catch CocoaError.fileNoSuchFile {}
+                    }
+                    try? disk.cleanStalePackedTemporaries(in: meetingDir, meeting: id, channel: ch)
+                }
+                if removed {
+                    try? PartFile.syncDirectory(meetingDir)
+                }
+            }
+            // Step 3: Commit DB state transition AFTER file removal so a mid-eviction crash stays retryable.
+            try disk.db.write { db in
+                guard try db.tableExists("packedAudio") else { return }
+                for ch in channels {
+                    if markRemote {
+                        try db.execute(sql: """
+                            UPDATE packedAudio
+                            SET state = 'remote'
+                            WHERE meeting = ? AND channel = ? AND state = 'ready'
+                            """, arguments: [id.uuidString, ch.rawValue])
+                    } else {
+                        try db.execute(sql: """
+                            DELETE FROM packedAudio
+                            WHERE meeting = ? AND channel = ? AND state = 'ready'
+                            """, arguments: [id.uuidString, ch.rawValue])
+                    }
+                }
             }
         }
     }
@@ -432,6 +1026,19 @@ public struct MeetingStore: Sendable {
 private actor SampleCollector {
     var samples: [Int16] = []
     func append(_ chunk: [Int16]) { samples.append(contentsOf: chunk) }
+}
+
+private final class CancellationFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+    }
 }
 
 private extension Array where Element == AudioPart {
