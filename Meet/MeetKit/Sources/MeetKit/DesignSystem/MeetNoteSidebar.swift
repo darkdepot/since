@@ -85,10 +85,9 @@ struct MeetNoteSidebar: View {
     /// «Plaud · 1 h 50 min»: `MeetDuration`, matching the Inbox format.
     var recordingLength: String? = nil
     var recordedHere = false
-    var recordingSource: MeetSidebarRecording.Source? = nil
     var plaudEnabled = true
     /// All recordings of this meeting, own recordings first. When empty, falls back to
-    /// `recordingSource`, `recordedHere`, and `recordingLength` for single-recording callers and previews.
+    /// `recordedHere` and `recordingLength` for single-recording callers and previews.
     var recordings: [MeetSidebarRecording] = []
     var openRecording: (UUID) -> Void = { _ in }
     var callApp: String? = nil
@@ -100,9 +99,6 @@ struct MeetNoteSidebar: View {
     @Environment(\.meetSpaces) private var spaces
     private var displayedRecordings: [MeetSidebarRecording] {
         if !recordings.isEmpty { return recordings }
-        if let recordingSource {
-            return [MeetSidebarRecording(id: cardID ?? UUID(), source: recordingSource, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)]
-        }
         if recordedHere { return [MeetSidebarRecording(id: cardID ?? UUID(), source: .thisMac, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
         if let recordingLength { return [MeetSidebarRecording(id: cardID ?? UUID(), source: .plaud, length: recordingLength, isCurrent: true, showPlaudName: plaudEnabled)] }
         return []

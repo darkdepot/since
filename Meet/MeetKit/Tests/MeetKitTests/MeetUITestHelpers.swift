@@ -137,6 +137,23 @@ import XCTest
         }
     }
 
+    /// Drives layout until `ready` holds or `timeout` elapses, avoiding fixed-duration sleeps.
+    @discardableResult
+    static func settle(
+        _ host: NSView,
+        timeout: Duration = .seconds(5),
+        until ready: () -> Bool
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+            if ready() { return true }
+            if ContinuousClock.now >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     static func findSubview<T: NSView>(of type: T.Type, in view: NSView?) -> T? {
         guard let view else { return nil }
         if let match = view as? T { return match }

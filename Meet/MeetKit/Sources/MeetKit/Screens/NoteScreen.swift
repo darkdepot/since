@@ -136,14 +136,11 @@ extension NotePageScreen {
                 showPlaudName: plaudEnabled
             )
         }
-        let recordingSource = note.recording.map(Self.recordingSource)
         return MeetNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
             if model.picker != nil { model.closeNotePicker() } else { model.openMeetingPicker() }
         }, pickerPresented: Binding(get: { model.picker == .meeting(note.id) }, set: { if !$0 { model.closeNotePicker() } }),
             pickerContent: AnyView(NotePickerScreen(model: model)),
-            recordingLength: note.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
-            recordedHere: recordingSource == .thisMac,
-            recordingSource: recordingSource,
+            recordingLength: recordings.first(where: \.isCurrent)?.length,
             plaudEnabled: plaudEnabled,
             recordings: recordings,
             openRecording: { model.selectedID = $0 },

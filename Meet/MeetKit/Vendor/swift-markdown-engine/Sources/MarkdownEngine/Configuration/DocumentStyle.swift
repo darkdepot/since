@@ -106,22 +106,84 @@ func documentStrongFont(_ font: NSFont, weight: CGFloat?) -> NSFont {
 
 /// Memo for derived document fonts. A font and its parameters always
 /// derive the same face, so a hit is exact; the table is small and bounded.
+/// Entries are bucketed by a precomputed integer hash rather than keyed on
+/// `NSFont` directly, so a font whose `hash` disagrees with `isEqual` only
+/// misses the cache instead of trapping during `Dictionary` growth.
 enum DocumentFontCache {
-    private struct Key: Hashable { let font: NSFont; let weight: CGFloat?; let kind: Int }
-    private static let lock = NSLock()
-    private static var table: [Key: NSFont?] = [:]
-    static func optionalFont(_ font: NSFont, weight: CGFloat?, kind: Int, make: () -> NSFont?) -> NSFont? {
-        let key = Key(font: font, weight: weight, kind: kind)
-        lock.lock()
-        if let hit = table[key] { lock.unlock(); return hit }
-        lock.unlock()
-        let made = make()
-        lock.lock()
-        if table.count > 512 { table.removeAll(keepingCapacity: true) }
-        table[key] = made
-        lock.unlock()
-        return made
+    struct Key: Equatable {
+        let kind: Int
+        let weight: CGFloat?
+        let font: NSFont
+
+        var bucketHash: Int {
+            var hasher = Hasher()
+            hasher.combine(kind)
+            hasher.combine(weight)
+            hasher.combine(font)
+            return hasher.finalize()
+        }
     }
+
+    final class Storage<K: Equatable, V>: @unchecked Sendable {
+        private struct Entry {
+            let key: K
+            var value: V
+        }
+
+        private let lock = NSLock()
+        private var buckets: [Int: [Entry]] = [:]
+        private var entryCount = 0
+        let limit: Int
+
+        init(limit: Int = 512) {
+            self.limit = limit
+        }
+
+        var count: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return entryCount
+        }
+
+        func value(for key: K, hash: Int, make: () -> V) -> V {
+            lock.lock()
+            if let entries = buckets[hash] {
+                for entry in entries where entry.key == key {
+                    lock.unlock()
+                    return entry.value
+                }
+            }
+            lock.unlock()
+
+            let made = make()
+            guard limit > 0 else { return made }
+
+            lock.lock()
+            if let index = buckets.index(forKey: hash),
+               let existing = buckets.values[index].firstIndex(where: { $0.key == key }) {
+                buckets.values[index][existing].value = made
+            } else {
+                if entryCount >= limit {
+                    buckets.removeAll(keepingCapacity: true)
+                    entryCount = 0
+                }
+                buckets[hash, default: []].append(Entry(key: key, value: made))
+                entryCount += 1
+            }
+            lock.unlock()
+            return made
+        }
+    }
+
+    private static let storage = Storage<Key, NSFont?>(limit: 512)
+
+    static var count: Int { storage.count }
+
+    static func optionalFont(_ font: NSFont, weight: CGFloat?, kind: Int, make: () -> NSFont?) -> NSFont? {
+        let key = Key(kind: kind, weight: weight, font: font)
+        return storage.value(for: key, hash: key.bucketHash, make: make)
+    }
+
     static func font(_ font: NSFont, weight: CGFloat?, kind: Int, make: () -> NSFont) -> NSFont {
         optionalFont(font, weight: weight, kind: kind, make: { Optional(make()) }) ?? font
     }
