@@ -147,11 +147,9 @@ enum DocumentFontCache {
 
         func value(for key: K, hash: Int, make: () -> V) -> V {
             lock.lock()
-            if let entries = buckets[hash] {
-                for entry in entries where entry.key == key {
-                    lock.unlock()
-                    return entry.value
-                }
+            if let existing = buckets[hash]?.first(where: { $0.key == key }) {
+                lock.unlock()
+                return existing.value
             }
             lock.unlock()
 
@@ -159,17 +157,16 @@ enum DocumentFontCache {
             guard limit > 0 else { return made }
 
             lock.lock()
-            if let index = buckets.index(forKey: hash),
-               let existing = buckets.values[index].firstIndex(where: { $0.key == key }) {
-                buckets.values[index][existing].value = made
-            } else {
-                if entryCount >= limit {
-                    buckets.removeAll(keepingCapacity: true)
-                    entryCount = 0
-                }
-                buckets[hash, default: []].append(Entry(key: key, value: made))
-                entryCount += 1
+            if let existing = buckets[hash]?.first(where: { $0.key == key }) {
+                lock.unlock()
+                return existing.value
             }
+            if entryCount >= limit {
+                buckets.removeAll(keepingCapacity: true)
+                entryCount = 0
+            }
+            buckets[hash, default: []].append(Entry(key: key, value: made))
+            entryCount += 1
             lock.unlock()
             return made
         }

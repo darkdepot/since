@@ -21,7 +21,12 @@ private func syntheticRecording(_ store: MeetingStore, gap: Bool, quietRemote: B
             if second == 3 && gap {
                 _ = try await writer.recordGap(Span(start, start + 1_000_000)!, channel: channel, kind: .loss, reason: .noPackets)
             } else {
-                try await writer.requireAccepted(Array(repeating: quietRemote && channel == .remote ? 0 : 37, count: 24_000), channel: channel, startUS: start)
+                let samples: [Int16] = if channel == .mic {
+                    (0..<24_000).map { Int16(sin(Double($0) * 2.0 * .pi * 500.0 / 24_000.0) * 512.0) }
+                } else {
+                    Array(repeating: quietRemote ? 0 : 37, count: 24_000)
+                }
+                try await writer.requireAccepted(samples, channel: channel, startUS: start)
             }
             try await writer.requireCheckpoint(channel, atLeast: start + 1_000_000)
         }
@@ -209,7 +214,7 @@ private func syntheticRecording(_ store: MeetingStore, gap: Bool, quietRemote: B
 @Test func defaultCleanupUsesOnlyTheRecognizedCopy() {
     #expect(EchoProcessing.enabled)
     #expect(!EchoProcessing.quietMic)
-    #expect(EchoProcessing.marker == "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3")
+    #expect(EchoProcessing.marker == "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3 linear=v1 silent-words=-60db")
 }
 
 @Test func migrationFromNinePreservesLegacyRawWordsWithoutEcho() async throws {
@@ -270,7 +275,7 @@ private func syntheticRecording(_ store: MeetingStore, gap: Bool, quietRemote: B
             throw ProcessingError.failed
         }
         if file.url.lastPathComponent != "mic.wav" { #expect(released.withLock { $0 }) }
-        return ([TimedWord(text: "вымысел", span: Span(0, 200_000)!)], 0)
+        return ([TimedWord(text: "вымысел", span: Span(2_000_000, 2_200_000)!)], 0)
     }, diarize: { _, _, _ in [] })
     await #expect(throws: ProcessingError.failed) { try await queue.process(meeting: key.meetingID) }
     let run = try await store.analysisRun(key)
@@ -419,9 +424,10 @@ func processingRemovesRepeatedRemotePhraseFromOwnerTurnsWhilePreservingRawCopyAn
 }
 
 @Test func legacyPerOutputMarkerReprocessesMicrophoneAndAppliesFix() async throws {
-    let oldMarker = "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16"
+    let oldMarker = "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3"
     #expect(EchoProcessing.marker != oldMarker)
     #expect(EchoProcessing.needsMicrophoneCleanup(oldMarker))
+    #expect(EchoProcessing.needsMicrophoneCleanup("localvqe-v1.2-256ms lead=per-output-v1 pcm=s16"))
     #expect(!EchoProcessing.needsMicrophoneCleanup(EchoProcessing.marker))
 
     let f = ReviewFixture()
@@ -474,4 +480,42 @@ func processingRemovesRepeatedRemotePhraseFromOwnerTurnsWhilePreservingRawCopyAn
     #expect(try await store.transcript(leftKey).filter { $0.channel == .mic }.isEmpty)
     #expect(try await store.transcript(rightKey).filter { $0.channel == .mic }.map(\.text) == ["верно"])
     try await store.close()
+}
+
+@Test func processingDropsSilentWordsFromCleanedCopyWhileKeepingRawWordsAndOpeningLegacyMeetings() async throws {
+    let f = ReviewFixture()
+    defer { try? FileManager.default.removeItem(at: f.root) }
+    let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+    let key = try await syntheticRecording(store, gap: false)
+    // syntheticRecording has mic silence on [0, 2s) and audible tone on [2s, 6s).
+    let silentHallucination = TimedWord(text: "мм", span: Span(300_000, 450_000)!)
+    let nearBoundary = TimedWord(text: "рядом", span: Span(1_850_000, 1_920_000)!)
+    let spoken = TimedWord(text: "слышу", span: Span(2_500_000, 2_700_000)!)
+    let allWords = [silentHallucination, nearBoundary, spoken]
+
+    let queue = ProcessingQueue(store: store, makeCleaner: { EchoCleaner { mic, _ in mic } }, transcribe: { track, _ in
+        (track.channel == .mic ? allWords : [], 0)
+    }, diarize: { _, _, _ in [] })
+    try await queue.process(meeting: key.meetingID)
+
+    let run = try await store.analysisRun(key)
+    #expect(run.status == .complete && run.echo == EchoProcessing.marker)
+    // Cleaned copy and owner turns drop the hallucinated word on silence, while keeping near-boundary and spoken words.
+    #expect(try await store.microphoneCopy(key).map(\.text) == ["рядом", "слышу"])
+    #expect(try await store.transcript(key).filter { $0.channel == .mic }.map(\.text) == ["рядом слышу"])
+    // Raw microphone words are preserved completely unchanged.
+    #expect(try await store.rawMicrophone(key).map(\.text) == ["мм", "рядом", "слышу"])
+
+    // Meetings saved with previous markers reopen and read cleanly without automatic reprocessing.
+    let legacyMarker = "localvqe-v1.2-256ms lead=per-output-v1 pcm=s16 gate=-60db phrases=3"
+    try await store.disk.db.write { db in
+        try db.execute(sql: "UPDATE runs SET echo=? WHERE id=?", arguments: [legacyMarker, key.runID.uuidString])
+    }
+    try await store.close()
+
+    let reopened = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
+    let reopenedRun = try await reopened.analysisRun(for: key.meetingID)
+    #expect(reopenedRun.status == .complete && reopenedRun.echo == legacyMarker)
+    #expect(try await reopened.review(reopenedRun.key).meeting.turns.filter { $0.channel == .mic }.map(\.text) == ["рядом слышу"])
+    try await reopened.close()
 }

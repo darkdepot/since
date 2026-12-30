@@ -365,12 +365,40 @@ extension FaviconStoreTests {
 extension FaviconStoreTests {
     func testMalformedHeadWithinByteLimitDoesNotCauseRepeatedSuffixScans() {
         let base = URL(string: "https://example.com/")!
-        let clock = ContinuousClock(), start = ContinuousClock.now
-        let brokenLinks = Data(String(repeating: "<link ", count: 170_000).utf8)
-        XCTAssertEqual(FaviconTag.parse(brokenLinks, base: base).count, 0)
-        let brokenAttribute = Data(("<link " + String(repeating: "a", count: 1_000_000) + ">").utf8)
-        XCTAssertEqual(FaviconTag.parse(brokenAttribute, base: base).count, 0)
-        XCTAssertLessThan(start.duration(to: clock.now), .seconds(1))
+        func threadCPUNanoseconds(_ input: Data) -> UInt64 {
+            let start = clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)
+            XCTAssertEqual(FaviconTag.parse(input, base: base).count, 0)
+            return clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID) - start
+        }
+
+        let cases: [(name: String, small: Data, large: Data, full: Data)] = [
+            (
+                "unclosed link tags",
+                Data(String(repeating: "<link ", count: 3_000).utf8),
+                Data(String(repeating: "<link ", count: 12_000).utf8),
+                Data(String(repeating: "<link ", count: 170_000).utf8)
+            ),
+            (
+                "unclosed attribute name",
+                Data(("<link " + String(repeating: "a", count: 4_000) + ">").utf8),
+                Data(("<link " + String(repeating: "a", count: 16_000) + ">").utf8),
+                Data(("<link " + String(repeating: "a", count: 1_000_000) + ">").utf8)
+            ),
+        ]
+
+        for item in cases {
+            var bestSmall = UInt64.max
+            var bestLarge = UInt64.max
+            for _ in 0..<5 {
+                bestSmall = min(bestSmall, threadCPUNanoseconds(item.small))
+                bestLarge = min(bestLarge, threadCPUNanoseconds(item.large))
+            }
+            let growth = Double(bestLarge) / Double(max(bestSmall, 1))
+            XCTAssertLessThan(growth, 10, "\(item.name): 4x input grew by \(growth)x")
+            if growth < 10 {
+                XCTAssertEqual(FaviconTag.parse(item.full, base: base).count, 0)
+            }
+        }
     }
 }
 

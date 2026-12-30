@@ -355,7 +355,7 @@ public actor ProcessingQueue {
                     let copy: [TimedWord]
                     if let source {
                         let result = try await transcribe(mic, source)
-                        copy = result.0
+                        copy = try EchoCleaner.dropSilentWords(result.0, in: source.url, startUS: source.timeline.extent.startUS)
                         workerPeak = max(workerPeak, result.1)
                     } else { copy = [] }
                     cleanedWords = CleanedMicrophone(words: quiet?.microphone(raw: original, copy: copy) ?? copy,
