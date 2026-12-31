@@ -16,10 +16,14 @@ public struct RecordingEditSource: Equatable, Sendable {
     public let ready: Bool
     /// Every audio part of both tracks is on this Mac.
     public let audioOnDisk: Bool
+    /// Digest of `parts` rows at the time these edit facts were loaded, used to reject stale boundaries
+    /// if a remote trim/split replaced the timeline while the trim editor was open (P2 #10).
+    public let partsSignature: String
 
-    public init(durationUS: Int64, firstWordUS: Int64?, lastWordUS: Int64?, voiceReference: Bool, ready: Bool, audioOnDisk: Bool) {
+    public init(durationUS: Int64, firstWordUS: Int64?, lastWordUS: Int64?, voiceReference: Bool, ready: Bool, audioOnDisk: Bool, partsSignature: String = "") {
         self.durationUS = durationUS; self.firstWordUS = firstWordUS; self.lastWordUS = lastWordUS
         self.voiceReference = voiceReference; self.ready = ready; self.audioOnDisk = audioOnDisk
+        self.partsSignature = partsSignature
     }
 
     /// A split needs a word starting on each side of the cut, as the engine checks it.
@@ -115,9 +119,95 @@ struct PlaybackMix {
 }
 
 extension MeetingStore {
+    /// True when `recordingRanges` shows this meeting was split from another origin meeting.
+    /// Returns the parent recording UUID if `id` is a split second part (has active `recordingRanges`
+    /// referencing a different `origin` meeting), or `nil` for a standalone/origin recording.
+    public func splitParent(of id: UUID) async throws -> UUID? {
+        try await Self.io {
+            try disk.db.read { db in
+                try String.fetchOne(db, sql: """
+                    SELECT origin FROM recordingRanges WHERE meeting=? AND piece='' AND origin!=? LIMIT 1
+                    """, arguments: [id.uuidString, id.uuidString]).flatMap(UUID.init(uuidString:))
+            }
+        }
+    }
+
+    public func isSplitChild(_ id: UUID) async throws -> Bool {
+        try await splitParent(of: id) != nil
+    }
+
+    /// True if `operation` (a split UUID) was tracked in `meeting`'s schema-26 `meetingTimeline.history`.
+    /// Pre-v26 legacy splits have no `meetingTimeline` row and return `false`.
+    public func timelineTrackedOperation(_ operation: String, on meeting: UUID) async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                guard try db.tableExists("meetingTimeline"),
+                      let row = try Row.fetchOne(db, sql: "SELECT editID, history FROM meetingTimeline WHERE meeting=?",
+                                                 arguments: [meeting.uuidString]) else { return false }
+                if (row["editID"] as String?) == operation { return true }
+                if let raw: String = row["history"],
+                   let decoded = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)),
+                   decoded.contains(operation) {
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
+    /// True if any active `recordingRanges` (`piece = ''`) of `first` overlap any active `recordingRanges` of `second`.
+    public func activeRecordingRangesOverlap(_ first: UUID, with second: UUID) async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                try Int.fetchOne(db, sql: """
+                    SELECT 1 FROM recordingRanges a
+                    JOIN recordingRanges b ON a.origin = b.origin
+                    WHERE a.meeting=? AND a.piece=''
+                      AND b.meeting=? AND b.piece=''
+                      AND a.startUS < b.endUS AND b.startUS < a.endUS
+                    LIMIT 1
+                    """, arguments: [first.uuidString, second.uuidString]) != nil
+            }
+        }
+    }
+
+    /// Returns the IDs of `cutPieces` currently retained in `localcalls.sqlite` for `meeting`.
+    public func cutPieceIDs(for meeting: UUID) async throws -> Set<String> {
+        try await Self.io {
+            try disk.db.read { db in
+                guard try db.tableExists("cutPieces") else { return [] }
+                return Set(try String.fetchAll(db, sql: "SELECT id FROM cutPieces WHERE meeting=?",
+                                               arguments: [meeting.uuidString]))
+            }
+        }
+    }
+
     public func recordingEditSource(_ id: UUID) async throws -> RecordingEditSource {
-        let parts = try await recording(id).tracks.flatMap(\.parts).map(\.file)
-        let onDisk = try await Self.io { !parts.isEmpty && parts.allSatisfy { FileManager.default.fileExists(atPath: $0.path) } }
+        let rec = try await recording(id)
+        let onDisk = try await Self.io {
+            try disk.db.read { db in
+                let fm = FileManager.default
+                var totalParts = 0
+                for track in rec.tracks {
+                    guard !track.parts.isEmpty else { continue }
+                    totalParts += track.parts.count
+                    if track.parts.allSatisfy({ fm.fileExists(atPath: $0.file.path) }) {
+                        continue
+                    }
+                    guard let packed = try MeetingDatabase.packedAudio(db, meeting: id, channel: track.channel, root: disk.root),
+                          packed.state != .remote,
+                          fm.fileExists(atPath: packed.file.path) else {
+                        return false
+                    }
+                    let position = rec.positions.first(where: { $0.channel == track.channel })
+                        ?? TrackPosition(channel: track.channel, confirmedUS: 0, closed: true, unknownTail: false, stop: nil)
+                    let expectedFrames = try PackedAudioCodec.trackFrameCount(track, position: position)
+                    guard packed.frames >= expectedFrames else { return false }
+                }
+                return totalParts > 0
+            }
+        }
+        let partsSig = (try? await partsSignature(for: id)) ?? ""
         return try await Self.io {
             try disk.db.read { db in
                 let key = id.uuidString
@@ -137,7 +227,7 @@ extension MeetingStore {
                     WHERE r.meeting=? AND w.channel IN ('remote', CASE WHEN coalesce(r.echo,'')='' THEN 'mic' ELSE 'micClean' END)
                     """, arguments: [key])
                 return RecordingEditSource(durationUS: duration, firstWordUS: words?["first"], lastWordUS: words?["last"],
-                                           voiceReference: reference, ready: ready, audioOnDisk: onDisk)
+                                           voiceReference: reference, ready: ready, audioOnDisk: onDisk, partsSignature: partsSig)
             }
         }
     }

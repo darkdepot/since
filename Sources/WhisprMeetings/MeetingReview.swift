@@ -170,13 +170,25 @@ extension MeetingStore {
                     coalesce((SELECT max(id) FROM voiceRejections),0))+1)
         """
 
+    /// Returns a strictly increasing edit timestamp (microseconds since Unix epoch) for `run`,
+    /// or `supplied` when provided explicitly.
+    static func nextEditTimestamp(_ db: Database, run: String, supplied: Int64?) throws -> Int64 {
+        if let supplied { return supplied }
+        let nowUS = Int64((Date().timeIntervalSince1970 * 1_000_000).rounded())
+        let maxAssign = try Int64.fetchOne(db, sql: "SELECT max(editedAt) FROM assignments WHERE run=?", arguments: [run]) ?? 0
+        let maxRej = try Int64.fetchOne(db, sql: "SELECT max(editedAt) FROM voiceRejections WHERE run=?", arguments: [run]) ?? 0
+        return max(nowUS, max(maxAssign, maxRej) + 1)
+    }
+
     /// Omitting the ID keeps the existing link. A conflicting link is rejected.
     public func assign(_ person: MeetingPerson, to target: ReviewTarget, in key: ReviewKey,
-                       externalID: String? = nil) async throws {
+                       externalID: String? = nil, editedAt: Int64? = nil, writer: String? = nil) async throws {
         try await Self.io {
             try disk.db.write { db in
                 let run = try Self.checkedRun(key, db)
                 let meeting = key.meetingID.uuidString
+                let stamp = try Self.nextEditTimestamp(db, run: run, supplied: editedAt)
+                let normalizedWriter = writer?.isEmpty == false ? writer : nil
                 let id: String
                 switch person {
                 case .existing(let selected):
@@ -197,15 +209,15 @@ extension MeetingStore {
                 case .group(let voice):
                     kind = "group"
                     try db.execute(sql: """
-                        INSERT INTO assignments(id,run,voice,person)
-                        SELECT \(Self.nextAssignment),run,speaker,? FROM voiceGroups WHERE run=? AND speaker=?
-                        """, arguments: [id, run, voice])
+                        INSERT INTO assignments(id,run,voice,person,editedAt,writer)
+                        SELECT \(Self.nextAssignment),run,speaker,?,?,? FROM voiceGroups WHERE run=? AND speaker=?
+                        """, arguments: [id, stamp, normalizedWriter, run, voice])
                 case .turn(let turn):
                     kind = "turn"
                     guard let line = try Self.readLines(key, db).transcript.lines.first(where: { $0.id == turn && $0.channel == .remote })
                     else { throw MeetingAudioError.invalidAssignment }
-                    try db.execute(sql: "INSERT INTO assignments(id,run,turn,lastWord,person) VALUES (\(Self.nextAssignment),?,?,?,?)",
-                                   arguments: [run, turn, line.lastWord, id])
+                    try db.execute(sql: "INSERT INTO assignments(id,run,turn,lastWord,person,editedAt,writer) VALUES (\(Self.nextAssignment),?,?,?,?,?,?)",
+                                   arguments: [run, turn, line.lastWord, id, stamp, normalizedWriter])
                 }
                 guard db.changesCount == 1 else { throw MeetingAudioError.invalidAssignment }
                 if let externalID {
@@ -218,10 +230,13 @@ extension MeetingStore {
     }
 
     /// Rejects a voice-matched name ("Not Anna") without creating a person or touching owner assignments.
-    public func rejectVoiceName(_ externalID: String, for voice: Int, in key: ReviewKey) async throws {
+    public func rejectVoiceName(_ externalID: String, for voice: Int, in key: ReviewKey,
+                                editedAt: Int64? = nil, writer: String? = nil) async throws {
         try await Self.io {
             try disk.db.write { db in
                 let run = try Self.checkedRun(key, db)
+                let stamp = try Self.nextEditTimestamp(db, run: run, supplied: editedAt)
+                let normalizedWriter = writer?.isEmpty == false ? writer : nil
                 guard try Int.fetchOne(db, sql: """
                     SELECT 1 FROM voiceNames
                     WHERE run=? AND voice=? AND externalID=?
@@ -236,9 +251,9 @@ extension MeetingStore {
                     """, arguments: [run, voice, externalID, run, voice, externalID, run, voice]) != nil
                 else { throw MeetingAudioError.invalidAssignment }
                 try db.execute(sql: """
-                    INSERT INTO voiceRejections(id, run, voice, externalID, transferred)
-                    VALUES (\(Self.nextAssignment), ?, ?, ?, 0)
-                    """, arguments: [run, voice, externalID])
+                    INSERT INTO voiceRejections(id, run, voice, externalID, transferred, editedAt, writer)
+                    VALUES (\(Self.nextAssignment), ?, ?, ?, 0, ?, ?)
+                    """, arguments: [run, voice, externalID, stamp, normalizedWriter])
                 try Self.event(db, run: run, kind: "group")
             }
         }

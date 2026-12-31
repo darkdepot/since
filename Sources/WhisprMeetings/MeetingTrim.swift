@@ -368,6 +368,9 @@ extension MeetingDatabase {
         for table in cutTables {
             try db.execute(sql: "DELETE FROM cut_\(table) WHERE piece=?", arguments: [key])
         }
+        if try db.tableExists("cut_packedAudio") {
+            try db.execute(sql: "DELETE FROM cut_packedAudio WHERE piece=?", arguments: [key])
+        }
         try removeUnusedNames(db, people)
         if expiring {
             // Another piece may still hold part of the same word before this gap.
@@ -396,12 +399,15 @@ extension MeetingDatabase {
             for ch in [Channel.mic, .remote] {
                 let pending = stage.appending(path: ch.rawValue)
                 guard try Self.hasDirectory(pending) else { continue }
+                let hasStagedFiles = (try? fm.contentsOfDirectory(atPath: pending.path).isEmpty) == false
+                guard hasStagedFiles else { continue }
                 let active = folder(source, ch)
                 if try Self.hasDirectory(active) { try fm.removeItem(at: active) }
                 try probe(ch, .splitFileRemoved)
                 try fm.moveItem(at: pending, to: active)
                 try PartFile.syncDirectory(folder(source))
             }
+            try finalizePackedAudioFiles(db, source: source, operation: operation)
         }
         if try Self.hasDirectory(stage) { try fm.removeItem(at: stage) }
         let restoring = row["kind"] as String == "restore"
@@ -447,6 +453,9 @@ extension MeetingDatabase {
             }
             for (from, to) in people {
                 try db.execute(sql: "UPDATE cut_assignments SET person=? WHERE piece=? AND person=?", arguments: [to, key, from])
+            }
+            if try db.tableExists("cut_packedAudio") {
+                try db.execute(sql: "UPDATE cut_packedAudio SET meeting=? WHERE piece=?", arguments: [target.uuidString, key])
             }
         }
     }

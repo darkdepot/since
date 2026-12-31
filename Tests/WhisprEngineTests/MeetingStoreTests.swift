@@ -25,9 +25,9 @@ private struct Fixture {
             try String.fetchOne(db, sql: "PRAGMA " + $0)
         }
     }
-    #expect(modes == ["wal", "2", "1", "24"])
+    #expect(modes == ["wal", "2", "1", "26"])
     let backups = try FileManager.default.contentsOfDirectory(at: f.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
-    #expect(backups.count == 24)
+    #expect(backups.count == 26)
     let v1 = try #require(backups.filter { $0.lastPathComponent.hasPrefix("before-2-") }.only)
     let prior = try DatabaseQueue(path: v1.path)
     #expect(try await prior.read { try Int.fetchOne($0, sql: "SELECT n FROM sentinel") } == 46)
@@ -1778,7 +1778,9 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
     let v16 = try DatabaseQueue(path: #require(copies.first { $0.lastPathComponent.hasPrefix("before-17-") }).path)
     let v17 = try DatabaseQueue(path: #require(copies.first { $0.lastPathComponent.hasPrefix("before-18-") }).path)
     let v23 = try DatabaseQueue(path: #require(copies.first { $0.lastPathComponent.hasPrefix("before-24-") }).path)
-    for (queue, version) in [(copy, 11), (v12, 12), (v13, 13), (v14, 14), (v15, 15), (v16, 16), (v17, 17), (v23, 23), (migrated.disk.db, 24)] {
+    let v24 = try DatabaseQueue(path: #require(copies.first { $0.lastPathComponent.hasPrefix("before-25-") }).path)
+    let v25 = try DatabaseQueue(path: #require(copies.first { $0.lastPathComponent.hasPrefix("before-26-") }).path)
+    for (queue, version) in [(copy, 11), (v12, 12), (v13, 13), (v14, 14), (v15, 15), (v16, 16), (v17, 17), (v23, 23), (v24, 24), (v25, 25), (migrated.disk.db, 26)] {
         try await queue.read { db throws -> Void in
             #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == version)
             #expect(try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [meeting]) == "saved")
@@ -1793,6 +1795,12 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
             #expect(try db.tableExists("meetingDevices") == (version >= 12))
             #expect(try db.tableExists("echoParts") == (version >= 14))
             #expect(try db.columns(in: "people").contains { $0.name == "externalID" } == (version >= 15))
+            #expect(try db.columns(in: "assignments").contains { $0.name == "editedAt" } == (version >= 25))
+            if version >= 22 {
+                #expect(try db.columns(in: "voiceRejections").contains { $0.name == "editedAt" } == (version >= 25))
+            }
+            #expect(try db.tableExists("meetingTimeline") == (version >= 26))
+            #expect(try db.tableExists("cut_packedAudio") == (version >= 26))
         }
     }
     #expect(try await migrated.disk.db.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM meetingDevices") } == 0)
@@ -1804,6 +1812,8 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
     try v16.close()
     try v17.close()
     try v23.close()
+    try v24.close()
+    try v25.close()
     try await migrated.close()
 }
 

@@ -98,6 +98,46 @@ extension MeetingStore {
         }
     }
 
+    /// Computes expected `inputHash` for every eligible signed or actively rejected voice in a
+    /// completed, non-synthetic visible run using SQLite rows only (never reads audio files, U10).
+    /// When `excludingRemoteParts` is non-empty, computes the hash over the surviving remote parts
+    /// (matching what a peer receives after unreadable-part gap projection).
+    package static func desiredFingerprintInputHashes(
+        in db: Database,
+        meeting: UUID,
+        run: UUID,
+        audioRoot: URL,
+        excludingRemoteParts: Set<Int> = []
+    ) throws -> [Int: String] {
+        guard try Int.fetchOne(db, sql: "SELECT 1 FROM syntheticVoiceMeetings WHERE meeting=?",
+                               arguments: [meeting.uuidString]) == nil else {
+            return [:]
+        }
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT r.id, n.number FROM visibleRuns r
+            JOIN meetings m ON m.id = r.meeting
+            JOIN meetingNumbers n ON n.meeting = r.meeting
+            WHERE r.id = ? AND r.meeting = ? AND m.outcome != 'recording' AND r.status = 'complete'
+            """, arguments: [run.uuidString, meeting.uuidString]) else {
+            return [:]
+        }
+        func filteredParts(_ parts: [AudioPart]) -> [AudioPart] {
+            excludingRemoteParts.isEmpty ? parts : parts.filter { !excludingRemoteParts.contains($0.number) }
+        }
+        var desired: [Int: String] = [:]
+        let signed = try Self.signedVoices(in: db, meeting: meeting, run: run,
+                                           number: row["number"], audioRoot: audioRoot).voices
+        for voice in signed where !VoiceChunks.fingerprint(voice.intervals).isEmpty {
+            desired[voice.voice] = VoiceMemory.inputHash(intervals: voice.intervals, parts: filteredParts(voice.parts))
+        }
+        for voice in try Self.rejectedVoices(in: db, meeting: meeting, run: run, audioRoot: audioRoot)
+            where !VoiceChunks.fingerprint(voice.intervals).isEmpty {
+            guard desired[voice.voice] == nil else { continue }
+            desired[voice.voice] = VoiceMemory.inputHash(intervals: voice.intervals, parts: filteredParts(voice.parts))
+        }
+        return desired
+    }
+
     /// Prunes stale/orphaned fingerprints and returns the voices whose fingerprints need computing.
     package func voiceFingerprintPlan(excluding: Set<UUID> = [],
                                       modelVersion: String = VoiceMemory.modelVersion) async throws -> [VoiceFingerprintWork] {

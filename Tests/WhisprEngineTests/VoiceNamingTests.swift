@@ -644,11 +644,11 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
     try await syncQueue.syncVoiceFingerprints()
     #expect(try await store.storedVoiceFingerprints().contains { $0.run == key2.runID })
 
-    try store.disk.backupBeforeMigration(step: 25)
+    try store.disk.backupBeforeMigration(step: 100)
     let backupsDir = f.root.appending(path: "Backups")
     let backup25 = try #require(
         try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("before-25-") }
+            .first { $0.lastPathComponent.hasPrefix("before-100-") }
     )
     // Backup already strips voiceFingerprints, and holds voiceRejections before deletion.
     let backupDB = try DatabaseQueue(path: backup25.path)
@@ -679,10 +679,10 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
     #expect(try await store.review(key4).voiceNames == [1: "aglaya-2"])
     try await store.rejectVoiceName("aglaya-2", for: 1, in: key4)
     try await syncQueue.syncVoiceFingerprints()
-    try store.disk.backupBeforeMigration(step: 26)
+    try store.disk.backupBeforeMigration(step: 101)
     let backup26 = try #require(
         try FileManager.default.contentsOfDirectory(at: backupsDir, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("before-26-") }
+            .first { $0.lastPathComponent.hasPrefix("before-101-") }
     )
     try await store.deleteMeeting(m4)
     #expect(try await store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM voiceRejections") } == 0)

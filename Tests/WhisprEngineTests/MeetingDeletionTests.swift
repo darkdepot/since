@@ -70,7 +70,7 @@ struct MeetingDeletionTests {
         let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         let added = try files.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
             .filter { $0.pathExtension == "sqlite" && !existing.contains($0) }
-        try #require(added.count == 9)
+        try #require(added.count == 11)
         let scheduler = ProcessingScheduler(queue: f.queue(store))
         try await scheduler.delete(meeting: key.meetingID)
         #expect(!files.fileExists(atPath: f.root.appending(path: "Meetings/\(id)").path))
@@ -79,7 +79,7 @@ struct MeetingDeletionTests {
         #expect(try kept.map { try Data(contentsOf: $0) } == original)
         let v1 = try DatabaseQueue(path: oldest.path)
         let v15 = try DatabaseQueue(path: #require(added.first { $0.lastPathComponent.hasPrefix("before-16-") }).path)
-        for (queue, version) in [(store.disk.db, 24), (v1, 1), (v15, 15)] {
+        for (queue, version) in [(store.disk.db, 26), (v1, 1), (v15, 15)] {
             try await queue.read { db throws -> Void in
                 #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == version)
                 #expect(try Row.fetchAll(db, sql: "PRAGMA foreign_key_check").isEmpty)

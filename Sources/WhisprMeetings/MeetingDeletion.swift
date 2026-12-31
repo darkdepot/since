@@ -14,6 +14,11 @@ extension MeetingStore {
         }.value
     }
 
+    /// Removes a retired/losing split second part from `localcalls.sqlite` and disk (U9, AC2, AC3).
+    public func deleteRetiredSplitMeeting(_ id: UUID) async throws {
+        try await deleteMeeting(id)
+    }
+
     /// Retry through ProcessingScheduler if cleanup still failed during catalog open.
     public func pendingMeetingDeletions() async throws -> [UUID] {
         try await Self.io { try disk.pendingDeletions() }
@@ -38,7 +43,7 @@ extension MeetingDatabase {
             }
         }
         for table in ["runs", "people", "referenceTurns", "referencePeople", "referenceWindows", "voiceReferences",
-                      "syntheticVoiceMeetings", "meetingDevices", "meetingNumbers", "packedAudio", "gaps", "parts", "tracks"]
+                      "syntheticVoiceMeetings", "meetingDevices", "meetingNumbers", "meetingTimeline", "packedAudio", "gaps", "parts", "tracks"]
             where try db.tableExists(table) {
             try db.execute(sql: "DELETE FROM \(table) WHERE meeting=?", arguments: key)
         }

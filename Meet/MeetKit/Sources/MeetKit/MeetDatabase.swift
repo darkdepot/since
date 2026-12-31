@@ -88,16 +88,20 @@ public final class MeetDatabase: Sendable {
     let profileColor: @Sendable () -> NoteTileColor
     let syncClock: @Sendable () -> Date
     private let syncDirtyNotifier = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
+    private let itemSyncTrackingLock = OSAllocatedUnfairLock(initialState: false)
     private let instanceLock: AgentInstanceLock?
     @MainActor public lazy var notesModel = NotesModel(database: self)
     public static var latestMigration: String { migrator.migrations.last! }
     /// The database file; nil for an in-memory database (tests, previews).
     public var fileURL: URL? { (writer as? DatabasePool).map { URL(fileURLWithPath: $0.path) } }
+    /// Whether `syncItems` dirty triggers and per-field edit stamps are active on this connection.
+    public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0 } }
 
     /// nil opens an isolated in-memory database, including for app unit tests.
     public init(url: URL? = MeetDatabase.defaultURL, instanceLock: AgentInstanceLock? = nil,
                 profileColor: @escaping @Sendable () -> NoteTileColor = { NoteTileColor.allCases.randomElement()! },
-                syncClock: @escaping @Sendable () -> Date = { Date() }) throws {
+                syncClock: @escaping @Sendable () -> Date = { Date() },
+                itemSyncEnabled: Bool = ItemSync.enabled) throws {
         self.profileColor = profileColor
         self.syncClock = syncClock
         if url?.standardizedFileURL == Self.defaultURL.standardizedFileURL {
@@ -123,6 +127,7 @@ public final class MeetDatabase: Sendable {
             needsMigration = false
         }
         try migrator.migrate(writer)
+        try configureItemSyncTracking(enabled: itemSyncEnabled)
         if url != nil, needsMigration {
             _ = try? writer.writeWithoutTransaction { _ = try $0.checkpoint(.truncate) }
         }
@@ -164,6 +169,10 @@ public final class MeetDatabase: Sendable {
         let expected = Set(migrator.migrations)
         guard applied.subtracting(expected).subtracting([markerMigration]).isEmpty else { throw MeetReadError.updateHelper }
         guard expected.isSubset(of: applied) else { throw MeetReadError.updateDatabase }
+    }
+
+    func setItemSyncTrackingFlag(_ enabled: Bool) {
+        itemSyncTrackingLock.withLock { $0 = enabled }
     }
 
     func setSyncDirtyNotifier(_ handler: (@Sendable () -> Void)?) {
@@ -554,6 +563,7 @@ public final class MeetDatabase: Sendable {
         registerSyncAudioMigration(&migrator)
         registerSyncDirtyMigration(&migrator)
         registerSyncArchiveMigration(&migrator)
+        registerSyncItemsMigration(&migrator)
         return migrator
     }
 

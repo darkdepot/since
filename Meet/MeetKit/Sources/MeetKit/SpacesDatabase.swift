@@ -378,6 +378,7 @@ extension MeetDatabase {
         let context = try Self.spaceContext(context)
         let look = try Self.spaceLook(icon: icon, color: color, current: nil)
         let resources = try Self.validatedResources(resources)
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             try Self.ensureFreeName(name, except: nil, in: db)
             let id = UUID(), stamp = Self.timestamp(date)
@@ -386,6 +387,19 @@ extension MeetDatabase {
                 INSERT INTO spaces(id, name, description, icon, color, context, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, arguments: [id.uuidString, name, description, look.icon, look.color, context, position, stamp, stamp])
             try Self.replaceResources(resources, of: id, in: db)
+            if trackSync {
+                var stampedFields = ["name", "position", "createdAt"]
+                if !description.isEmpty { stampedFields.append("description") }
+                if !look.icon.isEmpty { stampedFields.append("icon") }
+                if !look.color.isEmpty { stampedFields.append("color") }
+                if !context.isEmpty { stampedFields.append("context") }
+                for resID in try String.fetchAll(db, sql: "SELECT id FROM spaceResources WHERE spaceID = ?", arguments: [id.uuidString]) {
+                    for field in ["url", "urlKey", "title", "position"] {
+                        stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resID, field: field))
+                    }
+                }
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.space, id: id.uuidString, fields: stampedFields, at: date, in: db)
+            }
             return try Self.writtenSpace(id, in: db)
         }
     }
@@ -395,6 +409,7 @@ extension MeetDatabase {
         let description = try changes.description.map { try Self.spaceLine($0, "description", limit: SpaceFieldLimit.description) }
         let context = try changes.context.map(Self.spaceContext)
         let resources = try Self.validatedResourceChanges(changes.resources)
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             guard let old = try Self.space(id, in: db) else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
             // Refuse to overwrite a value someone else changed after it was read.
@@ -403,20 +418,27 @@ extension MeetDatabase {
             if let base = changes.descriptionBase, let description, description != old.description,
                old.description != base.trimmingCharacters(in: .whitespacesAndNewlines) { throw SpaceError.conflict("description") }
             if let name { try Self.ensureFreeName(name, except: id, in: db) }
-            var sets: [String] = [], values: [DatabaseValueConvertible] = []
-            if let name, name != old.name { sets.append("name = ?"); values.append(name) }
-            if let description, description != old.description { sets.append("description = ?"); values.append(description) }
-            if let context, context != old.context { sets.append("context = ?"); values.append(context) }
+            var sets: [String] = [], values: [DatabaseValueConvertible] = [], stampedFields: [String] = []
+            if let name, name != old.name { sets.append("name = ?"); values.append(name); if trackSync { stampedFields.append("name") } }
+            if let description, description != old.description { sets.append("description = ?"); values.append(description); if trackSync { stampedFields.append("description") } }
+            if let context, context != old.context { sets.append("context = ?"); values.append(context); if trackSync { stampedFields.append("context") } }
             if changes.icon != nil || changes.color != nil {
                 let look = try Self.spaceLook(icon: changes.icon, color: changes.color, current: old)
-                if look.icon != old.icon { sets.append("icon = ?"); values.append(look.icon) }
-                if look.color != old.color { sets.append("color = ?"); values.append(look.color) }
+                if look.icon != old.icon { sets.append("icon = ?"); values.append(look.icon); if trackSync { stampedFields.append("icon") } }
+                if look.color != old.color { sets.append("color = ?"); values.append(look.color); if trackSync { stampedFields.append("color") } }
             }
             var touched = !sets.isEmpty
-            if try Self.applyResourceChanges(resources, of: id, in: db) { touched = true }
+            let resourceChange = try Self.applyResourceChanges(resources, of: id, recordStamps: trackSync, in: db)
+            if resourceChange.changed {
+                touched = true
+                if trackSync { stampedFields.append(contentsOf: resourceChange.stampedFields) }
+            }
             if touched {
                 try db.execute(sql: "UPDATE spaces SET " + sets.map { $0 + ", " }.joined() + "updatedAt = ? WHERE id = ?",
                                arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
+                if trackSync {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.space, id: id.uuidString, fields: stampedFields, at: date, in: db)
+                }
             }
             return try Self.writtenSpace(id, in: db)
         }
@@ -424,21 +446,34 @@ extension MeetDatabase {
     /// Deletes a space in one transaction: its cards go back to the Inbox, its context and
     /// resources go, people and calendars lose it; people and promises stay.
     public func deleteSpace(_ id: UUID) throws {
+        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
             guard try Self.space(id, in: db) != nil else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
+            let affectedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT personID FROM personSpaces WHERE spaceID = ?", arguments: [id.uuidString]) : []
             for table in ["cardSpaces", "cardSpaceProposals", "personSpaces", "calendarSpaces", "spaceResources"] {
                 try db.execute(sql: "DELETE FROM \(table) WHERE spaceID = ?", arguments: [id.uuidString])
             }
             try db.execute(sql: "DELETE FROM spaces WHERE id = ?", arguments: [id.uuidString])
+            if trackSync {
+                let now = syncClock()
+                for personID in affectedPeople {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["spaceID"], at: now, in: db)
+                }
+            }
         }
     }
     /// The sidebar order; `ids` must list every space once.
     public func reorderSpaces(_ ids: [UUID]) throws {
+        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
             let all = try Self.allSpaces(in: db).map(\.id)
             guard Set(ids) == Set(all), ids.count == all.count else { throw SpaceError.invalid("Pass every space exactly once.") }
+            let now = trackSync ? syncClock() : Date.distantPast
             for (position, id) in ids.enumerated() {
-                try db.execute(sql: "UPDATE spaces SET position = ? WHERE id = ?", arguments: [position, id.uuidString])
+                try db.execute(sql: "UPDATE spaces SET position = ? WHERE id = ? AND position <> ?", arguments: [position, id.uuidString, position])
+                if trackSync && db.changesCount > 0 {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.space, id: id.uuidString, fields: ["position"], at: now, in: db)
+                }
             }
         }
     }
@@ -472,9 +507,19 @@ extension MeetDatabase {
     }
     /// The person's explicit space (nil: derive again). Owner and agent alike.
     public func setPersonSpace(_ spaceID: UUID?, person personID: UUID) throws {
+        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
             guard try Self.person(personID, in: db) != nil else { throw PersonError.notFound }
+            guard trackSync else {
+                try Self.writePersonSpace(spaceID.map(PersonSpaceChange.id) ?? .none, person: personID, in: db)
+                return
+            }
+            let before = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [personID.uuidString])
             try Self.writePersonSpace(spaceID.map(PersonSpaceChange.id) ?? .none, person: personID, in: db)
+            let after = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [personID.uuidString])
+            if before != after {
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID.uuidString, fields: ["spaceID"], at: syncClock(), in: db)
+            }
         }
     }
 
@@ -697,9 +742,10 @@ extension MeetDatabase {
         guard let resource = try validatedResources([item]).first else { throw SpaceError.invalid("Pass a resource url.") }
         return resource
     }
-    /// Applies targeted edits to the stored list inside the transaction. True when anything changed.
-    private static func applyResourceChanges(_ changes: [ValidatedResourceChange], of id: UUID, in db: Database) throws -> Bool {
+    /// Applies targeted edits to the stored list inside the transaction.
+    private static func applyResourceChanges(_ changes: [ValidatedResourceChange], of id: UUID, recordStamps: Bool, in db: Database) throws -> (changed: Bool, stampedFields: [String]) {
         var changed = false
+        var stampedFields: [String] = []
         func rows() throws -> [Row] {
             try Row.fetchAll(db, sql: "SELECT * FROM spaceResources WHERE spaceID = ? ORDER BY position, rowid", arguments: [id.uuidString])
         }
@@ -709,21 +755,41 @@ extension MeetDatabase {
             case let .add(url, urlKey, title):
                 if let existing = current.first(where: { ($0["urlKey"] as String) == urlKey }) {
                     guard !title.isEmpty, title != existing["title"] as String else { continue }
-                    try db.execute(sql: "UPDATE spaceResources SET title = ? WHERE id = ?", arguments: [title, existing["id"] as String])
+                    let existingID: String = existing["id"]
+                    try db.execute(sql: "UPDATE spaceResources SET title = ? WHERE id = ?", arguments: [title, existingID])
+                    if recordStamps {
+                        stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: existingID, field: "title"))
+                    }
                 } else {
                     guard current.count < SpaceFieldLimit.resources else {
                         throw SpaceError.invalid("A space keeps at most \(SpaceFieldLimit.resources) resources; remove one first.")
                     }
                     let position = (current.map { $0["position"] as Int }.max() ?? -1) + 1
+                    let newID = UUID().uuidString
                     try db.execute(sql: "INSERT INTO spaceResources(id, spaceID, url, urlKey, title, position) VALUES (?, ?, ?, ?, ?, ?)",
-                                   arguments: [UUID().uuidString, id.uuidString, url, urlKey, title, position])
+                                   arguments: [newID, id.uuidString, url, urlKey, title, position])
+                    if recordStamps {
+                        for field in ["url", "urlKey", "title", "position"] {
+                            stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: newID, field: field))
+                        }
+                    }
                 }
             case let .update(resource, url, urlKey, title):
                 guard let existing = current.first(where: { ($0["id"] as String) == resource.uuidString }) else { throw SpaceError.resourceNotFound }
                 if current.contains(where: { ($0["urlKey"] as String) == urlKey && ($0["id"] as String) != resource.uuidString }) { throw NoteLinkError.duplicate }
-                guard url != existing["url"] as String || title != existing["title"] as String else { continue }
+                let oldURL: String = existing["url"]
+                let oldURLKey: String = existing["urlKey"]
+                let oldTitle: String = existing["title"]
+                guard url != oldURL || title != oldTitle else { continue }
                 try db.execute(sql: "UPDATE spaceResources SET url = ?, urlKey = ?, title = ? WHERE id = ?",
                                arguments: [url, urlKey, title, resource.uuidString])
+                if recordStamps {
+                    if url != oldURL || urlKey != oldURLKey {
+                        stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resource.uuidString, field: "url"))
+                        stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resource.uuidString, field: "urlKey"))
+                    }
+                    if title != oldTitle { stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resource.uuidString, field: "title")) }
+                }
             case .remove(let resource):
                 try db.execute(sql: "DELETE FROM spaceResources WHERE id = ? AND spaceID = ?", arguments: [resource.uuidString, id.uuidString])
                 guard db.changesCount > 0 else { continue }
@@ -733,7 +799,7 @@ extension MeetDatabase {
             }
             changed = true
         }
-        return changed
+        return (changed, stampedFields)
     }
     static func validatedResources(_ raw: [SpaceResourceInput]) throws -> [(url: String, urlKey: String, title: String)] {
         guard raw.count <= SpaceFieldLimit.resources else { throw SpaceError.invalid("A space has at most \(SpaceFieldLimit.resources) resources.") }

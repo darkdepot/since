@@ -105,7 +105,7 @@ private func sample(_ store: MeetingStore, base: ReviewKey, mode: String, lines:
     let existing = Set(try FileManager.default.contentsOfDirectory(atPath: backups.path))
     let reopened = try await MeetingStore.open(in: f.directory)
     let added = Set(try FileManager.default.contentsOfDirectory(atPath: backups.path)).subtracting(existing)
-    try #require(added.count == 13)
+    try #require(added.count == 15)
     let backup = try DatabaseQueue(path: backups.appending(path: #require(added.first { $0.hasPrefix("before-12-") })).path)
     try await backup.read { db throws -> Void in
         #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 11)

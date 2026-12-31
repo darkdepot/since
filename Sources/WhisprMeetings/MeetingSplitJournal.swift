@@ -33,18 +33,21 @@ public struct PendingSplit: Sendable {
 
 extension MeetingStore {
     /// The caller excludes both IDs until it resolves the Meet transaction.
-    public func splitRecording(_ meeting: UUID, at cut: Int64, into target: UUID, operation: UUID) async throws -> PendingSplit {
-        try await cutRecording(meeting, at: cut, target: target, operation: operation, trim: nil, now: Date())
+    public func splitRecording(_ meeting: UUID, at cut: Int64, into target: UUID, operation: UUID,
+                               editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
+        try await cutRecording(meeting, at: cut, target: target, operation: operation, trim: nil, now: Date(),
+                               editedAt: editedAt, writer: writer)
     }
 
     /// Use the selected line's start for .before and its end for .after, or the waveform time.
     public func trimRecording(_ meeting: UUID, _ edge: TrimEdge, at cut: Int64, operation: UUID,
-                              now: Date = Date()) async throws -> PendingSplit {
-        try await cutRecording(meeting, at: cut, target: UUID(), operation: operation, trim: edge, now: now)
+                              now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
+        try await cutRecording(meeting, at: cut, target: UUID(), operation: operation, trim: edge, now: now,
+                               editedAt: editedAt, writer: writer)
     }
 
     private func cutRecording(_ meeting: UUID, at cut: Int64, target: UUID, operation: UUID,
-                              trim: TrimEdge?, now: Date) async throws -> PendingSplit {
+                              trim: TrimEdge?, now: Date, editedAt: Int64?, writer: String?) async throws -> PendingSplit {
         await closePlayback(for: meeting)
         return try await Self.io {
             // Keep the catalog lease while WAV work runs off the recording writer's queue.
@@ -55,10 +58,10 @@ extension MeetingStore {
                 guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [meeting.uuidString, target.uuidString]) else {
                     throw MeetingAudioError.busy
                 }
-                _ = try Self.validateSplit(db, meeting, at: cut, trimming: trim != nil)
+                let duration = try Self.validateSplit(db, meeting, at: cut, trimming: trim != nil)
                 let recording = try disk.snapshot(meeting, in: db)
                 if trim != nil && !recording.hasAudio { throw MeetingAudioError.invalidRange }
-                return try disk.prepareSplit(db, recording, cut, target, operation, trim: trim)
+                return try disk.prepareSplit(db, recording, cut, target, operation, duration: duration, trim: trim)
             }
             try disk.probe(.mic, .splitPrepared)
             do {
@@ -91,6 +94,12 @@ extension MeetingStore {
                     if let trim {
                         try MeetingDatabase.storePiece(db, meeting, target, trim, now: now, runs: split.runs)
                     }
+                    try staged.commitPacked(db, meeting, target, trim: trim)
+                    try MeetingDatabase.recordTimelineEdit(
+                        db, meeting: meeting, operation: operation,
+                        copyTo: trim == nil ? target : nil,
+                        editedAt: editedAt, writer: writer, now: now
+                    )
                     let unreadable = staged.lost.map { $0.1.file.lastPathComponent }
                     let people = trim == nil ? split.people : [:]
                     try db.execute(sql: "UPDATE splitJournal SET people=?,unreadable=?,runMap=?,state='pending-meet' WHERE id=?",
@@ -165,7 +174,7 @@ extension MeetingStore {
 extension MeetingDatabase {
     // Keep only the source rows changed by splitAnalysis, separately from the text-free journal.
     // One outstanding operation per catalog. The shadow tables live only until the decision.
-    static let splitTables = ["packedAudio", "parts", "gaps", "tracks", "meetingDevices", "words", "activity",
+    static let splitTables = ["packedAudio", "meetingTimeline", "parts", "gaps", "tracks", "meetingDevices", "words", "activity",
                               "echoParts", "turns", "assignments", "recordingRanges", "cutPieces", "clippedWords",
                               "voiceGroups", "voiceNames", "voiceRejections"]
 
@@ -173,7 +182,7 @@ extension MeetingDatabase {
     static let syncTables = splitTables.filter { $0 != "cutPieces" && $0 != "packedAudio" }
 
     static func splitFilter(_ table: String) -> String {
-        ["packedAudio", "parts", "gaps", "tracks", "meetingDevices", "cutPieces", "recordingRanges"].contains(table)
+        ["packedAudio", "meetingTimeline", "parts", "gaps", "tracks", "meetingDevices", "cutPieces", "recordingRanges"].contains(table)
             ? "meeting=?" : "run IN (SELECT id FROM runs WHERE meeting=?)"
     }
 
@@ -237,7 +246,8 @@ extension MeetingDatabase {
             ? "SELECT * FROM splitJournal WHERE state='done' AND kind!='expire'"
             : "SELECT * FROM splitJournal WHERE state!='pending-meet' AND kind!='expire'"
         guard let row = try Row.fetchOne(db, sql: sql) else { return }
-        guard let source = UUID(uuidString: row["source"]), let target = UUID(uuidString: row["target"]) else {
+        guard let source = UUID(uuidString: row["source"]), let target = UUID(uuidString: row["target"]),
+              let operation = UUID(uuidString: row["id"]) else {
             throw MeetingAudioError.unavailable
         }
         let fm = FileManager.default
@@ -262,9 +272,14 @@ extension MeetingDatabase {
                 let original = folder(source, ch).appending(path: name)
                 if let digest: String = part["kept"] {
                     let slice = prefix.appending(path: name)
-                    if rename(slice.path, original.path) != 0 {
-                        // A previous cleanup may already have installed this prefix.
-                        guard errno == ENOENT, try PartFile.inspect(original, channel: ch).sha256 == digest else {
+                    if fm.fileExists(atPath: slice.path) {
+                        if rename(slice.path, original.path) != 0 {
+                            guard errno == ENOENT, try PartFile.inspect(original, channel: ch).sha256 == digest else {
+                                throw MeetingAudioError.unavailable
+                            }
+                        }
+                    } else if fm.fileExists(atPath: original.path) {
+                        guard try PartFile.inspect(original, channel: ch).sha256 == digest else {
                             throw MeetingAudioError.unavailable
                         }
                     }
@@ -284,16 +299,24 @@ extension MeetingDatabase {
             }
             do { try fm.removeItem(at: prefix) }
             catch CocoaError.fileNoSuchFile {}
+            try finalizePackedAudioFiles(db, source: source, operation: operation)
+            let stage = staging(source, operation)
+            if try Self.hasDirectory(stage) {
+                try fm.removeItem(at: stage)
+                try PartFile.syncDirectory(folder(source))
+            }
             try PartFile.syncDirectory(folder(target))
         } else {
             // The entire new directory belongs to this operation, including interrupted seal temporaries.
             do { try fm.removeItem(at: folder(target)) }
             catch CocoaError.fileNoSuchFile {}
+            let stage = staging(source, operation)
+            if try Self.hasDirectory(stage) {
+                try fm.removeItem(at: stage)
+                try PartFile.syncDirectory(folder(source))
+            }
             let directory = folder(target).deletingLastPathComponent()
             if try Self.hasDirectory(directory) { try PartFile.syncDirectory(directory) }
-        }
-        if done {
-            try removePackedAudioFiles(source)
         }
         try db.inTransaction {
             if done {

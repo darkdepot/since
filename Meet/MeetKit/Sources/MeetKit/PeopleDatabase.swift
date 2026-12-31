@@ -270,6 +270,7 @@ extension MeetDatabase {
         guard PersonEmail.isValid(email) else { throw PersonError.invalid("Pass the person's email, like name@example.com.") }
         guard PersonEmail.isPerson(email) else { throw PersonError.invalid("This address is a room, resource or group, not a person.") }
         let values = try Self.validated(changes)
+        let trackSync = isItemSyncTrackingEnabled
         let (result, syncDirty) = try writer.write { db -> ((person: PersonRecord, created: Bool), Bool) in
             guard try !Self.ownerEmails(in: db).contains(email) else {
                 throw PersonError.invalid("This is the owner's address: the owner is not a person card.")
@@ -280,8 +281,11 @@ extension MeetDatabase {
                 let stamp = Self.timestamp(date)
                 try db.execute(sql: "INSERT INTO people(id, email, createdAt, updatedAt) VALUES (?, ?, ?, ?)",
                                arguments: [id.uuidString, email, stamp, stamp])
+                if trackSync {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: ["email", "createdAt"], at: date, in: db)
+                }
             }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, in: db)
+            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             if created { try Self.linkCompanies(in: db, at: date) }
             return ((try Self.person(id, in: db)!, created), dirty)
@@ -293,9 +297,10 @@ extension MeetDatabase {
     @discardableResult
     public func updatePerson(_ id: UUID, _ changes: PersonChanges, at date: Date = Date()) throws -> PersonRecord {
         let values = try Self.validated(changes)
+        let trackSync = isItemSyncTrackingEnabled
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, in: db)
+            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             try Self.linkCompanies(in: db, at: date)
             return (try Self.person(id, in: db)!, dirty)
@@ -376,9 +381,14 @@ extension MeetDatabase {
         for email in owner {
             let id = personID(for: email)
             // An automatic company is no content (the owner's second address may first
-            // arrive as a guest); a manual company, label, role, about or photo is.
-            guard let person = try person(id, in: db), person.labelID == nil, person.role.isEmpty,
-                  !person.companyManual, person.about.isEmpty, !person.hasPhoto else { continue }
+            // arrive as a guest); a manual company, label, role, about, photo or explicit space is.
+            guard let person = try person(id, in: db) else { continue }
+            let hasExplicitSpace = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM personSpaces WHERE personID = ?)",
+                arguments: [id.uuidString]
+            ) ?? false
+            guard isEmptyOwnerPerson(person, hasExplicitSpace: hasExplicitSpace) else { continue }
             if try erasePerson(id, at: date, in: db) { syncDirty = true }
         }
         for event in events where enabledIDs.contains(event.calendarID) && event.isMeeting {
@@ -567,7 +577,7 @@ extension MeetDatabase {
     /// Writes only differing columns and stamps updatedAt when anything changed.
     /// Returns `true` when `people.name` changed (which affects synced meeting payloads).
     @discardableResult
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, in db: Database) throws -> Bool {
+    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> Bool {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
         if PersonEmail.visible(row["email"]) == nil,
            (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -579,32 +589,50 @@ extension MeetDatabase {
             let value = try resolveLabel(label, in: db)
             if (row["labelID"] as String?) != value { changed.append(("labelID", value)) }
         }
+        var manualCompanyConfirmed = false
         if let company = changes.company {
-            let value = try resolveCompany(company, at: date, in: db)
+            let value = try resolveCompany(company, at: date, recordStamps: recordStamps, in: db)
             if (row["companyID"] as String?) != value { changed.append(("companyID", value)) }
-            if !(row["companyManual"] as Bool) { changed.append(("companyManual", true)) }
+            if !(row["companyManual"] as Bool) {
+                changed.append(("companyManual", true))
+                manualCompanyConfirmed = true
+            }
         }
         var touched = !changed.isEmpty
+        var stampedFields: [String] = recordStamps ? changed.map(\.0) : []
+        if recordStamps && manualCompanyConfirmed && !stampedFields.contains("companyID") {
+            stampedFields.append("companyID")
+        }
         let stamp = timestamp(date)
         if let space = changes.space {
             let before = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [id.uuidString])
             try writePersonSpace(space, person: id, in: db)
             let after = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [id.uuidString])
-            touched = touched || before != after
+            if before != after {
+                touched = true
+                if recordStamps { stampedFields.append("spaceID") }
+            }
         }
         switch changes.photo {
         case .set(let data)?:
             try db.execute(sql: "INSERT INTO personPhotos(personID, image, updatedAt) VALUES (?, ?, ?) ON CONFLICT(personID) DO UPDATE SET image = excluded.image, updatedAt = excluded.updatedAt",
                            arguments: [id.uuidString, data, stamp])
             touched = true
+            if recordStamps { stampedFields.append("photo") }
         case .remove?:
             try db.execute(sql: "DELETE FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
-            touched = touched || db.changesCount > 0
+            if db.changesCount > 0 {
+                touched = true
+                if recordStamps { stampedFields.append("photo") }
+            }
         case nil: break
         }
         guard touched else { return false }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
+        if recordStamps {
+            try recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: stampedFields, at: date, in: db)
+        }
         return nameChanged
     }
 }

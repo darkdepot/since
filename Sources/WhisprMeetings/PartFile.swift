@@ -1,10 +1,34 @@
 import CryptoKit
 import Darwin
 import Foundation
+import os
 import WhisprCore
 
 package enum PartFile {
     static let maxSamples = 3 * PCMClock.rate
+    /// Scoped WAV read trackers keyed by token so parallel tests can count disk reads strictly under their own root.
+    private static let readTrackers = OSAllocatedUnfairLock(initialState: [UUID: (prefix: String, count: Int)]())
+
+    package static func beginWAVReadTracking(under root: URL) -> UUID {
+        let token = UUID()
+        let prefix = root.standardizedFileURL.path
+        readTrackers.withLock { $0[token] = (prefix, 0) }
+        return token
+    }
+
+    package static func endWAVReadTracking(_ token: UUID) -> Int {
+        readTrackers.withLock { $0.removeValue(forKey: token)?.count ?? 0 }
+    }
+
+    private static func recordWAVRead(_ url: URL) {
+        readTrackers.withLock { trackers in
+            guard !trackers.isEmpty else { return }
+            let path = url.standardizedFileURL.path
+            for (token, entry) in trackers where path.hasPrefix(entry.prefix) {
+                trackers[token] = (entry.prefix, entry.count + 1)
+            }
+        }
+    }
 
     static func name(_ channel: Channel, _ number: Int, _ startUS: Int64) -> String {
         "\(channel.rawValue)-\(number)-\(startUS).wav"
@@ -73,6 +97,7 @@ package enum PartFile {
     }
 
     package static func inspectWithSamples(_ url: URL, channel: Channel) throws -> (part: AudioPart, samples: [Int16]) {
+        recordWAVRead(url)
         let fields = url.deletingPathExtension().lastPathComponent.split(separator: "-")
         guard fields.count == 3, let number = Int(fields[1]), number >= 0,
               let us = Int64(fields[2]), (0...PCMClock.maximumUS).contains(us),
@@ -139,7 +164,15 @@ package enum PartFile {
         return String(decoding: bytes, as: UTF8.self)
     }
 
+    /// Computes the exact SHA-256 digest a sealed WAV file for `samples` would have, without writing a WAV.
+    package static func canonicalDigest(samples: [Int16]) -> String {
+        let prefix = header(samples: samples.count)
+        let pcm = samples.withUnsafeBytes { Data($0) }
+        return digest(prefix + pcm)
+    }
+
     package static func samples(_ part: AudioPart, offset: Int, count: Int) throws -> [Int16] {
+        recordWAVRead(part.file)
         let handle = try FileHandle(forReadingFrom: part.file)
         defer { try? handle.close() }
         try handle.seek(toOffset: UInt64(44 + 2 * offset))

@@ -4,44 +4,50 @@ import WhisprCore
 
 extension MeetingStore {
     public func restorePiece(_ piece: UUID, to meeting: UUID, operation: UUID,
-                             now: Date = Date()) async throws -> PendingSplit {
+                             now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
         await closePlayback(for: meeting)
         return try await Self.io {
             guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
             defer { try? lease.close() }
             try? disk.retryDoneSplitCleanup()
             let stage = disk.staging(meeting, operation)
-            let plan = try disk.db.write { db in
+            let plan = try disk.db.write { db -> (slices: [MeetingDatabase.RestoreSlice],
+                                                  files: [MeetingDatabase.RestoredPart],
+                                                  packed: [Channel: MeetingDatabase.RestorePackedPlan]) in
                 guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [meeting.uuidString, piece.uuidString]) else {
                     throw MeetingAudioError.busy
                 }
                 let recording = try disk.snapshot(meeting, in: db)
                 let slices = try MeetingDatabase.restoreOrder(db, meeting, piece, now)
                 let files = try disk.restoreAudio(db, recording, piece, slices)
-                let names = files.map { "stage-\(operation.uuidString)/\($0.channel.rawValue)/\($0.name)" }
+                let packed = try disk.prepareRestorePacked(db, source: meeting, piece: piece,
+                                                           secondMeeting: nil, slices: slices, files: files)
+                let names = files.filter { packed[$0.channel] == nil }.map {
+                    "stage-\(operation.uuidString)/\($0.channel.rawValue)/\($0.name)"
+                } + packed.keys.sorted(by: { $0.rawValue < $1.rawValue }).map {
+                    "stage-\(operation.uuidString)/\($0.rawValue).m4a"
+                }
                 try db.execute(sql: """
                     INSERT INTO splitJournal(id,source,target,cutUS,outcome,files,state,kind)
                     VALUES (?,?,?,0,?,?,'prepared','restore')
                     """, arguments: [operation.uuidString, meeting.uuidString, piece.uuidString, recording.outcome.rawValue,
                                      try JSONEncoder().encode(names)])
-                return (slices, files)
+                return (slices, files, packed)
             }
             try disk.probe(.mic, .splitPrepared)
             do {
-                for ch in [Channel.mic, .remote] {
-                    let directory = stage.appending(path: ch.rawValue)
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    for file in plan.1 where file.channel == ch {
-                        try PartFile.link(file.original, channel: ch, to: directory.appending(path: file.name))
-                    }
-                    try PartFile.syncDirectory(directory)
-                }
-                try PartFile.syncDirectory(stage)
-                try PartFile.syncDirectory(disk.folder(meeting))
+                let encodedPacked = try disk.stageRestoredAudio(
+                    files: plan.files, packed: plan.packed, stage: stage, meeting: meeting
+                )
                 try disk.probe(.mic, .splitStaged)
                 return try disk.db.write { db in
                     try MeetingDatabase.saveSplitRows(db, meeting)
-                    try Self.restoreRows(db, meeting, piece, plan.0, plan.1)
+                    try Self.restoreRows(db, meeting, piece, plan.slices, plan.files)
+                    try MeetingDatabase.saveRestoredPackedRows(db, meeting: meeting, encoded: encodedPacked)
+                    try MeetingDatabase.recordTimelineEdit(
+                        db, meeting: meeting, operation: operation,
+                        editedAt: editedAt, writer: writer, now: now
+                    )
                     try db.execute(sql: "UPDATE splitJournal SET state='pending-meet',people=? WHERE id=?",
                                    arguments: [try JSONEncoder().encode([String: String]()), operation.uuidString])
                     return PendingSplit(kind: .restore, operation: operation, source: meeting, meetingID: piece,
@@ -100,7 +106,285 @@ extension MeetingDatabase {
         let original: AudioPart
         let number: Int
         let startUS: Int64
+        let fromPiece: Bool
         var name: String { PartFile.name(channel, number, startUS) }
+    }
+
+    struct PackedInputSpec {
+        let file: URL
+        let sha256: String
+        let frames: Int64
+        let unreadableParts: Set<Int>
+    }
+
+    struct RestorePackedPlan {
+        let channel: Channel
+        let sourcePacked: PackedInputSpec?
+        let piecePacked: PackedInputSpec?
+        let slices: [RestoreSlice]
+        let totalFrames: Int64
+    }
+
+    struct EncodedRestoredTrack {
+        let channel: Channel
+        let sha256: String
+        let frames: Int64
+        let unreadableParts: Set<Int>
+    }
+
+    func prepareRestorePacked(
+        _ db: Database,
+        source: UUID,
+        piece: UUID,
+        secondMeeting: UUID?,
+        slices: [RestoreSlice],
+        files: [RestoredPart]
+    ) throws -> [Channel: RestorePackedPlan] {
+        let fm = FileManager.default
+        var result: [Channel: RestorePackedPlan] = [:]
+        for ch in [Channel.mic, .remote] {
+            let chFiles = files.filter { $0.channel == ch }
+            guard !chFiles.isEmpty else { continue }
+            if chFiles.allSatisfy({ fm.fileExists(atPath: $0.original.file.path) }) {
+                continue
+            }
+            let needsSourcePacked = chFiles.contains { !$0.fromPiece && !fm.fileExists(atPath: $0.original.file.path) }
+            let needsPiecePacked = chFiles.contains { $0.fromPiece && !fm.fileExists(atPath: $0.original.file.path) }
+
+            var sourceSpec: PackedInputSpec?
+            if needsSourcePacked {
+                guard let p = try Self.packedAudio(db, meeting: source, channel: ch, root: root) else {
+                    throw MeetingAudioError.invalidWAV
+                }
+                guard p.state != .remote else { throw MeetingAudioError.audioNotDownloaded }
+                guard fm.fileExists(atPath: p.file.path) else { throw MeetingAudioError.invalidPackedAudio }
+                sourceSpec = PackedInputSpec(file: p.file, sha256: p.sha256, frames: p.frames, unreadableParts: p.unreadableParts)
+            }
+
+            var pieceSpec: PackedInputSpec?
+            if needsPiecePacked {
+                if let secondMeeting {
+                    guard let p = try Self.packedAudio(db, meeting: secondMeeting, channel: ch, root: root) else {
+                        throw MeetingAudioError.invalidWAV
+                    }
+                    guard p.state != .remote else { throw MeetingAudioError.audioNotDownloaded }
+                    guard fm.fileExists(atPath: p.file.path) else { throw MeetingAudioError.invalidPackedAudio }
+                    pieceSpec = PackedInputSpec(file: p.file, sha256: p.sha256, frames: p.frames, unreadableParts: p.unreadableParts)
+                } else {
+                    guard let cp = try Self.cutPackedAudio(db, piece: piece, channel: ch, root: root) else {
+                        throw MeetingAudioError.invalidWAV
+                    }
+                    guard fm.fileExists(atPath: cp.file.path) else { throw MeetingAudioError.invalidPackedAudio }
+                    pieceSpec = PackedInputSpec(file: cp.file, sha256: cp.sha256, frames: cp.frames, unreadableParts: cp.unreadableParts)
+                }
+            }
+
+            var pcmEnd: Int64 = 0
+            for f in chFiles {
+                pcmEnd = max(pcmEnd, try PCMClock.frame(f.startUS) + Int64(f.original.sampleCount))
+            }
+            var maxGapEnd: Int64?
+            for slice in slices {
+                let table = slice.fromPiece ? "cut_gaps" : "gaps"
+                let owner = slice.fromPiece ? "piece" : "meeting"
+                let key = slice.fromPiece ? piece.uuidString : source.uuidString
+                if let endUS = try Int64.fetchOne(db, sql: """
+                    SELECT max(endUS) FROM \(table) WHERE \(owner)=? AND channel=? AND startUS>=? AND startUS<?
+                    """, arguments: [key, ch.rawValue, slice.time.lowerBound, slice.time.upperBound]) {
+                    let shifted = endUS + slice.shift
+                    maxGapEnd = max(maxGapEnd ?? shifted, shifted)
+                }
+            }
+            var confirmed: Int64 = 0
+            if let last = slices.last {
+                let table = last.fromPiece ? "cut_tracks" : "tracks"
+                let owner = last.fromPiece ? "piece" : "meeting"
+                let key = last.fromPiece ? piece.uuidString : source.uuidString
+                let baseConfirmed = try Int64.fetchOne(db, sql: """
+                    SELECT confirmed FROM \(table) WHERE \(owner)=? AND channel=?
+                    """, arguments: [key, ch.rawValue]) ?? 0
+                confirmed = baseConfirmed + last.shift
+            }
+            let totalFrames: Int64
+            if let maxGapEnd, maxGapEnd >= confirmed {
+                totalFrames = max(pcmEnd, try PCMClock.frame(maxGapEnd))
+            } else {
+                totalFrames = pcmEnd
+            }
+            result[ch] = RestorePackedPlan(
+                channel: ch, sourcePacked: sourceSpec, piecePacked: pieceSpec, slices: slices, totalFrames: totalFrames
+            )
+        }
+        return result
+    }
+
+    func stageRestoredAudio(
+        files: [RestoredPart],
+        packed: [Channel: RestorePackedPlan],
+        stage: URL,
+        meeting: UUID
+    ) throws -> [EncodedRestoredTrack] {
+        let fm = FileManager.default
+        try fm.createDirectory(at: stage, withIntermediateDirectories: true)
+        var encoded: [EncodedRestoredTrack] = []
+        for ch in [Channel.mic, .remote] {
+            let chFiles = files.filter { $0.channel == ch }
+            if let plan = packed[ch] {
+                let sourceReader = try plan.sourcePacked.map {
+                    try PackedAudioReader(file: $0.file, expectedSHA256: $0.sha256, expectedFrames: $0.frames)
+                }
+                let pieceReader = try plan.piecePacked.map {
+                    try PackedAudioReader(file: $0.file, expectedSHA256: $0.sha256, expectedFrames: $0.frames)
+                }
+                var segments: [PackedAudioCodec.SegmentSource] = []
+                var unreadable = Set<Int>()
+                for file in chFiles {
+                    let targetStart = try PCMClock.frame(file.startUS)
+                    let part = file.original
+                    if fm.fileExists(atPath: part.file.path),
+                       let inspected = try? PartFile.inspectWithSamples(part.file, channel: ch),
+                       inspected.part.sha256 == part.sha256,
+                       inspected.part.sampleCount == part.sampleCount {
+                        segments.append(.init(startFrame: targetStart, sampleCount: part.sampleCount) {
+                            inspected.samples
+                        })
+                    } else if file.fromPiece {
+                        if plan.piecePacked?.unreadableParts.contains(part.number) == true {
+                            unreadable.insert(file.number)
+                        } else if let pieceReader {
+                            let srcOffset = try PCMClock.frame(part.startUS)
+                            segments.append(.init(startFrame: targetStart, sampleCount: part.sampleCount) {
+                                try pieceReader.samples(offset: srcOffset, count: part.sampleCount)
+                            })
+                        } else {
+                            throw MeetingAudioError.invalidWAV
+                        }
+                    } else {
+                        if plan.sourcePacked?.unreadableParts.contains(part.number) == true {
+                            unreadable.insert(file.number)
+                        } else if let sourceReader {
+                            let srcOffset = try PCMClock.frame(part.startUS)
+                            segments.append(.init(startFrame: targetStart, sampleCount: part.sampleCount) {
+                                try sourceReader.samples(offset: srcOffset, count: part.sampleCount)
+                            })
+                        } else {
+                            throw MeetingAudioError.invalidWAV
+                        }
+                    }
+                }
+                if plan.totalFrames > 0 {
+                    let dest = stage.appending(path: "\(ch.rawValue).m4a")
+                    var losslessSHA: String?
+                    var sideRuns: [Bool] = []
+                    for slice in plan.slices where sideRuns.last != slice.fromPiece {
+                        sideRuns.append(slice.fromPiece)
+                    }
+                    if sideRuns.count == 2,
+                       let sourceSpec = plan.sourcePacked,
+                       let pieceSpec = plan.piecePacked {
+                        let leftSpec = sideRuns[0] ? pieceSpec : sourceSpec
+                        let rightSpec = sideRuns[1] ? pieceSpec : sourceSpec
+                        if leftSpec.frames + rightSpec.frames == plan.totalFrames {
+                            losslessSHA = try PackedAudioCodec.trySpliceLossless(
+                                leftFile: leftSpec.file,
+                                leftSHA256: leftSpec.sha256,
+                                leftFrames: leftSpec.frames,
+                                rightFile: rightSpec.file,
+                                rightSHA256: rightSpec.sha256,
+                                rightFrames: rightSpec.frames,
+                                to: dest
+                            )
+                        }
+                    } else if sideRuns == [false, true, false],
+                              let sourceSpec = plan.sourcePacked,
+                              let pieceSpec = plan.piecePacked,
+                              sourceSpec.frames + pieceSpec.frames == plan.totalFrames {
+                        // Restoring a middle piece into a non-contiguous active track: slice `sourceSpec`
+                        // losslessly around the insertion point and splice while preserving untouched packets.
+                        let prefixFrames = plan.slices.prefix(while: { !$0.fromPiece }).reduce(Int64(0)) {
+                            $0 + ($1.frames.upperBound - $1.frames.lowerBound)
+                        }
+                        let suffixFrames = sourceSpec.frames - prefixFrames
+                        if prefixFrames > 0, suffixFrames > 0 {
+                            let tmpLeft = stage.appending(path: ".\(ch.rawValue)-left-\(UUID().uuidString).m4a")
+                            let tmpRight = stage.appending(path: ".\(ch.rawValue)-right-\(UUID().uuidString).m4a")
+                            let tmpMid = stage.appending(path: ".\(ch.rawValue)-mid-\(UUID().uuidString).m4a")
+                            defer {
+                                try? fm.removeItem(at: tmpLeft)
+                                try? fm.removeItem(at: tmpRight)
+                                try? fm.removeItem(at: tmpMid)
+                            }
+                            let leftSHA = try PackedAudioCodec.sliceLossless(
+                                from: sourceSpec.file,
+                                expectedSHA256: sourceSpec.sha256,
+                                expectedFrames: sourceSpec.frames,
+                                startFrame: 0,
+                                frameCount: prefixFrames,
+                                to: tmpLeft
+                            )
+                            let rightSHA = try PackedAudioCodec.sliceLossless(
+                                from: sourceSpec.file,
+                                expectedSHA256: sourceSpec.sha256,
+                                expectedFrames: sourceSpec.frames,
+                                startFrame: prefixFrames,
+                                frameCount: suffixFrames,
+                                to: tmpRight
+                            )
+                            if let midSHA = try PackedAudioCodec.trySpliceLossless(
+                                leftFile: tmpLeft,
+                                leftSHA256: leftSHA,
+                                leftFrames: prefixFrames,
+                                rightFile: pieceSpec.file,
+                                rightSHA256: pieceSpec.sha256,
+                                rightFrames: pieceSpec.frames,
+                                to: tmpMid
+                            ) {
+                                losslessSHA = try PackedAudioCodec.trySpliceLossless(
+                                    leftFile: tmpMid,
+                                    leftSHA256: midSHA,
+                                    leftFrames: prefixFrames + pieceSpec.frames,
+                                    rightFile: tmpRight,
+                                    rightSHA256: rightSHA,
+                                    rightFrames: suffixFrames,
+                                    to: dest
+                                )
+                            }
+                        }
+                    }
+                    let sha = try losslessSHA ?? PackedAudioCodec.encodeAndVerify(
+                        segments: segments,
+                        totalFrames: plan.totalFrames,
+                        to: dest
+                    )
+                    encoded.append(.init(
+                        channel: ch, sha256: sha, frames: plan.totalFrames, unreadableParts: unreadable
+                    ))
+                }
+            } else {
+                let directory = stage.appending(path: ch.rawValue)
+                try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+                for file in chFiles {
+                    try PartFile.link(file.original, channel: ch, to: directory.appending(path: file.name))
+                }
+                try PartFile.syncDirectory(directory)
+            }
+        }
+        try PartFile.syncDirectory(stage)
+        try PartFile.syncDirectory(folder(meeting))
+        return encoded
+    }
+
+    static func saveRestoredPackedRows(_ db: Database, meeting: UUID, encoded: [EncodedRestoredTrack]) throws {
+        for item in encoded {
+            let unreadableJSON: String? = item.unreadableParts.isEmpty
+                ? nil
+                : String(decoding: try JSONEncoder().encode(item.unreadableParts.sorted()), as: UTF8.self)
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO packedAudio(meeting, channel, sha256, frames, verifiedAt, state, keepOriginal, unreadableParts)
+                VALUES (?, ?, ?, ?, NULL, ?, 0, ?)
+                """, arguments: [meeting.uuidString, item.channel.rawValue, item.sha256, item.frames,
+                                 PackedAudioState.ready.rawValue, unreadableJSON])
+        }
     }
 
     /// `hidden` locates the piece side's WAV files: a cut piece by default, a whole meeting for a merge.
@@ -130,7 +414,8 @@ extension MeetingDatabase {
                     guard slice.frames.contains(frame) else { continue }
                     while let start = missing.last, start < part.startUS { number += 1; missing.removeLast() }
                     files.append(RestoredPart(channel: ch, original: part, number: number,
-                                              startUS: PCMClock.time(frame + slice.frameShift)))
+                                              startUS: PCMClock.time(frame + slice.frameShift),
+                                              fromPiece: slice.fromPiece))
                     number += 1
                 }
                 number += missing.count
