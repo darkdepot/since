@@ -359,16 +359,30 @@ extension MeetDatabase {
         let description = try Self.text(description, "description", limit: CompanyFieldLimit.description)
         let domains = try Self.validatedDomains(domains)
         guard !name.isEmpty || !domains.isEmpty else { throw CompanyError.invalid("Pass name or at least one domain in domains.") }
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             if !name.isEmpty { try Self.ensureNameFree(name, for: id, in: db) }
             for domain in domains { try Self.ensureFree(domain, for: id, in: db) }
             let stamp = Self.timestamp(date)
             try db.execute(sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, ?, ?, 0, ?, ?)",
                            arguments: [id.uuidString, name, description, stamp, stamp])
+            var stampedFields: [String] = trackSync ? ["auto", "createdAt"] : []
+            if trackSync && !name.isEmpty { stampedFields.append("name") }
+            if trackSync && !description.isEmpty { stampedFields.append("description") }
             for domain in domains {
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id.uuidString])
+                if trackSync {
+                    stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "domain"))
+                    stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
+                }
             }
-            if let logo { try Self.writeLogo(.set(logo), for: id, stamp: stamp, in: db) }
+            if let logo {
+                try Self.writeLogo(.set(logo), for: id, stamp: stamp, in: db)
+                if trackSync { stampedFields.append("logo") }
+            }
+            if trackSync {
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
+            }
             try Self.linkCompanies(in: db)
             return try Self.company(id, in: db)!
         }
@@ -380,6 +394,7 @@ extension MeetDatabase {
         let description = try changes.description.map { try Self.text($0, "description", limit: CompanyFieldLimit.description) }
         let add = try Self.validatedDomains(changes.addDomains)
         let remove = Set(changes.removeDomains.compactMap(CompanyDomain.normalize))
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             guard let old = try Self.company(id, in: db) else { throw CompanyError.notFound }
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
@@ -392,19 +407,31 @@ extension MeetDatabase {
             }
             guard domains.count <= CompanyFieldLimit.domains else { throw CompanyError.invalid("A company has at most \(CompanyFieldLimit.domains) domains.") }
             var touched = false
+            var stampedFields: [String] = []
             for domain in remove where old.domains.contains(domain) {
                 try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [domain]); touched = true
             }
             for domain in add where !old.domains.contains(domain) && !remove.contains(domain) {
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id.uuidString]); touched = true
+                if trackSync {
+                    stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "domain"))
+                    stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
+                }
             }
-            if let logo = changes.logo, try Self.writeLogo(logo, for: id, stamp: Self.timestamp(date), in: db) { touched = true }
+            if let logo = changes.logo, try Self.writeLogo(logo, for: id, stamp: Self.timestamp(date), in: db) {
+                touched = true
+                if trackSync { stampedFields.append("logo") }
+            }
             var sets: [String] = [], values: [DatabaseValueConvertible] = []
-            if let name, name != old.name { sets.append("name = ?"); values.append(name) }
-            if let description, description != old.description { sets.append("description = ?"); values.append(description) }
+            if let name, name != old.name { sets.append("name = ?"); values.append(name); if trackSync { stampedFields.append("name") } }
+            if let description, description != old.description { sets.append("description = ?"); values.append(description); if trackSync { stampedFields.append("description") } }
             if touched || !sets.isEmpty || old.auto {
+                if trackSync && old.auto { stampedFields.append("auto") }
                 try db.execute(sql: "UPDATE companies SET " + (sets.map { $0 + ", " }.joined()) + "auto = 0, updatedAt = ? WHERE id = ?",
                                arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
+                if trackSync {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
+                }
             }
             try Self.linkCompanies(in: db)
             return try Self.company(id, in: db)!
@@ -415,8 +442,11 @@ extension MeetDatabase {
     @discardableResult
     public func mergeCompanies(into: UUID, from: UUID, at date: Date = Date()) throws -> CompanyRecord {
         guard into != from else { throw CompanyError.invalid("into and from must be different companies.") }
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
+            let movedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ?", arguments: [from.uuidString]) : []
+            let movedDomains = trackSync ? source.domains : []
             try db.execute(sql: "UPDATE companyDomains SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE companies SET name = ?, description = ?, auto = 0, updatedAt = ? WHERE id = ?",
@@ -427,6 +457,20 @@ extension MeetDatabase {
             try db.execute(sql: "UPDATE OR IGNORE companyLogos SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [from.uuidString])
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [from.uuidString])
+            if trackSync {
+                var targetStamps = ["auto"]
+                if target.name.isEmpty && !source.name.isEmpty { targetStamps.append("name") }
+                if target.description.isEmpty && !source.description.isEmpty { targetStamps.append("description") }
+                if !target.hasLogo && source.hasLogo { targetStamps.append("logo") }
+                for domain in movedDomains {
+                    targetStamps.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "domain"))
+                    targetStamps.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
+                }
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: into.uuidString, fields: targetStamps, at: date, in: db)
+                for personID in movedPeople {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
+                }
+            }
             try Self.linkCompanies(in: db)
             return try Self.company(into, in: db)!
         }
@@ -463,12 +507,16 @@ extension MeetDatabase {
     public func createLabel(name: String, icon: String = "bookmark", color: String = "gray", at date: Date = Date()) throws -> LabelRecord {
         let name = try Self.labelName(name)
         let (icon, color) = try Self.labelLook(icon: icon, color: color)
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             guard try Self.label(named: name, in: db) == nil else { throw CompanyError.labelTaken(name) }
             let id = UUID(), stamp = Self.timestamp(date)
             let position = (try Int.fetchOne(db, sql: "SELECT max(position) FROM labels") ?? -1) + 1
             try db.execute(sql: "INSERT INTO labels(id, name, icon, color, position, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?, ?, ?)",
                            arguments: [id.uuidString, name, icon, color, position, stamp, stamp])
+            if trackSync {
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.label, id: id.uuidString, fields: ["name", "icon", "color", "position", "createdAt"], at: date, in: db)
+            }
             return try Self.allLabels(in: db).first { $0.id == id }!
         }
     }
@@ -476,20 +524,37 @@ extension MeetDatabase {
     @discardableResult
     public func updateLabel(_ id: UUID, name: String? = nil, icon: String? = nil, color: String? = nil, at date: Date = Date()) throws -> LabelRecord {
         let name = try name.map(Self.labelName)
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             guard let old = try Self.allLabels(in: db).first(where: { $0.id == id }) else { throw CompanyError.labelNotFound(try Self.allLabels(in: db).map(\.name)) }
             let (icon, color) = try Self.labelLook(icon: icon ?? old.icon, color: color ?? old.color)
             if let name, let other = try Self.label(named: name, in: db), other.id != id { throw CompanyError.labelTaken(other.name) }
+            let newName = name ?? old.name
             try db.execute(sql: "UPDATE labels SET name = ?, icon = ?, color = ?, updatedAt = ? WHERE id = ?",
-                           arguments: [name ?? old.name, icon, color, Self.timestamp(date), id.uuidString])
+                           arguments: [newName, icon, color, Self.timestamp(date), id.uuidString])
+            if trackSync {
+                var stampedFields: [String] = []
+                if newName != old.name { stampedFields.append("name") }
+                if icon != old.icon { stampedFields.append("icon") }
+                if color != old.color { stampedFields.append("color") }
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.label, id: id.uuidString, fields: stampedFields, at: date, in: db)
+            }
             return try Self.allLabels(in: db).first { $0.id == id }!
         }
     }
     /// Deletes the label and clears it from its people.
     public func deleteLabel(_ id: UUID) throws {
+        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
+            let affectedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE labelID = ?", arguments: [id.uuidString]) : []
             try db.execute(sql: "UPDATE people SET labelID = NULL WHERE labelID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM labels WHERE id = ?", arguments: [id.uuidString])
+            if trackSync {
+                let now = syncClock()
+                for personID in affectedPeople {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["labelID"], at: now, in: db)
+                }
+            }
         }
     }
 
@@ -522,7 +587,7 @@ extension MeetDatabase {
     // MARK: Person fields (called from the People write layer)
 
     /// The company a change gives the person: (companyID or nil, manual = 1).
-    static func resolveCompany(_ change: PersonCompanyChange, at date: Date, in db: Database) throws -> String? {
+    static func resolveCompany(_ change: PersonCompanyChange, at date: Date, recordStamps: Bool, in db: Database) throws -> String? {
         switch change {
         case .none: return nil
         case .id(let id):
@@ -543,6 +608,9 @@ extension MeetDatabase {
             }
             let id = UUID().uuidString, stamp = timestamp(date)
             try db.execute(sql: "INSERT INTO companies(id, name, auto, createdAt, updatedAt) VALUES (?, ?, 0, ?, ?)", arguments: [id, name, stamp, stamp])
+            if recordStamps {
+                try recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id, fields: ["name", "auto", "createdAt"], at: date, in: db)
+            }
             return id
         }
     }

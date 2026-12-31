@@ -4981,6 +4981,7 @@ actor FakeCloudTransport: CloudSyncTransport {
     static let defaultAccountHash = CloudSyncAccountIdentity.hash(recordName: "_default-test-account")
 
     private var server: FakeCloudServer
+    nonisolated let initialServer: FakeCloudServer
     private let clientID: String
     private var accountState: CloudSyncAccountState
     private var accountEventHandler: (@Sendable (CloudSyncAccountEvent) -> Void)?
@@ -5021,6 +5022,7 @@ actor FakeCloudTransport: CloudSyncTransport {
         accountState: CloudSyncAccountState = .available(accountHash: FakeCloudTransport.defaultAccountHash)
     ) {
         self.server = server
+        self.initialServer = server
         self.clientID = clientID
         self.accountState = accountState
     }

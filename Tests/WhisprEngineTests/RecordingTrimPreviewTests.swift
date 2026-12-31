@@ -85,8 +85,10 @@ struct RecordingTrimPreviewTests {
         defer { try? files.removeItem(at: root) }
         let key = try await call(store)
         var source = try await store.recordingEditSource(key.meetingID)
+        #expect(!source.partsSignature.isEmpty)
         #expect(source == RecordingEditSource(durationUS: 9_000_000, firstWordUS: 100_000, lastWordUS: 7_100_000,
-                                              voiceReference: false, ready: true, audioOnDisk: true))
+                                              voiceReference: false, ready: true, audioOnDisk: true,
+                                              partsSignature: source.partsSignature))
         #expect(source.splitHasSpeech(at: 4_000_000) == (true, true))
         #expect(source.splitHasSpeech(at: 7_100_000) == (true, true))
         #expect(source.splitHasSpeech(at: 7_100_001) == (true, false))

@@ -178,7 +178,8 @@ extension MeetDatabase {
     /// Reuse the same projection as reconciliation, including Meet's current speaker names.
     @MainActor func applyRecordingEdit(_ edit: PendingSplit, in store: MeetingStore,
                                        calendar: (@MainActor (Date) async -> SplitCalendarContext)? = nil,
-                                       showVoiceNames: Bool = false) async throws {
+                                       showVoiceNames: Bool = false,
+                                       receivedMeetingEditsEnabled: Bool = ItemSync.enabled) async throws {
         if try await committedRecordingEdit(edit.operation) { return }
         let names = try await writer.read { try Self.recordingPeople($0).names }
         let source = edit.source, second = edit.kind == .split ? edit.meetingID : nil
@@ -266,16 +267,21 @@ extension MeetDatabase {
                 // created under another iCloud account can never leak into the archive queue (AC9),
                 // and coalesce/upload own split parts via the dirty re-upload path.
                 if let sourceSync, !sourceSync.accountHash.isEmpty {
+                    let allowSync = sourceSync.origin == .own || (receivedMeetingEditsEnabled && sourceSync.origin == .received)
+                    let childMinReader = sourceSync.origin == .received
+                        ? SyncMeetingFormat.receivedEditMinReader
+                        : max(SyncMeetingFormat.legacy, sourceSync.minReader)
                     try Self.enqueueOwnSyncMeeting(
                         noteID: next,
                         accountHash: sourceSync.accountHash,
                         sortTime: secondStartStamp,
                         now: editNow,
-                        dirtyAt: sourceSync.origin == .own ? Self.timestamp(editNow) : nil,
-                        archive: sourceSync.archive,
+                        dirtyAt: allowSync ? Self.timestamp(editNow) : nil,
+                        archive: sourceSync.origin == .received ? false : sourceSync.archive,
+                        minReader: childMinReader,
                         in: db
                     )
-                    if sourceSync.origin == .own {
+                    if allowSync {
                         syncDirty.withLock { $0 = true }
                     }
                 }
@@ -289,7 +295,11 @@ extension MeetDatabase {
                     try db.execute(sql: "UPDATE notes SET start=? WHERE id=?", arguments: [Self.timestamp(date), card.uuidString])
                 }
                 if let merged {
-                    try Self.mergeCards(source, merged, in: db, texts: texts)
+                    if try Self.mergeCards(source, merged, now: editNow,
+                                           receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                                           in: db, texts: texts) {
+                        syncDirty.withLock { $0 = true }
+                    }
                 } else if edit.kind == .restore {
                     try db.execute(sql: "UPDATE recordingPieces SET state='returned' WHERE piece=? AND recordingID=? AND state='hidden'",
                                    arguments: [edit.meetingID.uuidString, id])
@@ -308,7 +318,7 @@ extension MeetDatabase {
                     """, arguments: [seconds, text, Self.hash(text), RecordingNote.id(recording).uuidString])
             }
             try Self.applyQuoteEditPlan(quotePlan, in: db)
-            if try Self.markOwnSyncMeetingDirty(card, at: editNow, in: db) {
+            if try Self.markSyncMeetingDirty(card, at: editNow, includeReceived: receivedMeetingEditsEnabled, in: db) {
                 syncDirty.withLock { $0 = true }
             }
         }
@@ -316,7 +326,11 @@ extension MeetDatabase {
     }
 
     /// An explicit merge, not a deletion, which would erase the second card's texts first.
-    private static func mergeCards(_ first: UUID, _ second: UUID, in db: Database, texts: CardTextTransaction) throws {
+    /// Returns `true` when an already-uploaded second part was marked for tombstone retirement (U9).
+    @discardableResult
+    private static func mergeCards(_ first: UUID, _ second: UUID, now: Date,
+                                   receivedMeetingEditsEnabled: Bool,
+                                   in db: Database, texts: CardTextTransaction) throws -> Bool {
         let card = RecordingNote.id(first), other = RecordingNote.id(second)
         let freshSummary = try summary(card, in: db) != nil || summary(other, in: db) != nil
         try texts.moveOwnerNotes(from: other, to: card)
@@ -327,9 +341,13 @@ extension MeetDatabase {
         if freshSummary { try CardTextTable.summaries.move(db, other, card) }
         try texts.erase(other)
         // Only the second card's calendar link goes; the event and the first card's link stay.
-        try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=?", arguments: [other.uuidString])
+        let queuedRetirement = try Self.markSplitPartRetired(
+            other,
+            stamp: Self.timestamp(now),
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+            in: db
+        )
         try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID=?", arguments: [other.uuidString])
-        try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=? AND origin='own' AND revision=0", arguments: [other.uuidString])
         try db.execute(sql: "DELETE FROM notes WHERE id=?", arguments: [other.uuidString])
         try db.execute(sql: "UPDATE recordingPieces SET recordingID=? WHERE recordingID=?",
                        arguments: [first.uuidString, second.uuidString])
@@ -340,6 +358,7 @@ extension MeetDatabase {
             DELETE FROM recordingSummaries WHERE recordingID=?;
             """, arguments: [first.uuidString, second.uuidString, second.uuidString])
         if !freshSummary { try restoreSummary(first, in: db) }
+        return queuedRetirement
     }
 
     private static func hideSummary(_ id: UUID, operation: String, in db: Database) throws {

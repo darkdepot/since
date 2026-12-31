@@ -538,41 +538,42 @@ import WhisprCore
         let initialImport = try await folderB.transfer.importPackage(rev1)
         XCTAssertEqual(initialImport, .applied(noteID: noteID))
 
-        // Prepare rev 2 with changed title and minReader = 2 in metadata.
+        // Prepare rev 2 with changed title and future minReader in metadata.
+        let futureVersion = SyncMeetingFormat.current + 1
         try folderA.db.rename(noteID, to: "Версия будущего формата")
         var futureEnvelope = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 2)
-        futureEnvelope.metadata.format = 2
-        futureEnvelope.metadata.minReader = 2
+        futureEnvelope.metadata.format = futureVersion
+        futureEnvelope.metadata.minReader = futureVersion
 
         let file = root.appending(path: "future.sncm")
         try futureEnvelope.writeAtomically(to: file)
         let refused1 = try await folderB.transfer.importFromFile(at: file)
-        XCTAssertEqual(refused1, .requiresUpdate(noteID: noteID, minReader: 2))
+        XCTAssertEqual(refused1, .requiresUpdate(noteID: noteID, minReader: futureVersion))
 
-        // Also test minReader = 1 in envelope but minReader = 2 inside compressed content.
+        // Also test minReader = 1 in envelope but future minReader inside compressed content.
         var content = try SyncMeetingContent.decompress(try XCTUnwrap(futureEnvelope.compressedContent))
-        content.format = 2
-        content.minReader = 2
+        content.format = futureVersion
+        content.minReader = futureVersion
         let (recompressed, digest) = try content.compressed()
         let futureInner = SyncMeetingPackage(
-            metadata: SyncMeetingMetadata(noteID: noteID, format: 2, minReader: 1, revision: 2, writer: "mac-a", contentSHA256: digest),
+            metadata: SyncMeetingMetadata(noteID: noteID, format: futureVersion, minReader: 1, revision: 2, writer: "mac-a", contentSHA256: digest),
             compressedContent: recompressed
         )
         let refused2 = try await folderB.transfer.importPackage(futureInner)
-        XCTAssertEqual(refused2, .requiresUpdate(noteID: noteID, minReader: 2))
+        XCTAssertEqual(refused2, .requiresUpdate(noteID: noteID, minReader: futureVersion))
 
         // Existing copy in Folder B is completely intact.
         XCTAssertEqual(try folderB.db.note(noteID)?.title, "Рабочая копия")
         XCTAssertEqual(try folderB.db.syncMeeting(noteID)?.revision, 1)
 
-        // Forward-compatible format 2 with minReader = 1 + unknown columns is accepted (U5, U6).
-        content.format = 2
+        // Forward-compatible future format with minReader = 1 + unknown columns is accepted (U5, U6).
+        content.format = futureVersion
         content.minReader = 1
         content.meet["notes"]?[0]["futureColumn"] = .string("ignored")
         content.meet["futureTable"] = [["id": .string("ignored")]]
         let (compatData, compatDigest) = try content.compressed()
         let compatPackage = SyncMeetingPackage(
-            metadata: SyncMeetingMetadata(noteID: noteID, format: 2, minReader: 1, revision: 2, writer: "mac-a", contentSHA256: compatDigest),
+            metadata: SyncMeetingMetadata(noteID: noteID, format: futureVersion, minReader: 1, revision: 2, writer: "mac-a", contentSHA256: compatDigest),
             compressedContent: compatData
         )
         let compatImport = try await folderB.transfer.importPackage(compatPackage)

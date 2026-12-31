@@ -84,6 +84,525 @@ package enum PackedAudioCodec {
         to destination: URL,
         isCancelled: () -> Bool = { false }
     ) throws -> (sha256: String, unreadableGaps: [AudioGap], unreadablePartNumbers: Set<Int>) {
+        var unreadableGaps: [AudioGap] = []
+        var unreadablePartNumbers: Set<Int> = []
+        let sha256 = try runEncoder(totalFrames: totalFrames, to: destination, isCancelled: isCancelled) { writeSamples, writeSilence in
+            var cursor: Int64 = 0
+            for part in parts {
+                if isCancelled() { throw CancellationError() }
+                let start = try PCMClock.frame(part.startUS)
+                guard start >= cursor else { throw MeetingAudioError.invalidBuffer }
+                let partEnd = start + Int64(part.sampleCount)
+                guard partEnd <= totalFrames else { throw MeetingAudioError.invalidBuffer }
+                if start > cursor {
+                    try writeSilence(start - cursor)
+                    cursor = start
+                }
+                if let inspected = try? PartFile.inspectWithSamples(part.file, channel: channel),
+                   inspected.part.sha256 == part.sha256,
+                   inspected.part.sampleCount == part.sampleCount,
+                   inspected.part.startUS == part.startUS,
+                   inspected.part.number == part.number {
+                    try writeSamples(inspected.samples[...])
+                } else {
+                    try writeSilence(Int64(part.sampleCount))
+                    unreadablePartNumbers.insert(part.number)
+                    let endUS = PCMClock.time(partEnd)
+                    if let span = Span(part.startUS, endUS) {
+                        unreadableGaps.append(AudioGap(span: span, kind: .loss, reason: .unreadable))
+                    }
+                }
+                cursor = partEnd
+            }
+            if cursor < totalFrames {
+                try writeSilence(totalFrames - cursor)
+            }
+        }
+        return (sha256, unreadableGaps, unreadablePartNumbers)
+    }
+
+    /// One timeline segment supplied directly in PCM or lazily from an existing `PackedAudioReader` (U16).
+    package struct SegmentSource {
+        let startFrame: Int64
+        let sampleCount: Int
+        let read: () throws -> [Int16]
+    }
+
+    /// Encodes `segments` (sorted by `startFrame`, non-overlapping, within `[0, totalFrames)`) onto
+    /// `[0, totalFrames)` in AAC-LC 48 kbps 24 kHz mono, fsyncs, verifies per U9 against the exact
+    /// same PCM segments, and returns the resulting file's lowercase hex SHA-256.
+    package static func encodeAndVerify(
+        segments: [SegmentSource],
+        totalFrames: Int64,
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws -> String {
+        let sha256 = try runEncoder(totalFrames: totalFrames, to: destination, isCancelled: isCancelled) { writeSamples, writeSilence in
+            var cursor: Int64 = 0
+            for segment in segments {
+                if isCancelled() { throw CancellationError() }
+                guard segment.startFrame >= cursor else { throw MeetingAudioError.invalidBuffer }
+                let segEnd = segment.startFrame + Int64(segment.sampleCount)
+                guard segEnd <= totalFrames else { throw MeetingAudioError.invalidBuffer }
+                if segment.startFrame > cursor {
+                    try writeSilence(segment.startFrame - cursor)
+                    cursor = segment.startFrame
+                }
+                let samples = try segment.read()
+                guard samples.count == segment.sampleCount else { throw MeetingAudioError.invalidPackedAudio }
+                try writeSamples(samples[...])
+                cursor = segEnd
+            }
+            if cursor < totalFrames {
+                try writeSilence(totalFrames - cursor)
+            }
+        }
+        try verifyAgainstSegments(
+            file: destination,
+            segments: segments,
+            totalFrames: totalFrames,
+            isCancelled: isCancelled
+        )
+        return sha256
+    }
+
+    private struct RawAACStream {
+        let asbd: AudioStreamBasicDescription
+        let cookie: Data
+        let primingFrames: Int64
+        let validFrames: Int64
+        let packets: [Data]
+    }
+
+    private static func readRawAAC(_ file: URL, isCancelled: () -> Bool = { false }) throws -> RawAACStream {
+        var af: AudioFileID?
+        guard AudioFileOpenURL(file as CFURL, .readPermission, kAudioFileM4AType, &af) == noErr, let af else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        defer { AudioFileClose(af) }
+        var asbd = AudioStreamBasicDescription()
+        var asbdSize = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioFileGetProperty(af, kAudioFilePropertyDataFormat, &asbdSize, &asbd) == noErr,
+              asbd.mFormatID == kAudioFormatMPEG4AAC,
+              asbd.mChannelsPerFrame == 1,
+              asbd.mFramesPerPacket > 0,
+              Int(asbd.mSampleRate.rounded()) == PCMClock.rate else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        var cookieSize: UInt32 = 0
+        guard AudioFileGetPropertyInfo(af, kAudioFilePropertyMagicCookieData, &cookieSize, nil) == noErr,
+              cookieSize > 0 else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        var cookie = Data(count: Int(cookieSize))
+        let cookieStatus = cookie.withUnsafeMutableBytes {
+            AudioFileGetProperty(af, kAudioFilePropertyMagicCookieData, &cookieSize, $0.baseAddress!)
+        }
+        guard cookieStatus == noErr else { throw MeetingAudioError.invalidPackedAudio }
+
+        var pti = AudioFilePacketTableInfo()
+        var ptiSize = UInt32(MemoryLayout<AudioFilePacketTableInfo>.size)
+        guard AudioFileGetProperty(af, kAudioFilePropertyPacketTableInfo, &ptiSize, &pti) == noErr,
+              pti.mNumberValidFrames > 0,
+              pti.mPrimingFrames >= 0 else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+
+        var packetCount: UInt64 = 0
+        var countSize = UInt32(MemoryLayout<UInt64>.size)
+        guard AudioFileGetProperty(af, kAudioFilePropertyAudioDataPacketCount, &countSize, &packetCount) == noErr,
+              packetCount > 0 else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        var maxPacket: UInt32 = 0
+        var maxSize = UInt32(MemoryLayout<UInt32>.size)
+        guard AudioFileGetProperty(af, kAudioFilePropertyMaximumPacketSize, &maxSize, &maxPacket) == noErr,
+              maxPacket > 0 else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+
+        var buffer = [UInt8](repeating: 0, count: Int(maxPacket) + 64)
+        var packets: [Data] = []
+        packets.reserveCapacity(Int(packetCount))
+        for index in 0..<Int64(packetCount) {
+            if isCancelled() { throw CancellationError() }
+            var ioBytes = UInt32(buffer.count)
+            var ioPackets: UInt32 = 1
+            var desc = AudioStreamPacketDescription()
+            let status = AudioFileReadPacketData(af, false, &ioBytes, &desc, index, &ioPackets, &buffer)
+            guard status == noErr, ioPackets == 1, Int(desc.mDataByteSize) <= buffer.count else {
+                throw MeetingAudioError.invalidPackedAudio
+            }
+            packets.append(Data(buffer[0..<Int(desc.mDataByteSize)]))
+        }
+        return RawAACStream(
+            asbd: asbd,
+            cookie: cookie,
+            primingFrames: Int64(pti.mPrimingFrames),
+            validFrames: pti.mNumberValidFrames,
+            packets: packets
+        )
+    }
+
+    private static func writeRawAAC(
+        asbd: AudioStreamBasicDescription,
+        cookie: Data,
+        primingFrames: Int64,
+        validFrames: Int64,
+        packets: [Data],
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws -> String {
+        guard validFrames > 0, primingFrames >= 0, !packets.isEmpty else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        let totalRaw = Int64(packets.count) * Int64(asbd.mFramesPerPacket)
+        let remainder = totalRaw - primingFrames - validFrames
+        guard remainder >= 0,
+              primingFrames <= Int64(Int32.max),
+              remainder <= Int64(Int32.max) else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        var asbdCopy = asbd
+        var af: AudioFileID?
+        let createStatus = AudioFileCreateWithURL(destination as CFURL, kAudioFileM4AType, &asbdCopy, [.eraseFile], &af)
+        guard createStatus == noErr, let af else {
+            throw createStatus == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
+        }
+        var closed = false
+        defer { if !closed { AudioFileClose(af) } }
+
+        let cookieStatus = cookie.withUnsafeBytes {
+            AudioFileSetProperty(af, kAudioFilePropertyMagicCookieData, UInt32(cookie.count), $0.baseAddress!)
+        }
+        guard cookieStatus == noErr else { throw MeetingAudioError.invalidPackedAudio }
+
+        for (index, packet) in packets.enumerated() {
+            if isCancelled() { throw CancellationError() }
+            var desc = AudioStreamPacketDescription(
+                mStartOffset: 0,
+                mVariableFramesInPacket: 0,
+                mDataByteSize: UInt32(packet.count)
+            )
+            var count: UInt32 = 1
+            let writeStatus = packet.withUnsafeBytes {
+                AudioFileWritePackets(af, false, UInt32(packet.count), &desc, Int64(index), &count, $0.baseAddress!)
+            }
+            guard writeStatus == noErr, count == 1 else {
+                throw writeStatus == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
+            }
+        }
+
+        var pti = AudioFilePacketTableInfo(
+            mNumberValidFrames: validFrames,
+            mPrimingFrames: Int32(primingFrames),
+            mRemainderFrames: Int32(remainder)
+        )
+        let ptiStatus = AudioFileSetProperty(
+            af,
+            kAudioFilePropertyPacketTableInfo,
+            UInt32(MemoryLayout<AudioFilePacketTableInfo>.size),
+            &pti
+        )
+        guard ptiStatus == noErr else { throw MeetingAudioError.invalidPackedAudio }
+
+        closed = true
+        let closeStatus = AudioFileClose(af)
+        guard closeStatus == noErr else {
+            throw closeStatus == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
+        }
+        try syncWrittenFile(destination)
+        let sha = try PartFile.digestFile(destination)
+        try verifyIntegrity(file: destination, expectedSHA256: sha, expectedFrames: validFrames, isCancelled: isCancelled)
+        return sha
+    }
+
+    /// Losslessly slices `[startFrame, startFrame + frameCount)` from an existing AAC `.m4a` by copying
+    /// raw compressed AAC packets without decoding or re-encoding untouched audio (U16).
+    package static func sliceLossless(
+        from sourceFile: URL,
+        expectedSHA256: String,
+        expectedFrames: Int64,
+        startFrame: Int64,
+        frameCount: Int64,
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws -> String {
+        guard startFrame >= 0, frameCount > 0, startFrame + frameCount <= expectedFrames else {
+            throw MeetingAudioError.invalidRange
+        }
+        let actualSHA = try PartFile.digestFile(sourceFile)
+        guard actualSHA == expectedSHA256 else { throw MeetingAudioError.invalidPackedAudio }
+        let stream = try readRawAAC(sourceFile, isCancelled: isCancelled)
+        guard stream.validFrames == expectedFrames else { throw MeetingAudioError.invalidPackedAudio }
+        let fpp = Int64(stream.asbd.mFramesPerPacket)
+        let rawStart = stream.primingFrames + startFrame
+        let rawEnd = rawStart + frameCount
+        // Keep 2 leading AAC packets for MDCT overlap-add priming so every sample decodes bit-for-bit identically.
+        let firstPacket = max(0, Int(rawStart / fpp) - 2)
+        let lastPacket = min(stream.packets.count - 1, Int((rawEnd - 1) / fpp))
+        guard firstPacket <= lastPacket else { throw MeetingAudioError.invalidPackedAudio }
+        let newPriming = rawStart - Int64(firstPacket) * fpp
+        return try writeRawAAC(
+            asbd: stream.asbd,
+            cookie: stream.cookie,
+            primingFrames: newPriming,
+            validFrames: frameCount,
+            packets: Array(stream.packets[firstPacket...lastPacket]),
+            to: destination,
+            isCancelled: isCancelled
+        )
+    }
+
+    /// Encodes `pcm` with leading zero padding so that `alignOffset` (relative to `pcm[0]`) lands on an
+    /// exact `fpp`-frame AAC packet boundary, returning the encoded stream and actual `leadPad` frames.
+    private static func encodeAlignedBridge(
+        pcm: [Int16],
+        alignOffset: Int64,
+        fpp: Int64,
+        near destination: URL,
+        isCancelled: () -> Bool
+    ) throws -> (stream: RawAACStream, leadPad: Int64) {
+        let tempURL = destination.deletingLastPathComponent()
+            .appending(path: ".bridge-\(UUID().uuidString).m4a")
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        var expectedPriming: Int64 = 2_112
+        for _ in 0..<2 {
+            let leadPad = (fpp - ((expectedPriming + alignOffset) % fpp)) % fpp
+            let total = leadPad + Int64(pcm.count)
+            _ = try runEncoder(totalFrames: total, to: tempURL, isCancelled: isCancelled) { writeSamples, writeSilence in
+                if leadPad > 0 { try writeSilence(leadPad) }
+                if !pcm.isEmpty { try writeSamples(pcm[...]) }
+            }
+            let raw = try readRawAAC(tempURL, isCancelled: isCancelled)
+            if (raw.primingFrames + leadPad + alignOffset) % fpp == 0 {
+                return (raw, leadPad)
+            }
+            expectedPriming = raw.primingFrames
+        }
+        throw MeetingAudioError.invalidPackedAudio
+    }
+
+    /// Joins two packed `.m4a` files (`left` + `right`) while keeping untouched compressed AAC packets
+    /// bit-for-bit intact (P1 #7, U16):
+    /// 1. Exact contiguous seam (`leftMod == rightMod` + matching overlap packets): 100% raw packet passthrough (0 packets re-encoded).
+    /// 2. Same 1024-frame packet grid, non-contiguous gap (`leftMod == rightMod`): preserves untouched packets on BOTH sides, re-encoding only the ~4-packet bridge across the seam.
+    /// 3. Cross-grid gap (`leftMod != rightMod`): preserves ALL untouched packets of the larger side bit-for-bit, re-encoding only the smaller shifted side + seam.
+    /// Returns `nil` only when tracks are too short or have incompatible formats so the caller can fall back.
+    package static func trySpliceLossless(
+        leftFile: URL,
+        leftSHA256: String,
+        leftFrames: Int64,
+        rightFile: URL,
+        rightSHA256: String,
+        rightFrames: Int64,
+        to destination: URL,
+        isCancelled: () -> Bool = { false }
+    ) throws -> String? {
+        guard leftFrames > 0, rightFrames > 0 else { return nil }
+        guard try PartFile.digestFile(leftFile) == leftSHA256,
+              try PartFile.digestFile(rightFile) == rightSHA256 else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+        let left = try readRawAAC(leftFile, isCancelled: isCancelled)
+        let right = try readRawAAC(rightFile, isCancelled: isCancelled)
+        guard left.validFrames == leftFrames,
+              right.validFrames == rightFrames,
+              left.asbd.mFormatID == right.asbd.mFormatID,
+              left.asbd.mSampleRate == right.asbd.mSampleRate,
+              left.asbd.mChannelsPerFrame == right.asbd.mChannelsPerFrame,
+              left.asbd.mFramesPerPacket == right.asbd.mFramesPerPacket else {
+            return nil
+        }
+        let fpp = Int64(left.asbd.mFramesPerPacket)
+        let totalFrames = leftFrames + rightFrames
+        let leftRawEnd = left.primingFrames + left.validFrames
+        let leftMod = leftRawEnd % fpp
+        let rightMod = right.primingFrames % fpp
+
+        // Tier 1: Exact contiguous seam — 0 packets re-encoded, bit-for-bit identical everywhere.
+        if leftMod == rightMod {
+            if leftMod != 0 {
+                let leftOverlap = Int((leftRawEnd - 1) / fpp)
+                let rightStart = Int(right.primingFrames / fpp)
+                if leftOverlap < left.packets.count, rightStart < right.packets.count {
+                    let overlapCount = min(leftOverlap + 1, rightStart + 1)
+                    if (0..<overlapCount).allSatisfy({ left.packets[leftOverlap - $0] == right.packets[rightStart - $0] }) {
+                        let mergedPackets = Array(left.packets[0...leftOverlap]) + Array(right.packets[(rightStart + 1)...])
+                        return try writeRawAAC(
+                            asbd: left.asbd,
+                            cookie: left.cookie,
+                            primingFrames: left.primingFrames,
+                            validFrames: totalFrames,
+                            packets: mergedPackets,
+                            to: destination,
+                            isCancelled: isCancelled
+                        )
+                    }
+                }
+            } else {
+                let leftLast = Int(leftRawEnd / fpp) - 1
+                let rightFirst = Int(right.primingFrames / fpp)
+                if leftLast >= 0, leftLast < left.packets.count, rightFirst >= 1, rightFirst <= right.packets.count {
+                    let overlapCount = min(leftLast + 1, rightFirst)
+                    if (0..<overlapCount).allSatisfy({ left.packets[leftLast - $0] == right.packets[rightFirst - 1 - $0] }) {
+                        let mergedPackets = Array(left.packets[0...leftLast]) + Array(right.packets[rightFirst...])
+                        return try writeRawAAC(
+                            asbd: left.asbd,
+                            cookie: left.cookie,
+                            primingFrames: left.primingFrames,
+                            validFrames: totalFrames,
+                            packets: mergedPackets,
+                            to: destination,
+                            isCancelled: isCancelled
+                        )
+                    }
+                }
+            }
+        }
+
+        // Decode helpers for Tier 2 / Tier 3 hybrid passthrough (preserving untouched AAC packets).
+        let leftReader = try PackedAudioReader(verifiedFile: leftFile, expectedFrames: leftFrames)
+        let rightReader = try PackedAudioReader(verifiedFile: rightFile, expectedFrames: rightFrames)
+
+        func readCombinedWindow(start: Int64, count: Int) throws -> [Int16] {
+            var out: [Int16] = []
+            out.reserveCapacity(count)
+            var cursor = start
+            let end = start + Int64(count)
+            if cursor < leftFrames {
+                let take = Int(min(end, leftFrames) - cursor)
+                out.append(contentsOf: try leftReader.samples(offset: cursor, count: take))
+                cursor += Int64(take)
+            }
+            if cursor < end {
+                let take = Int(end - cursor)
+                out.append(contentsOf: try rightReader.samples(offset: cursor - leftFrames, count: take))
+            }
+            return out
+        }
+
+        // Tier 2: Same 1024-frame packet grid, non-contiguous gap — keep untouched packets on BOTH sides.
+        if leftMod == rightMod {
+            let leftKeepPkt = Int((leftRawEnd - 2 * fpp) / fpp)
+            let rightKeepPkt = Int((right.primingFrames + 2 * fpp) / fpp)
+            if leftKeepPkt >= 3, leftKeepPkt < left.packets.count,
+               rightKeepPkt >= 1, rightKeepPkt < right.packets.count {
+                let leftKeepFrame = Int64(leftKeepPkt) * fpp - left.primingFrames
+                let rightKeepFrame = Int64(rightKeepPkt) * fpp - right.primingFrames
+                if leftKeepFrame > 0, leftKeepFrame < leftFrames, rightKeepFrame > 0, rightKeepFrame < rightFrames {
+                    let bridgeStart = max(Int64(0), leftKeepFrame - 2 * fpp)
+                    let bridgeEnd = min(rightFrames, rightKeepFrame + 2 * fpp)
+                    let bridgePCM = try leftReader.samples(offset: bridgeStart, count: Int(leftFrames - bridgeStart))
+                        + rightReader.samples(offset: 0, count: Int(bridgeEnd))
+                    let alignOffset = leftKeepFrame - bridgeStart
+                    let (enc, leadPad) = try encodeAlignedBridge(
+                        pcm: bridgePCM, alignOffset: alignOffset, fpp: fpp, near: destination, isCancelled: isCancelled
+                    )
+                    let encLeftPkt = Int((enc.primingFrames + leadPad + alignOffset) / fpp)
+                    let bridgeFrames = (leftFrames - leftKeepFrame) + rightKeepFrame
+                    let bridgePackets = Int(bridgeFrames / fpp)
+                    let encRightPkt = encLeftPkt + bridgePackets
+                    if bridgeFrames % fpp == 0, encLeftPkt >= 0, encRightPkt <= enc.packets.count {
+                        let mergedPackets = Array(left.packets[0..<leftKeepPkt])
+                            + Array(enc.packets[encLeftPkt..<encRightPkt])
+                            + Array(right.packets[rightKeepPkt...])
+                        let sha = try writeRawAAC(
+                            asbd: left.asbd,
+                            cookie: left.cookie,
+                            primingFrames: left.primingFrames,
+                            validFrames: totalFrames,
+                            packets: mergedPackets,
+                            to: destination,
+                            isCancelled: isCancelled
+                        )
+                        try verifyWindows(file: destination, totalFrames: totalFrames, isCancelled: isCancelled,
+                                          readOriginal: readCombinedWindow)
+                        return sha
+                    }
+                }
+            }
+        }
+
+        // Tier 3: Different 1024-frame packet grid (e.g. non-1024-multiple gap skipped) — preserve ALL
+        // untouched compressed AAC packets of the larger side bit-for-bit (`maxDiff == 0`).
+        if rightFrames >= leftFrames {
+            let rightKeepPkt = Int((right.primingFrames + 2 * fpp) / fpp)
+            guard rightKeepPkt >= 1, rightKeepPkt < right.packets.count else { return nil }
+            let rightKeepFrame = Int64(rightKeepPkt) * fpp - right.primingFrames
+            guard rightKeepFrame > 0, rightKeepFrame < rightFrames else { return nil }
+            let outKeepFrame = leftFrames + rightKeepFrame
+            let bridgeEnd = min(rightFrames, rightKeepFrame + 2 * fpp)
+            let prefixPCM = try leftReader.samples(offset: 0, count: Int(leftFrames))
+                + rightReader.samples(offset: 0, count: Int(bridgeEnd))
+            let (enc, leadPad) = try encodeAlignedBridge(
+                pcm: prefixPCM, alignOffset: outKeepFrame, fpp: fpp, near: destination, isCancelled: isCancelled
+            )
+            let actualPriming = enc.primingFrames + leadPad
+            let splitPkt = Int((actualPriming + outKeepFrame) / fpp)
+            guard splitPkt > 0, splitPkt <= enc.packets.count else { return nil }
+            let mergedPackets = Array(enc.packets[0..<splitPkt]) + Array(right.packets[rightKeepPkt...])
+            let sha = try writeRawAAC(
+                asbd: right.asbd,
+                cookie: right.cookie,
+                primingFrames: actualPriming,
+                validFrames: totalFrames,
+                packets: mergedPackets,
+                to: destination,
+                isCancelled: isCancelled
+            )
+            try verifyWindows(file: destination, totalFrames: totalFrames, isCancelled: isCancelled,
+                              readOriginal: readCombinedWindow)
+            return sha
+        } else {
+            let leftKeepPkt = Int((leftRawEnd - 2 * fpp) / fpp)
+            guard leftKeepPkt >= 3, leftKeepPkt < left.packets.count else { return nil }
+            let leftKeepFrame = Int64(leftKeepPkt) * fpp - left.primingFrames
+            guard leftKeepFrame > 0, leftKeepFrame < leftFrames else { return nil }
+            let bridgeStart = max(Int64(0), leftKeepFrame - 2 * fpp)
+            let suffixPCM = try leftReader.samples(offset: bridgeStart, count: Int(leftFrames - bridgeStart))
+                + rightReader.samples(offset: 0, count: Int(rightFrames))
+            let alignOffset = leftKeepFrame - bridgeStart
+            let (enc, leadPad) = try encodeAlignedBridge(
+                pcm: suffixPCM, alignOffset: alignOffset, fpp: fpp, near: destination, isCancelled: isCancelled
+            )
+            let encStartPkt = Int((enc.primingFrames + leadPad + alignOffset) / fpp)
+            guard encStartPkt >= 0, encStartPkt < enc.packets.count else { return nil }
+            let mergedPackets = Array(left.packets[0..<leftKeepPkt]) + Array(enc.packets[encStartPkt...])
+            let sha = try writeRawAAC(
+                asbd: left.asbd,
+                cookie: left.cookie,
+                primingFrames: left.primingFrames,
+                validFrames: totalFrames,
+                packets: mergedPackets,
+                to: destination,
+                isCancelled: isCancelled
+            )
+            try verifyWindows(file: destination, totalFrames: totalFrames, isCancelled: isCancelled,
+                              readOriginal: readCombinedWindow)
+            return sha
+        }
+    }
+
+    private static func syncWrittenFile(_ destination: URL) throws {
+        let fd = open(destination.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
+        guard fd >= 0 else { throw MeetingAudioError.invalidPackedAudio }
+        defer { Darwin.close(fd) }
+        guard fcntl(fd, F_FULLFSYNC) == 0 else {
+            throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+        }
+    }
+
+    private static func runEncoder(
+        totalFrames: Int64,
+        to destination: URL,
+        isCancelled: () -> Bool,
+        feed: (
+            _ writeSamples: (ArraySlice<Int16>) throws -> Void,
+            _ writeSilence: (Int64) throws -> Void
+        ) throws -> Void
+    ) throws -> String {
         guard totalFrames > 0 else { throw MeetingAudioError.invalidBuffer }
         var output = aacFormat()
         var handle: ExtAudioFileRef?
@@ -127,69 +646,38 @@ package enum PackedAudioCodec {
         ) == noErr else { throw MeetingAudioError.invalidPackedAudio }
 
         let silenceChunk = [Int16](repeating: 0, count: 8_192)
-        func writeSamples(_ slice: ArraySlice<Int16>) throws {
-            var offset = slice.startIndex
-            while offset < slice.endIndex {
-                if isCancelled() { throw CancellationError() }
-                let end = min(slice.endIndex, offset + 8_192)
-                let count = end - offset
-                let status = slice[offset..<end].withUnsafeBytes { bytes -> OSStatus in
-                    let buffer = AudioBuffer(
-                        mNumberChannels: 1,
-                        mDataByteSize: UInt32(bytes.count),
-                        mData: UnsafeMutableRawPointer(mutating: bytes.baseAddress)
-                    )
-                    var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
-                    return ExtAudioFileWrite(handle, UInt32(count), &list)
-                }
-                guard status == noErr else {
-                    throw status == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
-                }
-                offset = end
-            }
-        }
-        func writeSilence(_ frames: Int64) throws {
-            var remaining = frames
-            while remaining > 0 {
-                let count = Int(min(Int64(silenceChunk.count), remaining))
-                try writeSamples(silenceChunk[0..<count])
-                remaining -= Int64(count)
-            }
-        }
-
-        var cursor: Int64 = 0
-        var unreadableGaps: [AudioGap] = []
-        var unreadablePartNumbers: Set<Int> = []
-
-        for part in parts {
-            if isCancelled() { throw CancellationError() }
-            let start = try PCMClock.frame(part.startUS)
-            guard start >= cursor else { throw MeetingAudioError.invalidBuffer }
-            let partEnd = start + Int64(part.sampleCount)
-            guard partEnd <= totalFrames else { throw MeetingAudioError.invalidBuffer }
-            if start > cursor {
-                try writeSilence(start - cursor)
-                cursor = start
-            }
-            if let inspected = try? PartFile.inspectWithSamples(part.file, channel: channel),
-               inspected.part.sha256 == part.sha256,
-               inspected.part.sampleCount == part.sampleCount,
-               inspected.part.startUS == part.startUS,
-               inspected.part.number == part.number {
-                try writeSamples(inspected.samples[...])
-            } else {
-                try writeSilence(Int64(part.sampleCount))
-                unreadablePartNumbers.insert(part.number)
-                let endUS = PCMClock.time(partEnd)
-                if let span = Span(part.startUS, endUS) {
-                    unreadableGaps.append(AudioGap(span: span, kind: .loss, reason: .unreadable))
+        try withoutActuallyEscaping(isCancelled) { cancelled in
+            func writeSamples(_ slice: ArraySlice<Int16>) throws {
+                var offset = slice.startIndex
+                while offset < slice.endIndex {
+                    if cancelled() { throw CancellationError() }
+                    let end = min(slice.endIndex, offset + 8_192)
+                    let count = end - offset
+                    let status = slice[offset..<end].withUnsafeBytes { bytes -> OSStatus in
+                        let buffer = AudioBuffer(
+                            mNumberChannels: 1,
+                            mDataByteSize: UInt32(bytes.count),
+                            mData: UnsafeMutableRawPointer(mutating: bytes.baseAddress)
+                        )
+                        var list = AudioBufferList(mNumberBuffers: 1, mBuffers: buffer)
+                        return ExtAudioFileWrite(handle, UInt32(count), &list)
+                    }
+                    guard status == noErr else {
+                        throw status == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
+                    }
+                    offset = end
                 }
             }
-            cursor = partEnd
-        }
+            func writeSilence(_ frames: Int64) throws {
+                var remaining = frames
+                while remaining > 0 {
+                    let count = Int(min(Int64(silenceChunk.count), remaining))
+                    try writeSamples(silenceChunk[0..<count])
+                    remaining -= Int64(count)
+                }
+            }
 
-        if cursor < totalFrames {
-            try writeSilence(totalFrames - cursor)
+            try feed(writeSamples, writeSilence)
         }
 
         disposed = true
@@ -197,16 +685,93 @@ package enum PackedAudioCodec {
         guard disposeStatus == noErr else {
             throw disposeStatus == OSStatus(ENOSPC) ? MeetingAudioError.diskFull : .invalidPackedAudio
         }
+        try syncWrittenFile(destination)
+        return try PartFile.digestFile(destination)
+    }
 
-        let fd = open(destination.path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW)
-        guard fd >= 0 else { throw MeetingAudioError.invalidPackedAudio }
-        defer { Darwin.close(fd) }
-        guard fcntl(fd, F_FULLFSYNC) == 0 else {
-            throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+    private static func verifyWindows(
+        file: URL,
+        totalFrames: Int64,
+        isCancelled: () -> Bool,
+        readOriginal: (_ start: Int64, _ count: Int) throws -> [Int16]
+    ) throws {
+        if isCancelled() { throw CancellationError() }
+        guard totalFrames > 0 else { throw MeetingAudioError.invalidPackedAudio }
+        let reader = try PackedAudioReader(verifiedFile: file, expectedFrames: totalFrames)
+        var cursor: Int64 = 0
+        var prevHadSignal = false
+        var currentOriginal: [Int16]? = try readOriginal(0, Int(min(Int64(PCMClock.rate), totalFrames)))
+        while let original = currentOriginal {
+            if isCancelled() { throw CancellationError() }
+            let windowFrames = original.count
+            let nextStart = cursor + Int64(windowFrames)
+            let nextOriginal: [Int16]? = nextStart < totalFrames
+                ? try readOriginal(nextStart, Int(min(Int64(PCMClock.rate), totalFrames - nextStart)))
+                : nil
+            let nextHasSignal = nextOriginal?.contains(where: { $0 != 0 }) ?? false
+            let decoded = try reader.readSequential(count: windowFrames)
+            guard decoded.count == windowFrames else { throw MeetingAudioError.invalidPackedAudio }
+            try verifyWindow(
+                original: original,
+                decoded: decoded,
+                activeBefore: prevHadSignal,
+                activeAfter: nextHasSignal
+            )
+            prevHadSignal = original.contains(where: { $0 != 0 })
+            cursor = nextStart
+            currentOriginal = nextOriginal
         }
+        guard try reader.readSequential(count: 1).isEmpty else {
+            throw MeetingAudioError.invalidPackedAudio
+        }
+    }
 
-        let sha256 = try PartFile.digestFile(destination)
-        return (sha256, unreadableGaps, unreadablePartNumbers)
+    private static func verifyAgainstSegments(
+        file: URL,
+        segments: [SegmentSource],
+        totalFrames: Int64,
+        isCancelled: () -> Bool = { false }
+    ) throws {
+        var index = 0
+        var cachedIndex: Int?
+        var cachedSamples: [Int16] = []
+        try verifyWindows(file: file, totalFrames: totalFrames, isCancelled: isCancelled) { start, count in
+            var output = [Int16](repeating: 0, count: count)
+            var cursor = start
+            let end = start + Int64(count)
+            while cursor < end {
+                while index < segments.count {
+                    let seg = segments[index]
+                    if seg.startFrame + Int64(seg.sampleCount) <= cursor {
+                        index += 1
+                        cachedIndex = nil
+                        cachedSamples = []
+                    } else {
+                        break
+                    }
+                }
+                guard index < segments.count else { break }
+                let seg = segments[index]
+                if cursor < seg.startFrame {
+                    cursor = min(end, seg.startFrame)
+                    continue
+                }
+                let segEnd = seg.startFrame + Int64(seg.sampleCount)
+                let take = Int(min(end, segEnd) - cursor)
+                if cachedIndex != index {
+                    let samples = try seg.read()
+                    guard samples.count == seg.sampleCount else { throw MeetingAudioError.invalidPackedAudio }
+                    cachedIndex = index
+                    cachedSamples = samples
+                }
+                let srcOffset = Int(cursor - seg.startFrame)
+                let dstOffset = Int(cursor - start)
+                output.replaceSubrange(dstOffset..<(dstOffset + take),
+                                       with: cachedSamples[srcOffset..<(srcOffset + take)])
+                cursor += Int64(take)
+            }
+            return output
+        }
     }
 
     /// Verifies file integrity (SHA-256, AAC format, exact frame count, and full sequential decode).
@@ -252,38 +817,9 @@ package enum PackedAudioCodec {
         unreadablePartNumbers: Set<Int> = [],
         isCancelled: () -> Bool = { false }
     ) throws {
-        if isCancelled() { throw CancellationError() }
-        guard totalFrames > 0 else { throw MeetingAudioError.invalidPackedAudio }
-        let reader = try PackedAudioReader(verifiedFile: file, expectedFrames: totalFrames)
         var source = TimelineSource(parts: parts, channel: channel, unreadablePartNumbers: unreadablePartNumbers)
-        var cursor: Int64 = 0
-        var prevHadSignal = false
-        var currentOriginal: [Int16]? = try source.read(
-            from: 0,
-            count: Int(min(Int64(PCMClock.rate), totalFrames))
-        )
-        while let original = currentOriginal {
-            if isCancelled() { throw CancellationError() }
-            let windowFrames = original.count
-            let nextStart = cursor + Int64(windowFrames)
-            let nextOriginal: [Int16]? = nextStart < totalFrames
-                ? try source.read(from: nextStart, count: Int(min(Int64(PCMClock.rate), totalFrames - nextStart)))
-                : nil
-            let nextHasSignal = nextOriginal?.contains(where: { $0 != 0 }) ?? false
-            let decoded = try reader.readSequential(count: windowFrames)
-            guard decoded.count == windowFrames else { throw MeetingAudioError.invalidPackedAudio }
-            try verifyWindow(
-                original: original,
-                decoded: decoded,
-                activeBefore: prevHadSignal,
-                activeAfter: nextHasSignal
-            )
-            prevHadSignal = original.contains(where: { $0 != 0 })
-            cursor = nextStart
-            currentOriginal = nextOriginal
-        }
-        guard try reader.readSequential(count: 1).isEmpty else {
-            throw MeetingAudioError.invalidPackedAudio
+        try verifyWindows(file: file, totalFrames: totalFrames, isCancelled: isCancelled) { start, count in
+            try source.read(from: start, count: count)
         }
     }
 

@@ -7,7 +7,7 @@ extension MeetingStore {
     /// treating the whole second meeting as one returned piece. `people` is the split's map from
     /// first's person IDs to second's. The caller excludes both IDs until it resolves the Meet transaction.
     public func mergeRecording(_ first: UUID, _ second: UUID, people: [String: String], operation: UUID,
-                               now: Date = Date()) async throws -> PendingSplit {
+                               now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
         await closePlayback(for: first)
         await closePlayback(for: second)
         return try await Self.io {
@@ -15,7 +15,8 @@ extension MeetingStore {
             defer { try? lease.close() }
             try? disk.retryDoneSplitCleanup()
             let stage = disk.staging(first, operation)
-            let files = try disk.db.write { db -> [MeetingDatabase.RestoredPart] in
+            let plan = try disk.db.write { db -> (files: [MeetingDatabase.RestoredPart],
+                                                  packed: [Channel: MeetingDatabase.RestorePackedPlan]) in
                 guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [first.uuidString, second.uuidString]) else {
                     throw MeetingAudioError.busy
                 }
@@ -24,40 +25,46 @@ extension MeetingStore {
                                                         arguments: [first.uuidString]) else { throw MeetingAudioError.missingMeeting }
                 // Name every file on the joined rows, then leave the catalog untouched until the links exist.
                 var files: [MeetingDatabase.RestoredPart] = []
+                var packed: [Channel: MeetingDatabase.RestorePackedPlan] = [:]
                 try db.inSavepoint {
-                    files = try disk.mergeAudio(db, merge, now: now).files
+                    let joined = try disk.mergeAudio(db, merge, now: now)
+                    files = joined.files
+                    packed = try disk.prepareRestorePacked(db, source: first, piece: second,
+                                                           secondMeeting: second, slices: joined.slices, files: files)
                     return .rollback
                 }
-                let names = files.map { "stage-\(operation.uuidString)/\($0.channel.rawValue)/\($0.name)" }
+                let names = files.filter { packed[$0.channel] == nil }.map {
+                    "stage-\(operation.uuidString)/\($0.channel.rawValue)/\($0.name)"
+                } + packed.keys.sorted(by: { $0.rawValue < $1.rawValue }).map {
+                    "stage-\(operation.uuidString)/\($0.rawValue).m4a"
+                }
                 try db.execute(sql: """
                     INSERT INTO splitJournal(id,source,target,cutUS,outcome,files,state,kind)
                     VALUES (?,?,?,?,?,?,'prepared','merge')
                     """, arguments: [operation.uuidString, first.uuidString, second.uuidString, merge.firstDuration,
                                      outcome, try JSONEncoder().encode(names)])
-                return files
+                return (files, packed)
             }
             do {
                 // Unlike a split, a failed undo cleans its journal row at once, so the owner can retry.
                 try disk.probe(.mic, .splitPrepared)
-                for ch in [Channel.mic, .remote] {
-                    let directory = stage.appending(path: ch.rawValue)
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    for file in files where file.channel == ch {
-                        try PartFile.link(file.original, channel: ch, to: directory.appending(path: file.name))
-                    }
-                    try PartFile.syncDirectory(directory)
-                }
-                try PartFile.syncDirectory(stage)
-                try PartFile.syncDirectory(disk.folder(first))
+                let encodedPacked = try disk.stageRestoredAudio(
+                    files: plan.files, packed: plan.packed, stage: stage, meeting: first
+                )
                 try disk.probe(.mic, .splitStaged)
                 return try disk.db.write { db in
                     let merge = try MeetingDatabase.mergePlan(db, first, second, people: people)
                     let voices = try MeetingDatabase.mergeVoiceStates(db, merge)
                     try MeetingDatabase.saveSplitRows(db, first)
                     let joined = try disk.mergeAudio(db, merge, now: now)
-                    guard joined.files.map(\.key) == files.map(\.key) else { throw MeetingAudioError.busy }
+                    guard joined.files.map(\.key) == plan.files.map(\.key) else { throw MeetingAudioError.busy }
                     try Self.restoreRows(db, first, second, joined.slices, joined.files)
                     try MeetingDatabase.erasePieceRows(db, second.uuidString)
+                    try MeetingDatabase.saveRestoredPackedRows(db, meeting: first, encoded: encodedPacked)
+                    try MeetingDatabase.recordTimelineEdit(
+                        db, meeting: first, operation: operation,
+                        editedAt: editedAt, writer: writer, now: now
+                    )
                     let pins = try MeetingDatabase.mergeVoices(db, merge, voices)
                     try MeetingDatabase.moveMergedPieces(db, merge)
                     let runs = Dictionary(uniqueKeysWithValues: merge.runs.map { ($0.second, $0.first) })
@@ -412,6 +419,9 @@ extension MeetingDatabase {
         let pieces = try String.fetchAll(db, sql: "SELECT id FROM cutPieces WHERE meeting=?", arguments: [b])
         try db.execute(sql: "UPDATE cutPieces SET meeting=? WHERE meeting=?", arguments: [a, b])
         try db.execute(sql: "UPDATE recordingRanges SET meeting=? WHERE meeting=? AND piece!=''", arguments: [a, b])
+        if try db.tableExists("cut_packedAudio") {
+            try db.execute(sql: "UPDATE cut_packedAudio SET meeting=? WHERE meeting=?", arguments: [a, b])
+        }
         try remapPieces(db, pieces, runs: merge.runs.map { ($0.second, $0.first) },
                         people: merge.people.filter { $0.key != $0.value }.map { ($0.key, $0.value) })
     }
@@ -448,6 +458,9 @@ extension MeetingDatabase {
         for piece in pieces {
             try db.execute(sql: "UPDATE cutPieces SET meeting=? WHERE id=?", arguments: [b, piece])
             try db.execute(sql: "UPDATE recordingRanges SET meeting=? WHERE meeting=? AND piece=?", arguments: [b, a, piece])
+            if try db.tableExists("cut_packedAudio") {
+                try db.execute(sql: "UPDATE cut_packedAudio SET meeting=? WHERE piece=?", arguments: [b, piece])
+            }
         }
         for (from, to) in people where from == to {
             try db.execute(sql: "UPDATE people SET meeting=? WHERE id=?", arguments: [b, from])
@@ -474,12 +487,15 @@ extension MeetingDatabase {
             for ch in [Channel.mic, .remote] {
                 let pending = stage.appending(path: ch.rawValue)
                 guard try Self.hasDirectory(pending) else { continue }
+                let hasStagedFiles = (try? fm.contentsOfDirectory(atPath: pending.path).isEmpty) == false
+                guard hasStagedFiles else { continue }
                 let active = folder(source, ch)
                 if try Self.hasDirectory(active) { try fm.removeItem(at: active) }
                 try probe(ch, .splitFileRemoved)
                 try fm.moveItem(at: pending, to: active)
                 try PartFile.syncDirectory(folder(source))
             }
+            try finalizePackedAudioFiles(db, source: source, operation: operation)
         }
         if try Self.hasDirectory(stage) { try fm.removeItem(at: stage) }
         try PartFile.syncDirectory(folder(source))

@@ -7,7 +7,12 @@ import WhisprMeetings
 import zlib
 
 public enum SyncMeetingFormat {
-    public static let current = 1
+    /// Original K1 format readable by every Since release with sync.
+    public static let legacy = 1
+    /// Format 2 adds K2 multi-Mac `Meeting` editing (voices, signatures, rejections, fingerprints).
+    public static let current = 2
+    /// Minimum reader version required when a non-origin Mac edits and publishes a `Meeting` (U9).
+    public static let receivedEditMinReader = 2
 }
 
 /// Audio record reference stored in `Meeting` metadata (U3, U4, U7, U10).
@@ -45,7 +50,7 @@ public struct SyncMeetingMetadata: Codable, Equatable, Sendable {
     public var contentSHA256: String
     public var audio: [SyncAudioRef]
 
-    public init(noteID: UUID, format: Int = SyncMeetingFormat.current, minReader: Int = SyncMeetingFormat.current,
+    public init(noteID: UUID, format: Int = SyncMeetingFormat.current, minReader: Int = SyncMeetingFormat.legacy,
                 revision: Int64 = 1, writer: String, baseRevision: Int64? = nil, baseWriter: String? = nil,
                 deletedAt: String? = nil, contentSHA256: String, audio: [SyncAudioRef] = []) {
         self.noteID = noteID
@@ -68,7 +73,7 @@ public struct SyncMeetingContent: Codable, Equatable, Sendable {
     public var meet: [String: [SyncRow]]
     public var recording: [String: [SyncRow]]?
 
-    public init(format: Int = SyncMeetingFormat.current, minReader: Int = SyncMeetingFormat.current,
+    public init(format: Int = SyncMeetingFormat.current, minReader: Int = SyncMeetingFormat.legacy,
                 meet: [String: [SyncRow]], recording: [String: [SyncRow]]?) {
         self.format = format
         self.minReader = minReader
@@ -121,7 +126,7 @@ public struct SyncMeetingPackage: Equatable, Sendable {
                                  baseRevision: Int64?, baseWriter: String?,
                                  deletedAt: Date = Date(), audio: [SyncAudioRef] = [],
                                  format: Int = SyncMeetingFormat.current,
-                                 minReader: Int = SyncMeetingFormat.current) -> SyncMeetingPackage {
+                                 minReader: Int = SyncMeetingFormat.legacy) -> SyncMeetingPackage {
         let metadata = SyncMeetingMetadata(
             noteID: noteID,
             format: format,
@@ -349,19 +354,25 @@ public enum SyncTransferError: Error, Equatable, Sendable {
 }
 
 /// Packs a meeting from two local databases (`localcalls.sqlite` + `meet.sqlite`) into a single
-/// compressed transfer file and imports it into another data folder (U3, U5, U6, U7, U8, U13).
+/// compressed transfer file and imports it into another data folder (U3, U5, U6, U7, U8, U9, U10, U13).
 public struct SyncMeetingTransfer: Sendable {
     public let database: MeetDatabase
     public let store: MeetingStore?
+    /// Gates K2 multi-Mac received-meeting edits (defaults to compile-time `ItemSync.enabled`, U15).
+    public let receivedMeetingEditsEnabled: Bool
 
-    public init(database: MeetDatabase, store: MeetingStore? = nil) {
+    public init(database: MeetDatabase,
+                store: MeetingStore? = nil,
+                receivedMeetingEditsEnabled: Bool = ItemSync.enabled) {
         self.database = database
         self.store = store
+        self.receivedMeetingEditsEnabled = receivedMeetingEditsEnabled
     }
 
     /// Packs one closed, processed meeting into a `SyncMeetingPackage`.
     /// When `unreadableParts` is nil, automatically inspects WAV part files read-only without
     /// modifying `localcalls.sqlite` (U9). Re-assembles if the recording changes mid-read (U8).
+    /// Raises `minReader` to `SyncMeetingFormat.receivedEditMinReader` when exported by a non-origin Mac (U9).
     public func exportPackage(noteID: UUID,
                               writer: String,
                               revision: Int64 = 1,
@@ -369,8 +380,10 @@ public struct SyncMeetingTransfer: Sendable {
                               baseWriter: String? = nil,
                               audio: [SyncAudioRef] = [],
                               unreadableParts: Set<SyncUnreadablePart>? = nil,
-                              recordSpeakerBaseline: Bool = true) async throws -> SyncMeetingPackage {
-        let initial = try await database.writer.read { db -> (plaudID: String, status: TranscriptStatus, isReceived: Bool, hasLastAccepted: Bool)? in
+                              recordSpeakerBaseline: Bool = true,
+                              format: Int = SyncMeetingFormat.current,
+                              minReader: Int? = nil) async throws -> SyncMeetingPackage {
+        let initial = try await database.writer.read { db -> (plaudID: String, status: TranscriptStatus, isReceived: Bool, hasLastAccepted: Bool, existingMinReader: Int)? in
             guard let row = try Row.fetchOne(db, sql: """
                 SELECT plaudID, transcriptStatus FROM notes
                 WHERE id = ? AND plaudID <> '' AND plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
@@ -379,9 +392,12 @@ public struct SyncMeetingTransfer: Sendable {
             let status = TranscriptStatus(rawValue: row["transcriptStatus"]) ?? .processing
             let sync = try MeetDatabase.syncMeeting(noteID, in: db)
             let isReceived = sync?.origin == .received
-            return (plaudID, status, isReceived, sync?.lastAccepted != nil)
+            return (plaudID, status, isReceived, sync?.lastAccepted != nil, sync?.minReader ?? SyncMeetingFormat.legacy)
         }
         guard let initial else { throw SyncTransferError.notFound }
+
+        let requiredMinReader = initial.isReceived ? SyncMeetingFormat.receivedEditMinReader : SyncMeetingFormat.legacy
+        let effectiveMinReader = minReader ?? max(requiredMinReader, initial.existingMinReader)
 
         if let recordingID = RecordingNote.recordingID(initial.plaudID) {
             guard initial.status == .ready else { throw SyncTransferError.notReady }
@@ -397,14 +413,19 @@ public struct SyncMeetingTransfer: Sendable {
                 } else {
                     badParts = try await store.unreadableParts(for: recordingID)
                 }
-                let firstRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts)
+                let firstRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts, writer: writer)
                 let meetTables = try await database.writer.read { db in
                     try Self.exportMeetTables(noteID: noteID, requireReady: true,
                                               extraPersonIDs: firstRecording.mentionedExternalPersonIDs, in: db)
                 }
-                let verifyRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts)
+                let verifyRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts, writer: writer)
                 if firstRecording == verifyRecording {
-                    let content = SyncMeetingContent(meet: meetTables, recording: firstRecording.tables)
+                    let content = SyncMeetingContent(
+                        format: format,
+                        minReader: effectiveMinReader,
+                        meet: meetTables,
+                        recording: firstRecording.tables
+                    )
                     let (compressed, sha256) = try content.compressed()
                     if recordSpeakerBaseline, !initial.isReceived && !initial.hasLastAccepted,
                        let runID = firstRecording.tables["runs"]?.first?["id"]?.stringValue {
@@ -415,6 +436,8 @@ public struct SyncMeetingTransfer: Sendable {
                     }
                     let metadata = SyncMeetingMetadata(
                         noteID: noteID,
+                        format: format,
+                        minReader: effectiveMinReader,
                         revision: revision,
                         writer: writer,
                         baseRevision: baseRevision,
@@ -432,10 +455,17 @@ public struct SyncMeetingTransfer: Sendable {
             let meetTables = try await database.writer.read { db in
                 try Self.exportMeetTables(noteID: noteID, requireReady: false, extraPersonIDs: [], in: db)
             }
-            let content = SyncMeetingContent(meet: meetTables, recording: nil)
+            let content = SyncMeetingContent(
+                format: format,
+                minReader: effectiveMinReader,
+                meet: meetTables,
+                recording: nil
+            )
             let (compressed, sha256) = try content.compressed()
             let metadata = SyncMeetingMetadata(
                 noteID: noteID,
+                format: format,
+                minReader: effectiveMinReader,
                 revision: revision,
                 writer: writer,
                 baseRevision: baseRevision,
@@ -445,6 +475,99 @@ public struct SyncMeetingTransfer: Sendable {
             )
             return SyncMeetingPackage(metadata: metadata, compressedContent: compressed)
         }
+    }
+
+    /// Computes the exact `SyncLastAccepted` baseline for an exported package once the server accepts it,
+    /// so subsequent 3-way merges on the uploading Mac recognize what was already synced.
+    public func lastAccepted(for package: SyncMeetingPackage,
+                             existingSeenRevisions: [String: Int64] = [:]) async throws -> SyncLastAccepted? {
+        guard let compressed = package.compressedContent, !package.metadata.contentSHA256.isEmpty else {
+            return nil
+        }
+        let content = try SyncMeetingContent.decompress(compressed, expectedSHA256: package.metadata.contentSHA256)
+        let parsed = try parseMeetTables(content.meet, expectedNoteID: package.metadata.noteID)
+        let recordingFingerprints: SyncRecordingFingerprints?
+        if let recordingTables = content.recording, let store {
+            recordingFingerprints = try await store.recordingFingerprints(for: SyncRecordingSnapshot(tables: recordingTables))
+        } else {
+            recordingFingerprints = nil
+        }
+        let personIDRemap = try await database.writer.read { db in
+            try Self.computePersonIDRemap(parsed.people, in: db)
+        }
+        var acceptedPeopleNames: [String: String] = [:]
+        for entry in parsed.people {
+            let targetID = personIDRemap[entry.incomingID] ?? MeetDatabase.personID(for: entry.email).uuidString
+            acceptedPeopleNames[targetID] = entry.name
+        }
+        var seen = existingSeenRevisions
+        let meta = package.metadata
+        seen[meta.writer] = max(seen[meta.writer] ?? -1, meta.revision)
+        if let bw = meta.baseWriter, let br = meta.baseRevision {
+            seen[bw] = max(seen[bw] ?? -1, br)
+        }
+        return Self.buildLastAccepted(
+            parsed: parsed,
+            remappedParticipants: Self.deduplicatedParticipants(parsed.meetingPeople, personIDRemap: personIDRemap),
+            summaryAccepted: parsed.summary?.accepted,
+            recordingFingerprints: recordingFingerprints,
+            fallback: nil,
+            peopleNames: acceptedPeopleNames,
+            seenRevisions: seen
+        )
+    }
+
+    private static func deduplicatedParticipants(
+        _ people: [SyncLastAccepted.MeetingPerson],
+        personIDRemap: [String: String]
+    ) -> [SyncLastAccepted.MeetingPerson] {
+        var byID: [String: SyncLastAccepted.MeetingPerson] = [:]
+        for person in people {
+            let mappedID = personIDRemap[person.personID] ?? person.personID
+            if let existing = byID[mappedID] {
+                byID[mappedID] = SyncLastAccepted.MeetingPerson(
+                    personID: mappedID,
+                    declined: existing.declined && person.declined,
+                    organizer: existing.organizer || person.organizer
+                )
+            } else {
+                byID[mappedID] = SyncLastAccepted.MeetingPerson(
+                    personID: mappedID,
+                    declined: person.declined,
+                    organizer: person.organizer
+                )
+            }
+        }
+        return byID.values.sorted { $0.personID < $1.personID }
+    }
+
+    private static func buildLastAccepted(
+        parsed: ParsedMeetPayload,
+        remappedParticipants: [SyncLastAccepted.MeetingPerson],
+        summaryAccepted: SyncLastAccepted.Summary?,
+        recordingFingerprints: SyncRecordingFingerprints?,
+        fallback: SyncLastAccepted?,
+        peopleNames: [String: String],
+        seenRevisions: [String: Int64]
+    ) -> SyncLastAccepted {
+        SyncLastAccepted(
+            note: parsed.note.accepted,
+            manualTitle: parsed.manualTitle,
+            summary: summaryAccepted,
+            meeting: parsed.meeting,
+            noteMeeting: parsed.noteMeeting,
+            meetingPeople: remappedParticipants,
+            continuations: parsed.continuations,
+            recordingContentSHA256: recordingFingerprints?.contentSHA256 ?? fallback?.recordingContentSHA256,
+            recordingAssignmentsSHA256: recordingFingerprints?.assignmentsSHA256 ?? fallback?.recordingAssignmentsSHA256,
+            recordingTimelineSHA256: recordingFingerprints?.timelineSHA256 ?? fallback?.recordingTimelineSHA256,
+            recordingGroupAssignmentDigests: recordingFingerprints?.groupAssignmentDigests ?? fallback?.recordingGroupAssignmentDigests,
+            recordingLineEditDigests: recordingFingerprints?.lineEditDigests ?? fallback?.recordingLineEditDigests,
+            recordingSourceLineEditDigests: recordingFingerprints?.sourceLineEditDigests ?? fallback?.recordingSourceLineEditDigests,
+            recordingVoiceRejectionDigests: recordingFingerprints?.voiceRejectionDigests ?? fallback?.recordingVoiceRejectionDigests,
+            peopleNames: peopleNames,
+            seenRevisions: seenRevisions
+        )
     }
 
     public func exportToFile(noteID: UUID,
@@ -466,11 +589,14 @@ public struct SyncMeetingTransfer: Sendable {
                                accountHash: String = "",
                                localWriter: String? = nil,
                                maxSupportedFormat: Int = SyncMeetingFormat.current,
+                               acceptedModelVersion: String = VoiceMemory.modelVersion,
                                now: Date = Date(),
                                beforeStep: (@Sendable (SyncImportStep) throws -> Void)? = nil) async throws -> SyncImportResult {
         let package = try SyncMeetingPackage.read(from: url)
         return try await importPackage(package, accountHash: accountHash, localWriter: localWriter,
-                                       maxSupportedFormat: maxSupportedFormat, now: now, beforeStep: beforeStep)
+                                       maxSupportedFormat: maxSupportedFormat,
+                                       acceptedModelVersion: acceptedModelVersion,
+                                       now: now, beforeStep: beforeStep)
     }
 
     /// Imports one meeting package in strict U13 order:
@@ -479,6 +605,7 @@ public struct SyncMeetingTransfer: Sendable {
                               accountHash: String = "",
                               localWriter: String? = nil,
                               maxSupportedFormat: Int = SyncMeetingFormat.current,
+                              acceptedModelVersion: String = VoiceMemory.modelVersion,
                               now: Date = Date(),
                               beforeStep: (@Sendable (SyncImportStep) throws -> Void)? = nil) async throws -> SyncImportResult {
         let meta = package.metadata
@@ -505,15 +632,61 @@ public struct SyncMeetingTransfer: Sendable {
 
         let existingSync = try database.syncMeeting(noteID)
 
+        // When a locally retired split child receives a late non-tombstone edit from a peer,
+        // absorb its speaker edits into the merged parent meeting without resurrecting the child,
+        // and advance the pending tombstone's base revision so the tombstone supersedes the late edit.
+        // Transient errors (e.g. `busy`) MUST propagate so the tombstone is not advanced before retry;
+        // permanent payload errors are ignored so a corrupted packet never stalls sync forever.
+        if receivedMeetingEditsEnabled,
+           let existingSync,
+           let retiredAt = existingSync.deletedAt, !retiredAt.isEmpty,
+           (meta.deletedAt == nil || meta.deletedAt?.isEmpty == true),
+           package.compressedContent != nil {
+            do {
+                _ = try await absorbLateSpeakersFromRetiredSplitChild(
+                    package,
+                    existingChildSync: existingSync,
+                    localWriter: localWriter,
+                    now: now
+                )
+            } catch where Self.isPermanentLateSpeakerError(error) {
+                // Permanently malformed payload or absent parent: proceed with tombstone advancement.
+            }
+            if meta.revision >= existingSync.revision {
+                let bumped = SyncMeetingRecord(
+                    noteID: existingSync.noteID,
+                    accountHash: existingSync.accountHash,
+                    origin: existingSync.origin,
+                    revision: meta.revision,
+                    writer: meta.writer,
+                    baseRevision: meta.baseRevision,
+                    baseWriter: meta.baseWriter,
+                    contentSHA256: "",
+                    format: SyncMeetingFormat.current,
+                    minReader: max(SyncMeetingFormat.receivedEditMinReader, existingSync.minReader, meta.minReader),
+                    stage: .pending,
+                    deletedAt: retiredAt,
+                    lastAccepted: existingSync.lastAccepted,
+                    sortTime: existingSync.sortTime,
+                    updatedAt: MeetDatabase.timestamp(now),
+                    audioRefs: meta.audio.isEmpty ? existingSync.audioRefs : meta.audio,
+                    archive: false,
+                    dirtySeq: existingSync.dirtySeq + 1,
+                    dirtyAt: nil
+                )
+                try await database.saveSyncMeeting(bumped)
+            }
+        }
+
         // AC2 + version monotonicity: never roll back an already-accepted version or resurrect a tombstone.
         if let existingSync, Self.isStaleOrAlreadyApplied(meta: meta, existing: existingSync) {
             return .unchanged(noteID: noteID)
         }
 
-        // U7: deletion tombstone (no content). K1 never shows an absent deleted meeting
-        // and never deletes an already-present local meeting.
+        // U7 / U9: deletion tombstone (no content). K1 never shows an absent deleted meeting
+        // and never deletes an already-present local meeting; K2 retires superseded/undone split parts.
         if let deletedAt = meta.deletedAt, !deletedAt.isEmpty {
-            return try handleTombstone(meta, existing: existingSync, accountHash: accountHash, now: now)
+            return try await handleTombstone(meta, existing: existingSync, accountHash: accountHash, localWriter: localWriter, now: now)
         }
 
         guard let compressed = package.compressedContent, !meta.contentSHA256.isEmpty else {
@@ -551,6 +724,18 @@ public struct SyncMeetingTransfer: Sendable {
                     """, arguments: [recordingID.uuidString]) == true
             }
             if wasMergedAway {
+                if receivedMeetingEditsEnabled, package.compressedContent != nil {
+                    do {
+                        _ = try await absorbLateSpeakersFromRetiredSplitChild(
+                            package,
+                            existingChildSync: existingSync,
+                            localWriter: localWriter,
+                            now: now
+                        )
+                    } catch where Self.isPermanentLateSpeakerError(error) {
+                        // Permanently malformed payload or absent parent: keep locally deleted.
+                    }
+                }
                 return .locallyDeleted(noteID: noteID)
             }
         }
@@ -626,7 +811,13 @@ public struct SyncMeetingTransfer: Sendable {
         // Step 1: Recording DB (`localcalls.sqlite`) first (U13).
         var recordingChanged = false
         var hadLocalSpeakerEdits = false
+        var recordingNeedsUpload = false
         var recordingFingerprints: SyncRecordingFingerprints?
+        var timelineOutcome: SyncRecordingTimelineOutcome = .unchanged
+        let speakerMergePolicy: SyncSpeakerMergePolicy =
+            (receivedMeetingEditsEnabled || meta.minReader >= SyncMeetingFormat.receivedEditMinReader)
+            ? .lastWriteWins
+            : .preserveLocal
         if let recordingTables = content.recording, let store {
             let lastRecFingerprints: SyncRecordingFingerprints?
             if let contentSHA = existingSync?.lastAccepted?.recordingContentSHA256,
@@ -634,8 +825,10 @@ public struct SyncMeetingTransfer: Sendable {
                 lastRecFingerprints = SyncRecordingFingerprints(
                     contentSHA256: contentSHA,
                     assignmentsSHA256: assignSHA,
+                    timelineSHA256: existingSync?.lastAccepted?.recordingTimelineSHA256,
                     groupAssignmentDigests: existingSync?.lastAccepted?.recordingGroupAssignmentDigests,
                     lineEditDigests: existingSync?.lastAccepted?.recordingLineEditDigests,
+                    sourceLineEditDigests: existingSync?.lastAccepted?.recordingSourceLineEditDigests,
                     voiceRejectionDigests: existingSync?.lastAccepted?.recordingVoiceRejectionDigests
                 )
             } else {
@@ -650,23 +843,36 @@ public struct SyncMeetingTransfer: Sendable {
             } else {
                 exportedBaseline = nil
             }
-            let result = try await store.importSyncRecording(
+            var incomingPackedAudio: [Channel: (sha256: String, frames: Int64)] = [:]
+            for ref in meta.audio {
+                if let ch = Channel(rawValue: ref.channel), ref.frames > 0, !ref.sha256.isEmpty {
+                    incomingPackedAudio[ch] = (sha256: ref.sha256, frames: ref.frames)
+                }
+            }
+            let imported = try await store.importSyncRecordingWithOutcome(
                 SyncRecordingSnapshot(tables: recordingTables),
                 personIDRemap: personIDRemap,
                 lastAccepted: lastRecFingerprints,
                 allowResetReimport: isResetReimport,
                 preserveOwnLocal: preserveOwnLocal,
                 preserveLocalSpeakerSuperset: preserveLocalSpeakerSuperset,
-                exportedBaseline: exportedBaseline
+                exportedBaseline: exportedBaseline,
+                localWriter: localWriter,
+                mergePolicy: speakerMergePolicy,
+                acceptedModelVersion: acceptedModelVersion,
+                incomingPackedAudio: incomingPackedAudio
             )
-            switch result {
-            case .applied(let fingerprints, let preservedEdits):
+            timelineOutcome = imported.timelineOutcome
+            switch imported.result {
+            case .applied(let fingerprints, let preservedEdits, let needsUpload):
                 recordingChanged = true
                 hadLocalSpeakerEdits = preservedEdits
+                recordingNeedsUpload = needsUpload
                 recordingFingerprints = fingerprints
-            case .unchanged(let fingerprints, let hasLocalEdits):
+            case .unchanged(let fingerprints, let hasLocalEdits, let needsUpload):
                 recordingChanged = false
                 hadLocalSpeakerEdits = hasLocalEdits
+                recordingNeedsUpload = needsUpload
                 recordingFingerprints = fingerprints
             case .locallyDeleted:
                 return .locallyDeleted(noteID: noteID)
@@ -731,13 +937,22 @@ public struct SyncMeetingTransfer: Sendable {
                 }
                 return (transcriptDiverged, personDiverged)
             }
-            let shouldRenderLocalTranscript =
-                localPersonNameDiverged
-                || ((recordingChanged || recordingPayloadUpdated) && (
-                    hadLocalSpeakerEdits
-                    || localTranscriptDiverged
-                    || (!preserveOwnLocal && recordingPayloadUpdated && noteExistedBeforeImport && existingSync?.lastAccepted == nil)
-                ))
+            let shouldRenderLocalTranscript: Bool
+            switch timelineOutcome {
+            case .keptLocal:
+                // Only re-render when incoming speaker edits or person renames merged onto local winning timeline.
+                shouldRenderLocalTranscript = recordingChanged || localPersonNameDiverged
+            case .replacedByIncoming:
+                shouldRenderLocalTranscript = hadLocalSpeakerEdits || localPersonNameDiverged
+            case .unchanged:
+                shouldRenderLocalTranscript =
+                    localPersonNameDiverged
+                    || ((recordingChanged || recordingPayloadUpdated) && (
+                        hadLocalSpeakerEdits
+                        || localTranscriptDiverged
+                        || (!preserveOwnLocal && recordingPayloadUpdated && noteExistedBeforeImport && existingSync?.lastAccepted == nil)
+                    ))
+            }
             if shouldRenderLocalTranscript {
                 let run = try await store.analysisRun(for: recordingID)
                 if run.status == .complete {
@@ -777,9 +992,14 @@ public struct SyncMeetingTransfer: Sendable {
                         }
                         return names
                     }
-                    let gaps = parsed.continuations.filter { $0.offsetUS > 0 }.compactMap { cont -> RecordingContinuation? in
-                        guard let recUUID = UUID(uuidString: cont.recordingID) else { return nil }
-                        return RecordingContinuation(id: recUUID, original: recordingID, offsetUS: cont.offsetUS, gapUS: cont.gapUS)
+                    let gaps: [RecordingContinuation]
+                    if timelineOutcome == .keptLocal {
+                        gaps = try await database.recordingContinuations(completedFor: recordingID).filter { $0.offsetUS > 0 }
+                    } else {
+                        gaps = parsed.continuations.filter { $0.offsetUS > 0 }.compactMap { cont -> RecordingContinuation? in
+                            guard let recUUID = UUID(uuidString: cont.recordingID) else { return nil }
+                            return RecordingContinuation(id: recUUID, original: recordingID, offsetUS: cont.offsetUS, gapUS: cont.gapUS)
+                        }
                     }
                     renderedLocalTranscript = try await RecordingTranscript(
                         review: review,
@@ -806,16 +1026,74 @@ public struct SyncMeetingTransfer: Sendable {
         let seenRevisions = updatedSeenRevisions
         let localTranscriptOverride = renderedLocalTranscript
         let capturedRecordingFingerprints = recordingFingerprints
-        let (appChanged, accepted) = try await database.writer.write { db in
+        let capturedTimelineOutcome = timelineOutcome
+        let capturedReceivedEditsEnabled = receivedMeetingEditsEnabled
+
+        // Pre-compute surviving cut pieces (P1 #2) and losing split children (P1 #3, P1 #5) from `store`
+        // BEFORE the `meet.sqlite` transaction so legacy pre-v26 splits survive sequential trims.
+        var survivingCutPieceIDs: Set<String> = []
+        var losingSplitTargets: [(source: String, target: UUID)] = []
+        if case .replacedByIncoming(let winningHistory) = capturedTimelineOutcome, let recordingID, let store {
+            survivingCutPieceIDs = (try? await store.cutPieceIDs(for: recordingID)) ?? []
+            let recKey = recordingID.uuidString
+            let activeSplits = (try? await database.writer.read { db -> [(op: String, source: String, target: String)] in
+                guard try db.tableExists("recordingEdits") else { return [] }
+                return try Row.fetchAll(db, sql: """
+                    SELECT operation, source, target FROM recordingEdits
+                    WHERE kind = 'split'
+                      AND target NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
+                    ORDER BY rowid
+                    """).map { ($0["operation"], $0["source"], $0["target"]) }
+            }) ?? []
+            var losingQueue: [String] = []
+            for split in activeSplits where split.source == recKey {
+                guard let targetUUID = UUID(uuidString: split.target) else { continue }
+                let trackedOnChild = (try? await store.timelineTrackedOperation(split.op, on: targetUUID)) == true
+                let isLosing: Bool
+                if trackedOnChild {
+                    // Schema-26 split: losing iff its op UUID is absent from the winning timeline's history.
+                    isLosing = !winningHistory.contains(split.op)
+                } else {
+                    // Legacy pre-v26 split (no meetingTimeline on child): only losing if winning M1's
+                    // active recordingRanges overlap M2's ranges (e.g. undo-split / conflicting edit).
+                    isLosing = (try? await store.activeRecordingRangesOverlap(recordingID, with: targetUUID)) == true
+                }
+                if isLosing {
+                    losingSplitTargets.append((recKey, targetUUID))
+                    losingQueue.append(split.target)
+                }
+            }
+            var idx = 0
+            while idx < losingQueue.count {
+                let parentKey = losingQueue[idx]
+                idx += 1
+                for split in activeSplits where split.source == parentKey {
+                    if let targetUUID = UUID(uuidString: split.target),
+                       !losingSplitTargets.contains(where: { $0.target == targetUUID }) {
+                        losingSplitTargets.append((parentKey, targetUUID))
+                        losingQueue.append(split.target)
+                    }
+                }
+            }
+        }
+        let capturedSurvivingCutPieces = survivingCutPieceIDs
+        let capturedLosingSplits = losingSplitTargets
+
+        let (appChanged, accepted, meetNeedsUpload, retiredSplitRecordings) = try await database.writer.write { db in
             try Self.applyMeetTables(
                 parsed,
                 noteID: noteID,
+                recordingID: recordingID,
                 personIDRemap: personIDRemap,
                 existingSync: existingSync,
                 legacySpeakerNames: legacySpeakerNames,
                 legacyVoiceNameIDs: legacyVoiceNameIDs,
                 recordingFingerprints: capturedRecordingFingerprints,
                 renderedLocalTranscript: localTranscriptOverride,
+                timelineOutcome: capturedTimelineOutcome,
+                survivingCutPieceIDs: capturedSurvivingCutPieces,
+                losingSplitTargets: capturedLosingSplits,
+                receivedMeetingEditsEnabled: capturedReceivedEditsEnabled,
                 clearResetTombstone: isResetReimport,
                 seenRevisions: seenRevisions,
                 profileColor: database.profileColor,
@@ -823,9 +1101,18 @@ public struct SyncMeetingTransfer: Sendable {
                 in: db
             )
         }
+        if !retiredSplitRecordings.isEmpty, let store {
+            for target in retiredSplitRecordings {
+                do {
+                    try await store.deleteRetiredSplitMeeting(target)
+                } catch MeetingAudioError.missingMeeting {}
+            }
+        }
         try beforeStep?(.afterAppDB)
 
         // Step 3: Write `syncMeetings` version LAST (U13).
+        let shouldUploadMerged = recordingNeedsUpload || meetNeedsUpload
+        let allowReceivedUploads = receivedMeetingEditsEnabled
         let syncChanged = try await database.writer.write { db -> Bool in
             let current = try MeetDatabase.syncMeeting(noteID, in: db)
             let adoptingForeignPlaud = recordingID == nil
@@ -833,13 +1120,54 @@ public struct SyncMeetingTransfer: Sendable {
                 && current?.revision == 0
                 && localWriter != nil
                 && meta.writer != localWriter
+            // Once the origin Mac has already published its own archived meeting to cloud,
+            // receiving a K2 peer edit no longer represents an initial-migration foreign conflict:
+            // clear `archive` so the origin Mac stays able to publish future speaker edits.
+            let ownAlreadyPublishedArchive = (receivedMeetingEditsEnabled || meta.minReader >= SyncMeetingFormat.receivedEditMinReader)
+                && current?.origin == .own
+                && current?.archive == true
+                && localWriter != nil
+                && (
+                    current?.writer == localWriter
+                    || (current?.lastAccepted?.seenRevisions[localWriter!] ?? 0) > 0
+                    || (meta.baseWriter == localWriter && (meta.baseRevision ?? 0) > 0)
+                )
             let origin: SyncMeetingOrigin = (!adoptingForeignPlaud && (current?.origin == .own || isOwnOrigin)) ? .own : .received
             let adoptedForeignArchive = (current == nil && isOwnOrigin && localWriter != nil && meta.writer != localWriter)
-            let isArchive = adoptingForeignPlaud ? false : (current?.archive ?? adoptedForeignArchive)
+            let isArchive = (adoptingForeignPlaud || ownAlreadyPublishedArchive) ? false : (current?.archive ?? adoptedForeignArchive)
             let isForeignArchive = isArchive && localWriter != nil && meta.writer != localWriter
-            let preservedStage: SyncMeetingStage = (origin == .own && !isForeignArchive && current?.stage == .audioPending && current?.audioRefs == meta.audio)
-                ? .audioPending
-                : .synced
+            let canPushMerged = shouldUploadMerged && (
+                (origin == .own && !isForeignArchive)
+                || (origin == .received && allowReceivedUploads)
+            )
+            let preservedStage: SyncMeetingStage
+            if canPushMerged {
+                preservedStage = .pending
+            } else if origin == .own && !isForeignArchive && current?.stage == .audioPending && current?.audioRefs == meta.audio {
+                preservedStage = .audioPending
+            } else {
+                preservedStage = .synced
+            }
+            let effectiveMinReader = max(meta.minReader, current?.minReader ?? SyncMeetingFormat.legacy)
+            let stampNow = MeetDatabase.timestamp(now)
+            let nextDirtySeq: Int64
+            let nextDirtyAt: String?
+            if canPushMerged {
+                nextDirtySeq = max(1, (current?.dirtySeq ?? 0) + 1)
+                nextDirtyAt = current?.dirtyAt ?? stampNow
+            } else if preservedStage == .audioPending {
+                nextDirtySeq = current?.dirtySeq ?? 0
+                nextDirtyAt = current?.dirtyAt
+            } else if origin == .own && !isForeignArchive {
+                nextDirtySeq = current?.dirtySeq ?? 0
+                nextDirtyAt = nil
+            } else {
+                nextDirtySeq = 0
+                nextDirtyAt = nil
+            }
+            let preservedAudioRefs: [SyncAudioRef] = (capturedTimelineOutcome == .keptLocal && !(current?.audioRefs.isEmpty ?? true))
+                ? (current?.audioRefs ?? meta.audio)
+                : meta.audio
             let nextRecord = SyncMeetingRecord(
                 noteID: noteID,
                 accountHash: accountHash,
@@ -850,16 +1178,16 @@ public struct SyncMeetingTransfer: Sendable {
                 baseWriter: meta.baseWriter,
                 contentSHA256: meta.contentSHA256,
                 format: meta.format,
-                minReader: meta.minReader,
+                minReader: effectiveMinReader,
                 stage: preservedStage,
                 deletedAt: nil,
                 lastAccepted: accepted,
                 sortTime: parsed.note.start,
-                updatedAt: MeetDatabase.timestamp(now),
-                audioRefs: meta.audio,
+                updatedAt: stampNow,
+                audioRefs: preservedAudioRefs,
                 archive: isArchive,
-                dirtySeq: (origin == .own && !isForeignArchive) ? (current?.dirtySeq ?? 0) : 0,
-                dirtyAt: (origin == .own && !isForeignArchive) ? current?.dirtyAt : nil
+                dirtySeq: nextDirtySeq,
+                dirtyAt: nextDirtyAt
             )
             if let current,
                current.accountHash == nextRecord.accountHash,
@@ -876,7 +1204,8 @@ public struct SyncMeetingTransfer: Sendable {
                current.lastAccepted == nextRecord.lastAccepted,
                current.sortTime == nextRecord.sortTime,
                current.audioRefs == nextRecord.audioRefs,
-               current.archive == nextRecord.archive {
+               current.archive == nextRecord.archive,
+               current.dirtyAt == nextRecord.dirtyAt {
                 return false
             }
             try MeetDatabase.saveSyncMeeting(nextRecord, in: db)
@@ -895,6 +1224,7 @@ public struct SyncMeetingTransfer: Sendable {
         var assignmentsSHA256: String
         var groupAssignmentDigests: [String: String]?
         var lineEditDigests: [String]?
+        var sourceLineEditDigests: [String]?
         var voiceRejectionDigests: [String]?
 
         var fingerprints: SyncRecordingFingerprints {
@@ -903,6 +1233,7 @@ public struct SyncMeetingTransfer: Sendable {
                 assignmentsSHA256: assignmentsSHA256,
                 groupAssignmentDigests: groupAssignmentDigests,
                 lineEditDigests: lineEditDigests,
+                sourceLineEditDigests: sourceLineEditDigests,
                 voiceRejectionDigests: voiceRejectionDigests
             )
         }
@@ -925,6 +1256,7 @@ public struct SyncMeetingTransfer: Sendable {
             assignmentsSHA256: fingerprints.assignmentsSHA256,
             groupAssignmentDigests: fingerprints.groupAssignmentDigests,
             lineEditDigests: fingerprints.lineEditDigests,
+            sourceLineEditDigests: fingerprints.sourceLineEditDigests,
             voiceRejectionDigests: fingerprints.voiceRejectionDigests
         )
         try await database.writer.write { db in
@@ -1010,13 +1342,100 @@ public struct SyncMeetingTransfer: Sendable {
     }
 
     private func handleTombstone(_ meta: SyncMeetingMetadata, existing: SyncMeetingRecord?,
-                                 accountHash: String, now: Date) throws -> SyncImportResult {
-        try database.writer.write { db in
-            let noteExists = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?)",
-                                               arguments: [meta.noteID.uuidString]) == true
-            if noteExists {
-                return .tombstoneIgnored(noteID: meta.noteID)
+                                 accountHash: String, localWriter: String?, now: Date) async throws -> SyncImportResult {
+        let localNoteInfo = try await database.writer.read { db -> (exists: Bool, plaudID: String?) in
+            guard let plaudID = try String.fetchOne(db, sql: "SELECT plaudID FROM notes WHERE id = ?",
+                                                    arguments: [meta.noteID.uuidString]) else {
+                return (false, nil)
             }
+            return (true, plaudID)
+        }
+        if localNoteInfo.exists {
+            // U9 (AC2, AC3, P1 #4, P1 #6): When K2 received-meeting edits are enabled, a `minReader >= 2`
+            // tombstone targeting a split second part retires that extra/undone part on this Mac too,
+            // moving any owner notes/links/documents/promises and local speaker edits onto the surviving parent first.
+            if receivedMeetingEditsEnabled,
+               meta.minReader >= SyncMeetingFormat.receivedEditMinReader,
+               let plaudID = localNoteInfo.plaudID,
+               let recordingID = RecordingNote.recordingID(plaudID),
+               let store {
+                let parentRecordingID: UUID?
+                do {
+                    parentRecordingID = try await store.splitParent(of: recordingID)
+                } catch MeetingAudioError.missingMeeting {
+                    parentRecordingID = nil
+                }
+                if let parentRecordingID {
+                    let parentCard = RecordingNote.id(parentRecordingID)
+                    let hasParentCard = try await database.writer.read { db in
+                        try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?)",
+                                          arguments: [parentCard.uuidString]) == true
+                    }
+                    if hasParentCard {
+                        do {
+                            _ = try await transferLocalSplitChildSpeakers(
+                                childRecordingID: recordingID,
+                                into: parentRecordingID,
+                                childLastAccepted: Self.recordingFingerprints(from: existing?.lastAccepted),
+                                localWriter: localWriter,
+                                now: now
+                            )
+                        } catch where Self.isPermanentLateSpeakerError(error) {
+                            // Permanently unreadable/missing child snapshot: continue retiring cleanly.
+                        }
+                    }
+                    let stamp = MeetDatabase.timestamp(now)
+                    let retired = try await database.writer.write { db -> Bool in
+                        let hasParentCard = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?)",
+                                                              arguments: [parentCard.uuidString]) == true
+                        if !hasParentCard {
+                            // P1 #4: Never destroy local owner notes, summaries, links, titles, documents,
+                            // promises, or spaces on a retired split part when its parent card is absent locally.
+                            let texts = CardTextTransaction(database: db, tables: NotesModel.cardTables)
+                            if try texts.hasText(meta.noteID) {
+                                return false
+                            }
+                        }
+                        try Self.eraseRetiredSplitCard(
+                            recordingID: recordingID,
+                            noteID: meta.noteID,
+                            moveNotesTo: hasParentCard ? parentCard : nil,
+                            in: db
+                        )
+                        let record = SyncMeetingRecord(
+                            noteID: meta.noteID,
+                            accountHash: accountHash,
+                            origin: existing?.origin == .own ? .own : .received,
+                            revision: meta.revision,
+                            writer: meta.writer,
+                            baseRevision: meta.baseRevision,
+                            baseWriter: meta.baseWriter,
+                            contentSHA256: "",
+                            format: meta.format,
+                            minReader: meta.minReader,
+                            stage: .synced,
+                            deletedAt: meta.deletedAt,
+                            lastAccepted: nil,
+                            sortTime: "",
+                            updatedAt: stamp,
+                            audioRefs: meta.audio,
+                            archive: false
+                        )
+                        try MeetDatabase.saveSyncMeeting(record, in: db)
+                        return true
+                    }
+                    guard retired else {
+                        return .tombstoneIgnored(noteID: meta.noteID)
+                    }
+                    do {
+                        try await store.deleteRetiredSplitMeeting(recordingID)
+                    } catch MeetingAudioError.missingMeeting {}
+                    return .applied(noteID: meta.noteID)
+                }
+            }
+            return .tombstoneIgnored(noteID: meta.noteID)
+        }
+        return try await database.writer.write { db in
             if let existing,
                existing.deletedAt == meta.deletedAt,
                existing.revision == meta.revision,
@@ -1045,6 +1464,226 @@ public struct SyncMeetingTransfer: Sendable {
             try MeetDatabase.saveSyncMeeting(record, in: db)
             return .deletedNotShown(noteID: meta.noteID)
         }
+    }
+
+    /// Absorbs late speaker edits from an incoming non-tombstone payload for an already-retired
+    /// split child into its surviving merged parent meeting without resurrecting the child.
+    @discardableResult
+    public func absorbLateSpeakersFromRetiredSplitChild(
+        _ package: SyncMeetingPackage,
+        existingChildSync: SyncMeetingRecord?,
+        localWriter: String?,
+        now: Date = Date()
+    ) async throws -> UUID? {
+        guard receivedMeetingEditsEnabled,
+              let store,
+              let compressed = package.compressedContent,
+              !package.metadata.contentSHA256.isEmpty else {
+            return nil
+        }
+        let content = try SyncMeetingContent.decompress(compressed, expectedSHA256: package.metadata.contentSHA256)
+        guard let recordingTables = content.recording else { return nil }
+        let parsed = try parseMeetTables(content.meet, expectedNoteID: package.metadata.noteID)
+        guard let childRecordingID = RecordingNote.recordingID(parsed.note.plaudID) else { return nil }
+
+        let parentRecordingID: UUID? = try await database.writer.read { db in
+            if try db.tableExists("recordingEdits"),
+               let source = try String.fetchOne(db, sql: """
+                   SELECT source FROM recordingEdits
+                   WHERE kind = 'merge' AND target = ?
+                   ORDER BY rowid DESC LIMIT 1
+                   """, arguments: [childRecordingID.uuidString]),
+               let uuid = UUID(uuidString: source) {
+                return uuid
+            }
+            return nil
+        } ?? (recordingTables["recordingRanges"] ?? []).compactMap { row -> UUID? in
+            guard (row["piece"]?.stringValue ?? "").isEmpty,
+                  let origin = row["origin"]?.stringValue,
+                  origin != childRecordingID.uuidString else { return nil }
+            return UUID(uuidString: origin)
+        }.first
+        guard let parentRecordingID else { return nil }
+
+        let parentCard = RecordingNote.id(parentRecordingID)
+        let hasParent = try await database.writer.read { db in
+            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?)",
+                              arguments: [parentCard.uuidString]) == true
+        }
+        guard hasParent else { return nil }
+
+        // Resolve canonical person IDs and insert any referenced speakers missing locally so
+        // transcript rendering and subsequent parent uploads carry the peer's speaker names.
+        let personIDRemap = try await database.writer.read { db in
+            try Self.computePersonIDRemap(parsed.people, in: db)
+        }
+        let stamp = MeetDatabase.timestamp(now)
+        try await database.writer.write { db in
+            for entry in parsed.people {
+                let targetID = personIDRemap[entry.incomingID] ?? MeetDatabase.personID(for: entry.email).uuidString
+                if let existing = try Row.fetchOne(db, sql: "SELECT id, name FROM people WHERE id = ? OR email = ? LIMIT 1",
+                                                   arguments: [targetID, entry.email]) {
+                    let existingID: String = existing["id"]
+                    let existingName: String = existing["name"]
+                    if existingName.isEmpty && !entry.name.isEmpty {
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
+                    }
+                } else {
+                    try db.execute(sql: """
+                        INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
+                        """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
+                }
+            }
+        }
+
+        let merged = try await store.mergeRetiredSplitChildSpeakers(
+            SyncRecordingSnapshot(tables: recordingTables),
+            into: parentRecordingID,
+            personIDRemap: personIDRemap,
+            childLastAccepted: Self.recordingFingerprints(from: existingChildSync?.lastAccepted),
+            localWriter: localWriter
+        )
+        guard merged else { return nil }
+        try await refreshMergedParentTranscriptAndMarkDirty(
+            parentRecordingID: parentRecordingID,
+            parentCard: parentCard,
+            store: store,
+            now: now
+        )
+        return parentCard
+    }
+
+    private static func recordingFingerprints(from accepted: SyncLastAccepted?) -> SyncRecordingFingerprints? {
+        guard let contentSHA = accepted?.recordingContentSHA256,
+              let assignSHA = accepted?.recordingAssignmentsSHA256 else {
+            return nil
+        }
+        return SyncRecordingFingerprints(
+            contentSHA256: contentSHA,
+            assignmentsSHA256: assignSHA,
+            timelineSHA256: accepted?.recordingTimelineSHA256,
+            groupAssignmentDigests: accepted?.recordingGroupAssignmentDigests,
+            lineEditDigests: accepted?.recordingLineEditDigests,
+            sourceLineEditDigests: accepted?.recordingSourceLineEditDigests,
+            voiceRejectionDigests: accepted?.recordingVoiceRejectionDigests
+        )
+    }
+
+    /// Permanent payload/record errors that must not block retiring a split child forever.
+    /// Transient errors (`busy`, `unavailable`, `diskFull`, SQLite lock, cancellation) return `false`
+    /// so callers defer and retry without losing late speaker edits.
+    public static func isPermanentLateSpeakerError(_ error: Error) -> Bool {
+        switch error {
+        case SyncTransferError.invalidPackage,
+             SyncTransferError.checksumMismatch,
+             SyncTransferError.compressionFailed,
+             MeetingAudioError.invalidBuffer,
+             MeetingAudioError.missingMeeting:
+            return true
+        default:
+            return false
+        }
+    }
+
+    private func transferLocalSplitChildSpeakers(
+        childRecordingID: UUID,
+        into parentRecordingID: UUID,
+        childLastAccepted: SyncRecordingFingerprints?,
+        localWriter: String?,
+        now: Date
+    ) async throws -> Bool {
+        guard let store else { return false }
+        let childSnapshot: SyncRecordingSnapshot
+        do {
+            childSnapshot = try await store.exportSyncRecording(childRecordingID, writer: localWriter)
+        } catch MeetingAudioError.missingMeeting {
+            return false
+        }
+        let merged = try await store.mergeRetiredSplitChildSpeakers(
+            childSnapshot,
+            into: parentRecordingID,
+            personIDRemap: [:],
+            childLastAccepted: childLastAccepted,
+            localWriter: localWriter
+        )
+        guard merged else { return false }
+        try await refreshMergedParentTranscriptAndMarkDirty(
+            parentRecordingID: parentRecordingID,
+            parentCard: RecordingNote.id(parentRecordingID),
+            store: store,
+            now: now
+        )
+        return true
+    }
+
+    private func refreshMergedParentTranscriptAndMarkDirty(
+        parentRecordingID: UUID,
+        parentCard: UUID,
+        store: MeetingStore,
+        now: Date
+    ) async throws {
+        let run = try await store.analysisRun(for: parentRecordingID)
+        guard run.status == .complete else { return }
+        let review = try await store.review(run.key)
+        let names = try await database.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let gaps = try await database.recordingContinuations(completedFor: parentRecordingID).filter { $0.offsetUS > 0 }
+        let rendered = try await RecordingTranscript(
+            review: review,
+            names: names,
+            gaps: gaps,
+            showVoiceNames: true
+        ).text()
+        let stamp = MeetDatabase.timestamp(now)
+        let transcriptSHA256 = Self.textSHA256(rendered)
+        try await database.writer.write { db in
+            try db.execute(sql: "UPDATE notes SET transcript = ?, transcriptSHA256 = ? WHERE id = ?",
+                           arguments: [rendered, transcriptSHA256, parentCard.uuidString])
+            if let sync = try MeetDatabase.syncMeeting(parentCard, in: db),
+               sync.stage == .audioPending {
+                // Keep atomic `.audioPending` publication intact while bumping `dirtySeq`.
+                try db.execute(sql: """
+                    UPDATE syncMeetings
+                    SET dirtySeq = dirtySeq + 1, updatedAt = ?
+                    WHERE noteID = ?
+                    """, arguments: [stamp, parentCard.uuidString])
+            } else {
+                _ = try MeetDatabase.markSyncMeetingDirty(
+                    parentCard,
+                    at: now,
+                    includeReceived: receivedMeetingEditsEnabled,
+                    in: db
+                )
+            }
+        }
+    }
+
+    /// Removes a retired/losing split second part's card from `meet.sqlite` without leaving dangling links.
+    /// When `moveNotesTo` is provided (the surviving source card on the creating Mac), preserves any
+    /// owner-written notes, links, documents, and promises by moving them onto `moveNotesTo`.
+    private static func eraseRetiredSplitCard(
+        recordingID: UUID,
+        noteID: UUID,
+        moveNotesTo sourceCard: UUID?,
+        in db: Database
+    ) throws {
+        let texts = CardTextTransaction(database: db, tables: NotesModel.cardTables)
+        if let sourceCard, sourceCard != noteID {
+            try texts.moveOwnerNotes(from: noteID, to: sourceCard)
+            try CardTextTable.links.move(db, noteID, sourceCard)
+            try CardTextTable.documents.move(db, noteID, sourceCard)
+            try CardTextTable.promises.move(db, noteID, sourceCard)
+            try CardTextTable.summaries.move(db, noteID, sourceCard)
+        }
+        try texts.erase(noteID)
+        let cardKey = noteID.uuidString
+        let recKey = recordingID.uuidString
+        try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID = ?", arguments: [cardKey])
+        try db.execute(sql: "DELETE FROM noteTitles WHERE id = ?", arguments: [cardKey])
+        try db.execute(sql: "DELETE FROM recordingContinuations WHERE noteID = ?", arguments: [cardKey])
+        try db.execute(sql: "DELETE FROM recordingPieces WHERE recordingID = ?", arguments: [recKey])
+        try db.execute(sql: "DELETE FROM recordingSummaries WHERE recordingID = ?", arguments: [recKey])
+        try db.execute(sql: "DELETE FROM notes WHERE id = ?", arguments: [cardKey])
     }
 
     // MARK: - App DB Export (U5)
@@ -1362,20 +2001,41 @@ public struct SyncMeetingTransfer: Sendable {
 
     private static func applyMeetTables(_ parsed: ParsedMeetPayload,
                                         noteID: UUID,
+                                        recordingID: UUID?,
                                         personIDRemap: [String: String],
                                         existingSync: SyncMeetingRecord?,
                                         legacySpeakerNames: [String: String],
                                         legacyVoiceNameIDs: Set<String>,
                                         recordingFingerprints: SyncRecordingFingerprints?,
                                         renderedLocalTranscript: String?,
+                                        timelineOutcome: SyncRecordingTimelineOutcome,
+                                        survivingCutPieceIDs: Set<String>,
+                                        losingSplitTargets: [(source: String, target: UUID)],
+                                        receivedMeetingEditsEnabled: Bool,
                                         clearResetTombstone: Bool,
                                         seenRevisions: [String: Int64],
                                         profileColor: @Sendable () -> NoteTileColor,
                                         now: Date,
-                                        in db: Database) throws -> (changed: Bool, accepted: SyncLastAccepted) {
+                                        in db: Database) throws -> (changed: Bool, accepted: SyncLastAccepted, hasLocalMeetDiff: Bool, retiredSplitRecordings: [UUID]) {
         let lastAccepted = existingSync?.lastAccepted
         let stamp = MeetDatabase.timestamp(now)
         var changed = false
+        var preservedLocalPersonName = false
+        var retiredSplitRecordings: [UUID] = []
+        let keptLocalTimeline: Bool
+        let replacedTimelineHistory: Set<String>?
+        switch timelineOutcome {
+        case .unchanged:
+            keptLocalTimeline = false
+            replacedTimelineHistory = nil
+        case .keptLocal:
+            keptLocalTimeline = true
+            replacedTimelineHistory = nil
+        case .replacedByIncoming(let history):
+            keptLocalTimeline = false
+            replacedTimelineHistory = history
+        }
+        let forceIncomingTimeline = replacedTimelineHistory != nil
 
         if clearResetTombstone {
             try db.execute(sql: """
@@ -1395,12 +2055,13 @@ public struct SyncMeetingTransfer: Sendable {
             if let existing = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                arguments: [targetID, entry.email]) {
                 let existingID: String = existing["id"]
+                let existingName: String = existing["name"]
                 acceptedPeopleNames[existingID] = entry.name
                 if try Self.evaluateIncomingPersonName(
                     entry: entry,
                     existingID: existingID,
                     targetID: targetID,
-                    existingName: existing["name"],
+                    existingName: existingName,
                     existingCreatedAt: existing["createdAt"],
                     existingUpdatedAt: existing["updatedAt"],
                     existingSync: existingSync,
@@ -1411,6 +2072,12 @@ public struct SyncMeetingTransfer: Sendable {
                     try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
                                    arguments: [entry.name, stamp, existingID])
                     changed = true
+                } else if existingName != entry.name,
+                          lastAccepted?.peopleNames?[existingID] != nil || lastAccepted?.peopleNames?[targetID] != nil {
+                    // Only treat a preserved local person name as an unsent edit when this meeting
+                    // already has an accepted person-name baseline (never on first import when Mac B
+                    // simply had an older calendar name for the same email).
+                    preservedLocalPersonName = true
                 }
             } else {
                 acceptedPeopleNames[targetID] = entry.name
@@ -1471,24 +2138,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // 3. Calendar meeting participants (`meetingPeople`), deduplicated after email ID remapping.
-        var deduplicatedParticipants: [String: SyncLastAccepted.MeetingPerson] = [:]
-        for person in parsed.meetingPeople {
-            let mappedID = personIDRemap[person.personID] ?? person.personID
-            if let existing = deduplicatedParticipants[mappedID] {
-                deduplicatedParticipants[mappedID] = SyncLastAccepted.MeetingPerson(
-                    personID: mappedID,
-                    declined: existing.declined && person.declined,
-                    organizer: existing.organizer || person.organizer
-                )
-            } else {
-                deduplicatedParticipants[mappedID] = SyncLastAccepted.MeetingPerson(
-                    personID: mappedID,
-                    declined: person.declined,
-                    organizer: person.organizer
-                )
-            }
-        }
-        let remappedParticipants = deduplicatedParticipants.values.sorted { $0.personID < $1.personID }
+        let remappedParticipants = Self.deduplicatedParticipants(parsed.meetingPeople, personIDRemap: personIDRemap)
 
         if let meetingID = parsed.meeting?.id ?? parsed.noteMeeting?.meetingID, !remappedParticipants.isEmpty || lastAccepted != nil {
             let existingRows = try Row.fetchAll(db, sql: """
@@ -1557,7 +2207,16 @@ public struct SyncMeetingTransfer: Sendable {
             }
 
             mergeString("title", incoming: incomingNote.title, accepted: acceptedNote?.title, allowPlaceholderOverride: true)
-            mergeString("start", incoming: incomingNote.start, accepted: acceptedNote?.start, allowPlaceholderOverride: true)
+            if !keptLocalTimeline {
+                if forceIncomingTimeline {
+                    let localStart: String = existing["start"]
+                    if localStart != incomingNote.start {
+                        updates.append(("start", incomingNote.start.databaseValue))
+                    }
+                } else {
+                    mergeString("start", incoming: incomingNote.start, accepted: acceptedNote?.start, allowPlaceholderOverride: true)
+                }
+            }
 
             let localTranscript: String = existing["transcript"]
             let localStatus: String = existing["transcriptStatus"]
@@ -1574,9 +2233,11 @@ public struct SyncMeetingTransfer: Sendable {
                 if (existing["transcriptSHA256"] as String) != renderedHash {
                     updates.append(("transcriptSHA256", renderedHash.databaseValue))
                 }
-            } else {
+            } else if !keptLocalTimeline {
                 if !preventPlaudDowngrade && localTranscript != incomingNote.transcript {
-                    if let acceptedNote, textSHA256(localTranscript) == acceptedNote.transcriptBodySHA256 {
+                    if forceIncomingTimeline {
+                        updates.append(("transcript", incomingNote.transcript.databaseValue))
+                    } else if let acceptedNote, textSHA256(localTranscript) == acceptedNote.transcriptBodySHA256 {
                         updates.append(("transcript", incomingNote.transcript.databaseValue))
                     } else if acceptedNote == nil && !localHasTranscript && incomingHasTranscript {
                         updates.append(("transcript", incomingNote.transcript.databaseValue))
@@ -1584,7 +2245,9 @@ public struct SyncMeetingTransfer: Sendable {
                 }
 
                 if !preventPlaudDowngrade && (existing["transcriptSHA256"] as String) != incomingNote.transcriptSHA256 {
-                    if let acceptedNote, (existing["transcriptSHA256"] as String) == acceptedNote.transcriptSHA256 {
+                    if forceIncomingTimeline {
+                        updates.append(("transcriptSHA256", incomingNote.transcriptSHA256.databaseValue))
+                    } else if let acceptedNote, (existing["transcriptSHA256"] as String) == acceptedNote.transcriptSHA256 {
                         updates.append(("transcriptSHA256", incomingNote.transcriptSHA256.databaseValue))
                     } else if acceptedNote == nil && !localHasTranscript && !incomingNote.transcriptSHA256.isEmpty {
                         updates.append(("transcriptSHA256", incomingNote.transcriptSHA256.databaseValue))
@@ -1592,8 +2255,10 @@ public struct SyncMeetingTransfer: Sendable {
                 }
             }
 
-            if !preventPlaudDowngrade && localStatus != incomingNote.transcriptStatus {
-                if let acceptedNote, localStatus == acceptedNote.transcriptStatus {
+            if !keptLocalTimeline && !preventPlaudDowngrade && localStatus != incomingNote.transcriptStatus {
+                if forceIncomingTimeline {
+                    updates.append(("transcriptStatus", incomingNote.transcriptStatus.databaseValue))
+                } else if let acceptedNote, localStatus == acceptedNote.transcriptStatus {
                     updates.append(("transcriptStatus", incomingNote.transcriptStatus.databaseValue))
                 } else if acceptedNote == nil {
                     let preservesBetterLocal = localHasTranscript || localStatus == TranscriptStatus.ready.rawValue
@@ -1604,8 +2269,10 @@ public struct SyncMeetingTransfer: Sendable {
             }
 
             let localDuration: Int = existing["durationSeconds"]
-            if localDuration != incomingNote.durationSeconds {
-                if let acceptedDuration = acceptedNote?.durationSeconds, localDuration == acceptedDuration {
+            if !keptLocalTimeline && localDuration != incomingNote.durationSeconds {
+                if forceIncomingTimeline {
+                    updates.append(("durationSeconds", incomingNote.durationSeconds.databaseValue))
+                } else if let acceptedDuration = acceptedNote?.durationSeconds, localDuration == acceptedDuration {
                     updates.append(("durationSeconds", incomingNote.durationSeconds.databaseValue))
                 } else if acceptedNote == nil && (isRecoveredWhisprPlaceholder || (localDuration == 0 && incomingNote.durationSeconds > 0)) {
                     updates.append(("durationSeconds", incomingNote.durationSeconds.databaseValue))
@@ -1705,6 +2372,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // 5. Manual title (`noteTitles`): never overwrite a locally changed or carried calendar title (U13, AC3, AC4).
+        var preservedLocalTitle = false
         let localTitle = try String.fetchOne(db, sql: "SELECT title FROM noteTitles WHERE id = ?", arguments: [noteKey])
         if !carriedCalendarTitle && localTitle != parsed.manualTitle {
             let canApply: Bool
@@ -1721,6 +2389,8 @@ public struct SyncMeetingTransfer: Sendable {
                     try db.execute(sql: "DELETE FROM noteTitles WHERE id = ?", arguments: [noteKey])
                     changed = true
                 }
+            } else if lastAccepted != nil && localTitle != lastAccepted?.manualTitle {
+                preservedLocalTitle = true
             }
         }
 
@@ -1736,9 +2406,11 @@ public struct SyncMeetingTransfer: Sendable {
         let incomingSummaryHasContent = parsed.summary
             .map { !$0.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false
         let incomingSummaryAccepted = parsed.summary?.accepted
-        if !carriedCalendarSummary && localSummaryAccepted != incomingSummaryAccepted {
+        if !keptLocalTimeline && !carriedCalendarSummary && localSummaryAccepted != incomingSummaryAccepted {
             let canApply: Bool
-            if let lastAccepted {
+            if forceIncomingTimeline {
+                canApply = true
+            } else if let lastAccepted {
                 canApply = (localSummaryAccepted == lastAccepted.summary)
             } else {
                 canApply = (localSummaryAccepted == nil) || (!localSummaryHasContent && incomingSummaryHasContent)
@@ -1776,10 +2448,9 @@ public struct SyncMeetingTransfer: Sendable {
             """, arguments: [noteKey]).map { row in
                 SyncLastAccepted.Continuation(recordingID: row["recordingID"], offsetUS: row["offsetUS"], gapUS: row["gapUS"])
             }
-        if existingConts != parsed.continuations {
-            let canApply = lastAccepted == nil
-                ? existingConts.isEmpty
-                : (existingConts == lastAccepted?.continuations)
+        if !keptLocalTimeline && existingConts != parsed.continuations {
+            let canApply = forceIncomingTimeline
+                || (lastAccepted == nil ? existingConts.isEmpty : (existingConts == lastAccepted?.continuations))
             if canApply {
                 try db.execute(sql: "DELETE FROM recordingContinuations WHERE noteID = ? AND completed = 1 AND piece IS NULL",
                                arguments: [noteKey])
@@ -1793,23 +2464,54 @@ public struct SyncMeetingTransfer: Sendable {
             }
         }
 
-        let accepted = SyncLastAccepted(
-            note: incomingNote.accepted,
-            manualTitle: parsed.manualTitle,
-            summary: incomingSummaryAccepted,
-            meeting: parsed.meeting,
-            noteMeeting: parsed.noteMeeting,
-            meetingPeople: remappedParticipants,
-            continuations: parsed.continuations,
-            recordingContentSHA256: recordingFingerprints?.contentSHA256 ?? lastAccepted?.recordingContentSHA256,
-            recordingAssignmentsSHA256: recordingFingerprints?.assignmentsSHA256 ?? lastAccepted?.recordingAssignmentsSHA256,
-            recordingGroupAssignmentDigests: recordingFingerprints?.groupAssignmentDigests ?? lastAccepted?.recordingGroupAssignmentDigests,
-            recordingLineEditDigests: recordingFingerprints?.lineEditDigests ?? lastAccepted?.recordingLineEditDigests,
-            recordingVoiceRejectionDigests: recordingFingerprints?.voiceRejectionDigests ?? lastAccepted?.recordingVoiceRejectionDigests,
+        // 9. When an incoming timeline edit superseded this Mac's local timeline (U9, AC2, AC3, P1 #2, P1 #3):
+        //    remove only superseded `recordingPieces` (preserving pieces still retained for 30 days in `cutPieces`)
+        //    and retire any losing local split second parts created on this Mac.
+        if replacedTimelineHistory != nil, let recordingID, try db.tableExists("recordingEdits") {
+            let recKey = recordingID.uuidString
+            if survivingCutPieceIDs.isEmpty {
+                try db.execute(sql: "DELETE FROM recordingPieces WHERE recordingID = ?", arguments: [recKey])
+            } else {
+                let placeholders = Array(repeating: "?", count: survivingCutPieceIDs.count).joined(separator: ",")
+                var args: [DatabaseValueConvertible] = [recKey]
+                args.append(contentsOf: survivingCutPieceIDs.sorted())
+                try db.execute(sql: "DELETE FROM recordingPieces WHERE recordingID = ? AND piece NOT IN (\(placeholders))",
+                               arguments: StatementArguments(args))
+            }
+            for (parentKey, losingTarget) in losingSplitTargets {
+                let losingNoteID = RecordingNote.id(losingTarget)
+                let mergeOp = UUID().uuidString
+                try db.execute(sql: """
+                    INSERT INTO recordingEdits(operation, kind, source, target, cutUS, people)
+                    VALUES (?, 'merge', ?, ?, 0, ?)
+                    """, arguments: [mergeOp, parentKey, losingTarget.uuidString, Data("{}".utf8)])
+                try Self.eraseRetiredSplitCard(
+                    recordingID: losingTarget,
+                    noteID: losingNoteID,
+                    moveNotesTo: noteID,
+                    in: db
+                )
+                try MeetDatabase.markSplitPartRetired(
+                    losingNoteID,
+                    stamp: stamp,
+                    receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                    in: db
+                )
+                retiredSplitRecordings.append(losingTarget)
+                changed = true
+            }
+        }
+
+        let accepted = Self.buildLastAccepted(
+            parsed: parsed,
+            remappedParticipants: remappedParticipants,
+            summaryAccepted: incomingSummaryAccepted,
+            recordingFingerprints: recordingFingerprints,
+            fallback: lastAccepted,
             peopleNames: acceptedPeopleNames,
             seenRevisions: seenRevisions
         )
-        return (changed, accepted)
+        return (changed, accepted, preservedLocalPersonName || preservedLocalTitle, retiredSplitRecordings)
     }
 
     private enum AcceptedPersonBaseline: Equatable {

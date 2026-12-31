@@ -57,11 +57,12 @@ enum TrimRules {
     /// not being recorded now; voice references and synced received recordings have no entry.
     /// `continuing`: why a «Continue» of this meeting blocks it (recorded now or still being joined).
     static func availability(recording: MeetNoteSummary?, recordingID: UUID?, source: TrimSourceState?,
-                             continuing: String?, libraryReady: Bool, editing: Bool) -> TrimAvailability {
+                             continuing: String?, libraryReady: Bool, editing: Bool,
+                             receivedMeetingEditsEnabled: Bool = ItemSync.enabled) -> TrimAvailability {
         guard let recording else { return .hidden }
-        if recording.isReceivedSync { return .hidden }
+        if recording.isReceivedSync && !receivedMeetingEditsEnabled { return .hidden }
         guard recordingID != nil else { return .unavailable(foreignReason) }
-        if case .received = source { return .hidden }
+        if case .received = source, !receivedMeetingEditsEnabled { return .hidden }
         if case .loaded(let facts) = source, facts.voiceReference { return .hidden }
         if let continuing { return .unavailable(continuing) }
         if recording.transcriptStatus == .recording { return .unavailable(recordingReason) }

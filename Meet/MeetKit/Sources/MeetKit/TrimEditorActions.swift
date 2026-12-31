@@ -15,7 +15,8 @@ extension MeetModel {
         return TrimRules.availability(recording: note.recording, recordingID: recordingID, source: source,
                                       continuing: controller?.continuationReason(card: note.id, recording: recordingID),
                                       libraryReady: controller?.store != nil && controller?.resetting == false,
-                                      editing: trimEditor?.working == true)
+                                      editing: trimEditor?.working == true,
+                                      receivedMeetingEditsEnabled: controller?.receivedMeetingEditsEnabled ?? ItemSync.enabled)
     }
 
     /// Reads the engine's facts for the open recording; the page calls it on every status or edit change.
@@ -23,7 +24,8 @@ extension MeetModel {
         guard let recording, let controller = recordings, let store = controller.store else { trimSource = nil; return }
         if trimSource?.recording != recording { trimSource = (recording, .loading) }
         let state: TrimSourceState
-        if (try? await controller.database.isReceivedSyncMeeting(RecordingNote.id(recording))) == true {
+        if !controller.receivedMeetingEditsEnabled,
+           (try? await controller.database.isReceivedSyncMeeting(RecordingNote.id(recording))) == true {
             state = .received
         } else {
             do { state = .loaded(try await store.recordingEditSource(recording)) }
@@ -73,7 +75,7 @@ extension MeetModel {
                 guard let self else { throw MeetingAudioError.unavailable }
                 do {
                     try await self.commitTrim(recording, cardID: note.id, action, at: cut,
-                                              basis: (transcript.revision, transcript.key))
+                                              basis: (transcript.revision, transcript.key, source.partsSignature))
                 } catch MeetReadError.invalid(let reason) where reason == MeetDatabase.recordingChanged {
                     // The recording changed after the window opened (an undo in Settings): nothing was cut;
                     // the window opens again on the current recording for the place to be chosen again.
@@ -113,7 +115,7 @@ extension MeetModel {
     /// Runs the confirmed action through the recording controller (split, cut before, or cut after).
     /// A refused edit is explained by the window, not the recording dialog.
     func commitTrim(_ recording: UUID, cardID: UUID, _ action: TrimAction, at cut: Int64,
-                    basis: (revision: Int64, key: ReviewKey)? = nil) async throws {
+                    basis: (revision: Int64, key: ReviewKey, partsSignature: String?)? = nil) async throws {
         guard let controller = recordings else { throw MeetingAudioError.unavailable }
         if let reason = controller.continuationReason(card: cardID, recording: recording) {
             throw MeetReadError.invalid(reason)

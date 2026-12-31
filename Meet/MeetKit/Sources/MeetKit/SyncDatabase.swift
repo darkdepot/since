@@ -153,8 +153,10 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     public var continuations: [Continuation]
     public var recordingContentSHA256: String?
     public var recordingAssignmentsSHA256: String?
+    public var recordingTimelineSHA256: String? = nil
     public var recordingGroupAssignmentDigests: [String: String]?
     public var recordingLineEditDigests: [String]?
+    public var recordingSourceLineEditDigests: [String]?
     public var recordingVoiceRejectionDigests: [String]?
     /// Last accepted display name per canonical local person ID, so renames on the origin Mac
     /// propagate to unmodified people on receiving Macs without overwriting local renames (U13).
@@ -283,7 +285,7 @@ extension MeetDatabase {
                                     rawNoteID,
                                     parentSync.accountHash,
                                     SyncMeetingFormat.current,
-                                    SyncMeetingFormat.current,
+                                    SyncMeetingFormat.legacy,
                                     sortTime,
                                     parentSync.updatedAt,
                                     parentSync.archive ? 1 : 0
@@ -345,19 +347,24 @@ extension MeetDatabase {
         }
     }
 
-    /// Own closed and processed meetings ready to upload for the confirmed account:
-    /// non-archive meetings first, plus already-migrated archive meetings marked dirty by late edits,
-    /// ordered newest first (U8, R2, U14, U1). Never matches rows with an empty/unknown or pending `accountHash`.
+    /// Own closed and processed meetings (plus dirty received meetings when `includeReceived` is true)
+    /// ready to upload for the confirmed account: non-archive meetings first, plus already-migrated
+    /// archive meetings marked dirty by late edits, ordered newest first (U8, U9, R2, U14, U1).
+    /// Never matches rows with an empty/unknown or pending `accountHash`.
     public func pendingUploadSyncMeetings(
         accountHash: String,
-        limit: Int = 100
+        limit: Int = 100,
+        includeReceived: Bool = ItemSync.enabled
     ) async throws -> [SyncMeetingRecord] {
         guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        let originFilter = includeReceived
+            ? "(s.origin = 'own' OR (s.origin = 'received' AND s.revision > 0 AND s.dirtyAt IS NOT NULL))"
+            : "s.origin = 'own'"
         return try await writer.read { db in
             try Row.fetchAll(db, sql: """
                 SELECT s.* FROM syncMeetings s
                 JOIN notes n ON n.id = s.noteID
-                WHERE s.origin = 'own'
+                WHERE \(originFilter)
                   AND s.accountHash = ?
                   AND s.deletedAt IS NULL
                   AND (s.archive = 0 OR (s.archive = 1 AND s.revision > 0 AND s.dirtyAt IS NOT NULL))
@@ -371,15 +378,21 @@ extension MeetDatabase {
         }
     }
 
-    /// True if any non-archive (`archive = 0`) own meeting for `accountHash` is awaiting text or audio upload (U1, AC1).
-    public func hasPendingNewSyncMeetings(accountHash: String) async throws -> Bool {
+    /// True if any non-archive (`archive = 0`) meeting for `accountHash` is awaiting text or audio upload (U1, AC1).
+    public func hasPendingNewSyncMeetings(
+        accountHash: String,
+        includeReceived: Bool = ItemSync.enabled
+    ) async throws -> Bool {
         guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return false }
+        let originFilter = includeReceived
+            ? "(s.origin = 'own' OR (s.origin = 'received' AND s.revision > 0 AND s.dirtyAt IS NOT NULL))"
+            : "s.origin = 'own'"
         return try await writer.read { db in
             try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(
                     SELECT 1 FROM syncMeetings s
                     JOIN notes n ON n.id = s.noteID
-                    WHERE s.origin = 'own'
+                    WHERE \(originFilter)
                       AND s.accountHash = ?
                       AND s.deletedAt IS NULL
                       AND s.archive = 0
@@ -527,7 +540,7 @@ extension MeetDatabase {
                 baseWriter: nil,
                 contentSHA256: "",
                 format: SyncMeetingFormat.current,
-                minReader: SyncMeetingFormat.current,
+                minReader: SyncMeetingFormat.legacy,
                 stage: .pending,
                 deletedAt: nil,
                 lastAccepted: nil,
@@ -541,14 +554,20 @@ extension MeetDatabase {
         }
     }
 
-    /// Own synced audio meetings for `accountHash` (used for metadata-only detection of `parts` edits, U6).
-    public func syncedOwnAudioSyncMeetings(accountHash: String) async throws -> [(record: SyncMeetingRecord, recordingID: UUID)] {
+    /// Synced audio meetings for `accountHash` (used for metadata-only detection of `parts` edits, U6, U9).
+    public func syncedOwnAudioSyncMeetings(
+        accountHash: String,
+        includeReceived: Bool = false
+    ) async throws -> [(record: SyncMeetingRecord, recordingID: UUID)] {
         guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        let originFilter = includeReceived
+            ? "(s.origin = 'own' OR (s.origin = 'received' AND s.revision > 0))"
+            : "s.origin = 'own'"
         return try await writer.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT s.*, n.plaudID AS notePlaudID FROM syncMeetings s
                 JOIN notes n ON n.id = s.noteID
-                WHERE s.origin = 'own'
+                WHERE \(originFilter)
                   AND s.accountHash = ?
                   AND s.stage = 'synced'
                   AND s.deletedAt IS NULL
@@ -585,20 +604,45 @@ extension MeetDatabase {
         }
     }
 
-    /// Own non-archive meetings for the confirmed account whose text is uploaded and whose audio tracks await
-    /// packing/upload/readback (U10, U14, U1). Ignores empty and `pending-account` rows.
-    public func pendingAudioUploadSyncMeetings(
+    /// Pending split-part retirement tombstones awaiting upload to iCloud (U9, AC2, AC3).
+    public func pendingRetirementTombstones(
         accountHash: String,
-        after cursor: (sortTime: String, noteID: UUID)? = nil,
         limit: Int = 100
     ) async throws -> [SyncMeetingRecord] {
         guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        return try await writer.read { db in
+            try Row.fetchAll(db, sql: """
+                SELECT * FROM syncMeetings
+                WHERE origin = 'own'
+                  AND accountHash = ?
+                  AND deletedAt IS NOT NULL
+                  AND minReader >= ?
+                  AND stage IN ('pending', 'uploading', 'quotaWait')
+                ORDER BY updatedAt ASC, noteID ASC
+                LIMIT ?
+                """, arguments: [accountHash, SyncMeetingFormat.receivedEditMinReader, limit]).compactMap(Self.decodeSyncMeeting)
+        }
+    }
+
+    /// Own non-archive meetings (plus edited received meetings when `includeReceived` is true)
+    /// for the confirmed account whose text is uploaded and whose audio tracks await
+    /// packing/upload/readback (U10, U14, U1, U9). Ignores empty and `pending-account` rows.
+    public func pendingAudioUploadSyncMeetings(
+        accountHash: String,
+        after cursor: (sortTime: String, noteID: UUID)? = nil,
+        limit: Int = 100,
+        includeReceived: Bool = ItemSync.enabled
+    ) async throws -> [SyncMeetingRecord] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        let originFilter = includeReceived
+            ? "(s.origin = 'own' OR (s.origin = 'received' AND s.revision > 0))"
+            : "s.origin = 'own'"
         return try await writer.read { db in
             if let cursor {
                 return try Row.fetchAll(db, sql: """
                     SELECT s.* FROM syncMeetings s
                     JOIN notes n ON n.id = s.noteID
-                    WHERE s.origin = 'own'
+                    WHERE \(originFilter)
                       AND s.accountHash = ?
                       AND s.archive = 0
                       AND s.stage = 'audioPending'
@@ -613,7 +657,7 @@ extension MeetDatabase {
             return try Row.fetchAll(db, sql: """
                 SELECT s.* FROM syncMeetings s
                 JOIN notes n ON n.id = s.noteID
-                WHERE s.origin = 'own'
+                WHERE \(originFilter)
                   AND s.accountHash = ?
                   AND s.archive = 0
                   AND s.stage = 'audioPending'
@@ -626,20 +670,27 @@ extension MeetDatabase {
         }
     }
 
-    /// Received meetings for the confirmed account with advertised remote `Audio` records, ordered newest first (R4, U10, U14).
-    /// Supports keyset pagination so collections larger than `limit` never starve older meetings.
+    /// Meetings for the confirmed account with advertised remote `Audio` records, ordered newest first (R4, U10, U14, U9).
+    /// When `includeOwnRemoteAudio` is true (K2), also includes synced `.own` meetings so the origin Mac downloads
+    /// updated audio after a peer Mac trims or splits its recording (AC1).
     public func receivedSyncMeetingsWithAudio(
         accountHash: String,
         after cursor: (sortTime: String, noteID: UUID)? = nil,
-        limit: Int = 100
+        limit: Int = 100,
+        includeOwnRemoteAudio: Bool = ItemSync.enabled
     ) async throws -> [SyncMeetingRecord] {
         guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        // Only download audio for meetings whose local edits are already synced (never overwrite
+        // locally trimmed/split audio waiting in the coalesce/upload queue, P1 #1).
+        let originFilter = includeOwnRemoteAudio
+            ? "(s.origin = 'received' OR s.origin = 'own') AND s.stage = 'synced' AND s.dirtyAt IS NULL AND s.deletedAt IS NULL"
+            : "s.origin = 'received' AND s.stage = 'synced' AND s.dirtyAt IS NULL AND s.deletedAt IS NULL"
         return try await writer.read { db in
             if let cursor {
                 return try Row.fetchAll(db, sql: """
                     SELECT s.* FROM syncMeetings s
                     JOIN notes n ON n.id = s.noteID
-                    WHERE s.origin = 'received'
+                    WHERE \(originFilter)
                       AND s.accountHash = ?
                       AND s.audioRefs <> '[]'
                       AND n.plaudID GLOB 'whispr:*'
@@ -652,7 +703,7 @@ extension MeetDatabase {
             return try Row.fetchAll(db, sql: """
                 SELECT s.* FROM syncMeetings s
                 JOIN notes n ON n.id = s.noteID
-                WHERE s.origin = 'received'
+                WHERE \(originFilter)
                   AND s.accountHash = ?
                   AND s.audioRefs <> '[]'
                   AND n.plaudID GLOB 'whispr:*'
@@ -661,6 +712,49 @@ extension MeetDatabase {
                 LIMIT ?
                 """, arguments: [accountHash, limit]).compactMap(Self.decodeSyncMeeting)
         }
+    }
+
+    /// Marks a split second part for tombstone retirement (U9, AC2, AC3, P2 #9):
+    /// if the part was already published (`revision > 0`) or its first upload is currently in flight
+    /// (`stage == .uploading`), converts its `syncMeetings` row into a pending retirement tombstone;
+    /// otherwise deletes the never-uploaded `syncMeetings` row cleanly.
+    @discardableResult
+    static func markSplitPartRetired(
+        _ noteID: UUID,
+        stamp: String,
+        receivedMeetingEditsEnabled: Bool,
+        in db: Database
+    ) throws -> Bool {
+        if receivedMeetingEditsEnabled,
+           let existing = try Self.syncMeeting(noteID, in: db),
+           (existing.revision > 0 || existing.stage == .uploading),
+           !existing.accountHash.isEmpty {
+            let retired = SyncMeetingRecord(
+                noteID: noteID,
+                accountHash: existing.accountHash,
+                origin: .own,
+                revision: existing.revision,
+                writer: existing.writer,
+                baseRevision: existing.baseRevision,
+                baseWriter: existing.baseWriter,
+                contentSHA256: "",
+                format: SyncMeetingFormat.current,
+                minReader: max(SyncMeetingFormat.receivedEditMinReader, existing.minReader),
+                stage: .pending,
+                deletedAt: stamp,
+                lastAccepted: existing.lastAccepted,
+                sortTime: existing.sortTime,
+                updatedAt: stamp,
+                audioRefs: existing.audioRefs,
+                archive: false,
+                dirtySeq: existing.dirtySeq + 1,
+                dirtyAt: nil
+            )
+            try Self.saveSyncMeeting(retired, in: db)
+            return true
+        }
+        try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID = ?", arguments: [noteID.uuidString])
+        return false
     }
 
     /// Persists the updated sync record and atomically enqueues any superseded `Audio` records for deletion (U10).
@@ -676,6 +770,41 @@ extension MeetDatabase {
         let timestamp = Self.timestamp(now)
         return try await writer.write { db in
             let current = try Self.syncMeeting(record.noteID, in: db)
+            // P2 #9: If the split second part was retired/undone while its first upload was in flight,
+            // preserve the retirement tombstone (`deletedAt != nil`, `stage = .pending`, `minReader >= 2`)
+            // while recording the just-saved server revision so the next pass immediately retires it in cloud.
+            if let current, let retiredAt = current.deletedAt, !retiredAt.isEmpty {
+                let tombstone = SyncMeetingRecord(
+                    noteID: record.noteID,
+                    accountHash: record.accountHash,
+                    origin: .own,
+                    revision: record.revision,
+                    writer: record.writer,
+                    baseRevision: record.baseRevision,
+                    baseWriter: record.baseWriter,
+                    contentSHA256: "",
+                    format: SyncMeetingFormat.current,
+                    minReader: max(SyncMeetingFormat.receivedEditMinReader, current.minReader, record.minReader),
+                    stage: .pending,
+                    deletedAt: retiredAt,
+                    lastAccepted: current.lastAccepted ?? record.lastAccepted,
+                    sortTime: current.sortTime.isEmpty ? record.sortTime : current.sortTime,
+                    updatedAt: timestamp,
+                    audioRefs: record.audioRefs,
+                    archive: false,
+                    dirtySeq: max(current.dirtySeq, startingDirtySeq + 1),
+                    dirtyAt: nil
+                )
+                try Self.saveSyncMeeting(tombstone, in: db)
+                let kept = Set(tombstone.audioRefs.map(\.recordName))
+                for name in recordNames where !name.isEmpty && !kept.contains(name) {
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO syncAudioDeletions(recordName, createdAt)
+                        VALUES (?, ?)
+                        """, arguments: [name, timestamp])
+                }
+                return true
+            }
             let hasConcurrentEdit = (current?.dirtySeq ?? startingDirtySeq) > startingDirtySeq
             let stage: SyncMeetingStage = (hasConcurrentEdit && record.stage != .needsUpdate) ? .pending : record.stage
             let dirtySeq = current?.dirtySeq ?? startingDirtySeq
@@ -702,7 +831,8 @@ extension MeetDatabase {
                 dirtyAt: dirtyAt
             )
             try Self.saveSyncMeeting(nextRecord, in: db)
-            for name in recordNames where !name.isEmpty {
+            let kept = nextRecord.deletedAt == nil ? Set(nextRecord.audioRefs.map(\.recordName)) : []
+            for name in recordNames where !name.isEmpty && !kept.contains(name) {
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO syncAudioDeletions(recordName, createdAt)
                     VALUES (?, ?)
@@ -721,7 +851,8 @@ extension MeetDatabase {
         let timestamp = Self.timestamp(now)
         try await writer.write { db in
             try Self.saveSyncMeeting(record, in: db)
-            for name in recordNames where !name.isEmpty {
+            let kept = record.deletedAt == nil ? Set(record.audioRefs.map(\.recordName)) : []
+            for name in recordNames where !name.isEmpty && !kept.contains(name) {
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO syncAudioDeletions(recordName, createdAt)
                     VALUES (?, ?)
@@ -730,16 +861,23 @@ extension MeetDatabase {
         }
     }
 
-    /// Shared dirty update for own synced meetings matching `whereClause`, keeping the earliest `dirtyAt`.
+    /// Shared dirty update for synced meetings matching `whereClause`, keeping the earliest `dirtyAt`.
+    /// When `includeReceived` is false (default when `ItemSync.enabled == false`), only `origin = 'own'`
+    /// meetings are marked dirty (K1/U15). When true, received meetings with `revision > 0` are also
+    /// marked dirty so speaker/name edits propagate with raised `minReader` (U9).
     @discardableResult
-    private static func markOwnSyncMeetingsDirty(
+    private static func markSyncMeetingsDirty(
         whereClause: String,
         filterArgument: String,
         dirtyAt dirtyAtTimestamp: String,
         now: Date,
+        includeReceived: Bool = false,
         in db: Database
     ) throws -> Bool {
         let stamp = Self.timestamp(now)
+        let originClause = includeReceived
+            ? "(origin = 'own' OR (origin = 'received' AND revision > 0))"
+            : "origin = 'own'"
         try db.execute(sql: """
             UPDATE syncMeetings
             SET stage = CASE
@@ -755,7 +893,7 @@ extension MeetDatabase {
                     ELSE dirtyAt
                 END,
                 updatedAt = ?
-            WHERE origin = 'own'
+            WHERE \(originClause)
               AND accountHash <> ''
               AND deletedAt IS NULL
               AND stage <> 'needsUpdate'
@@ -778,11 +916,24 @@ extension MeetDatabase {
     /// Pre-sync meetings (absent from `syncMeetings`) and received meetings are never marked.
     @discardableResult
     static func markOwnSyncMeetingDirty(_ noteID: UUID, at date: Date, in db: Database) throws -> Bool {
-        try markOwnSyncMeetingsDirty(
+        try markSyncMeetingsDirty(
             whereClause: "noteID = ?",
             filterArgument: noteID.uuidString,
             dirtyAt: Self.timestamp(date),
             now: date,
+            includeReceived: false,
+            in: db
+        )
+    }
+
+    @discardableResult
+    static func markSyncMeetingDirty(_ noteID: UUID, at date: Date, includeReceived: Bool, in db: Database) throws -> Bool {
+        try markSyncMeetingsDirty(
+            whereClause: "noteID = ?",
+            filterArgument: noteID.uuidString,
+            dirtyAt: Self.timestamp(date),
+            now: date,
+            includeReceived: includeReceived,
             in: db
         )
     }
@@ -790,11 +941,12 @@ extension MeetDatabase {
     /// Marks an existing own synced meeting dirty using the earliest of its current `dirtyAt` and `dirtyAtTimestamp`.
     @discardableResult
     static func markOwnSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date, in db: Database) throws -> Bool {
-        try markOwnSyncMeetingsDirty(
+        try markSyncMeetingsDirty(
             whereClause: "noteID = ?",
             filterArgument: noteID.uuidString,
             dirtyAt: dirtyAtTimestamp,
             now: now,
+            includeReceived: false,
             in: db
         )
     }
@@ -802,9 +954,23 @@ extension MeetDatabase {
     /// Marks an existing own synced meeting dirty and notifies `CloudSyncService` after commit.
     @discardableResult
     public func markOwnSyncMeetingDirty(_ noteID: UUID, at date: Date? = nil) async throws -> Bool {
+        try await markSyncMeetingDirty(noteID, at: date, includeReceived: false)
+    }
+
+    /// Marks an existing synced meeting dirty (optionally including received meetings when `includeReceived`
+    /// is true, U9/U15) and notifies `CloudSyncService` after commit.
+    @discardableResult
+    public func markSyncMeetingDirty(_ noteID: UUID, at date: Date? = nil, includeReceived: Bool = ItemSync.enabled) async throws -> Bool {
         let effectiveDate = date ?? syncClock()
         let changed = try await writer.write { db in
-            try Self.markOwnSyncMeetingDirty(noteID, at: effectiveDate, in: db)
+            try Self.markSyncMeetingsDirty(
+                whereClause: "noteID = ?",
+                filterArgument: noteID.uuidString,
+                dirtyAt: Self.timestamp(effectiveDate),
+                now: effectiveDate,
+                includeReceived: includeReceived,
+                in: db
+            )
         }
         if changed { notifySyncDirty() }
         return changed
@@ -812,34 +978,53 @@ extension MeetDatabase {
 
     @discardableResult
     func markOwnSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date? = nil) async throws -> Bool {
+        try await markSyncMeetingDirty(noteID, dirtyAt: dirtyAtTimestamp, now: now, includeReceived: false)
+    }
+
+    @discardableResult
+    func markSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date? = nil, includeReceived: Bool = ItemSync.enabled) async throws -> Bool {
         let effectiveDate = now ?? syncClock()
         return try await writer.write { db in
-            try Self.markOwnSyncMeetingDirty(noteID, dirtyAt: dirtyAtTimestamp, now: effectiveDate, in: db)
+            try Self.markSyncMeetingsDirty(
+                whereClause: "noteID = ?",
+                filterArgument: noteID.uuidString,
+                dirtyAt: dirtyAtTimestamp,
+                now: effectiveDate,
+                includeReceived: includeReceived,
+                in: db
+            )
         }
     }
 
     /// Marks all own synced meetings linked to a calendar meeting dirty.
     @discardableResult
     static func markOwnSyncMeetingsDirty(forMeeting meetingID: UUID, at date: Date, in db: Database) throws -> Bool {
-        try markOwnSyncMeetingsDirty(
+        try markSyncMeetingsDirty(
             whereClause: "noteID IN (SELECT noteID FROM noteMeetings WHERE meetingID = ?)",
             filterArgument: meetingID.uuidString,
             dirtyAt: Self.timestamp(date),
             now: date,
+            includeReceived: false,
             in: db
         )
     }
 
-    /// Marks all own synced meetings mentioning `personID` via calendar participants dirty,
+    /// Marks synced meetings mentioning `personID` via calendar participants dirty,
     /// and durably records `personID` in `syncDirtyPeople` so `CloudSyncService` can also
-    /// mark own synced meetings referencing `personID` in `localcalls.sqlite`.
+    /// mark synced meetings referencing `personID` in `localcalls.sqlite`.
     @discardableResult
     static func markOwnSyncMeetingsDirty(forPerson personID: UUID, at date: Date, in db: Database) throws -> Bool {
-        guard try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM syncMeetings WHERE origin = 'own' AND accountHash <> '')") == true else {
+        guard try Bool.fetchOne(db, sql: """
+            SELECT EXISTS(
+                SELECT 1 FROM syncMeetings
+                WHERE (origin = 'own' OR (origin = 'received' AND revision > 0))
+                  AND accountHash <> ''
+            )
+            """) == true else {
             return false
         }
         let stamp = Self.timestamp(date)
-        try markOwnSyncMeetingsDirty(
+        try markSyncMeetingsDirty(
             whereClause: """
                 noteID IN (
                     SELECT nm.noteID
@@ -851,6 +1036,7 @@ extension MeetDatabase {
             filterArgument: personID.uuidString,
             dirtyAt: stamp,
             now: date,
+            includeReceived: ItemSync.enabled,
             in: db
         )
         try db.execute(sql: """
@@ -916,6 +1102,7 @@ extension MeetDatabase {
         now: Date,
         dirtyAt: String? = nil,
         archive: Bool = false,
+        minReader: Int = SyncMeetingFormat.legacy,
         in db: Database
     ) throws {
         guard try syncMeeting(noteID, in: db) == nil else { return }
@@ -929,7 +1116,7 @@ extension MeetDatabase {
             baseWriter: nil,
             contentSHA256: "",
             format: SyncMeetingFormat.current,
-            minReader: SyncMeetingFormat.current,
+            minReader: minReader,
             stage: .pending,
             deletedAt: nil,
             lastAccepted: nil,
@@ -985,13 +1172,13 @@ extension MeetDatabase {
         }
     }
 
-    /// Resets any own rows left in `.uploading` after an unexpected termination back to `.pending`.
+    /// Resets any rows left in `.uploading` after an unexpected termination back to `.pending`.
     public func recoverUploadingSyncMeetings(now: Date = Date()) async throws {
         try await writer.write { db in
             try db.execute(sql: """
                 UPDATE syncMeetings
                 SET stage = 'pending', updatedAt = ?
-                WHERE origin = 'own' AND stage = 'uploading'
+                WHERE stage = 'uploading'
                 """, arguments: [Self.timestamp(now)])
         }
     }
@@ -1145,5 +1332,12 @@ extension MeetDatabase {
                 record.dirtyAt,
                 record.archive ? 1 : 0
             ])
+        // If a live meeting references an audio record that was previously queued for deletion
+        // (e.g. restored or re-referenced by another Mac), cancel the stale deletion immediately.
+        if record.deletedAt == nil {
+            for ref in record.audioRefs where !ref.recordName.isEmpty {
+                try db.execute(sql: "DELETE FROM syncAudioDeletions WHERE recordName = ?", arguments: [ref.recordName])
+            }
+        }
     }
 }

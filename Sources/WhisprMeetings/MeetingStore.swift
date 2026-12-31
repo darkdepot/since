@@ -262,13 +262,57 @@ public struct MeetingStore: Sendable {
                         && ((try? PCMClock.frame(part.startUS)).map { $0 + Int64(part.sampleCount) <= existing.frames } ?? false)
                 }
             }
+            // Distinguish two cases when WAVs are missing or mismatched:
+            // (a) Timeline replaced by a peer (`.stale-<channel>` backup present), undownloaded `.remote`
+            //     copy with missing/degraded parts, or ZERO WAVs on disk: refuse rather than encoding silence.
+            // (b) Own recording with no other copy (`existing == nil`) where at least one WAV exists on disk
+            //     and another part was lost/quarantined: allow packing with honest `.unreadable` gaps.
+            let fm = FileManager.default
+            if (try? MeetingDatabase.hasDirectory(disk.staleAudioFolder(id, channel))) == true {
+                throw MeetingAudioError.audioNotDownloaded
+            }
+            var existingWAVCount = 0
+            var missingNumbers = Set<Int>()
+            for part in snapshot.track.parts {
+                if fm.fileExists(atPath: part.file.path) {
+                    existingWAVCount += 1
+                    if let inspected = try? PartFile.inspect(part.file, channel: channel) {
+                        if inspected.sampleCount != part.sampleCount
+                            || inspected.startUS != part.startUS
+                            || inspected.number != part.number {
+                            // Valid sealed WAV from a pre-replacement timeline — never pack stale parts as silence.
+                            throw snapshot.existing?.state == .remote
+                                ? MeetingAudioError.audioNotDownloaded
+                                : MeetingAudioError.invalidWAV
+                        }
+                        if let existing = snapshot.existing, existing.state == .remote,
+                           inspected.sha256 != part.sha256,
+                           !existing.unreadableParts.contains(part.number) {
+                            throw MeetingAudioError.audioNotDownloaded
+                        }
+                    } else if let existing = snapshot.existing, existing.state == .remote,
+                              !existing.unreadableParts.contains(part.number) {
+                        throw MeetingAudioError.audioNotDownloaded
+                    }
+                } else {
+                    missingNumbers.insert(part.number)
+                }
+            }
+            if existingWAVCount == 0 {
+                if let existing = snapshot.existing, existing.state != .remote {
+                    throw MeetingAudioError.invalidWAV
+                }
+                throw MeetingAudioError.audioNotDownloaded
+            }
+            if let existing = snapshot.existing, existing.state == .remote,
+               wouldDegrade(existing, unreadable: missingNumbers) {
+                throw MeetingAudioError.audioNotDownloaded
+            }
             // Fast check before encoding: if an intact packed copy exists and any WAV it covers is missing,
             // refuse rather than replacing the only surviving audio with silence (even after appendRecording).
-            if let existing = snapshot.existing, existingIntact(existing) {
-                let missingNumbers = Set(snapshot.track.parts.compactMap { part -> Int? in
-                    FileManager.default.fileExists(atPath: part.file.path) ? nil : part.number
-                })
-                if wouldDegrade(existing, unreadable: missingNumbers) { throw MeetingAudioError.invalidWAV }
+            if let existing = snapshot.existing, existingIntact(existing),
+               wouldDegrade(existing, unreadable: missingNumbers) {
+                throw MeetingAudioError.invalidWAV
             }
 
             let encoded = try PackedAudioCodec.encode(
@@ -278,6 +322,10 @@ public struct MeetingStore: Sendable {
                 to: temporary,
                 isCancelled: isCancelled
             )
+            // Never commit a 100%-silent packed file when zero parts were readable.
+            if encoded.unreadablePartNumbers.count == snapshot.track.parts.count {
+                throw MeetingAudioError.invalidWAV
+            }
             // Never degrade an existing intact packed copy with newly unreadable/missing source WAVs.
             if let existing = snapshot.existing,
                wouldDegrade(existing, unreadable: encoded.unreadablePartNumbers),
@@ -505,7 +553,7 @@ public struct MeetingStore: Sendable {
             if isCancelled() { throw CancellationError() }
 
             let destination = disk.packedFile(id, channel)
-            return try disk.db.write { db -> PackedAudio in
+            let (installedAudio, shouldCleanStaleWAVDir) = try disk.db.write { db -> (PackedAudio, Bool) in
                 guard try !MeetingDatabase.hasConflictingJournal(db, meetings: [id.uuidString]) else {
                     throw MeetingAudioError.busy
                 }
@@ -525,17 +573,50 @@ public struct MeetingStore: Sendable {
                     INSERT OR REPLACE INTO packedAudio(meeting, channel, sha256, frames, verifiedAt, state, keepOriginal, unreadableParts)
                     VALUES (?, ?, ?, ?, NULL, ?, 0, NULL)
                     """, arguments: [id.uuidString, channel.rawValue, normalizedSHA, expectedFrames, PackedAudioState.ready.rawValue])
-                return PackedAudio(
-                    meeting: id,
-                    channel: channel,
-                    file: destination,
-                    sha256: normalizedSHA,
-                    frames: expectedFrames,
-                    verifiedAt: nil,
-                    state: .ready,
-                    keepOriginal: false
+                let wavDir = disk.folder(id, channel)
+                var staleWAVDir = false
+                if try MeetingDatabase.hasDirectory(wavDir) {
+                    let rec = try disk.snapshot(id, in: db)
+                    let parts = rec.tracks.first(where: { $0.channel == channel })?.parts ?? []
+                    let allMatch = !parts.isEmpty && parts.allSatisfy { part in
+                        guard let inspected = try? PartFile.inspect(part.file, channel: channel) else { return false }
+                        return inspected.sha256 == part.sha256 && inspected.sampleCount == part.sampleCount
+                    }
+                    staleWAVDir = !allMatch
+                }
+                return (
+                    PackedAudio(
+                        meeting: id,
+                        channel: channel,
+                        file: destination,
+                        sha256: normalizedSHA,
+                        frames: expectedFrames,
+                        verifiedAt: nil,
+                        state: .ready,
+                        keepOriginal: false
+                    ),
+                    staleWAVDir
                 )
             }
+            // Only remove stale backup / mismatched WAV directories AFTER the replacement m4a is written,
+            // verified, renamed into place, AND committed in SQLite.
+            var removedStale = false
+            let staleDir = disk.staleAudioFolder(id, channel)
+            if (try? MeetingDatabase.hasDirectory(staleDir)) == true {
+                try? FileManager.default.removeItem(at: staleDir)
+                removedStale = true
+            }
+            if shouldCleanStaleWAVDir {
+                let wavDir = disk.folder(id, channel)
+                if (try? MeetingDatabase.hasDirectory(wavDir)) == true {
+                    try? FileManager.default.removeItem(at: wavDir)
+                    removedStale = true
+                }
+            }
+            if removedStale {
+                try? PartFile.syncDirectory(meetingDir)
+            }
+            return installedAudio
         }
         await levels.close(id, channel: channel)
         return installed

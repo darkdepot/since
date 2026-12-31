@@ -41,6 +41,7 @@ extension CallRecording: MeetingCapture {
 @MainActor @Observable final class MeetingRecording {
     let settings: RecordingSettings
     let database: MeetDatabase
+    let receivedMeetingEditsEnabled: Bool
     private let request: () async -> RecordingDevices
     private let capture: (UInt32, MeetingStore, UUID) async throws -> any MeetingCapture
     private let now: () -> SuspendingClock.Instant
@@ -127,6 +128,7 @@ extension CallRecording: MeetingCapture {
     var canRequestRecording: Bool { canStart || (idle && libraryUnavailable) }
 
     init(database: MeetDatabase, settings: RecordingSettings,
+         receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
          now: @escaping () -> SuspendingClock.Instant = { .now },
          microphoneUpdates: (() async -> AsyncStream<MicrophoneSample>)? = nil,
          request: @escaping () async -> RecordingDevices = {
@@ -138,6 +140,7 @@ extension CallRecording: MeetingCapture {
          }) {
         self.database = database
         self.settings = settings
+        self.receivedMeetingEditsEnabled = receivedMeetingEditsEnabled
         seenStopRestarts = settings.preferences.stopRestarts
         self.now = now
         self.microphoneUpdates = microphoneUpdates
@@ -627,6 +630,19 @@ extension CallRecording: MeetingCapture {
                                                                                 voiceNamingEnabled: settings.voiceNamingEnabled),
                                                 excluding: excluded.union(continuationIDs),
                                                 voiceMemoryEnabled: settings.voiceNamingEnabled)
+            processor.onVoiceFingerprintsSaved = { [weak self] meetings in
+                guard let self else { return }
+                let includeReceived = self.receivedMeetingEditsEnabled
+                let db = self.database
+                Task {
+                    for recordingID in meetings {
+                        _ = try? await db.markSyncMeetingDirty(
+                            RecordingNote.id(recordingID),
+                            includeReceived: includeReceived
+                        )
+                    }
+                }
+            }
             // A skipped recording keeps its intent and continuation link for the next open.
             var keep = Set(ids).union(skippedRecordings)
             for link in links where !skippedRecordings.contains(link.id) {
@@ -835,14 +851,29 @@ extension CallRecording: MeetingCapture {
     }
 
     func reconcile(_ id: UUID, in store: MeetingStore) async throws {
-        let revision = try await database.writer.read { db -> Int64? in
-            guard try !MeetDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
+        let cardID = RecordingNote.id(id)
+        let state = try await database.writer.read { db -> (revision: Int64?, retiredSplit: Bool) in
+            guard try !MeetDatabase.editLocked(cardID, in: db) else { return (nil, false) }
             // An undone split's second part lives on in the first; the engine erases it at cleanup.
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEdits WHERE kind='merge' AND target=?",
-                                   arguments: [id.uuidString]) == nil else { return nil }
-            return try MeetDatabase.recordingRevision(id, in: db)
+                                   arguments: [id.uuidString]) == nil else { return (nil, false) }
+            // P1 #6: If a crash happened right after `meet.sqlite` retired a split second part and before
+            // `localcalls.sqlite` deleted the recording, finish deleting it instead of resurrecting the card.
+            if let sync = try MeetDatabase.syncMeeting(cardID, in: db),
+               let deletedAt = sync.deletedAt, !deletedAt.isEmpty,
+               sync.minReader >= SyncMeetingFormat.receivedEditMinReader,
+               try Int.fetchOne(db, sql: "SELECT 1 FROM notes WHERE id=?", arguments: [cardID.uuidString]) == nil {
+                return (nil, true)
+            }
+            return (try MeetDatabase.recordingRevision(id, in: db), false)
         }
-        guard let revision else { return }
+        if state.retiredSplit {
+            if (try? await store.isSplitChild(id)) == true {
+                try await store.deleteRetiredSplitMeeting(id)
+            }
+            return
+        }
+        guard let revision = state.revision else { return }
         if try database.isDeleted(RecordingNote.source(id)) { return }
         if pendingJoins[id] != nil, let scheduler {
             guard !joining.contains(id) else { return }
@@ -852,6 +883,20 @@ extension CallRecording: MeetingCapture {
         let run = try await store.analysisRun(for: id)
         let durationUS = recording.durationUS
         if try !database.containsNote(for: RecordingNote.source(id)) {
+            let retiredWhileInFlight = try await database.writer.read { db -> Bool in
+                guard let sync = try MeetDatabase.syncMeeting(cardID, in: db),
+                      let deletedAt = sync.deletedAt, !deletedAt.isEmpty,
+                      sync.minReader >= SyncMeetingFormat.receivedEditMinReader else {
+                    return false
+                }
+                return true
+            }
+            if retiredWhileInFlight {
+                if (try? await store.isSplitChild(id)) == true {
+                    try? await store.deleteRetiredSplitMeeting(id)
+                }
+                return
+            }
             let start: Date
             if let stop = try await store.firstRecordingStop(for: id) {
                 start = stop.addingTimeInterval(-Double(durationUS) / 1_000_000)
@@ -938,7 +983,10 @@ extension CallRecording: MeetingCapture {
             do {
                 let affected = try await store.forget(externalID: id.uuidString)
                 for recordingID in affected {
-                    _ = try? await database.markOwnSyncMeetingDirty(RecordingNote.id(recordingID))
+                    _ = try? await database.markSyncMeetingDirty(
+                        RecordingNote.id(recordingID),
+                        includeReceived: receivedMeetingEditsEnabled
+                    )
                 }
                 pending.formUnion(affected)
                 try await database.finishForgetting(id)
@@ -1027,7 +1075,10 @@ extension CallRecording: MeetingCapture {
             do { try await assign(person, to: target, in: transcript, store: store) }
             catch { throw AssignmentError.personCreated }
         }
-        _ = try? await database.markOwnSyncMeetingDirty(RecordingNote.id(key.meetingID))
+        _ = try? await database.markSyncMeetingDirty(
+            RecordingNote.id(key.meetingID),
+            includeReceived: receivedMeetingEditsEnabled
+        )
         failedUpdates.remove(key.meetingID)
         scheduleUpdate([key.meetingID])
     }
@@ -1059,13 +1110,16 @@ extension MeetingRecording {
     /// Returns the new recording ID for a split, the joined first part for an undo, the piece ID otherwise.
     /// An unavailable undo throws its reason as `MeetReadError.invalid`.
     @discardableResult
-    /// `basis`: the transcript a boundary was chosen on (the trim window). An edit since then refuses
+    /// `basis`: the transcript a boundary was chosen on (the trim window). An edit since then —
+    /// including a remote timeline replacement that kept the same `runID` (P2 #10) — refuses
     /// the old boundary before anything is written (`MeetDatabase.recordingChanged`).
-    func editRecording(_ id: UUID, _ action: RecordingEdit, basis: (revision: Int64, key: ReviewKey)? = nil,
-                       now: Date = Date()) async throws -> UUID {
+    func editRecording(_ id: UUID, _ action: RecordingEdit, basis: (revision: Int64, key: ReviewKey, partsSignature: String?)? = nil,
+                       now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> UUID {
         guard let store else { throw MeetingAudioError.unavailable }
-        guard try await !database.isReceivedSyncMeeting(RecordingNote.id(id)) else {
-            throw MeetReadError.invalid(TrimRules.foreignReason)
+        if !receivedMeetingEditsEnabled {
+            guard try await !database.isReceivedSyncMeeting(RecordingNote.id(id)) else {
+                throw MeetReadError.invalid(TrimRules.foreignReason)
+            }
         }
         guard !resetting, !deleting.contains(id), !editingSpeaker, !editingRecording else {
             throw MeetReadError.invalid(MeetDatabase.editInProgress)
@@ -1080,6 +1134,12 @@ extension MeetingRecording {
             let revision = try await database.writer.read { try MeetDatabase.recordingRevision(id, in: $0) }
             guard revision == basis.revision, try await store.analysisRun(for: id).key == basis.key else {
                 throw MeetReadError.invalid(MeetDatabase.recordingChanged)
+            }
+            if let expectedParts = basis.partsSignature, !expectedParts.isEmpty {
+                let currentParts = try await store.partsSignature(for: id)
+                guard currentParts == expectedParts else {
+                    throw MeetReadError.invalid(MeetDatabase.recordingChanged)
+                }
             }
         }
         var undo: (first: UUID, second: UUID, people: [String: String])?
@@ -1122,14 +1182,18 @@ extension MeetingRecording {
             try Task.checkCancellation()
             switch action {
             case .split(let cut):
-                edit = try await store.splitRecording(id, at: cut, into: target, operation: operation)
+                edit = try await store.splitRecording(id, at: cut, into: target, operation: operation,
+                                                      editedAt: editedAt, writer: writer)
             case .trim(let edge, let cut):
-                edit = try await store.trimRecording(id, edge, at: cut, operation: operation, now: now)
+                edit = try await store.trimRecording(id, edge, at: cut, operation: operation, now: now,
+                                                     editedAt: editedAt, writer: writer)
             case .restore(let piece):
-                edit = try await store.restorePiece(piece, to: id, operation: operation, now: now)
+                edit = try await store.restorePiece(piece, to: id, operation: operation, now: now,
+                                                    editedAt: editedAt, writer: writer)
             case .undoSplit:
                 guard let undo else { throw MeetReadError.notFound }
-                edit = try await store.mergeRecording(undo.first, undo.second, people: undo.people, operation: operation, now: now)
+                edit = try await store.mergeRecording(undo.first, undo.second, people: undo.people, operation: operation,
+                                                      now: now, editedAt: editedAt, writer: writer)
             }
         } catch {
             try await database.clearRecordingEdit(operation)
@@ -1160,7 +1224,8 @@ extension MeetingRecording {
         do {
             guard !edit.meetRejected else { throw MeetReadError.notFound }
             try await database.applyRecordingEdit(edit, in: store, calendar: calendarContext,
-                                                  showVoiceNames: settings.voiceNamingEnabled)
+                                                  showVoiceNames: settings.voiceNamingEnabled,
+                                                  receivedMeetingEditsEnabled: receivedMeetingEditsEnabled)
         } catch {
             // A transient write failure leaves both journals intact for launch recovery.
             let retry = (error as? DatabaseError).map {

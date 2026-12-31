@@ -553,6 +553,8 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
         meetingID = recording.id
         try await seed.disk.db.write { db in
             try db.execute(sql: """
+                DROP TABLE IF EXISTS cut_packedAudio;
+                DROP TABLE IF EXISTS meetingTimeline;
                 DROP TABLE packedAudio;
                 DROP TABLE recordingJoins;
                 CREATE TABLE recordingJoins(
@@ -574,7 +576,11 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let addedBackups = Set(try FileManager.default.contentsOfDirectory(atPath: backupsDir.path)).subtracting(beforeBackups)
     let before23Name = try #require(addedBackups.first { $0.hasPrefix("before-23-") })
     let before24Name = try #require(addedBackups.first { $0.hasPrefix("before-24-") })
-    #expect(addedBackups.count == 2)
+    let before25Name = try #require(addedBackups.first { $0.hasPrefix("before-25-") })
+    let before26Name = try #require(addedBackups.first { $0.hasPrefix("before-26-") })
+    #expect(addedBackups.count == 4)
+    #expect(!before25Name.isEmpty)
+    #expect(!before26Name.isEmpty)
 
     // `before-23-*` holds the exact v22 schema and existing meeting data.
     let v22Backup = try DatabaseQueue(path: backupsDir.appending(path: before23Name).path)
@@ -594,9 +600,9 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     }
     try v23Backup.close()
 
-    // Migrated DB is v24 with `packedAudio` table and preserves existing meeting & audio.
+    // Migrated DB is v26 with `packedAudio` table and preserves existing meeting & audio.
     try await migrated.disk.db.read { db throws -> Void in
-        #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 24)
+        #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 26)
         #expect(try db.tableExists("packedAudio"))
     }
     let loaded = try await migrated.recording(meetingID)
@@ -627,7 +633,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
             // Two joins on the same run verify main's v23 schema shape (no UNIQUE on `run`).
             try db.execute(sql: "INSERT INTO recordingJoins(part, run, offsetUS) VALUES (?, ?, 3000000), (?, ?, 6000000)",
                            arguments: [partA, runID.uuidString, partB, runID.uuidString])
-            try db.execute(sql: "DROP TABLE packedAudio; PRAGMA user_version=23")
+            try db.execute(sql: "DROP TABLE IF EXISTS cut_packedAudio; DROP TABLE IF EXISTS meetingTimeline; DROP TABLE packedAudio; PRAGMA user_version=23")
         }
         try await seed.close()
     }
@@ -640,7 +646,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
 
     let addedBackups = Set(try FileManager.default.contentsOfDirectory(atPath: backupsDir.path)).subtracting(beforeBackups)
     let backupName = try #require(addedBackups.first { $0.hasPrefix("before-24-") })
-    #expect(addedBackups.count == 1)
+    #expect(addedBackups.count == 3)
 
     let backupDB = try DatabaseQueue(path: backupsDir.appending(path: backupName).path)
     try await backupDB.read { db throws -> Void in
@@ -652,7 +658,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     try backupDB.close()
 
     try await migrated.disk.db.read { db throws -> Void in
-        #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 24)
+        #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 26)
         #expect(try db.tableExists("packedAudio"))
         #expect(try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingJoins WHERE run=?", arguments: [runID.uuidString]) == 2)
         #expect(try String.fetchAll(db, sql: "SELECT part FROM recordingJoins WHERE run=? ORDER BY offsetUS",

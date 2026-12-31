@@ -16,11 +16,24 @@ public final class ProcessingScheduler {
     private var wake: AsyncStream<Void>.Continuation?
     private var retryID: UUID?
     private var active: (meeting: UUID, task: Task<Void, Error>)?
-    private var voiceMemoryTask: Task<Void, Never>?
+    private var voiceMemoryTask: Task<Set<UUID>, Never>?
     private var recordingActive = false
     private var excluded: Set<UUID> = []
     private var deletionsInProgress: Set<UUID> = []
     public var onProcessingActiveChanged: (@MainActor (Bool) -> Void)?
+    public var onVoiceFingerprintsSaved: (@MainActor (Set<UUID>) -> Void)? {
+        didSet {
+            if onVoiceFingerprintsSaved != nil {
+                queue.setOnVoiceFingerprintSaved { [weak self] meetingID in
+                    Task { @MainActor [weak self] in
+                        self?.onVoiceFingerprintsSaved?([meetingID])
+                    }
+                }
+            } else {
+                queue.setOnVoiceFingerprintSaved(nil)
+            }
+        }
+    }
     public var isProcessing: Bool { active != nil }
 
     public convenience init(queue: ProcessingQueue, excluding meetings: Set<UUID> = [],
@@ -146,21 +159,22 @@ public final class ProcessingScheduler {
     private func cancelVoiceMemory() async {
         guard let task = voiceMemoryTask else { return }
         task.cancel()
-        await task.value
+        _ = await task.value
     }
 
     private func syncVoiceMemory() async {
         let excludedSnapshot = excluded
-        let task = Task(priority: .utility) { [queue] in
+        let task = Task(priority: .utility) { [queue] () -> Set<UUID> in
             do {
-                try await queue.syncVoiceFingerprints(excluding: excludedSnapshot)
+                return try await queue.syncVoiceFingerprints(excluding: excludedSnapshot)
             } catch {
                 // Missing voice model, busy queue, or cancellation never surfaces as a transcription error.
+                return []
             }
         }
         voiceMemoryTask = task
         defer { if voiceMemoryTask == task { voiceMemoryTask = nil } }
-        await withTaskCancellationHandler {
+        _ = await withTaskCancellationHandler {
             await task.value
         } onCancel: {
             task.cancel()

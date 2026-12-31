@@ -80,7 +80,7 @@ import WhisprCore
     #expect(snapshot.tables["runs"]?[0]["id"] == .string(trial.runID.uuidString))
     #expect(snapshot.tables["runs"]?[0]["baseRun"] == .null)
     #expect(snapshot.tables["cutPieces"] == nil)
-    #expect(snapshot.tables["voiceFingerprints"] == nil)
+    #expect(snapshot.tables["voiceFingerprints"]?.count == 1)
     #expect(snapshot.tables["recordingRanges"]?.count == 1)
     #expect(snapshot.mentionedExternalPersonIDs == Set([extGroup, extLine, extVoice, extRejected].compactMap(UUID.init(uuidString:))))
 
@@ -294,7 +294,7 @@ import WhisprCore
 
     let snap1 = try await sourceStore.exportSyncRecording(recorder.id)
     let res1 = try await targetStore.importSyncRecording(snap1)
-    guard case .applied(let fp1, _) = res1 else {
+    guard case .applied(let fp1, _, _) = res1 else {
         Issue.record("Expected initial .applied")
         return
     }
@@ -329,7 +329,7 @@ import WhisprCore
 
     let snap2 = try await sourceStore.exportSyncRecording(recorder.id)
     let res2 = try await targetStore.importSyncRecording(snap2, lastAccepted: fp1)
-    guard case .applied(_, let hadLocalEdits) = res2 else {
+    guard case .applied(_, let hadLocalEdits, _) = res2 else {
         Issue.record("Expected .applied on run 2")
         return
     }
@@ -401,7 +401,7 @@ import WhisprCore
 
     let snap1 = try await sourceStore.exportSyncRecording(recorder.id)
     let res1 = try await targetStore.importSyncRecording(snap1)
-    guard case .applied(let fp1, _) = res1 else {
+    guard case .applied(let fp1, _, _) = res1 else {
         Issue.record("Expected initial .applied")
         return
     }
@@ -467,7 +467,7 @@ import WhisprCore
     defer { try? FileManager.default.removeItem(at: freshTargetFixture.root) }
     let freshTarget = try await MeetingStore.open(in: freshTargetFixture.directory, deadlineClock: TestRecordingClock())
     defer { Task { try? await freshTarget.close() } }
-    guard case .applied(let freshFP1, _) = try await freshTarget.importSyncRecording(snap1) else {
+    guard case .applied(let freshFP1, _, _) = try await freshTarget.importSyncRecording(snap1) else {
         Issue.record("Expected .applied")
         return
     }
@@ -520,7 +520,7 @@ import WhisprCore
 
     let snap1 = try await sourceStore.exportSyncRecording(rec1.id)
     let r1 = try await targetStore.importSyncRecording(snap1)
-    guard case .applied(let fp1, _) = r1 else { Issue.record("Expected .applied"); return }
+    guard case .applied(let fp1, _, _) = r1 else { Issue.record("Expected .applied"); return }
 
     let keptExt = UUID().uuidString
     let rev1 = try await targetStore.review(run1.key)
@@ -619,7 +619,7 @@ import WhisprCore
     let snapshot = try await sourceStore.exportSyncRecording(key.meetingID, unreadableParts: unreadableWithoutWAV)
     #expect(snapshot.tables["packedAudio"] == nil)
     let firstImport = try await targetStore.importSyncRecording(snapshot)
-    guard case .applied(let firstFP, _) = firstImport else {
+    guard case .applied(let firstFP, _, _) = firstImport else {
         Issue.record("Expected .applied, got \(firstImport)")
         return
     }
@@ -773,7 +773,7 @@ import WhisprCore
         preserveOwnLocal: false,
         preserveLocalSpeakerSuperset: true
     )
-    guard case .applied(_, let hadLocal) = mergedResult else {
+    guard case .applied(_, let hadLocal, _) = mergedResult else {
         Issue.record("Expected .applied, got \(mergedResult)")
         return
     }
@@ -792,7 +792,7 @@ import WhisprCore
         preserveLocalSpeakerSuperset: true
     )
     let changesAfterRetry = try await storeA.disk.db.writeWithoutTransaction { $0.totalChangesCount }
-    guard case .unchanged(_, let retryHasLocal) = retryResult else {
+    guard case .unchanged(_, let retryHasLocal, _) = retryResult else {
         Issue.record("Expected .unchanged on retry, got \(retryResult)")
         return
     }
@@ -809,7 +809,7 @@ import WhisprCore
         preserveOwnLocal: false,
         preserveLocalSpeakerSuperset: true
     )
-    guard case .applied(_, let conflictHadLocal) = conflictResult else {
+    guard case .applied(_, let conflictHadLocal, _) = conflictResult else {
         Issue.record("Expected .applied on conflict, got \(conflictResult)")
         return
     }
@@ -1145,7 +1145,7 @@ import WhisprCore
 @Test func deletedRecordingLeavesZeroTextInEngineDatabaseTablesAndRawBytes() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "whispr-delete-bytes-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
-    let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir))
+    let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir), deadlineClock: TestRecordingClock())
     defer { Task { try? await store.close() } }
 
     let recorder = try await store.createRecording()

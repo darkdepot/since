@@ -62,17 +62,24 @@ extension MeetingStore {
         let base = baseID.uuidString, run = key.runID.uuidString
         // Later manual assignments shadow earlier ones for the same target.
         var groups: [Int: String] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT voice,person FROM assignments WHERE run=? AND voice IS NOT NULL ORDER BY id",
+        var groupStamps: [Int: (editedAt: Int64?, writer: String?)] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT voice,person,editedAt,writer FROM assignments WHERE run=? AND voice IS NOT NULL ORDER BY id",
                                     arguments: [base]) {
-            if let voice: Int = row["voice"] { groups[voice] = row["person"] as String }
+            if let voice: Int = row["voice"] {
+                groups[voice] = row["person"] as String
+                groupStamps[voice] = (row["editedAt"], row["writer"])
+            }
         }
         let baseKey = ReviewKey(meetingID: key.meetingID, runID: baseID)
         let source = try Self.sourceTurns(baseKey, db)
         let target = try Self.sourceTurns(key, db)
         let transfer = AssignmentTransfer(from: source, to: target, groups: groups, before: limit)
-        let insert = try db.makeStatement(sql: "INSERT INTO assignments(id,run,voice,turn,person,transferred) VALUES (\(Self.nextAssignment),?,?,?,?,1)")
+        var targetToSourceVoice: [Int: Int] = [:]
+        for (oldVoice, newVoice) in transfer.voiceMap { targetToSourceVoice[newVoice] = oldVoice }
+        let insert = try db.makeStatement(sql: "INSERT INTO assignments(id,run,voice,turn,person,transferred,editedAt,writer) VALUES (\(Self.nextAssignment),?,?,?,?,1,?,?)")
         for (voice, person) in transfer.groups {
-            try insert.execute(arguments: [run, voice, nil, person])
+            let stamp = targetToSourceVoice[voice].flatMap { groupStamps[$0] }
+            try insert.execute(arguments: [run, voice, nil, person, stamp?.editedAt, stamp?.writer])
         }
         let sourceActiveVoices = Set(source.compactMap { turn -> Int? in
             guard case .remote(let voice) = turn.speaker else { return nil }
@@ -90,11 +97,13 @@ extension MeetingStore {
         var nextFreeVoice = max(targetActiveVoices.max() ?? 0, cutVoices.max() ?? 0) + 1
         var cutVoiceMap: [Int: Int] = [:]
         for row in try Row.fetchAll(db, sql: """
-            SELECT vr.voice, vr.externalID FROM voiceRejections vr
+            SELECT vr.voice, vr.externalID, vr.editedAt, vr.writer FROM voiceRejections vr
             WHERE vr.run=? AND \(Self.activeVoiceRejectionSQL)
             ORDER BY vr.id
             """, arguments: [base]) {
             let voice: Int = row["voice"]
+            let editedAt: Int64? = row["editedAt"]
+            let writer: String? = row["writer"]
             let next: Int
             if let mapped = transfer.voiceMap[voice] {
                 next = mapped
@@ -121,12 +130,17 @@ extension MeetingStore {
                 continue
             }
             try db.execute(sql: """
-                INSERT OR IGNORE INTO voiceRejections(id, run, voice, externalID, transferred)
-                VALUES (\(Self.nextAssignment), ?, ?, ?, 1)
-                """, arguments: [run, next, row["externalID"] as String])
+                INSERT OR IGNORE INTO voiceRejections(id, run, voice, externalID, transferred, editedAt, writer)
+                VALUES (\(Self.nextAssignment), ?, ?, ?, 1, ?, ?)
+                """, arguments: [run, next, row["externalID"] as String, editedAt, writer])
         }
         let sourceWords = try Self.numberedWords(db, run: base, channel: "remote")
         let corrections = try Self.corrections(db, run: base, turns: source, lastRemote: sourceWords.last?.number)
+        var lineStamps: [Int64: (editedAt: Int64?, writer: String?)] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT id, editedAt, writer FROM assignments WHERE run=? AND turn IS NOT NULL",
+                                    arguments: [base]) {
+            lineStamps[row["id"]] = (row["editedAt"], row["writer"])
+        }
         var lost = transfer.untransferred
         if !corrections.isEmpty {
             let targetWords = try Self.numberedWords(db, run: run, channel: "remote")
@@ -134,15 +148,16 @@ extension MeetingStore {
             if sourceWords.elementsEqual(targetWords, by: { $0.number == $1.number && $0.word.span == $1.word.span && $0.word.text == $1.word.text }) {
                 var old = TranscriptLines.RemoteEdits(turns: source, remote: sourceWords)
                 var new = TranscriptLines.RemoteEdits(turns: target, remote: targetWords)
-                for (_, edit) in corrections {
+                for (oldID, edit) in corrections {
                     let expected = old.apply(edit)
                     if new.apply(edit, matching: expected).isEmpty {
                         lost += 1
                     } else {
                         let selected = try edit.selectedWords.map { try JSONEncoder().encode($0) }
+                        let stamp = lineStamps[oldID]
                         try db.execute(sql: """
-                            INSERT INTO assignments(id,run,turn,lastWord,person,transferred,selectedWords) VALUES (\(Self.nextAssignment),?,?,?,?,1,?)
-                            """, arguments: [run, "remote-\(edit.words.lowerBound)", edit.words.upperBound, edit.person, selected])
+                            INSERT INTO assignments(id,run,turn,lastWord,person,transferred,selectedWords,editedAt,writer) VALUES (\(Self.nextAssignment),?,?,?,?,1,?,?,?)
+                            """, arguments: [run, "remote-\(edit.words.lowerBound)", edit.words.upperBound, edit.person, selected, stamp?.editedAt, stamp?.writer])
                     }
                 }
             } else {

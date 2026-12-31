@@ -42,7 +42,15 @@ public actor ProcessingQueue {
     private let beginPhase: (@Sendable (String) -> Void)?
     private let beginActivity: @Sendable () -> RecordingActivity
     private let onPackedVerify: (@Sendable (URL) -> Void)?
+    private let voiceFingerprintSavedSink = OSAllocatedUnfairLock<(@Sendable (UUID) -> Void)?>(initialState: nil)
     private var active = false
+
+    /// Registers a callback invoked immediately whenever a voice fingerprint is persisted
+    /// (both from background `syncVoiceFingerprints` passes and from `computeVoiceNames` during
+    /// processing of a later meeting, including prior meetings saved before cancellation).
+    public nonisolated func setOnVoiceFingerprintSaved(_ handler: (@Sendable (UUID) -> Void)?) {
+        voiceFingerprintSavedSink.withLock { $0 = handler }
+    }
 
     public init(store: MeetingStore, kit: ModelKit, cleanEcho: Bool = EchoProcessing.enabled,
                 quietMic: Bool = EchoProcessing.quietMic, voiceNamingEnabled: Bool = false) {
@@ -121,42 +129,46 @@ public actor ProcessingQueue {
 
     /// One background pass: prune stale fingerprints and compute missing/outdated ones.
     /// Yields to recording and transcription; silently returns when the voice model is unavailable.
+    /// Returns the set of meeting IDs for which at least one fingerprint was newly saved.
+    @discardableResult
     public func syncVoiceFingerprints(excluding: Set<UUID> = [],
-                                      modelVersion: String = VoiceMemory.modelVersion) async throws {
+                                      modelVersion: String = VoiceMemory.modelVersion) async throws -> Set<UUID> {
         guard !active else { throw ProcessingError.busy }
         active = true
         defer { active = false }
         do {
-            try await syncPendingVoiceFingerprints(excluding: excluding, modelVersion: modelVersion,
-                                                   embedProvider: makeVoiceEmbedder)
+            return try await syncPendingVoiceFingerprints(excluding: excluding, modelVersion: modelVersion,
+                                                          embedProvider: makeVoiceEmbedder)
         } catch is VoiceModelError {
-            return
+            return []
         }
     }
 
+    @discardableResult
     private func syncPendingVoiceFingerprints(
         excluding: Set<UUID> = [],
         modelVersion: String = VoiceMemory.modelVersion,
         embedProvider: () async throws -> (@Sendable ([Int16]) throws -> [Float]?),
         yieldToRecording: Bool = true,
         reusingSource: (meeting: UUID, parts: [AudioPart], packed: PackedAudio?, source: MeetingStore.RemoteSampleSource)? = nil
-    ) async throws {
+    ) async throws -> Set<UUID> {
         try Task.checkCancellation()
         if yieldToRecording {
-            guard !(try await store.hasActiveRecording()) else { return }
+            guard !(try await store.hasActiveRecording()) else { return [] }
         }
         let pending = try await store.voiceFingerprintPlan(excluding: excluding, modelVersion: modelVersion)
-        guard !pending.isEmpty else { return }
+        guard !pending.isEmpty else { return [] }
         try Task.checkCancellation()
         if yieldToRecording {
-            guard !(try await store.hasActiveRecording()) else { return }
+            guard !(try await store.hasActiveRecording()) else { return [] }
         }
         let embed = try await embedProvider()
         var currentSource: (meeting: UUID, source: MeetingStore.RemoteSampleSource)?
+        var savedMeetings = Set<UUID>()
         for work in pending {
             try Task.checkCancellation()
             if yieldToRecording {
-                guard !(try await store.hasActiveRecording()) else { return }
+                guard !(try await store.hasActiveRecording()) else { return savedMeetings }
             }
             let source: MeetingStore.RemoteSampleSource
             if let reused = reusingSource,
@@ -175,10 +187,14 @@ public actor ProcessingQueue {
             guard let computed = try Self.computeVoiceFingerprint(intervals: work.intervals, source: source,
                                                                   embed: embed) else { continue }
             try Task.checkCancellation()
-            _ = try await store.saveVoiceFingerprint(work, modelVersion: modelVersion,
-                                                     mixed: computed.mixed, vector: computed.vector,
-                                                     yieldToRecording: yieldToRecording)
+            if try await store.saveVoiceFingerprint(work, modelVersion: modelVersion,
+                                                    mixed: computed.mixed, vector: computed.vector,
+                                                    yieldToRecording: yieldToRecording) {
+                savedMeetings.insert(work.meeting)
+                voiceFingerprintSavedSink.withLock { $0 }?(work.meeting)
+            }
         }
+        return savedMeetings
     }
 
     /// Computes voice-matched Meet person IDs before `.turns` commits.

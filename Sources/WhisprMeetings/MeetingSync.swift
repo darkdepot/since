@@ -160,28 +160,64 @@ public struct SyncRecordingSnapshot: Equatable, Sendable, Codable {
 public struct SyncRecordingFingerprints: Equatable, Sendable {
     public let contentSHA256: String
     public let assignmentsSHA256: String
+    public let timelineSHA256: String?
     public let groupAssignmentDigests: [String: String]?
     public let lineEditDigests: [String]?
+    public let sourceLineEditDigests: [String]?
     public let voiceRejectionDigests: [String]?
 
     public init(contentSHA256: String,
                 assignmentsSHA256: String,
+                timelineSHA256: String? = nil,
                 groupAssignmentDigests: [String: String]? = nil,
                 lineEditDigests: [String]? = nil,
+                sourceLineEditDigests: [String]? = nil,
                 voiceRejectionDigests: [String]? = nil) {
         self.contentSHA256 = contentSHA256
         self.assignmentsSHA256 = assignmentsSHA256
+        self.timelineSHA256 = timelineSHA256
         self.groupAssignmentDigests = groupAssignmentDigests
         self.lineEditDigests = lineEditDigests
+        self.sourceLineEditDigests = sourceLineEditDigests
         self.voiceRejectionDigests = voiceRejectionDigests
     }
 }
 
+/// Conflict resolution policy for speaker edits on the same run during sync import.
+public enum SyncSpeakerMergePolicy: Equatable, Sendable {
+    /// K1 one-way mode: receiving Mac keeps local edits on same-voice conflict.
+    case preserveLocal
+    /// K2 multi-Mac mode (U9, U5, R2): 3-way merge by voice / `(voice, externalID)` with deterministic LWW.
+    case lastWriteWins
+}
+
+/// Describes how a recording's timeline (`parts`/`tracks`/`words`/`recordingRanges`/`meetingTimeline`)
+/// resolved during sync import (U9, AC1-AC4).
+public enum SyncRecordingTimelineOutcome: Equatable, Sendable {
+    /// Local and incoming share the same timeline, or this was a first import.
+    case unchanged
+    /// Local had a newer timeline edit; local timeline was kept and peer speaker edits were merged onto it.
+    case keptLocal
+    /// Incoming had a newer timeline edit; local timeline was replaced and local speaker edits were merged onto it.
+    /// `winningHistory` carries the winning meeting's applied timeline operation IDs so losing local splits can retire.
+    case replacedByIncoming(winningHistory: Set<String>)
+}
+
 public enum SyncRecordingImportResult: Equatable, Sendable {
-    case applied(SyncRecordingFingerprints, hadLocalSpeakerEdits: Bool = false)
-    case unchanged(SyncRecordingFingerprints, hasLocalSpeakerEdits: Bool = false)
+    case applied(SyncRecordingFingerprints, hadLocalSpeakerEdits: Bool = false, needsUpload: Bool = false)
+    case unchanged(SyncRecordingFingerprints, hasLocalSpeakerEdits: Bool = false, needsUpload: Bool = false)
     case locallyDeleted
     case recordingInProgress
+}
+
+public struct SyncRecordingImportOutcome: Equatable, Sendable {
+    public let result: SyncRecordingImportResult
+    public let timelineOutcome: SyncRecordingTimelineOutcome
+
+    public init(result: SyncRecordingImportResult, timelineOutcome: SyncRecordingTimelineOutcome = .unchanged) {
+        self.result = result
+        self.timelineOutcome = timelineOutcome
+    }
 }
 
 extension MeetingStore {
@@ -234,25 +270,50 @@ extension MeetingStore {
         }
     }
 
-    /// True if at least one registered part file exists on disk in this store's folder for `meeting`.
+    /// True if at least one non-empty track has at least one registered WAV part file present on disk
+    /// with its expected byte size (`lstat` metadata only, zero WAV content reads).
     public func hasLocalPartFiles(_ meeting: UUID) async throws -> Bool {
         try await Self.io {
             guard let recording = try? disk.snapshot(meeting) else { return false }
-            let fm = FileManager.default
-            return recording.tracks.flatMap(\.parts).contains { fm.fileExists(atPath: $0.file.path) }
+            return recording.tracks.contains { track in
+                !track.parts.isEmpty && track.parts.contains { Self.partFileMatchesSizeOnDisk($0) }
+            }
         }
     }
 
-    /// True if at least one registered part file for `channel` exists on disk for `meeting`.
+    /// True if `channel` has parts and at least one registered WAV part file exists on disk
+    /// with its expected byte size (`lstat` metadata only, zero WAV content reads).
     public func hasLocalPartFiles(_ meeting: UUID, channel: Channel) async throws -> Bool {
         try await Self.io {
             guard let recording = try? disk.snapshot(meeting),
-                  let track = recording.tracks.first(where: { $0.channel == channel }) else {
+                  let track = recording.tracks.first(where: { $0.channel == channel }),
+                  !track.parts.isEmpty else {
                 return false
             }
-            let fm = FileManager.default
-            return track.parts.contains { fm.fileExists(atPath: $0.file.path) }
+            return track.parts.contains { Self.partFileMatchesSizeOnDisk($0) }
         }
+    }
+
+    /// True if `channel` has parts and EVERY registered WAV part file exists on disk
+    /// with its expected byte size (`lstat` metadata only, zero WAV content reads).
+    public func hasAllLocalPartFiles(_ meeting: UUID, channel: Channel) async throws -> Bool {
+        try await Self.io {
+            guard let recording = try? disk.snapshot(meeting),
+                  let track = recording.tracks.first(where: { $0.channel == channel }),
+                  !track.parts.isEmpty else {
+                return false
+            }
+            return track.parts.allSatisfy { Self.partFileMatchesSizeOnDisk($0) }
+        }
+    }
+
+    private static func partFileMatchesSizeOnDisk(_ part: AudioPart) -> Bool {
+        var info = stat()
+        guard lstat(part.file.path, &info) == 0,
+              (info.st_mode & S_IFMT) == S_IFREG else {
+            return false
+        }
+        return Int64(info.st_size) == Int64(44 + 2 * part.sampleCount)
     }
 
     /// Fast SQLite-only digest of `parts` rows per meeting (zero WAV disk reads) for detecting
@@ -350,14 +411,16 @@ extension MeetingStore {
                     feed("pe|\(row["id"] as String)|\(row["name"] as String)|\(ext)|\(linked)")
                 }
                 for row in try Row.fetchAll(db, sql: """
-                    SELECT id, voice, turn, lastWord, person, transferred, selectedWords FROM assignments
+                    SELECT id, voice, turn, lastWord, person, transferred, selectedWords, editedAt, writer FROM assignments
                     WHERE run=? ORDER BY id ASC
                     """, arguments: [runID]) {
                     let voice: String = (row["voice"] as Int64?).map(String.init) ?? ""
                     let turn: String = row["turn"] ?? ""
                     let lastWord: String = (row["lastWord"] as Int64?).map(String.init) ?? ""
                     let selected: String = (row["selectedWords"] as Data?).map { $0.base64EncodedString() } ?? ""
-                    feed("a|\(row["id"] as Int64)|\(voice)|\(turn)|\(lastWord)|\(row["person"] as String)|\(row["transferred"] as Int)|\(selected)")
+                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+                    let writer: String = row["writer"] ?? ""
+                    feed("a|\(row["id"] as Int64)|\(voice)|\(turn)|\(lastWord)|\(row["person"] as String)|\(row["transferred"] as Int)|\(selected)|\(editedAt)|\(writer)")
                 }
                 for row in try Row.fetchAll(db, sql: """
                     SELECT voice, externalID FROM voiceNames
@@ -366,10 +429,31 @@ extension MeetingStore {
                     feed("vn|\(row["voice"] as Int64)|\(row["externalID"] as String)")
                 }
                 for row in try Row.fetchAll(db, sql: """
-                    SELECT id, voice, externalID, transferred FROM voiceRejections
+                    SELECT id, voice, externalID, transferred, editedAt, writer FROM voiceRejections
                     WHERE run=? ORDER BY id ASC
                     """, arguments: [runID]) {
-                    feed("vr|\(row["id"] as Int64)|\(row["voice"] as Int64)|\(row["externalID"] as String)|\(row["transferred"] as Int)")
+                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+                    let writer: String = row["writer"] ?? ""
+                    feed("vr|\(row["id"] as Int64)|\(row["voice"] as Int64)|\(row["externalID"] as String)|\(row["transferred"] as Int)|\(editedAt)|\(writer)")
+                }
+                if try db.tableExists("voiceFingerprints") {
+                    for row in try Row.fetchAll(db, sql: """
+                        SELECT voice, modelVersion, inputHash, mixed, vector FROM voiceFingerprints
+                        WHERE run=? ORDER BY voice ASC
+                        """, arguments: [runID]) {
+                        let vecHash = SHA256.hash(data: row["vector"] as Data).map { String(format: "%02x", $0) }.joined()
+                        feed("vf|\(row["voice"] as Int64)|\(row["modelVersion"] as String)|\(row["inputHash"] as String)|\(row["mixed"] as Int)|\(vecHash)")
+                    }
+                }
+                if try db.tableExists("meetingTimeline"),
+                   let row = try Row.fetchOne(db, sql: """
+                       SELECT editedAt, writer, editID, history FROM meetingTimeline WHERE meeting=?
+                       """, arguments: [key]) {
+                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+                    let writer: String = row["writer"] ?? ""
+                    let editID: String = row["editID"] ?? ""
+                    let history: String = row["history"] ?? "[]"
+                    feed("tl|\(editedAt)|\(writer)|\(editID)|\(history)")
                 }
                 for row in try Row.fetchAll(db, sql: """
                     SELECT j.part, j.offsetUS FROM recordingJoins j JOIN runs r ON r.id=j.run
@@ -401,12 +485,14 @@ extension MeetingStore {
     }
 
     /// Exports one closed, processed recording's published run, `splitTables` (without `cutPieces`),
-    /// speaker `people`, and continuation `recordingJoins`.
+    /// speaker `people`, continuation `recordingJoins`, and `voiceFingerprints` (U5, U10).
     /// Never modifies `localcalls.sqlite`, even when `unreadableParts` overlays unreadable gaps (U5, U8, U9).
-    public func exportSyncRecording(_ meeting: UUID, unreadableParts: Set<SyncUnreadablePart> = []) async throws -> SyncRecordingSnapshot {
+    public func exportSyncRecording(_ meeting: UUID,
+                                    unreadableParts: Set<SyncUnreadablePart> = [],
+                                    writer: String? = nil) async throws -> SyncRecordingSnapshot {
         try await Self.io {
             try disk.db.read { db in
-                try MeetingDatabase.exportSyncRecording(meeting, unreadableParts: unreadableParts, in: db)
+                try MeetingDatabase.exportSyncRecording(meeting, unreadableParts: unreadableParts, writer: writer, in: db)
             }
         }
     }
@@ -420,26 +506,98 @@ extension MeetingStore {
         }
     }
 
-    /// Atomically imports one published recording snapshot into `localcalls.sqlite` (U5, U7, U13).
+    /// Atomically imports one published recording snapshot into `localcalls.sqlite` (U5, U7, U9, U10, U13).
     /// Re-issues database-assigned IDs (`assignments.id`, `voiceRejections.id`, `people.linkedAtAssignment`),
-    /// skips unknown columns, applies schema defaults for missing columns, preserves local speaker
-    /// edits when `lastAccepted` is supplied (R5/U13), and writes zero rows when identical.
+    /// skips unknown columns, applies schema defaults for missing columns, merges speaker edits and
+    /// accepts matching `voiceFingerprints` without recomputation, and writes zero rows when identical.
     public func importSyncRecording(_ snapshot: SyncRecordingSnapshot,
                                     personIDRemap: [String: String] = [:],
                                     lastAccepted: SyncRecordingFingerprints? = nil,
                                     allowResetReimport: Bool = false,
                                     preserveOwnLocal: Bool = false,
                                     preserveLocalSpeakerSuperset: Bool = false,
-                                    exportedBaseline: SyncRecordingFingerprints? = nil) async throws -> SyncRecordingImportResult {
+                                    exportedBaseline: SyncRecordingFingerprints? = nil,
+                                    localWriter: String? = nil,
+                                    mergePolicy: SyncSpeakerMergePolicy = .preserveLocal,
+                                    acceptedModelVersion: String = VoiceMemory.modelVersion,
+                                    incomingPackedAudio: [Channel: (sha256: String, frames: Int64)] = [:]) async throws -> SyncRecordingImportResult {
+        try await importSyncRecordingWithOutcome(
+            snapshot,
+            personIDRemap: personIDRemap,
+            lastAccepted: lastAccepted,
+            allowResetReimport: allowResetReimport,
+            preserveOwnLocal: preserveOwnLocal,
+            preserveLocalSpeakerSuperset: preserveLocalSpeakerSuperset,
+            exportedBaseline: exportedBaseline,
+            localWriter: localWriter,
+            mergePolicy: mergePolicy,
+            acceptedModelVersion: acceptedModelVersion,
+            incomingPackedAudio: incomingPackedAudio
+        ).result
+    }
+
+    public func importSyncRecordingWithOutcome(_ snapshot: SyncRecordingSnapshot,
+                                               personIDRemap: [String: String] = [:],
+                                               lastAccepted: SyncRecordingFingerprints? = nil,
+                                               allowResetReimport: Bool = false,
+                                               preserveOwnLocal: Bool = false,
+                                               preserveLocalSpeakerSuperset: Bool = false,
+                                               exportedBaseline: SyncRecordingFingerprints? = nil,
+                                               localWriter: String? = nil,
+                                               mergePolicy: SyncSpeakerMergePolicy = .preserveLocal,
+                                               acceptedModelVersion: String = VoiceMemory.modelVersion,
+                                               incomingPackedAudio: [Channel: (sha256: String, frames: Int64)] = [:]) async throws -> SyncRecordingImportOutcome {
+        let (outcome, cleanup): (SyncRecordingImportOutcome, MeetingDatabase.StaleAudioCleanup?) = try await Self.io {
+            let imported = try disk.db.write { db in
+                try MeetingDatabase.importSyncRecordingWithCleanup(
+                    snapshot,
+                    personIDRemap: personIDRemap,
+                    lastAccepted: lastAccepted,
+                    allowResetReimport: allowResetReimport,
+                    preserveOwnLocal: preserveOwnLocal,
+                    preserveLocalSpeakerSuperset: preserveLocalSpeakerSuperset,
+                    exportedBaseline: exportedBaseline,
+                    localWriter: localWriter,
+                    mergePolicy: mergePolicy,
+                    acceptedModelVersion: acceptedModelVersion,
+                    incomingPackedAudio: incomingPackedAudio,
+                    audioRoot: disk.root,
+                    in: db
+                )
+            }
+            if let cleanup = imported.cleanup {
+                try? disk.removeStaleAudioFilesAfterTimelineReplacement(cleanup)
+            }
+            return imported
+        }
+        if let cleanup {
+            for ch in cleanup.invalidatedChannels {
+                await levels.close(cleanup.recordingID, channel: ch)
+            }
+        }
+        return outcome
+    }
+
+    /// Merges late speaker edits (group assignments, line overrides, and voice rejections) from a retired
+    /// split second part onto its surviving merged parent recording using standard LWW speaker-merge rules.
+    /// Returns `true` when parent speaker state changed (writes nothing when already converged).
+    public func mergeRetiredSplitChildSpeakers(
+        _ childSnapshot: SyncRecordingSnapshot,
+        into parentRecordingID: UUID,
+        personIDRemap: [String: String] = [:],
+        childLastAccepted: SyncRecordingFingerprints? = nil,
+        localWriter: String? = nil
+    ) async throws -> Bool {
         try await Self.io {
             try disk.db.write { db in
-                try MeetingDatabase.importSyncRecording(snapshot, personIDRemap: personIDRemap,
-                                                        lastAccepted: lastAccepted,
-                                                        allowResetReimport: allowResetReimport,
-                                                        preserveOwnLocal: preserveOwnLocal,
-                                                        preserveLocalSpeakerSuperset: preserveLocalSpeakerSuperset,
-                                                        exportedBaseline: exportedBaseline,
-                                                        in: db)
+                try MeetingDatabase.mergeRetiredSplitChildSpeakers(
+                    childSnapshot,
+                    into: parentRecordingID,
+                    personIDRemap: personIDRemap,
+                    childLastAccepted: childLastAccepted,
+                    localWriter: localWriter,
+                    in: db
+                )
             }
         }
     }
@@ -447,10 +605,11 @@ extension MeetingStore {
 
 extension MeetingDatabase {
     private static let meetingKeyedSyncTables: Set<String> = [
-        "tracks", "parts", "gaps", "meetingDevices", "recordingRanges"
+        "meetingTimeline", "tracks", "parts", "gaps", "meetingDevices", "recordingRanges"
     ]
 
     private static let syncOrderBy: [String: String] = [
+        "meetingTimeline": "meeting",
         "tracks": "channel",
         "parts": "channel, number",
         "gaps": "channel, startUS",
@@ -465,11 +624,84 @@ extension MeetingDatabase {
         "voiceGroups": "speaker",
         "voiceNames": "voice",
         "voiceRejections": "id",
-        "recordingJoins": "offsetUS, part"
+        "recordingJoins": "offsetUS, part",
+        "voiceFingerprints": "voice"
     ]
 
+    struct StaleAudioCleanup: Sendable {
+        let recordingID: UUID
+        let invalidatedChannels: [Channel]
+        let emptiedChannels: [Channel]
+        let removedCutPieceIDs: [String]
+    }
+
+    func staleAudioFolder(_ meeting: UUID, _ channel: Channel) -> URL {
+        folder(meeting).appending(path: ".stale-\(channel.rawValue)", directoryHint: .isDirectory)
+    }
+
+    func removeStaleAudioFilesAfterTimelineReplacement(_ cleanup: StaleAudioCleanup) throws {
+        let fm = FileManager.default
+        let meetingDir = folder(cleanup.recordingID)
+        guard try Self.hasDirectory(meetingDir) else { return }
+        var changed = false
+        for pieceID in cleanup.removedCutPieceIDs {
+            if let uuid = UUID(uuidString: pieceID) {
+                let pieceDir = pieceFolder(cleanup.recordingID, uuid)
+                if try Self.hasDirectory(pieceDir) {
+                    try? fm.removeItem(at: pieceDir)
+                    changed = true
+                }
+            }
+        }
+        let emptiedSet = Set(cleanup.emptiedChannels)
+        // Only remove audio files immediately for channels that are now legitimately empty (0 parts).
+        for ch in cleanup.emptiedChannels {
+            let wavDir = folder(cleanup.recordingID, ch)
+            if try Self.hasDirectory(wavDir) {
+                try? fm.removeItem(at: wavDir)
+                changed = true
+            }
+            let staleDir = staleAudioFolder(cleanup.recordingID, ch)
+            if try Self.hasDirectory(staleDir) {
+                try? fm.removeItem(at: staleDir)
+                changed = true
+            }
+            let packed = packedFile(cleanup.recordingID, ch)
+            if fm.fileExists(atPath: packed.path) {
+                try? fm.removeItem(at: packed)
+                changed = true
+            }
+        }
+        // Non-empty invalidated channels retain their existing WAV bytes on disk in a sibling
+        // `.stale-<channel>` directory until `installDownloadedPackedAudio` verifies, renames,
+        // and commits the replacement m4a in SQLite. Moving out of the active `<channel>/` folder
+        // ensures `hasLocalPartFiles`, `readPart`, and `packTrack` never mistake stale pre-replacement
+        // WAVs for current parts without reading any WAV bytes.
+        for ch in cleanup.invalidatedChannels where !emptiedSet.contains(ch) {
+            let wavDir = folder(cleanup.recordingID, ch)
+            let staleDir = staleAudioFolder(cleanup.recordingID, ch)
+            if try Self.hasDirectory(wavDir), !(try Self.hasDirectory(staleDir)) {
+                if rename(wavDir.path, staleDir.path) == 0 {
+                    changed = true
+                }
+            }
+        }
+        if changed {
+            try? PartFile.syncDirectory(meetingDir)
+        }
+    }
+
     private static var allExportedRecordingTables: [String] {
+        ["meetings", "runs", "people"] + syncTables + ["recordingJoins", "voiceFingerprints"]
+    }
+
+    private static var nonFingerprintExportedRecordingTables: [String] {
         ["meetings", "runs", "people"] + syncTables + ["recordingJoins"]
+    }
+
+    private static var nonSpeakerExportedRecordingTables: [String] {
+        (["meetings", "runs"] + syncTables + ["recordingJoins"])
+            .filter { $0 != "assignments" && $0 != "voiceRejections" }
     }
 
     static func syncRow(_ row: Row) -> SyncRow {
@@ -481,7 +713,10 @@ extension MeetingDatabase {
         return result
     }
 
-    static func exportSyncRecording(_ meeting: UUID, unreadableParts: Set<SyncUnreadablePart>, in db: Database) throws -> SyncRecordingSnapshot {
+    static func exportSyncRecording(_ meeting: UUID,
+                                    unreadableParts: Set<SyncUnreadablePart>,
+                                    writer: String? = nil,
+                                    in db: Database) throws -> SyncRecordingSnapshot {
         let key = meeting.uuidString
         guard try !hasConflictingJournal(db, meetings: [key]) else { throw MeetingAudioError.busy }
         guard let meetingRow = try Row.fetchOne(db, sql: "SELECT * FROM meetings WHERE id=?", arguments: [key]) else {
@@ -496,6 +731,7 @@ extension MeetingDatabase {
             throw MeetingAudioError.unavailable
         }
         let runID: String = runRow["id"]
+        let stampWriter = writer?.isEmpty == false ? writer : nil
 
         var exportedMeeting = syncRow(meetingRow)
         var exportedRun = syncRow(runRow)
@@ -546,9 +782,63 @@ extension MeetingDatabase {
                     }
                 }
                 tables[table] = kept
+            } else if table == "meetingTimeline", let stampWriter {
+                tables[table] = rows.map { row in
+                    var mapped = syncRow(row)
+                    if mapped["editedAt"] != nil && mapped["editedAt"] != .null,
+                       (mapped["writer"] == nil || mapped["writer"] == .null || mapped["writer"]?.stringValue?.isEmpty == true) {
+                        mapped["writer"] = .string(stampWriter)
+                    }
+                    return mapped
+                }
+            } else if (table == "assignments" || table == "voiceRejections"), let stampWriter {
+                tables[table] = rows.map { row in
+                    var mapped = syncRow(row)
+                    if mapped["writer"] == nil || mapped["writer"] == .null || mapped["writer"]?.stringValue?.isEmpty == true {
+                        mapped["writer"] = .string(stampWriter)
+                    }
+                    return mapped
+                }
             } else {
                 tables[table] = rows.map(syncRow)
             }
+        }
+
+        // U10: carry `voiceFingerprints` for the published run of non-synthetic meetings.
+        // When unreadable parts are projected into gaps during export (e.g. original WAV deleted
+        // with no packedAudio), project the exported `inputHash` for already-valid stored
+        // fingerprints without mutating `localcalls.sqlite` (AC3, U9, U10).
+        let isSynthetic = try Int.fetchOne(db, sql: "SELECT 1 FROM syntheticVoiceMeetings WHERE meeting=?",
+                                           arguments: [key]) != nil
+        if !isSynthetic, try db.tableExists("voiceFingerprints") {
+            let rawFPRows = try Row.fetchAll(db, sql: "SELECT * FROM voiceFingerprints WHERE run=? ORDER BY voice",
+                                             arguments: [runID]).map(syncRow)
+            let removedRemoteNumbers = Set(removedParts.filter { $0.channel == .remote }.map(\.number))
+            if !removedRemoteNumbers.isEmpty, let runUUID = UUID(uuidString: runID), !rawFPRows.isEmpty {
+                let dummyRoot = URL(filePath: "/")
+                let realHashes = try MeetingStore.desiredFingerprintInputHashes(
+                    in: db, meeting: meeting, run: runUUID, audioRoot: dummyRoot
+                )
+                let projectedHashes = try MeetingStore.desiredFingerprintInputHashes(
+                    in: db, meeting: meeting, run: runUUID, audioRoot: dummyRoot,
+                    excludingRemoteParts: removedRemoteNumbers
+                )
+                tables["voiceFingerprints"] = rawFPRows.map { row in
+                    var updated = row
+                    if let voice = row["voice"]?.int64Value.map(Int.init),
+                       row["modelVersion"]?.stringValue == VoiceMemory.modelVersion,
+                       let realHash = realHashes[voice],
+                       row["inputHash"]?.stringValue == realHash,
+                       let projectedHash = projectedHashes[voice] {
+                        updated["inputHash"] = .string(projectedHash)
+                    }
+                    return updated
+                }
+            } else {
+                tables["voiceFingerprints"] = rawFPRows
+            }
+        } else {
+            tables["voiceFingerprints"] = []
         }
 
         if !removedParts.isEmpty {
@@ -622,7 +912,40 @@ extension MeetingDatabase {
                                     preserveOwnLocal: Bool = false,
                                     preserveLocalSpeakerSuperset: Bool = false,
                                     exportedBaseline: SyncRecordingFingerprints? = nil,
+                                    localWriter: String? = nil,
+                                    mergePolicy: SyncSpeakerMergePolicy = .preserveLocal,
+                                    acceptedModelVersion: String = VoiceMemory.modelVersion,
+                                    audioRoot: URL,
                                     in db: Database) throws -> SyncRecordingImportResult {
+        try importSyncRecordingWithCleanup(
+            snapshot,
+            personIDRemap: personIDRemap,
+            lastAccepted: lastAccepted,
+            allowResetReimport: allowResetReimport,
+            preserveOwnLocal: preserveOwnLocal,
+            preserveLocalSpeakerSuperset: preserveLocalSpeakerSuperset,
+            exportedBaseline: exportedBaseline,
+            localWriter: localWriter,
+            mergePolicy: mergePolicy,
+            acceptedModelVersion: acceptedModelVersion,
+            audioRoot: audioRoot,
+            in: db
+        ).outcome.result
+    }
+
+    static func importSyncRecordingWithCleanup(_ snapshot: SyncRecordingSnapshot,
+                                               personIDRemap: [String: String],
+                                               lastAccepted: SyncRecordingFingerprints?,
+                                               allowResetReimport: Bool = false,
+                                               preserveOwnLocal: Bool = false,
+                                               preserveLocalSpeakerSuperset: Bool = false,
+                                               exportedBaseline: SyncRecordingFingerprints? = nil,
+                                               localWriter: String? = nil,
+                                               mergePolicy: SyncSpeakerMergePolicy = .preserveLocal,
+                                               acceptedModelVersion: String = VoiceMemory.modelVersion,
+                                               incomingPackedAudio: [Channel: (sha256: String, frames: Int64)] = [:],
+                                               audioRoot: URL,
+                                               in db: Database) throws -> (outcome: SyncRecordingImportOutcome, cleanup: StaleAudioCleanup?) {
         guard let meetingRows = snapshot.tables["meetings"], meetingRows.count == 1,
               let meetingRow = meetingRows.first,
               let recordingKey = meetingRow["id"]?.stringValue,
@@ -636,7 +959,7 @@ extension MeetingDatabase {
         guard let runRows = snapshot.tables["runs"], runRows.count == 1,
               let incomingRun = runRows.first,
               let runKey = incomingRun["id"]?.stringValue,
-              UUID(uuidString: runKey) != nil else {
+              let incomingRunUUID = UUID(uuidString: runKey) else {
             throw MeetingAudioError.invalidBuffer
         }
         if let runMeeting = incomingRun["meeting"]?.stringValue, runMeeting != recordingKey {
@@ -652,7 +975,7 @@ extension MeetingDatabase {
             if allowResetReimport && pending == 0 {
                 try db.execute(sql: "DELETE FROM deletedMeetings WHERE id=? AND pending=0", arguments: [recordingKey])
             } else {
-                return .locallyDeleted
+                return (.init(result: .locallyDeleted), nil)
             }
         }
         guard try !hasConflictingJournal(db, meetings: [recordingKey]) else {
@@ -661,149 +984,455 @@ extension MeetingDatabase {
 
         let existingOutcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [recordingKey])
         if existingOutcome == "recording" {
-            return .recordingInProgress
+            return (.init(result: .recordingInProgress), nil)
+        }
+        // Defer incoming updates while a local processing or continuation run is still queued/running,
+        // so `eraseImportedChildren` never destroys an unfinished continuation.
+        if existingOutcome != nil,
+           try Int.fetchOne(db, sql: """
+               SELECT 1 FROM visibleRuns WHERE meeting=? AND status != 'complete' LIMIT 1
+               """, arguments: [recordingKey]) != nil {
+            return (.init(result: .recordingInProgress), nil)
         }
 
         // Validate scope isolation and apply person ID remapping before comparing or writing.
         let prepared = try prepareIncomingSnapshot(snapshot, recordingKey: recordingKey, runKey: runKey,
                                                    outcome: outcome, personIDRemap: personIDRemap, in: db)
         let incomingFingerprints = try fingerprints(for: prepared, in: db)
+        let existingLocal = existingOutcome != nil
+            ? (try? exportSyncRecording(recordingID, unreadableParts: [], writer: localWriter, in: db))
+            : nil
 
         // R5/U13: if the recording payload did not change since the last accepted version,
-        // keep the local recording untouched (including any local speaker assignments on Mac B).
+        // keep the local recording untouched (including any local speaker assignments or fingerprints).
         if existingOutcome != nil,
            let lastAccepted,
            lastAccepted.contentSHA256 == incomingFingerprints.contentSHA256 {
-            return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: false)
-        }
-
-        // AC2/AC3: skip all writes when local recording already matches the incoming published state.
-        let existingLocal = existingOutcome != nil ? (try? exportSyncRecording(recordingID, unreadableParts: [], in: db)) : nil
-        if let existingLocal, snapshotsEquivalent(existingLocal, prepared, in: db) {
-            return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: false)
+            let localStateDiff = try localHasUnsentDiffComparedToIncoming(
+                existingLocal: existingLocal,
+                incoming: prepared,
+                incomingFingerprints: incomingFingerprints,
+                acceptedModelVersion: acceptedModelVersion,
+                in: db
+            )
+            let localTL = existingLocal.map { timelineState(from: $0, fallbackWriter: localWriter ?? "") }
+            let incTL = timelineState(from: prepared, fallbackWriter: "")
+            let keptLocalTimeline = (localTL?.stamp ?? TimelineEditStamp.none) != incTL.stamp
+            return (
+                .init(
+                    result: .unchanged(
+                        incomingFingerprints,
+                        hasLocalSpeakerEdits: localStateDiff.speakersDiffer,
+                        needsUpload: localStateDiff.needsUpload || keptLocalTimeline
+                    ),
+                    timelineOutcome: keptLocalTimeline ? .keptLocal : .unchanged
+                ),
+                nil
+            )
         }
 
         // AC8: first import of an own exported file on the same Mac must never overwrite
         // newer local edits made after export.
         if existingOutcome != nil, lastAccepted == nil, preserveOwnLocal {
-            return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: false)
+            return (.init(result: .unchanged(incomingFingerprints, hasLocalSpeakerEdits: false, needsUpload: false)), nil)
         }
 
-        // R5/U13/AC1: if the user edited speaker assignments locally, preserve them across updates:
-        // - Same published run: retain local people/assignments/voiceRejections directly.
-        // - New published run (e.g., continuation or reprocessing): capture local edits before
-        //   replacing the run and transfer them onto the new run's matching voices and unchanged utterances.
+        let existingRunID = existingLocal?.tables["runs"]?.first?["id"]?.stringValue
+        let existingLocalFingerprintsByVoice = try localVoiceFingerprintsByVoice(
+            runKey: runKey,
+            acceptedModelVersion: acceptedModelVersion,
+            in: db
+        )
+
+        // U9: When both Macs hold different published runs, the newer run replaces the older one
+        // and speaker edits from the older run transfer onto the newer run via AssignmentTransfer.
+        if let existingLocal,
+           let existingRunID,
+           existingRunID != runKey,
+           let localRunUUID = UUID(uuidString: existingRunID),
+           shouldKeepLocalRun(localRun: existingLocal.tables["runs"]?.first,
+                              incomingRun: prepared.tables["runs"]?.first,
+                              localRunID: existingRunID,
+                              incomingRunID: runKey,
+                              mergePolicy: mergePolicy) {
+            let incomingEdits = captureSnapshotSpeakerEdits(
+                from: prepared,
+                lastAccepted: lastAccepted ?? exportedBaseline,
+                fallbackWriter: nil
+            )
+            let appliedAny = try replayLocalSpeakerEdits(
+                incomingEdits,
+                onto: ReviewKey(meetingID: recordingID, runID: localRunUUID),
+                before: .max,
+                mergePolicy: mergePolicy,
+                in: db
+            )
+            if appliedAny {
+                try pruneInvalidVoiceFingerprints(
+                    meetingID: recordingID,
+                    runUUID: localRunUUID,
+                    acceptedModelVersion: acceptedModelVersion,
+                    audioRoot: audioRoot,
+                    in: db
+                )
+            }
+            return (
+                .init(
+                    result: appliedAny
+                        ? .applied(incomingFingerprints, hadLocalSpeakerEdits: true, needsUpload: true)
+                        : .unchanged(incomingFingerprints, hasLocalSpeakerEdits: true, needsUpload: true),
+                    timelineOutcome: .keptLocal
+                ),
+                nil
+            )
+        }
+
+        // U9 (AC1-AC4): On the SAME published run in K2 mode, trim/split/restore/undo-split is a single
+        // LWW field (`meetingTimeline`: `(editedAt, writer, editID)`). The later timeline edit wins,
+        // and speaker edits from the losing timeline merge onto the winning timeline.
+        let localTimelineInfo = existingLocal.map { timelineState(from: $0, fallbackWriter: localWriter ?? "") }
+        let incomingTimelineInfo = timelineState(from: prepared, fallbackWriter: "")
+        var timelineOutcome: SyncRecordingTimelineOutcome = .unchanged
+
+        if let existingLocal,
+           existingRunID == runKey,
+           mergePolicy == .lastWriteWins,
+           let localTL = localTimelineInfo {
+            let sameTimeline = try matchesSameRunContentOrUnreadableProjection(
+                existingLocal: existingLocal,
+                effective: prepared,
+                recordingID: recordingID,
+                localWriter: localWriter,
+                in: db
+            )
+            if !sameTimeline {
+                if localTL.stamp > incomingTimelineInfo.stamp {
+                    // Local timeline edit is newer: keep local timeline & audio, merge incoming speaker edits onto local!
+                    let (mergedOnLocal, mergedDiffersFromLocal) = try mergeLocalSpeakersLWW(
+                        local: existingLocal,
+                        onto: prepared,
+                        winningIsLocal: true,
+                        lastAccepted: lastAccepted ?? exportedBaseline,
+                        localWriter: localWriter,
+                        recordingKey: recordingKey,
+                        runKey: runKey,
+                        in: db
+                    )
+                    if mergedDiffersFromLocal {
+                        try applyInPlaceSpeakerTables(
+                            people: mergedOnLocal.tables["people"] ?? [],
+                            assignments: mergedOnLocal.tables["assignments"] ?? [],
+                            rejections: mergedOnLocal.tables["voiceRejections"] ?? [],
+                            recordingKey: recordingKey,
+                            runKey: runKey,
+                            in: db
+                        )
+                    }
+                    let fpOutcome = try reconcileVoiceFingerprints(
+                        meetingID: recordingID,
+                        runUUID: incomingRunUUID,
+                        incomingRows: prepared.tables["voiceFingerprints"] ?? [],
+                        existingLocalByVoice: existingLocalFingerprintsByVoice,
+                        acceptedModelVersion: acceptedModelVersion,
+                        audioRoot: audioRoot,
+                        in: db
+                    )
+                    return (
+                        .init(
+                            result: (mergedDiffersFromLocal || fpOutcome.changed)
+                                ? .applied(incomingFingerprints, hadLocalSpeakerEdits: true, needsUpload: true)
+                                : .unchanged(incomingFingerprints, hasLocalSpeakerEdits: true, needsUpload: true),
+                            timelineOutcome: .keptLocal
+                        ),
+                        nil
+                    )
+                } else {
+                    timelineOutcome = .replacedByIncoming(winningHistory: incomingTimelineInfo.history)
+                }
+            } else if incomingTimelineInfo.stamp != .none,
+                      incomingTimelineInfo.stamp.writer != (localWriter ?? ""),
+                      (lastAccepted?.timelineSHA256 ?? lastAccepted?.contentSHA256) != incomingFingerprints.timelineSHA256 {
+                // Retry after a crash between Step 1 (`localcalls.sqlite`) and Step 2 (`meet.sqlite`):
+                // local already matches a peer-authored incoming timeline that Meet has not yet accepted,
+                // so still inform Meet to finish applying the winning timeline metadata and retiring any
+                // losing local split parts (P1 #5). Never fires on speaker-only updates with identical timeline.
+                timelineOutcome = .replacedByIncoming(winningHistory: incomingTimelineInfo.history)
+            }
+        }
+
+        // R5/U9/U13/AC1: Merge speaker assignments on the same run or transfer across a new run.
         var effective = prepared
         var localEditsToTransfer: LocalRunSpeakerEdits?
         var hadLocalSpeakerEdits = false
+        var speakersNeedUpload = false
         var continuationLimit: Int64 = .max
-        if let existingLocal, lastAccepted == nil, preserveLocalSpeakerSuperset,
-           existingLocal.tables["runs"]?.first?["id"]?.stringValue == runKey {
-            let localFingerprints = try fingerprints(for: existingLocal, in: db)
-            let localDiffersFromIncoming = localFingerprints.assignmentsSHA256 != incomingFingerprints.assignmentsSHA256
-            if localDiffersFromIncoming {
-                let localVoiceNameIDs = Set((existingLocal.tables["voiceNames"] ?? []).compactMap { $0["externalID"]?.stringValue })
-                let incomingVoiceNameIDs = Set((prepared.tables["voiceNames"] ?? []).compactMap { $0["externalID"]?.stringValue })
-                let forgottenExternalIDs = localVoiceNameIDs.subtracting(incomingVoiceNameIDs)
-                let baselineIntactInIncoming = exportedBaseline.map {
-                    speakerDigestsContained($0, in: incomingFingerprints)
-                } ?? true
 
-                if forgottenExternalIDs.isEmpty,
-                   baselineIntactInIncoming,
-                   speakerDigestsContained(incomingFingerprints, in: localFingerprints) {
-                    effective.tables["people"] = existingLocal.tables["people"]
-                    effective.tables["assignments"] = existingLocal.tables["assignments"]
-                    effective.tables["voiceRejections"] = existingLocal.tables["voiceRejections"]
-                    hadLocalSpeakerEdits = true
-                    if snapshotsEquivalent(existingLocal, effective, in: db) {
-                        return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: true)
+        if let existingLocal, existingRunID == runKey, mergePolicy == .lastWriteWins {
+            let (merged, differsFromIncoming) = try mergeLocalSpeakersLWW(
+                local: existingLocal,
+                onto: effective,
+                winningIsLocal: false,
+                lastAccepted: lastAccepted ?? exportedBaseline,
+                localWriter: localWriter,
+                recordingKey: recordingKey,
+                runKey: runKey,
+                in: db
+            )
+            effective = merged
+            hadLocalSpeakerEdits = differsFromIncoming
+            speakersNeedUpload = differsFromIncoming
+        } else {
+            if let existingLocal, lastAccepted == nil, preserveLocalSpeakerSuperset, existingRunID == runKey {
+                let localFingerprints = try fingerprints(for: existingLocal, in: db)
+                let localDiffersFromIncoming = localFingerprints.assignmentsSHA256 != incomingFingerprints.assignmentsSHA256
+                if localDiffersFromIncoming {
+                    let localVoiceNameIDs = Set((existingLocal.tables["voiceNames"] ?? []).compactMap { $0["externalID"]?.stringValue })
+                    let incomingVoiceNameIDs = Set((prepared.tables["voiceNames"] ?? []).compactMap { $0["externalID"]?.stringValue })
+                    let forgottenExternalIDs = localVoiceNameIDs.subtracting(incomingVoiceNameIDs)
+                    let baselineIntactInIncoming = exportedBaseline.map {
+                        speakerDigestsContained($0, in: incomingFingerprints)
+                    } ?? true
+
+                    if forgottenExternalIDs.isEmpty,
+                       baselineIntactInIncoming,
+                       speakerDigestsContained(incomingFingerprints, in: localFingerprints) {
+                        effective.tables["people"] = existingLocal.tables["people"]
+                        effective.tables["assignments"] = existingLocal.tables["assignments"]
+                        effective.tables["voiceRejections"] = existingLocal.tables["voiceRejections"]
+                        hadLocalSpeakerEdits = true
+                        speakersNeedUpload = true
+                    } else if let merged = try mergeDisjointLocalSpeakers(
+                        local: existingLocal,
+                        onto: effective,
+                        recordingKey: recordingKey,
+                        runKey: runKey,
+                        forgottenExternalIDs: forgottenExternalIDs,
+                        exportedBaseline: exportedBaseline,
+                        in: db
+                    ) {
+                        effective = merged
+                        hadLocalSpeakerEdits = true
+                        speakersNeedUpload = true
                     }
-                } else if let merged = try mergeDisjointLocalSpeakers(
-                    local: existingLocal,
-                    onto: effective,
-                    recordingKey: recordingKey,
-                    runKey: runKey,
-                    forgottenExternalIDs: forgottenExternalIDs,
-                    exportedBaseline: exportedBaseline,
+                }
+            }
+            if let existingLocal, let lastAccepted {
+                let localFingerprints = try fingerprints(for: existingLocal, in: db)
+                let localDiffersFromAccepted = localFingerprints.assignmentsSHA256 != lastAccepted.assignmentsSHA256
+                let localDiffersFromIncoming = localFingerprints.assignmentsSHA256 != incomingFingerprints.assignmentsSHA256
+                if localDiffersFromAccepted || localDiffersFromIncoming {
+                    hadLocalSpeakerEdits = localDiffersFromIncoming || localDiffersFromAccepted
+                    if existingRunID == runKey {
+                        if localDiffersFromAccepted {
+                            if lastAccepted.groupAssignmentDigests != nil {
+                                effective = try mergeLocalSpeakersWithAccepted(
+                                    local: existingLocal,
+                                    onto: effective,
+                                    lastAccepted: lastAccepted,
+                                    localFingerprints: localFingerprints,
+                                    recordingKey: recordingKey,
+                                    runKey: runKey,
+                                    in: db
+                                )
+                            } else {
+                                effective.tables["people"] = existingLocal.tables["people"]
+                                effective.tables["assignments"] = existingLocal.tables["assignments"]
+                                effective.tables["voiceRejections"] = existingLocal.tables["voiceRejections"]
+                            }
+                            speakersNeedUpload = localDiffersFromIncoming
+                        }
+                    } else if localDiffersFromAccepted, let existingRunID, let oldRunUUID = UUID(uuidString: existingRunID) {
+                        let oldJoinOffsets = Set((existingLocal.tables["recordingJoins"] ?? []).compactMap { $0["offsetUS"]?.int64Value })
+                        let newJoinOffsets = (effective.tables["recordingJoins"] ?? [])
+                            .compactMap { $0["offsetUS"]?.int64Value }
+                            .filter { $0 > 0 && !oldJoinOffsets.contains($0) }
+                        continuationLimit = newJoinOffsets.min() ?? .max
+                        localEditsToTransfer = try captureLocalSpeakerEdits(
+                            meetingID: recordingID,
+                            runID: oldRunUUID,
+                            lastAccepted: lastAccepted,
+                            fallbackWriter: localWriter,
+                            in: db
+                        )
+                    }
+                }
+            } else if let existingLocal, mergePolicy == .lastWriteWins, let existingRunID, existingRunID != runKey,
+                      let oldRunUUID = UUID(uuidString: existingRunID) {
+                let oldJoinOffsets = Set((existingLocal.tables["recordingJoins"] ?? []).compactMap { $0["offsetUS"]?.int64Value })
+                let newJoinOffsets = (effective.tables["recordingJoins"] ?? [])
+                    .compactMap { $0["offsetUS"]?.int64Value }
+                    .filter { $0 > 0 && !oldJoinOffsets.contains($0) }
+                continuationLimit = newJoinOffsets.min() ?? .max
+                let captured = try captureLocalSpeakerEdits(
+                    meetingID: recordingID,
+                    runID: oldRunUUID,
+                    lastAccepted: exportedBaseline,
+                    fallbackWriter: localWriter,
                     in: db
-                ) {
-                    effective = merged
-                    hadLocalSpeakerEdits = true
-                    if snapshotsEquivalent(existingLocal, effective, in: db) {
-                        return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: true)
-                    }
+                )
+                if !captured.groupAssignments.isEmpty || !captured.lineEdits.isEmpty || !captured.voiceRejections.isEmpty {
+                    localEditsToTransfer = captured
                 }
             }
         }
-        if let existingLocal, let lastAccepted {
-            let localFingerprints = try fingerprints(for: existingLocal, in: db)
-            let localDiffersFromAccepted = localFingerprints.assignmentsSHA256 != lastAccepted.assignmentsSHA256
-            let localDiffersFromIncoming = localFingerprints.assignmentsSHA256 != incomingFingerprints.assignmentsSHA256
-            if localDiffersFromAccepted || localDiffersFromIncoming {
-                hadLocalSpeakerEdits = localDiffersFromIncoming || localDiffersFromAccepted
-                let existingRunID = existingLocal.tables["runs"]?.first?["id"]?.stringValue
-                if existingRunID == runKey {
-                    if localDiffersFromAccepted {
-                        if lastAccepted.groupAssignmentDigests != nil {
-                            effective = try mergeLocalSpeakersWithAccepted(
-                                local: existingLocal,
-                                onto: effective,
-                                lastAccepted: lastAccepted,
-                                localFingerprints: localFingerprints,
-                                recordingKey: recordingKey,
-                                runKey: runKey,
-                                in: db
-                            )
-                        } else {
-                            effective.tables["people"] = existingLocal.tables["people"]
-                            effective.tables["assignments"] = existingLocal.tables["assignments"]
-                            effective.tables["voiceRejections"] = existingLocal.tables["voiceRejections"]
-                        }
-                        if snapshotsEquivalent(existingLocal, effective, in: db) {
-                            return .unchanged(incomingFingerprints, hasLocalSpeakerEdits: localDiffersFromIncoming)
-                        }
-                    }
-                } else if localDiffersFromAccepted, let existingRunID, let oldRunUUID = UUID(uuidString: existingRunID) {
-                    let oldJoinOffsets = Set((existingLocal.tables["recordingJoins"] ?? []).compactMap { $0["offsetUS"]?.int64Value })
-                    let newJoinOffsets = (effective.tables["recordingJoins"] ?? [])
-                        .compactMap { $0["offsetUS"]?.int64Value }
-                        .filter { $0 > 0 && !oldJoinOffsets.contains($0) }
-                    continuationLimit = newJoinOffsets.min() ?? .max
-                    localEditsToTransfer = try captureLocalSpeakerEdits(
-                        meetingID: recordingID,
-                        runID: oldRunUUID,
-                        lastAccepted: lastAccepted,
-                        in: db
-                    )
-                }
-            }
+
+        // Fast path 1: when all non-fingerprint tables already match local on the same run,
+        // reconcile only `voiceFingerprints` in place (zero SQLite writes when already identical).
+        if let existingLocal,
+           existingRunID == runKey,
+           snapshotsEquivalent(existingLocal, effective, tables: nonFingerprintExportedRecordingTables, in: db) {
+            let fpOutcome = try reconcileVoiceFingerprints(
+                meetingID: recordingID,
+                runUUID: incomingRunUUID,
+                incomingRows: prepared.tables["voiceFingerprints"] ?? [],
+                existingLocalByVoice: existingLocalFingerprintsByVoice,
+                acceptedModelVersion: acceptedModelVersion,
+                audioRoot: audioRoot,
+                in: db
+            )
+            let needsUpload = speakersNeedUpload || fpOutcome.needsUpload
+            return (
+                .init(
+                    result: fpOutcome.changed
+                        ? .applied(incomingFingerprints, hadLocalSpeakerEdits: hadLocalSpeakerEdits, needsUpload: needsUpload)
+                        : .unchanged(incomingFingerprints, hasLocalSpeakerEdits: hadLocalSpeakerEdits, needsUpload: needsUpload),
+                    timelineOutcome: timelineOutcome
+                ),
+                nil
+            )
+        }
+
+        // Fast path 2: when only speaker edits (`people`, `assignments`, `voiceRejections`) and/or
+        // `voiceFingerprints` changed on the SAME published run — including when `effective` carries
+        // our own unreadable-part projection (missing WAV without packedAudio) coming back from a peer —
+        // update speaker tables and fingerprints in place without calling `eraseImportedChildren`,
+        // preserving earlier processing runs, `baseRun`, `reviewEvents`, `parts`, `cutPieces`, `packedAudio`,
+        // and valid local fingerprints (even when the peer ran a different voice model).
+        if let existingLocal,
+           existingRunID == runKey,
+           localEditsToTransfer == nil,
+           try matchesSameRunContentOrUnreadableProjection(
+               existingLocal: existingLocal,
+               effective: effective,
+               recordingID: recordingID,
+               localWriter: localWriter,
+               in: db
+           ) {
+            try applyInPlaceSpeakerTables(
+                people: effective.tables["people"] ?? [],
+                assignments: effective.tables["assignments"] ?? [],
+                rejections: effective.tables["voiceRejections"] ?? [],
+                recordingKey: recordingKey,
+                runKey: runKey,
+                in: db
+            )
+            let fpOutcome = try reconcileVoiceFingerprints(
+                meetingID: recordingID,
+                runUUID: incomingRunUUID,
+                incomingRows: prepared.tables["voiceFingerprints"] ?? [],
+                existingLocalByVoice: existingLocalFingerprintsByVoice,
+                acceptedModelVersion: acceptedModelVersion,
+                audioRoot: audioRoot,
+                in: db
+            )
+            let needsUpload = speakersNeedUpload || fpOutcome.needsUpload
+            return (
+                .init(
+                    result: .applied(incomingFingerprints, hadLocalSpeakerEdits: hadLocalSpeakerEdits, needsUpload: needsUpload),
+                    timelineOutcome: timelineOutcome
+                ),
+                nil
+            )
         }
 
         // Preserve local `packedAudio` rows across updates when the channel's `parts` are unchanged,
         // and remove them before deleting `tracks` to satisfy the foreign key constraint.
         let preservedPackedAudio: [SyncRow]
-        if existingOutcome != nil, try db.tableExists("packedAudio") {
-            let existingPacked = try Row.fetchAll(db, sql: "SELECT * FROM packedAudio WHERE meeting=?",
-                                                  arguments: [recordingKey]).map(syncRow)
-            if existingPacked.isEmpty {
-                preservedPackedAudio = []
-            } else {
-                let oldParts = try partSignaturesByChannel(recordingKey: recordingKey, in: db)
-                let newParts = partSignaturesByChannel(from: effective.tables["parts"] ?? [])
+        var invalidatedChannels: [Channel] = []
+        var emptiedChannels: [Channel] = []
+        if existingOutcome != nil {
+            let oldParts = try partSignaturesByChannel(recordingKey: recordingKey, in: db)
+            let newParts = partSignaturesByChannel(from: effective.tables["parts"] ?? [])
+            for ch in [Channel.mic, .remote] where oldParts[ch.rawValue] != newParts[ch.rawValue] {
+                invalidatedChannels.append(ch)
+                if newParts[ch.rawValue]?.isEmpty ?? true {
+                    emptiedChannels.append(ch)
+                }
+            }
+            if try db.tableExists("packedAudio") {
+                let existingPacked = try Row.fetchAll(db, sql: "SELECT * FROM packedAudio WHERE meeting=?",
+                                                      arguments: [recordingKey]).map(syncRow)
                 let newChannels = Set((effective.tables["tracks"] ?? []).compactMap { $0["channel"]?.stringValue })
                 preservedPackedAudio = existingPacked.filter { row in
                     guard let channel = row["channel"]?.stringValue, newChannels.contains(channel) else { return false }
                     return oldParts[channel] == newParts[channel]
                 }
+            } else {
+                preservedPackedAudio = []
             }
         } else {
             preservedPackedAudio = []
         }
 
+        // Preserve `people` rows referenced by surviving `cut_assignments` so restoring a retained cut piece
+        // within 30 days never fails the `assignments.person` foreign key (P1 #2).
+        var preservedCutPeople: [SyncRow] = []
+        var removedCutPieceIDs: [String] = []
         if existingOutcome != nil {
             if existingOutcome != outcome {
                 try db.execute(sql: "UPDATE meetings SET outcome=? WHERE id=?", arguments: [outcome, recordingKey])
+            }
+            if case .replacedByIncoming = timelineOutcome, try db.tableExists("cutPieces") {
+                // Only erase cut pieces that are superseded by the winning timeline (their ranges overlap
+                // the winning active ranges, or their cut rows belong to a different run). Sequential trims
+                // by another Mac keep disjoint cut pieces intact for the full 30-day retention window (P1 #2).
+                let incomingActiveRanges = (effective.tables["recordingRanges"] ?? [])
+                    .filter { ($0["piece"]?.stringValue ?? "").isEmpty }
+                    .compactMap { row -> (origin: String, startUS: Int64, endUS: Int64)? in
+                        guard let origin = row["origin"]?.stringValue,
+                              let startUS = row["startUS"]?.int64Value,
+                              let endUS = row["endUS"]?.int64Value,
+                              startUS < endUS else { return nil }
+                        return (origin, startUS, endUS)
+                    }
+                let pieces = try String.fetchAll(db, sql: "SELECT id FROM cutPieces WHERE meeting=?", arguments: [recordingKey])
+                for piece in pieces {
+                    let pieceRanges = try Row.fetchAll(db, sql: """
+                        SELECT origin, startUS, endUS FROM recordingRanges WHERE meeting=? AND piece=?
+                        """, arguments: [recordingKey, piece])
+                    let overlapsWinning = pieceRanges.contains { row in
+                        let origin: String = row["origin"]
+                        let startUS: Int64 = row["startUS"]
+                        let endUS: Int64 = row["endUS"]
+                        return incomingActiveRanges.contains { active in
+                            active.origin == origin && startUS < active.endUS && active.startUS < endUS
+                        }
+                    }
+                    let sameRun = existingRunID == runKey
+                    if !sameRun || pieceRanges.isEmpty || overlapsWinning {
+                        try erasePieceRows(db, piece)
+                        removedCutPieceIDs.append(piece)
+                    }
+                }
+            }
+            if try db.tableExists("cut_assignments") {
+                let rows = try Row.fetchAll(db, sql: """
+                    SELECT DISTINCT p.id, p.meeting, p.name, p.externalID FROM people p
+                    JOIN cut_assignments ca ON ca.person = p.id
+                    WHERE p.meeting = ?
+                    """, arguments: [recordingKey])
+                for row in rows {
+                    let id: String = row["id"]
+                    let name: String = row["name"]
+                    let externalID: String? = row["externalID"]
+                    preservedCutPeople.append([
+                        "id": .string(id),
+                        "meeting": .string(recordingKey),
+                        "name": .string(name),
+                        "externalID": externalID.map(SyncValue.string) ?? .null,
+                        "linkedAtAssignment": .null
+                    ])
+                }
             }
             try eraseImportedChildren(recordingKey: recordingKey, in: db)
         } else {
@@ -819,13 +1448,24 @@ extension MeetingDatabase {
             in: db
         )
 
+        var allPeople = remappedPeople
+        if !preservedCutPeople.isEmpty {
+            let existingIDs = Set(allPeople.compactMap { $0["id"]?.stringValue })
+            for person in preservedCutPeople {
+                if let id = person["id"]?.stringValue, !existingIDs.contains(id) {
+                    allPeople.append(person)
+                }
+            }
+        }
+
         var tablesToInsert = effective.tables
-        tablesToInsert["people"] = remappedPeople
+        tablesToInsert["people"] = allPeople
         tablesToInsert["assignments"] = remappedAssignments
         tablesToInsert["voiceRejections"] = remappedRejections
 
         // Insert in parent-before-child order so foreign keys always hold.
         let insertOrder = [
+            "meetingTimeline",
             "tracks", "parts", "gaps", "meetingDevices", "recordingRanges",
             "runs", "people",
             "words", "activity", "echoParts", "turns",
@@ -839,15 +1479,474 @@ extension MeetingDatabase {
         if !preservedPackedAudio.isEmpty {
             try insertFilteredRows(preservedPackedAudio, into: "packedAudio", in: db)
         }
-        if let edits = localEditsToTransfer, let newRunUUID = UUID(uuidString: runKey) {
-            try replayLocalSpeakerEdits(
+        // Atomically register incoming remote packed audio for non-empty invalidated channels
+        // (and newly imported recordings) so `packedAudio.state == .remote` is visible immediately
+        // even when a local non-audio edit (speaker rename, title) keeps the meeting `.pending`.
+        if !incomingPackedAudio.isEmpty, try db.tableExists("packedAudio") {
+            let preservedChannels = Set(preservedPackedAudio.compactMap { $0["channel"]?.stringValue })
+            let emptiedSet = Set(emptiedChannels)
+            let nonEmptyChannels = Set((effective.tables["parts"] ?? []).compactMap { $0["channel"]?.stringValue })
+            for (ch, ref) in incomingPackedAudio {
+                guard !preservedChannels.contains(ch.rawValue),
+                      !emptiedSet.contains(ch),
+                      nonEmptyChannels.contains(ch.rawValue),
+                      ref.frames > 0,
+                      ref.sha256.count == 64,
+                      ref.sha256.allSatisfy({ $0.isHexDigit }) else { continue }
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO packedAudio(meeting, channel, sha256, frames, verifiedAt, state, keepOriginal, unreadableParts)
+                    VALUES (?, ?, ?, ?, NULL, ?, 0, NULL)
+                    """, arguments: [recordingKey, ch.rawValue, ref.sha256.lowercased(), ref.frames, PackedAudioState.remote.rawValue])
+            }
+        }
+        var transferredEditsApplied = false
+        if let edits = localEditsToTransfer {
+            transferredEditsApplied = try replayLocalSpeakerEdits(
                 edits,
-                onto: ReviewKey(meetingID: recordingID, runID: newRunUUID),
+                onto: ReviewKey(meetingID: recordingID, runID: incomingRunUUID),
                 before: continuationLimit,
+                mergePolicy: mergePolicy,
                 in: db
             )
+            if transferredEditsApplied {
+                hadLocalSpeakerEdits = true
+                speakersNeedUpload = true
+            }
         }
-        return .applied(incomingFingerprints, hadLocalSpeakerEdits: hadLocalSpeakerEdits)
+        let fpOutcome = try reconcileVoiceFingerprints(
+            meetingID: recordingID,
+            runUUID: incomingRunUUID,
+            incomingRows: prepared.tables["voiceFingerprints"] ?? [],
+            existingLocalByVoice: existingRunID == runKey ? existingLocalFingerprintsByVoice : [:],
+            acceptedModelVersion: acceptedModelVersion,
+            audioRoot: audioRoot,
+            in: db
+        )
+        let cleanup: StaleAudioCleanup?
+        if case .replacedByIncoming = timelineOutcome, (!invalidatedChannels.isEmpty || !removedCutPieceIDs.isEmpty) {
+            cleanup = StaleAudioCleanup(
+                recordingID: recordingID,
+                invalidatedChannels: invalidatedChannels,
+                emptiedChannels: emptiedChannels,
+                removedCutPieceIDs: removedCutPieceIDs
+            )
+        } else {
+            cleanup = nil
+        }
+        return (
+            .init(
+                result: .applied(
+                    incomingFingerprints,
+                    hadLocalSpeakerEdits: hadLocalSpeakerEdits,
+                    needsUpload: speakersNeedUpload || fpOutcome.needsUpload
+                ),
+                timelineOutcome: timelineOutcome
+            ),
+            cleanup
+        )
+    }
+
+    private struct TimelineEditStamp: Equatable, Comparable {
+        let editedAt: Int64?
+        let writer: String
+        let editID: String
+
+        static let none = TimelineEditStamp(editedAt: nil, writer: "", editID: "")
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs.editedAt, rhs.editedAt) {
+            case (.none, .some): return true
+            case (.some, .none): return false
+            case (.some(let l), .some(let r)) where l != r: return l < r
+            default: break
+            }
+            if lhs.writer != rhs.writer { return lhs.writer.utf8.lexicographicallyPrecedes(rhs.writer.utf8) }
+            return lhs.editID.utf8.lexicographicallyPrecedes(rhs.editID.utf8)
+        }
+    }
+
+    private static func timelineState(from snapshot: SyncRecordingSnapshot, fallbackWriter: String) -> (stamp: TimelineEditStamp, history: Set<String>) {
+        guard let row = snapshot.tables["meetingTimeline"]?.first else {
+            return (.none, [])
+        }
+        let editedAt = row["editedAt"]?.int64Value
+        let rawWriter = row["writer"]?.stringValue ?? ""
+        let writer = rawWriter.isEmpty && editedAt != nil ? fallbackWriter : rawWriter
+        let editID = row["editID"]?.stringValue ?? ""
+        var history = Set<String>()
+        if let rawHistory = row["history"]?.stringValue,
+           let decoded = try? JSONDecoder().decode([String].self, from: Data(rawHistory.utf8)) {
+            history = Set(decoded)
+        }
+        if !editID.isEmpty { history.insert(editID) }
+        return (TimelineEditStamp(editedAt: editedAt, writer: writer, editID: editID), history)
+    }
+
+    private struct SpeakerEditStamp: Equatable, Comparable {
+        let editedAt: Int64?
+        let writer: String
+        let tieBreaker: String
+
+        static func < (lhs: Self, rhs: Self) -> Bool {
+            switch (lhs.editedAt, rhs.editedAt) {
+            case (.none, .some): return true
+            case (.some, .none): return false
+            case (.some(let l), .some(let r)) where l != r: return l < r
+            default: break
+            }
+            if lhs.writer != rhs.writer { return lhs.writer.utf8.lexicographicallyPrecedes(rhs.writer.utf8) }
+            return lhs.tieBreaker.utf8.lexicographicallyPrecedes(rhs.tieBreaker.utf8)
+        }
+    }
+
+    private static func shouldKeepLocalRun(localRun: SyncRow?,
+                                           incomingRun: SyncRow?,
+                                           localRunID: String,
+                                           incomingRunID: String,
+                                           mergePolicy: SyncSpeakerMergePolicy) -> Bool {
+        let localPub = localRun?["publication"]?.int64Value ?? 1
+        let incomingPub = incomingRun?["publication"]?.int64Value ?? 1
+        if localPub != incomingPub {
+            return localPub > incomingPub
+        }
+        guard mergePolicy == .lastWriteWins else { return false }
+        let localStopped = localRun?["stoppedAt"]?.doubleValue ?? 0
+        let incomingStopped = incomingRun?["stoppedAt"]?.doubleValue ?? 0
+        if localStopped != incomingStopped {
+            return localStopped > incomingStopped
+        }
+        return localRunID > incomingRunID
+    }
+
+    private static func localVoiceFingerprintsByVoice(runKey: String,
+                                                      acceptedModelVersion: String,
+                                                      in db: Database) throws -> [Int: SyncRow] {
+        guard try db.tableExists("voiceFingerprints") else { return [:] }
+        var map: [Int: SyncRow] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT * FROM voiceFingerprints WHERE run=? ORDER BY voice",
+                                    arguments: [runKey]) {
+            let sync = syncRow(row)
+            guard let voice = sync["voice"]?.int64Value.map(Int.init),
+                  sync["modelVersion"]?.stringValue == acceptedModelVersion,
+                  let data = sync["vector"]?.blobValue,
+                  VoiceMemory.decodeVector(data) != nil else { continue }
+            map[voice] = sync
+        }
+        return map
+    }
+
+    private static func voiceFingerprintPrecedes(_ lhs: SyncRow, _ rhs: SyncRow) -> Bool {
+        let lMixed = lhs["mixed"]?.int64Value ?? 0
+        let rMixed = rhs["mixed"]?.int64Value ?? 0
+        if lMixed != rMixed { return lMixed < rMixed }
+        let lBytes = lhs["vector"]?.blobValue ?? Data()
+        let rBytes = rhs["vector"]?.blobValue ?? Data()
+        return lBytes.lexicographicallyPrecedes(rBytes)
+    }
+
+    private static func voiceFingerprintsEqual(_ lhs: SyncRow, _ rhs: SyncRow) -> Bool {
+        lhs["voice"]?.int64Value == rhs["voice"]?.int64Value
+            && lhs["modelVersion"]?.stringValue == rhs["modelVersion"]?.stringValue
+            && lhs["inputHash"]?.stringValue == rhs["inputHash"]?.stringValue
+            && (lhs["mixed"]?.int64Value ?? 0) == (rhs["mixed"]?.int64Value ?? 0)
+            && lhs["vector"]?.blobValue == rhs["vector"]?.blobValue
+    }
+
+    /// Validates incoming `voiceFingerprints` against `acceptedModelVersion` and the merged run's
+    /// SQLite-derived `inputHash` (U10), merges with valid existing local fingerprints so missing
+    /// audio never deletes a valid fingerprint, and reports whether `voiceFingerprints` changed
+    /// or needs uploading.
+    private static func reconcileVoiceFingerprints(meetingID: UUID,
+                                                   runUUID: UUID,
+                                                   incomingRows: [SyncRow],
+                                                   existingLocalByVoice: [Int: SyncRow],
+                                                   acceptedModelVersion: String,
+                                                   audioRoot: URL,
+                                                   in db: Database) throws -> (changed: Bool, needsUpload: Bool) {
+        guard try db.tableExists("voiceFingerprints") else { return (false, false) }
+        let runKey = runUUID.uuidString
+        let desiredHashes = try MeetingStore.desiredFingerprintInputHashes(
+            in: db,
+            meeting: meetingID,
+            run: runUUID,
+            audioRoot: audioRoot
+        )
+
+        var incomingMatchingByVoice: [Int: SyncRow] = [:]
+        var incomingSameModelAnyHashByVoice: [Int: SyncRow] = [:]
+        var incomingOtherModelVoices = Set<Int>()
+        for row in incomingRows {
+            guard let voice = row["voice"]?.int64Value.map(Int.init),
+                  let model = row["modelVersion"]?.stringValue else { continue }
+            if model != acceptedModelVersion {
+                incomingOtherModelVoices.insert(voice)
+                continue
+            }
+            guard let mixed = row["mixed"]?.int64Value, mixed == 0 || mixed == 1,
+                  let data = row["vector"]?.blobValue,
+                  VoiceMemory.decodeVector(data) != nil else { continue }
+            incomingSameModelAnyHashByVoice[voice] = row
+            guard let expectedHash = desiredHashes[voice],
+                  row["inputHash"]?.stringValue == expectedHash else { continue }
+            incomingMatchingByVoice[voice] = [
+                "run": .string(runKey),
+                "voice": .int(Int64(voice)),
+                "modelVersion": .string(model),
+                "inputHash": .string(expectedHash),
+                "mixed": .int(mixed),
+                "vector": .blob(data)
+            ]
+        }
+
+        var mergedByVoice: [Int: SyncRow] = [:]
+        var needsUpload = false
+        for voice in desiredHashes.keys.sorted() {
+            let expectedHash = desiredHashes[voice]!
+            let incomingValid = incomingMatchingByVoice[voice]
+            let localValid: SyncRow? = existingLocalByVoice[voice].flatMap { row in
+                guard row["modelVersion"]?.stringValue == acceptedModelVersion,
+                      row["inputHash"]?.stringValue == expectedHash,
+                      let mixed = row["mixed"]?.int64Value, mixed == 0 || mixed == 1,
+                      let data = row["vector"]?.blobValue,
+                      VoiceMemory.decodeVector(data) != nil else { return nil }
+                return [
+                    "run": .string(runKey),
+                    "voice": .int(Int64(voice)),
+                    "modelVersion": .string(acceptedModelVersion),
+                    "inputHash": .string(expectedHash),
+                    "mixed": .int(mixed),
+                    "vector": .blob(data)
+                ]
+            }
+            let chosen: SyncRow?
+            switch (localValid, incomingValid) {
+            case (.some(let l), .some(let s)):
+                chosen = voiceFingerprintPrecedes(l, s) ? s : l
+            case (.some(let l), .none):
+                chosen = l
+            case (.none, .some(let s)):
+                chosen = s
+            case (.none, .none):
+                chosen = nil
+            }
+            if let chosen {
+                mergedByVoice[voice] = chosen
+                if let incomingValid {
+                    if !voiceFingerprintsEqual(chosen, incomingValid) {
+                        needsUpload = true
+                    }
+                } else if let projectedPeer = incomingSameModelAnyHashByVoice[voice],
+                          (projectedPeer["mixed"]?.int64Value ?? 0) == (chosen["mixed"]?.int64Value ?? 0),
+                          projectedPeer["vector"]?.blobValue == chosen["vector"]?.blobValue {
+                    // Peer already carries the identical fingerprint vector under an unreadable-gap
+                    // projected `inputHash` (AC3); keep local hash without triggering a bounce upload.
+                } else if !incomingOtherModelVoices.contains(voice) {
+                    needsUpload = true
+                }
+            }
+        }
+
+        // Compare against current rows in DB for this run so we write ZERO rows when identical.
+        let currentRows = try Row.fetchAll(db, sql: "SELECT * FROM voiceFingerprints WHERE run=? ORDER BY voice",
+                                           arguments: [runKey]).map(syncRow)
+        let desiredRows = mergedByVoice.keys.sorted().compactMap { mergedByVoice[$0] }
+        let unchangedInDB = currentRows.count == desiredRows.count
+            && zip(currentRows, desiredRows).allSatisfy(voiceFingerprintsEqual)
+        if unchangedInDB {
+            return (false, needsUpload)
+        }
+        try db.execute(sql: "DELETE FROM voiceFingerprints WHERE run=?", arguments: [runKey])
+        if !desiredRows.isEmpty {
+            try insertFilteredRows(desiredRows, into: "voiceFingerprints", in: db)
+        }
+        return (true, needsUpload)
+    }
+
+    /// Replaces `assignments`, `voiceRejections`, and unreferenced `people` for one published run
+    /// in place without touching prior runs, `reviewEvents`, `cutPieces`, or `packedAudio`.
+    private static func applyInPlaceSpeakerTables(people: [SyncRow],
+                                                  assignments: [SyncRow],
+                                                  rejections: [SyncRow],
+                                                  recordingKey: String,
+                                                  runKey: String,
+                                                  in db: Database) throws {
+        try db.execute(sql: "DELETE FROM assignments WHERE run=?", arguments: [runKey])
+        try db.execute(sql: "DELETE FROM voiceRejections WHERE run=?", arguments: [runKey])
+
+        // Keep `people` rows still referenced by other (historical/cut) runs of this meeting.
+        var keptPeopleIDs = Set(try String.fetchAll(db, sql: """
+            SELECT DISTINCT a.person FROM assignments a
+            JOIN people p ON p.id = a.person
+            WHERE p.meeting = ? AND a.run != ?
+            """, arguments: [recordingKey, runKey]))
+        if try db.tableExists("cut_assignments") {
+            let cutRefs = try String.fetchAll(db, sql: """
+                SELECT DISTINCT ca.person FROM cut_assignments ca
+                JOIN people p ON p.id = ca.person
+                WHERE p.meeting = ?
+                """, arguments: [recordingKey])
+            keptPeopleIDs.formUnion(cutRefs)
+        }
+
+        let existingPeople = try Row.fetchAll(db, sql: "SELECT id, name, externalID FROM people WHERE meeting=?",
+                                              arguments: [recordingKey])
+        var keptPeopleByID: [String: (name: String, externalID: String?)] = [:]
+        for row in existingPeople {
+            let id: String = row["id"]
+            if keptPeopleIDs.contains(id) {
+                keptPeopleByID[id] = (row["name"], row["externalID"])
+            } else {
+                try db.execute(sql: "DELETE FROM people WHERE id=?", arguments: [id])
+            }
+        }
+
+        let (remappedPeople, remappedAssignments, remappedRejections) = try remapAssignedIDs(
+            people: people,
+            assignments: assignments,
+            rejections: rejections,
+            in: db
+        )
+
+        // Avoid primary-key collisions with kept historical `people` rows: reuse when identical,
+        // or allocate a fresh local UUID when the kept row differs.
+        var personIDCollisionMap: [String: String] = [:]
+        var peopleToInsert: [SyncRow] = []
+        for var row in remappedPeople {
+            guard let id = row["id"]?.stringValue else { continue }
+            if let kept = keptPeopleByID[id] {
+                let incomingName = row["name"]?.stringValue ?? ""
+                let incomingExt = row["externalID"]?.stringValue
+                if kept.name == incomingName && kept.externalID == incomingExt {
+                    continue
+                }
+                let freshID = UUID().uuidString
+                personIDCollisionMap[id] = freshID
+                row["id"] = .string(freshID)
+                peopleToInsert.append(row)
+            } else {
+                peopleToInsert.append(row)
+            }
+        }
+        let finalAssignments: [SyncRow] = personIDCollisionMap.isEmpty ? remappedAssignments : remappedAssignments.map { row in
+            var copy = row
+            if let pid = copy["person"]?.stringValue, let mapped = personIDCollisionMap[pid] {
+                copy["person"] = .string(mapped)
+            }
+            return copy
+        }
+
+        if !peopleToInsert.isEmpty {
+            try insertFilteredRows(peopleToInsert, into: "people", in: db)
+        }
+        if !finalAssignments.isEmpty {
+            try insertFilteredRows(finalAssignments, into: "assignments", in: db)
+        }
+        if !remappedRejections.isEmpty {
+            try insertFilteredRows(remappedRejections, into: "voiceRejections", in: db)
+        }
+    }
+
+    /// True when `effective` matches `existingLocal` on all non-speaker, non-fingerprint tables
+    /// directly, OR after projecting the exact subset of local `parts` absent from `effective` as
+    /// unreadable gaps (handles a peer returning speaker edits for a meeting whose WAV was deleted
+    /// without `packedAudio` on the origin Mac).
+    private static func matchesSameRunContentOrUnreadableProjection(
+        existingLocal: SyncRecordingSnapshot,
+        effective: SyncRecordingSnapshot,
+        recordingID: UUID,
+        localWriter: String?,
+        in db: Database
+    ) throws -> Bool {
+        if snapshotsEquivalent(existingLocal, effective, tables: nonSpeakerExportedRecordingTables, in: db) {
+            return true
+        }
+        let localParts = existingLocal.tables["parts"] ?? []
+        let incomingParts = effective.tables["parts"] ?? []
+        guard incomingParts.count < localParts.count else { return false }
+
+        func partKey(_ row: SyncRow) -> SyncUnreadablePart? {
+            guard let rawCh = row["channel"]?.stringValue,
+                  let ch = Channel(rawValue: rawCh),
+                  let num = row["number"]?.int64Value.map(Int.init) else { return nil }
+            return SyncUnreadablePart(channel: ch, number: num)
+        }
+
+        let localKeys = Set(localParts.compactMap(partKey))
+        let incomingKeys = Set(incomingParts.compactMap(partKey))
+        guard incomingKeys.isSubset(of: localKeys) else { return false }
+        let missingParts = localKeys.subtracting(incomingKeys)
+        guard !missingParts.isEmpty else { return false }
+
+        guard let projected = try? exportSyncRecording(
+            recordingID,
+            unreadableParts: missingParts,
+            writer: localWriter,
+            in: db
+        ) else { return false }
+        return snapshotsEquivalent(projected, effective, tables: nonSpeakerExportedRecordingTables, in: db)
+    }
+
+    private static func pruneInvalidVoiceFingerprints(meetingID: UUID,
+                                                      runUUID: UUID,
+                                                      acceptedModelVersion: String,
+                                                      audioRoot: URL,
+                                                      in db: Database) throws {
+        guard try db.tableExists("voiceFingerprints") else { return }
+        let desired = try MeetingStore.desiredFingerprintInputHashes(
+            in: db,
+            meeting: meetingID,
+            run: runUUID,
+            audioRoot: audioRoot
+        )
+        let runKey = runUUID.uuidString
+        for row in try Row.fetchAll(db, sql: "SELECT voice, modelVersion, inputHash FROM voiceFingerprints WHERE run=?",
+                                    arguments: [runKey]) {
+            let voice: Int = row["voice"]
+            let model: String = row["modelVersion"]
+            let hash: String = row["inputHash"]
+            if model == acceptedModelVersion && desired[voice] != hash {
+                try db.execute(sql: "DELETE FROM voiceFingerprints WHERE run=? AND voice=?",
+                               arguments: [runKey, voice])
+            }
+        }
+    }
+
+    private static func localHasUnsentDiffComparedToIncoming(existingLocal: SyncRecordingSnapshot?,
+                                                             incoming: SyncRecordingSnapshot,
+                                                             incomingFingerprints: SyncRecordingFingerprints,
+                                                             acceptedModelVersion: String,
+                                                             in db: Database) throws -> (speakersDiffer: Bool, needsUpload: Bool) {
+        guard let existingLocal else { return (false, false) }
+        let localRunID = existingLocal.tables["runs"]?.first?["id"]?.stringValue
+        let incomingRunID = incoming.tables["runs"]?.first?["id"]?.stringValue
+        if localRunID != incomingRunID {
+            return (true, true)
+        }
+        let localFP = try fingerprints(for: existingLocal, in: db)
+        let speakersDiffer = localFP.assignmentsSHA256 != incomingFingerprints.assignmentsSHA256
+        if speakersDiffer {
+            return (true, true)
+        }
+        let incomingOtherModels = Set((incoming.tables["voiceFingerprints"] ?? []).compactMap { row -> Int64? in
+            guard let model = row["modelVersion"]?.stringValue, model != acceptedModelVersion else { return nil }
+            return row["voice"]?.int64Value
+        })
+        var incomingSameModel: [Int64: SyncRow] = [:]
+        for row in incoming.tables["voiceFingerprints"] ?? [] {
+            guard row["modelVersion"]?.stringValue == acceptedModelVersion,
+                  let voice = row["voice"]?.int64Value else { continue }
+            incomingSameModel[voice] = row
+        }
+        for row in existingLocal.tables["voiceFingerprints"] ?? [] {
+            guard row["modelVersion"]?.stringValue == acceptedModelVersion,
+                  let voice = row["voice"]?.int64Value else { continue }
+            if let incomingRow = incomingSameModel[voice] {
+                if !voiceFingerprintsEqual(row, incomingRow) { return (false, true) }
+            } else if !incomingOtherModels.contains(voice) {
+                return (false, true)
+            }
+        }
+        return (false, false)
     }
 
     private struct LocalRunSpeakerEdits {
@@ -860,6 +1959,21 @@ extension MeetingDatabase {
                 MeetingDatabase.personEditDigest(name: name, externalID: externalID)
             }
         }
+        struct StampedGroup {
+            let person: PersonInfo
+            let editedAt: Int64?
+            let writer: String?
+
+            var stamp: SpeakerEditStamp {
+                SpeakerEditStamp(editedAt: editedAt, writer: writer ?? "", tieBreaker: person.digest)
+            }
+        }
+        struct StampedRejection {
+            let voice: Int
+            let externalID: String
+            let editedAt: Int64?
+            let writer: String?
+        }
         struct Utterance {
             let turn: Turn
             let ordinals: [Int]
@@ -870,13 +1984,15 @@ extension MeetingDatabase {
             let utteranceSpan: Span
             let isWholeTurn: Bool
             let person: PersonInfo
+            let editedAt: Int64?
+            let writer: String?
         }
         let turns: [Turn]
         let utterances: [Utterance]
         let peopleByID: [String: PersonInfo]
-        let groupAssignments: [Int: PersonInfo]
+        let groupAssignments: [Int: StampedGroup]
         let lineEdits: [LineEdit]
-        let voiceRejections: [(voice: Int, externalID: String)]
+        let voiceRejections: [StampedRejection]
     }
 
     private static func personEditDigest(name: String, externalID: String?) -> String {
@@ -988,7 +2104,8 @@ extension MeetingDatabase {
 
     private static func captureLocalSpeakerEdits(meetingID: UUID,
                                                  runID: UUID,
-                                                 lastAccepted: SyncRecordingFingerprints,
+                                                 lastAccepted: SyncRecordingFingerprints?,
+                                                 fallbackWriter: String? = nil,
                                                  in db: Database) throws -> LocalRunSpeakerEdits {
         let key = ReviewKey(meetingID: meetingID, runID: runID)
         let run = runID.uuidString
@@ -1007,24 +2124,37 @@ extension MeetingDatabase {
             peopleByID[id] = LocalRunSpeakerEdits.PersonInfo(id: id, name: row["name"], externalID: row["externalID"])
         }
 
-        let acceptedGroups = lastAccepted.groupAssignmentDigests
-        var groupAssignments: [Int: LocalRunSpeakerEdits.PersonInfo] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT voice, person FROM assignments WHERE run=? AND voice IS NOT NULL ORDER BY id", arguments: [run]) {
+        let acceptedGroups = lastAccepted?.groupAssignmentDigests
+        var groupAssignments: [Int: LocalRunSpeakerEdits.StampedGroup] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT voice, person, editedAt, writer FROM assignments WHERE run=? AND voice IS NOT NULL ORDER BY id", arguments: [run]) {
             if let voice: Int = row["voice"], let person = peopleByID[row["person"] as String] {
-                groupAssignments[voice] = person
+                let rowWriter = (row["writer"] as String?).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+                groupAssignments[voice] = LocalRunSpeakerEdits.StampedGroup(
+                    person: person,
+                    editedAt: row["editedAt"],
+                    writer: rowWriter
+                )
             }
         }
         if let acceptedGroups {
-            groupAssignments = groupAssignments.filter { voice, person in
-                acceptedGroups[String(voice)] != person.digest
+            groupAssignments = groupAssignments.filter { voice, entry in
+                acceptedGroups[String(voice)] != entry.person.digest
             }
         }
 
-        let acceptedLines = lastAccepted.lineEditDigests.map(Set.init)
+        let acceptedLines = lastAccepted?.lineEditDigests.map(Set.init)
         let corrections = try MeetingStore.corrections(db, run: run, turns: turns, lastRemote: words.last?.number)
+        var lineStampsByID: [Int64: (editedAt: Int64?, writer: String?)] = [:]
+        for row in try Row.fetchAll(db, sql: "SELECT id, editedAt, writer FROM assignments WHERE run=? AND turn IS NOT NULL",
+                                    arguments: [run]) {
+            let rowWriter = (row["writer"] as String?).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+            lineStampsByID[row["id"]] = (row["editedAt"], rowWriter)
+        }
         var editsState = TranscriptLines.RemoteEdits(turns: turns, remote: words)
-        for (_, correction) in corrections {
-            _ = editsState.apply(correction)
+        var lastIDByOrdinal: [Int: Int64] = [:]
+        for (id, correction) in corrections {
+            let applied = editsState.apply(correction)
+            for ord in applied { lastIDByOrdinal[ord] = id }
         }
         // Compute final effective per-word person overrides, split at utterance boundaries so
         // adjacent whole-utterance edits match independently and overwritten history is ignored.
@@ -1070,31 +2200,186 @@ extension MeetingDatabase {
                 } else {
                     continue
                 }
+                let maxID = selected.compactMap { lastIDByOrdinal[$0] }.max()
+                let stamp = maxID.flatMap { lineStampsByID[$0] }
                 lineEdits.append(LocalRunSpeakerEdits.LineEdit(
                     words: matchedWords,
                     utteranceSpan: span,
                     isWholeTurn: wholeUtterance != nil,
-                    person: person
+                    person: person,
+                    editedAt: stamp?.editedAt,
+                    writer: stamp?.writer
                 ))
             }
         }
 
-        let acceptedRejections = lastAccepted.voiceRejectionDigests.map(Set.init)
+        let acceptedRejections = lastAccepted?.voiceRejectionDigests.map(Set.init)
         let rejections = try Row.fetchAll(db, sql: """
-            SELECT vr.voice, vr.externalID FROM voiceRejections vr
+            SELECT vr.voice, vr.externalID, vr.editedAt, vr.writer FROM voiceRejections vr
             WHERE vr.run=? AND \(MeetingStore.activeVoiceRejectionSQL)
             ORDER BY vr.id
-            """, arguments: [run]).compactMap { row -> (voice: Int, externalID: String)? in
+            """, arguments: [run]).compactMap { row -> LocalRunSpeakerEdits.StampedRejection? in
                 let voice: Int = row["voice"]
                 let externalID: String = row["externalID"]
                 if let acceptedRejections, acceptedRejections.contains(voiceRejectionDigest(voice: voice, externalID: externalID)) {
                     return nil
                 }
-                return (voice: voice, externalID: externalID)
+                let rowWriter = (row["writer"] as String?).flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+                return LocalRunSpeakerEdits.StampedRejection(
+                    voice: voice,
+                    externalID: externalID,
+                    editedAt: row["editedAt"],
+                    writer: rowWriter
+                )
             }
 
         return LocalRunSpeakerEdits(
             turns: turns,
+            utterances: utterances,
+            peopleByID: peopleByID,
+            groupAssignments: groupAssignments,
+            lineEdits: lineEdits,
+            voiceRejections: rejections
+        )
+    }
+
+    private static func captureSnapshotSpeakerEdits(from snapshot: SyncRecordingSnapshot,
+                                                    lastAccepted: SyncRecordingFingerprints?,
+                                                    fallbackWriter: String?) -> LocalRunSpeakerEdits {
+        let context = snapshotRemoteContext(from: snapshot)
+        var peopleByID: [String: LocalRunSpeakerEdits.PersonInfo] = [:]
+        for row in snapshot.tables["people"] ?? [] {
+            guard let id = row["id"]?.stringValue else { continue }
+            peopleByID[id] = LocalRunSpeakerEdits.PersonInfo(
+                id: id,
+                name: row["name"]?.stringValue ?? "",
+                externalID: row["externalID"]?.stringValue
+            )
+        }
+
+        let utterances: [LocalRunSpeakerEdits.Utterance] = {
+            let micChannel = (snapshot.tables["runs"]?.first?["echo"]?.stringValue?.isEmpty == false) ? "micClean" : "mic"
+            let micWords: [TranscriptLines.NumberedWord] = (snapshot.tables["words"] ?? [])
+                .compactMap { row -> TranscriptLines.NumberedWord? in
+                    guard row["channel"]?.stringValue == micChannel,
+                          let ordinal = row["ordinal"]?.int64Value,
+                          let text = row["text"]?.stringValue,
+                          let startUS = row["startUS"]?.int64Value,
+                          let endUS = row["endUS"]?.int64Value,
+                          let span = Span(startUS, endUS) else { return nil }
+                    return TranscriptLines.NumberedWord(number: Int(ordinal), word: TimedWord(text: text, span: span))
+                }
+                .sorted { $0.number < $1.number }
+            let boundaries = (snapshot.tables["recordingJoins"] ?? []).compactMap { $0["offsetUS"]?.int64Value }.sorted()
+            let rendered = TranscriptLines.build(
+                turns: context.turns,
+                microphone: micWords,
+                remote: context.remoteWords,
+                corrections: [],
+                boundaries: boundaries
+            )
+            return rendered.lines.filter { $0.channel == .remote }.compactMap { line in
+                let words = line.words.compactMap { num -> (span: Span, text: String)? in
+                    guard let w = context.wordsByNumber[num] else { return nil }
+                    return (w.span, w.text)
+                }
+                guard !words.isEmpty, words.count == line.words.count else { return nil }
+                return LocalRunSpeakerEdits.Utterance(turn: line.turn, ordinals: line.words, words: words)
+            }
+        }()
+        let utteranceByOrdinals: [[Int]: LocalRunSpeakerEdits.Utterance] = Dictionary(
+            utterances.map { ($0.ordinals, $0) },
+            uniquingKeysWith: { first, _ in first }
+        )
+
+        let sortedAssignments = (snapshot.tables["assignments"] ?? []).sorted {
+            ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0)
+        }
+        let acceptedGroups = lastAccepted?.groupAssignmentDigests
+        var groupAssignments: [Int: LocalRunSpeakerEdits.StampedGroup] = [:]
+        var latestGroupExternalByVoice: [Int: String] = [:]
+        for row in sortedAssignments {
+            guard let voice = row["voice"]?.int64Value.map(Int.init),
+                  let personID = row["person"]?.stringValue,
+                  let person = peopleByID[personID] else { continue }
+            let rowWriter = row["writer"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+            groupAssignments[voice] = LocalRunSpeakerEdits.StampedGroup(
+                person: person,
+                editedAt: row["editedAt"]?.int64Value,
+                writer: rowWriter
+            )
+            if let ext = person.externalID {
+                latestGroupExternalByVoice[voice] = ext
+            } else {
+                latestGroupExternalByVoice.removeValue(forKey: voice)
+            }
+        }
+        if let acceptedGroups {
+            groupAssignments = groupAssignments.filter { voice, entry in
+                acceptedGroups[String(voice)] != entry.person.digest
+            }
+        }
+
+        let acceptedLines = lastAccepted?.lineEditDigests.map(Set.init)
+        var assignmentStampByID: [Int64: (editedAt: Int64?, writer: String?)] = [:]
+        for row in sortedAssignments {
+            if let id = row["id"]?.int64Value {
+                let rowWriter = row["writer"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+                assignmentStampByID[id] = (row["editedAt"]?.int64Value, rowWriter)
+            }
+        }
+        var lineEdits: [LocalRunSpeakerEdits.LineEdit] = []
+        for subRun in effectiveLineSubRuns(sortedAssignments: sortedAssignments, context: context) {
+            guard let person = peopleByID[subRun.personID] else { continue }
+            let matchedWords = subRun.ordinals.compactMap { num -> (span: Span, text: String)? in
+                guard let w = context.wordsByNumber[num] else { return nil }
+                return (w.span, w.text)
+            }
+            guard !matchedWords.isEmpty else { continue }
+            if let acceptedLines, acceptedLines.contains(lineEditDigest(words: matchedWords, personDigest: person.digest)) {
+                continue
+            }
+            let wholeUtterance = utteranceByOrdinals[subRun.ordinals]
+            let span: Span
+            if let wholeUtterance {
+                span = wholeUtterance.turn.span
+            } else if let computed = Span(matchedWords.first!.span.startUS, matchedWords.last!.span.endUS) {
+                span = computed
+            } else {
+                continue
+            }
+            let stamp = assignmentStampByID[subRun.lastID]
+            lineEdits.append(LocalRunSpeakerEdits.LineEdit(
+                words: matchedWords,
+                utteranceSpan: span,
+                isWholeTurn: wholeUtterance != nil,
+                person: person,
+                editedAt: stamp?.editedAt,
+                writer: stamp?.writer
+            ))
+        }
+
+        let acceptedRejections = lastAccepted?.voiceRejectionDigests.map(Set.init)
+        let rejections = (snapshot.tables["voiceRejections"] ?? [])
+            .sorted { ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0) }
+            .compactMap { row -> LocalRunSpeakerEdits.StampedRejection? in
+                guard let voice = row["voice"]?.int64Value.map(Int.init),
+                      let externalID = row["externalID"]?.stringValue else { return nil }
+                if latestGroupExternalByVoice[voice] == externalID { return nil }
+                if let acceptedRejections, acceptedRejections.contains(voiceRejectionDigest(voice: voice, externalID: externalID)) {
+                    return nil
+                }
+                let rowWriter = row["writer"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+                return LocalRunSpeakerEdits.StampedRejection(
+                    voice: voice,
+                    externalID: externalID,
+                    editedAt: row["editedAt"]?.int64Value,
+                    writer: rowWriter
+                )
+            }
+
+        return LocalRunSpeakerEdits(
+            turns: context.turns,
             utterances: utterances,
             peopleByID: peopleByID,
             groupAssignments: groupAssignments,
@@ -1111,15 +2396,41 @@ extension MeetingDatabase {
         return true
     }
 
+    @discardableResult
     private static func replayLocalSpeakerEdits(_ edits: LocalRunSpeakerEdits,
                                                 onto newKey: ReviewKey,
                                                 before limit: Int64,
-                                                in db: Database) throws {
+                                                mergePolicy: SyncSpeakerMergePolicy = .preserveLocal,
+                                                in db: Database) throws -> Bool {
         let meeting = newKey.meetingID.uuidString
         let run = newKey.runID.uuidString
         let targetTurns = try MeetingStore.sourceTurns(newKey, db)
         let targetWords = try MeetingStore.numberedWords(db, run: run, channel: "remote")
         let targetUtterances = try uneditedRemoteUtterances(key: newKey, sourceTurns: targetTurns, remoteWords: targetWords, in: db)
+        var appliedAny = false
+
+        var existingTargetGroupByVoice: [Int: (digest: String, stamp: SpeakerEditStamp)] = [:]
+        if mergePolicy == .lastWriteWins {
+            var targetPeopleDigests: [String: String] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT id, name, externalID FROM people WHERE meeting=?", arguments: [meeting]) {
+                let id: String = row["id"]
+                targetPeopleDigests[id] = personEditDigest(name: row["name"], externalID: row["externalID"])
+            }
+            for row in try Row.fetchAll(db, sql: "SELECT voice, person, editedAt, writer FROM assignments WHERE run=? AND voice IS NOT NULL ORDER BY id",
+                                        arguments: [run]) {
+                if let voice: Int = row["voice"],
+                   let digest = targetPeopleDigests[row["person"] as String] {
+                    existingTargetGroupByVoice[voice] = (
+                        digest: digest,
+                        stamp: SpeakerEditStamp(
+                            editedAt: row["editedAt"],
+                            writer: (row["writer"] as String?) ?? "",
+                            tieBreaker: digest
+                        )
+                    )
+                }
+            }
+        }
 
         func ensurePerson(_ info: LocalRunSpeakerEdits.PersonInfo) throws -> String {
             if let ext = info.externalID,
@@ -1136,18 +2447,20 @@ extension MeetingDatabase {
             return id
         }
 
-        func insertLineOverride(ordinals: [Int], person: LocalRunSpeakerEdits.PersonInfo) throws {
+        func insertLineOverride(ordinals: [Int], person: LocalRunSpeakerEdits.PersonInfo,
+                                editedAt: Int64?, writer: String?) throws {
             guard let first = ordinals.first, let last = ordinals.last else { return }
             let personID = try ensurePerson(person)
             let selected = try JSONEncoder().encode(ordinals)
             try db.execute(sql: """
-                INSERT INTO assignments(id, run, turn, lastWord, person, transferred, selectedWords)
-                VALUES (\(MeetingStore.nextAssignment), ?, ?, ?, ?, 1, ?)
-                """, arguments: [run, "remote-\(first)", last, personID, selected])
+                INSERT INTO assignments(id, run, turn, lastWord, person, transferred, selectedWords, editedAt, writer)
+                VALUES (\(MeetingStore.nextAssignment), ?, ?, ?, ?, 1, ?, ?, ?)
+                """, arguments: [run, "remote-\(first)", last, personID, selected, editedAt, writer])
             if person.externalID != nil {
                 try db.execute(sql: "UPDATE people SET linkedAtAssignment=? WHERE id=? AND linkedAtAssignment IS NULL",
                                arguments: [db.lastInsertedRowID, personID])
             }
+            appliedAny = true
         }
 
         // Transfer group assignments and voice rejections via AssignmentTransfer, stopping at the
@@ -1155,10 +2468,11 @@ extension MeetingDatabase {
         // Never allow a modified utterance to inherit a local group name: only transfer a blanket
         // group assignment when every pre-limit utterance of that voice kept identical words & timing;
         // otherwise transfer the local name only onto the unchanged utterances as line overrides.
-        let groupMap = edits.groupAssignments.mapValues(\.id)
+        let groupMap = edits.groupAssignments.mapValues(\.person.id)
         let transfer = AssignmentTransfer(from: edits.turns, to: targetTurns, groups: groupMap, before: limit)
         var fallbackGroupLineEdits: [LocalRunSpeakerEdits.LineEdit] = []
-        for (oldVoice, info) in edits.groupAssignments.sorted(by: { $0.key < $1.key }) {
+        for (oldVoice, entry) in edits.groupAssignments.sorted(by: { $0.key < $1.key }) {
+            let info = entry.person
             let oldGroupUtterances = edits.utterances.filter { utt in
                 utt.turn.span.startUS < limit && utt.turn.speaker == .remote(oldVoice)
             }
@@ -1169,15 +2483,21 @@ extension MeetingDatabase {
                 let allUtterancesUnchanged = oldGroupUtterances.count == newGroupUtterances.count
                     && zip(oldGroupUtterances, newGroupUtterances).allSatisfy(utterancesMatch)
                 if allUtterancesUnchanged {
+                    if mergePolicy == .lastWriteWins,
+                       let existing = existingTargetGroupByVoice[newVoice],
+                       existing.digest == info.digest || existing.stamp > entry.stamp {
+                        continue
+                    }
                     let personID = try ensurePerson(info)
                     try db.execute(sql: """
-                        INSERT INTO assignments(id, run, voice, turn, person, transferred)
-                        VALUES (\(MeetingStore.nextAssignment), ?, ?, NULL, ?, 1)
-                        """, arguments: [run, newVoice, personID])
+                        INSERT INTO assignments(id, run, voice, turn, person, transferred, editedAt, writer)
+                        VALUES (\(MeetingStore.nextAssignment), ?, ?, NULL, ?, 1, ?, ?)
+                        """, arguments: [run, newVoice, personID, entry.editedAt, entry.writer])
                     if info.externalID != nil {
                         try db.execute(sql: "UPDATE people SET linkedAtAssignment=? WHERE id=? AND linkedAtAssignment IS NULL",
                                        arguments: [db.lastInsertedRowID, personID])
                     }
+                    appliedAny = true
                     continue
                 }
             }
@@ -1188,16 +2508,19 @@ extension MeetingDatabase {
                     words: utt.words,
                     utteranceSpan: utt.turn.span,
                     isWholeTurn: true,
-                    person: info
+                    person: info,
+                    editedAt: entry.editedAt,
+                    writer: entry.writer
                 ))
             }
         }
         for rejection in edits.voiceRejections {
             guard let newVoice = transfer.voiceMap[rejection.voice] else { continue }
             try db.execute(sql: """
-                INSERT OR IGNORE INTO voiceRejections(id, run, voice, externalID, transferred)
-                VALUES (\(MeetingStore.nextAssignment), ?, ?, ?, 1)
-                """, arguments: [run, newVoice, rejection.externalID])
+                INSERT OR IGNORE INTO voiceRejections(id, run, voice, externalID, transferred, editedAt, writer)
+                VALUES (\(MeetingStore.nextAssignment), ?, ?, ?, 1, ?, ?)
+                """, arguments: [run, newVoice, rejection.externalID, rejection.editedAt, rejection.writer])
+            if db.changesCount > 0 { appliedAny = true }
         }
 
         // Capture incoming manual line overrides on the new run so fallback group names never
@@ -1216,7 +2539,7 @@ extension MeetingDatabase {
         // line edits always take precedence over group names) ONLY when words & timing did not change (AC1).
         let allLineEdits: [(edit: LocalRunSpeakerEdits.LineEdit, isGroupFallback: Bool)] =
             fallbackGroupLineEdits.map { ($0, true) } + edits.lineEdits.map { ($0, false) }
-        guard !allLineEdits.isEmpty, !targetWords.isEmpty else { return }
+        guard !allLineEdits.isEmpty, !targetWords.isEmpty else { return appliedAny }
         for (lineEdit, isGroupFallback) in allLineEdits {
             let count = lineEdit.words.count
             guard count > 0, targetWords.count >= count else { continue }
@@ -1260,9 +2583,72 @@ extension MeetingDatabase {
                 break
             }
             if let matched {
-                try insertLineOverride(ordinals: matched, person: lineEdit.person)
+                try insertLineOverride(
+                    ordinals: matched,
+                    person: lineEdit.person,
+                    editedAt: lineEdit.editedAt,
+                    writer: lineEdit.writer
+                )
             }
         }
+        return appliedAny
+    }
+
+    static func mergeRetiredSplitChildSpeakers(
+        _ childSnapshot: SyncRecordingSnapshot,
+        into parentRecordingID: UUID,
+        personIDRemap: [String: String] = [:],
+        childLastAccepted: SyncRecordingFingerprints? = nil,
+        localWriter: String? = nil,
+        in db: Database
+    ) throws -> Bool {
+        let parentKey = parentRecordingID.uuidString
+        guard try !hasConflictingJournal(db, meetings: [parentKey]) else {
+            throw MeetingAudioError.busy
+        }
+        guard let parentOutcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [parentKey]),
+              parentOutcome != "recording" else {
+            return false
+        }
+        guard let childMeetingRow = childSnapshot.tables["meetings"]?.first,
+              let childKey = childMeetingRow["id"]?.stringValue,
+              let childRunRow = childSnapshot.tables["runs"]?.first,
+              let childRunKey = childRunRow["id"]?.stringValue else {
+            return false
+        }
+        let childOutcome = childMeetingRow["outcome"]?.stringValue ?? "saved"
+        guard let parentSnapshot = try? exportSyncRecording(parentRecordingID, unreadableParts: [], writer: localWriter, in: db),
+              let parentRunKey = parentSnapshot.tables["runs"]?.first?["id"]?.stringValue else {
+            return false
+        }
+        let preparedChild = try prepareIncomingSnapshot(
+            childSnapshot,
+            recordingKey: childKey,
+            runKey: childRunKey,
+            outcome: childOutcome,
+            personIDRemap: personIDRemap,
+            in: db
+        )
+        let (merged, differsFromWinning) = try mergeLocalSpeakersLWW(
+            local: parentSnapshot,
+            onto: preparedChild,
+            winningIsLocal: true,
+            lastAccepted: childLastAccepted,
+            localWriter: localWriter,
+            recordingKey: parentKey,
+            runKey: parentRunKey,
+            in: db
+        )
+        guard differsFromWinning else { return false }
+        try applyInPlaceSpeakerTables(
+            people: merged.tables["people"] ?? [],
+            assignments: merged.tables["assignments"] ?? [],
+            rejections: merged.tables["voiceRejections"] ?? [],
+            recordingKey: parentKey,
+            runKey: parentRunKey,
+            in: db
+        )
+        return true
     }
 
     private static func prepareIncomingSnapshot(_ snapshot: SyncRecordingSnapshot,
@@ -1297,7 +2683,7 @@ extension MeetingDatabase {
         }
         tables["people"] = peopleRows.sorted { ($0["id"]?.stringValue ?? "") < ($1["id"]?.stringValue ?? "") }
 
-        for table in syncTables + ["recordingJoins"] {
+        for table in syncTables + ["recordingJoins", "voiceFingerprints"] {
             let incoming = snapshot.tables[table] ?? []
             var cleaned: [SyncRow] = []
             for var row in incoming {
@@ -1405,7 +2791,7 @@ extension MeetingDatabase {
         }
         try db.execute(sql: "DELETE FROM people WHERE meeting=?", arguments: key)
         try db.execute(sql: "DELETE FROM runs WHERE meeting=?", arguments: key)
-        for table in ["packedAudio", "gaps", "parts", "tracks", "meetingDevices"]
+        for table in ["packedAudio", "meetingTimeline", "gaps", "parts", "tracks", "meetingDevices"]
             where try db.tableExists(table) {
             try db.execute(sql: "DELETE FROM \(table) WHERE meeting=?", arguments: key)
         }
@@ -1416,8 +2802,34 @@ extension MeetingDatabase {
                                          assignments: [SyncRow],
                                          rejections: [SyncRow],
                                          in db: Database) throws -> ([SyncRow], [SyncRow], [SyncRow]) {
-        guard !assignments.isEmpty || !rejections.isEmpty else {
-            let clearedPeople = people.map { row -> SyncRow in
+        // Avoid cross-meeting primary-key collisions on `people.id` (e.g. when speaker rows from a
+        // split child are merged onto or imported into the parent while the child still exists in SQLite).
+        var collidedPersonIDs: [String: String] = [:]
+        var safePeople = people
+        var safeAssignments = assignments
+        for idx in safePeople.indices {
+            guard let pid = safePeople[idx]["id"]?.stringValue,
+                  let meeting = safePeople[idx]["meeting"]?.stringValue else { continue }
+            let existsInOtherMeeting = try Int.fetchOne(
+                db,
+                sql: "SELECT 1 FROM people WHERE id = ? AND meeting != ? LIMIT 1",
+                arguments: [pid, meeting]
+            ) != nil
+            if existsInOtherMeeting {
+                let fresh = collidedPersonIDs[pid] ?? UUID().uuidString
+                collidedPersonIDs[pid] = fresh
+                safePeople[idx]["id"] = .string(fresh)
+            }
+        }
+        if !collidedPersonIDs.isEmpty {
+            for idx in safeAssignments.indices {
+                if let pid = safeAssignments[idx]["person"]?.stringValue, let mapped = collidedPersonIDs[pid] {
+                    safeAssignments[idx]["person"] = .string(mapped)
+                }
+            }
+        }
+        guard !safeAssignments.isEmpty || !rejections.isEmpty else {
+            let clearedPeople = safePeople.map { row -> SyncRow in
                 var copy = row
                 if copy["linkedAtAssignment"] != nil { copy["linkedAtAssignment"] = .null }
                 return copy
@@ -1425,7 +2837,7 @@ extension MeetingDatabase {
             return (clearedPeople, [], [])
         }
         let nextBase = try Int64.fetchOne(db, sql: "SELECT \(MeetingStore.nextAssignment)") ?? 1
-        return assignIDs(people: people, assignments: assignments, rejections: rejections, startingAt: nextBase)
+        return assignIDs(people: safePeople, assignments: safeAssignments, rejections: rejections, startingAt: nextBase)
     }
 
     private static func assignIDs(people: [SyncRow],
@@ -1575,12 +2987,19 @@ extension MeetingDatabase {
             "assignments": all["assignments"] ?? [],
             "voiceRejections": all["voiceRejections"] ?? []
         ]
-        let (groupDigests, lineDigests, rejectionDigests) = extractAssignmentDigests(from: snapshot)
+        let timelineTables: [String: [SyncRow]] = [
+            "meetingTimeline": all["meetingTimeline"] ?? [],
+            "parts": all["parts"] ?? [],
+            "recordingRanges": all["recordingRanges"] ?? []
+        ]
+        let (groupDigests, lineDigests, sourceLineDigests, rejectionDigests) = extractAssignmentDigests(from: snapshot)
         return SyncRecordingFingerprints(
             contentSHA256: try sha256Hex(all),
             assignmentsSHA256: try sha256Hex(assignmentTables),
+            timelineSHA256: try sha256Hex(timelineTables),
             groupAssignmentDigests: groupDigests,
             lineEditDigests: lineDigests,
+            sourceLineEditDigests: sourceLineDigests,
             voiceRejectionDigests: rejectionDigests
         )
     }
@@ -1811,7 +3230,9 @@ extension MeetingDatabase {
                     "voice": .int(voice),
                     "turn": .null,
                     "person": .string(personID),
-                    "transferred": localRow["transferred"] ?? .int(0)
+                    "transferred": localRow["transferred"] ?? .int(0),
+                    "editedAt": localRow["editedAt"] ?? .null,
+                    "writer": localRow["writer"] ?? .null
                 ], for: "assignments", in: db)
                 assignments.append(newRow)
             case .line(_, let ordinals, let localPerson):
@@ -1844,7 +3265,9 @@ extension MeetingDatabase {
                     "run": .string(runKey),
                     "voice": .int(voice),
                     "externalID": .string(ext),
-                    "transferred": localRow["transferred"] ?? .int(0)
+                    "transferred": localRow["transferred"] ?? .int(0),
+                    "editedAt": localRow["editedAt"] ?? .null,
+                    "writer": localRow["writer"] ?? .null
                 ], for: "voiceRejections", in: db)
                 rejections.append(newRow)
             }
@@ -2202,7 +3625,548 @@ extension MeetingDatabase {
         return result
     }
 
-    private static func extractAssignmentDigests(from snapshot: SyncRecordingSnapshot) -> (groups: [String: String], lines: [String], rejections: [String]) {
+    private static func snapshotSourceRanges(from snapshot: SyncRecordingSnapshot) -> [(startUS: Int64, endUS: Int64)] {
+        (snapshot.tables["recordingRanges"] ?? [])
+            .filter { ($0["piece"]?.stringValue ?? "").isEmpty }
+            .compactMap { row -> (startUS: Int64, endUS: Int64)? in
+                guard let s = row["startUS"]?.int64Value, let e = row["endUS"]?.int64Value, s < e else { return nil }
+                return (s, e)
+            }
+            .sorted { $0.startUS < $1.startUS }
+    }
+
+    private static func sourceTimelineTime(_ localUS: Int64, in ranges: [(startUS: Int64, endUS: Int64)]) -> Int64 {
+        guard !ranges.isEmpty else { return localUS }
+        var elapsed: Int64 = 0
+        for range in ranges {
+            let duration = range.endUS - range.startUS
+            if localUS < elapsed + duration {
+                return range.startUS + (localUS - elapsed)
+            }
+            elapsed += duration
+        }
+        return ranges.last!.endUS
+    }
+
+    private struct SourceWordKey: Hashable {
+        let sourceStartUS: Int64
+        let text: String
+    }
+
+    /// Symmetric 3-way merge for K2 multi-Mac speaker editing on the same run (U9, U5, R2, AC2, AC4):
+    /// - Group signatures merge per `voice`: independent edits on different voices both survive;
+    ///   concurrent edits on the same voice resolve deterministically via `(editedAt, writer, digest)`.
+    /// - Line overrides merge per effective word ordinals with the same LWW stamp rule on overlap;
+    ///   when timelines differ (trim/split/restore/merge), overrides from the losing timeline project
+    ///   onto the winning timeline's surviving words via source-timeline `(sourceStartUS, text)` (AC4).
+    /// - Voice rejections merge per `(voice, externalID)`: additions on either Mac survive;
+    ///   explicit removals relative to `lastAccepted` propagate.
+    /// Returns the merged snapshot (on the winning timeline) and whether its speaker state differs from the winning snapshot.
+    private static func mergeLocalSpeakersLWW(local: SyncRecordingSnapshot,
+                                              onto incoming: SyncRecordingSnapshot,
+                                              winningIsLocal: Bool = false,
+                                              lastAccepted: SyncRecordingFingerprints?,
+                                              localWriter: String?,
+                                              recordingKey: String,
+                                              runKey: String,
+                                              in db: Database) throws -> (merged: SyncRecordingSnapshot, differsFromWinning: Bool) {
+        let winningSnapshot = winningIsLocal ? local : incoming
+        let normalizedLocalWriter = localWriter?.isEmpty == false ? localWriter! : ""
+        let acceptedGroups = lastAccepted?.groupAssignmentDigests ?? [:]
+        let acceptedLines = Set(lastAccepted?.lineEditDigests ?? [])
+        let acceptedRejections = Set(lastAccepted?.voiceRejectionDigests ?? [])
+
+        func indexPeople(_ snapshot: SyncRecordingSnapshot) -> (byID: [String: SyncRow], digests: [String: String]) {
+            var byID: [String: SyncRow] = [:]
+            var digests: [String: String] = [:]
+            for row in snapshot.tables["people"] ?? [] {
+                guard let id = row["id"]?.stringValue else { continue }
+                byID[id] = row
+                digests[id] = personEditDigest(
+                    name: row["name"]?.stringValue ?? "",
+                    externalID: row["externalID"]?.stringValue
+                )
+            }
+            return (byID, digests)
+        }
+
+        func stamp(for row: SyncRow, fallbackWriter: String, tieBreaker: String) -> SpeakerEditStamp {
+            let writer = row["writer"]?.stringValue.flatMap { $0.isEmpty ? nil : $0 } ?? fallbackWriter
+            return SpeakerEditStamp(editedAt: row["editedAt"]?.int64Value, writer: writer, tieBreaker: tieBreaker)
+        }
+
+        func normalizedRow(_ row: SyncRow, fallbackWriter: String) -> SyncRow {
+            var copy = row
+            if (copy["writer"] == nil || copy["writer"] == .null || copy["writer"]?.stringValue?.isEmpty == true),
+               !fallbackWriter.isEmpty {
+                copy["writer"] = .string(fallbackWriter)
+            }
+            return copy
+        }
+
+        let localPeople = indexPeople(local)
+        let serverPeople = indexPeople(incoming)
+
+        let sortedLocalAssignments = (local.tables["assignments"] ?? [])
+            .map { normalizedRow($0, fallbackWriter: normalizedLocalWriter) }
+            .sorted { ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0) }
+        let sortedServerAssignments = (incoming.tables["assignments"] ?? [])
+            .sorted { ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0) }
+
+        struct GroupCandidate {
+            let rows: [SyncRow]
+            let peopleByID: [String: SyncRow]
+            let digest: String
+            let stamp: SpeakerEditStamp
+        }
+
+        func buildGroups(_ assignments: [SyncRow],
+                         people: (byID: [String: SyncRow], digests: [String: String]),
+                         fallbackWriter: String) -> [Int64: GroupCandidate] {
+            var rowsByVoice: [Int64: [SyncRow]] = [:]
+            for row in assignments {
+                if let voice = row["voice"]?.int64Value {
+                    rowsByVoice[voice, default: []].append(row)
+                }
+            }
+            var result: [Int64: GroupCandidate] = [:]
+            for (voice, rows) in rowsByVoice {
+                guard let latest = rows.last,
+                      let personID = latest["person"]?.stringValue,
+                      let digest = people.digests[personID] else { continue }
+                result[voice] = GroupCandidate(
+                    rows: rows,
+                    peopleByID: people.byID,
+                    digest: digest,
+                    stamp: stamp(for: latest, fallbackWriter: fallbackWriter, tieBreaker: digest)
+                )
+            }
+            return result
+        }
+
+        let localGroups = buildGroups(sortedLocalAssignments, people: localPeople, fallbackWriter: normalizedLocalWriter)
+        let serverGroups = buildGroups(sortedServerAssignments, people: serverPeople, fallbackWriter: "")
+        let validVoices = Set((winningSnapshot.tables["voiceGroups"] ?? []).compactMap { $0["speaker"]?.int64Value })
+
+        var allVoices = Set(localGroups.keys).union(serverGroups.keys)
+        for key in acceptedGroups.keys {
+            if let v = Int64(key) { allVoices.insert(v) }
+        }
+
+        struct OrderedPendingOp {
+            let editedAt: Int64
+            let originalID: Int64
+            let tieBreaker: String
+            let build: (Int64) -> PendingSpeakerOp
+        }
+
+        var mergedPeople: [SyncRow] = []
+        var mergedAssignments: [SyncRow] = []
+        var mergedRejections: [SyncRow] = []
+        var orderedOps: [OrderedPendingOp] = []
+        var chosenGroupStamps: [Int64: SpeakerEditStamp] = [:]
+
+        func resolveGroupByStamp(_ l: GroupCandidate?, _ s: GroupCandidate?) -> GroupCandidate? {
+            switch (l, s) {
+            case (.none, .none): return nil
+            case (.some(let lv), .none): return lv
+            case (.none, .some(let sv)): return sv
+            case (.some(let lv), .some(let sv)):
+                return lv.stamp >= sv.stamp ? lv : sv
+            }
+        }
+
+        // 1. Merge group assignments per voice (U9, U5, R2, AC4).
+        for voice in allVoices.sorted() {
+            guard validVoices.isEmpty || validVoices.contains(voice) else { continue }
+            let l = localGroups[voice]
+            let s = serverGroups[voice]
+            let acceptedDigest = acceptedGroups[String(voice)]
+            let localChanged = (l?.digest != acceptedDigest)
+            let serverChanged = (s?.digest != acceptedDigest)
+
+            let winner: GroupCandidate?
+            if lastAccepted != nil {
+                if !localChanged && !serverChanged {
+                    winner = winningIsLocal ? l : s
+                } else if localChanged && !serverChanged {
+                    winner = l
+                } else if !localChanged && serverChanged {
+                    winner = s
+                } else {
+                    winner = resolveGroupByStamp(l, s)
+                }
+            } else {
+                winner = resolveGroupByStamp(l, s)
+            }
+
+            if let winner {
+                chosenGroupStamps[voice] = winner.stamp
+                for row in winner.rows {
+                    guard let personID = row["person"]?.stringValue,
+                          let personRow = winner.peopleByID[personID] else { continue }
+                    let editedAt = row["editedAt"]?.int64Value ?? 0
+                    let origID = row["id"]?.int64Value ?? 0
+                    orderedOps.append(OrderedPendingOp(
+                        editedAt: editedAt,
+                        originalID: origID,
+                        tieBreaker: "g:\(voice):\(winner.digest)",
+                        build: { seq in .group(oldID: seq, voice: voice, row: row, person: personRow) }
+                    ))
+                }
+            }
+        }
+
+        // 2. Merge line overrides per effective word ordinals with LWW on overlapping words.
+        //    When local and incoming have different timelines (trim/split/restore/merge), project
+        //    the losing timeline's line edits onto the winning timeline via source-timeline coordinates.
+        let localContext = snapshotRemoteContext(from: local)
+        let serverContext = snapshotRemoteContext(from: incoming)
+        let targetContext = winningIsLocal ? localContext : serverContext
+        let localRanges = snapshotSourceRanges(from: local)
+        let serverRanges = snapshotSourceRanges(from: incoming)
+        let targetRanges = winningIsLocal ? localRanges : serverRanges
+        let sameRemoteWords = localContext.remoteWords.count == serverContext.remoteWords.count
+            && zip(localContext.remoteWords, serverContext.remoteWords).allSatisfy {
+                $0.number == $1.number && $0.word.span == $1.word.span && $0.word.text == $1.word.text
+            }
+
+        var targetOrdinalsBySourceWord: [SourceWordKey: [Int]] = [:]
+        if !sameRemoteWords {
+            for entry in targetContext.remoteWords {
+                let key = SourceWordKey(
+                    sourceStartUS: sourceTimelineTime(entry.word.span.startUS, in: targetRanges),
+                    text: entry.word.text
+                )
+                targetOrdinalsBySourceWord[key, default: []].append(entry.number)
+            }
+        }
+
+        struct StampedLineRun {
+            let ordinals: [Int]
+            let personRow: SyncRow
+            let personDigest: String
+            let digest: String
+            let sourceDigest: String
+            let sourceWordDigests: Set<String>
+            let sourceWordKeys: Set<SourceWordKey>
+            let stamp: SpeakerEditStamp
+            let rawRow: SyncRow?
+            let originalID: Int64
+        }
+
+        let localSourceWordKeys = Set(localContext.remoteWords.map {
+            SourceWordKey(sourceStartUS: sourceTimelineTime($0.word.span.startUS, in: localRanges), text: $0.word.text)
+        })
+        let serverSourceWordKeys = Set(serverContext.remoteWords.map {
+            SourceWordKey(sourceStartUS: sourceTimelineTime($0.word.span.startUS, in: serverRanges), text: $0.word.text)
+        })
+
+        func buildLineRuns(_ assignments: [SyncRow],
+                           people: (byID: [String: SyncRow], digests: [String: String]),
+                           sourceContext: SnapshotRemoteContext,
+                           sourceRanges: [(startUS: Int64, endUS: Int64)],
+                           isTargetTimeline: Bool,
+                           fallbackWriter: String) -> [StampedLineRun] {
+            var rowByID: [Int64: SyncRow] = [:]
+            for row in assignments {
+                if let id = row["id"]?.int64Value { rowByID[id] = row }
+            }
+            var runs: [StampedLineRun] = []
+            for subRun in effectiveLineSubRuns(sortedAssignments: assignments, context: sourceContext) {
+                guard let personRow = people.byID[subRun.personID],
+                      let pDigest = people.digests[subRun.personID] else { continue }
+                let sourceWords = subRun.ordinals.compactMap { num -> (span: Span, text: String)? in
+                    guard let w = sourceContext.wordsByNumber[num] else { return nil }
+                    return (w.span, w.text)
+                }
+                guard !sourceWords.isEmpty else { continue }
+                let srcDigest = lineEditDigest(words: sourceWords, personDigest: pDigest)
+                let srcTimelineKeys = sourceWords.map {
+                    SourceWordKey(sourceStartUS: sourceTimelineTime($0.span.startUS, in: sourceRanges), text: $0.text)
+                }
+                let srcWordDigests = Set(srcTimelineKeys.map { sourceTimelineWordDigest(key: $0, personDigest: pDigest) })
+
+                let mappedOrdinals: [Int]
+                if isTargetTimeline || sameRemoteWords {
+                    mappedOrdinals = subRun.ordinals.filter { targetContext.wordsByNumber[$0] != nil }
+                } else {
+                    var mapped: [Int] = []
+                    var used = Set<Int>()
+                    for num in subRun.ordinals {
+                        guard let w = sourceContext.wordsByNumber[num] else { continue }
+                        let key = SourceWordKey(
+                            sourceStartUS: sourceTimelineTime(w.span.startUS, in: sourceRanges),
+                            text: w.text
+                        )
+                        if let candidate = targetOrdinalsBySourceWord[key]?.first(where: { !used.contains($0) }) {
+                            used.insert(candidate)
+                            mapped.append(candidate)
+                        }
+                    }
+                    mappedOrdinals = mapped.sorted()
+                }
+                guard !mappedOrdinals.isEmpty else { continue }
+                let matchedTargetWords = mappedOrdinals.compactMap { num -> (span: Span, text: String)? in
+                    guard let w = targetContext.wordsByNumber[num] else { return nil }
+                    return (w.span, w.text)
+                }
+                guard !matchedTargetWords.isEmpty else { continue }
+                let targetDigest = lineEditDigest(words: matchedTargetWords, personDigest: pDigest)
+                let sourceRow = rowByID[subRun.lastID]
+                let editStamp = sourceRow.map { stamp(for: $0, fallbackWriter: fallbackWriter, tieBreaker: targetDigest) }
+                    ?? SpeakerEditStamp(editedAt: nil, writer: fallbackWriter, tieBreaker: targetDigest)
+                runs.append(StampedLineRun(
+                    ordinals: mappedOrdinals,
+                    personRow: personRow,
+                    personDigest: pDigest,
+                    digest: targetDigest,
+                    sourceDigest: srcDigest,
+                    sourceWordDigests: srcWordDigests,
+                    sourceWordKeys: Set(srcTimelineKeys),
+                    stamp: editStamp,
+                    rawRow: sourceRow,
+                    originalID: subRun.lastID
+                ))
+            }
+            return runs
+        }
+
+        let localLineRuns = buildLineRuns(
+            sortedLocalAssignments,
+            people: localPeople,
+            sourceContext: localContext,
+            sourceRanges: localRanges,
+            isTargetTimeline: winningIsLocal,
+            fallbackWriter: normalizedLocalWriter
+        )
+        let serverLineRuns = buildLineRuns(
+            sortedServerAssignments,
+            people: serverPeople,
+            sourceContext: serverContext,
+            sourceRanges: serverRanges,
+            isTargetTimeline: !winningIsLocal,
+            fallbackWriter: ""
+        )
+        let localLineDigests = Set(localLineRuns.map(\.digest))
+        let serverLineDigests = Set(serverLineRuns.map(\.digest))
+        let localSourceWordDigests = localLineRuns.reduce(into: Set<String>()) { $0.formUnion($1.sourceWordDigests) }
+        let serverSourceWordDigests = serverLineRuns.reduce(into: Set<String>()) { $0.formUnion($1.sourceWordDigests) }
+        let acceptedSourceWords = lastAccepted?.sourceLineEditDigests.map(Set.init)
+
+        // Drop unchanged accepted line runs that the peer explicitly removed (even across a concurrent trim
+        // including mid-line cuts, when the peer still had those words on its timeline, P2 #8).
+        let survivingLocalLines = localLineRuns.filter { run in
+            guard lastAccepted != nil, !serverLineDigests.contains(run.digest) else { return true }
+            if sameRemoteWords && acceptedLines.contains(run.sourceDigest) { return false }
+            if let acceptedSourceWords,
+               !run.sourceWordDigests.isEmpty,
+               run.sourceWordDigests.isSubset(of: acceptedSourceWords),
+               serverSourceWordKeys.isSuperset(of: run.sourceWordKeys),
+               run.sourceWordDigests.isDisjoint(with: serverSourceWordDigests) {
+                return false
+            }
+            return true
+        }
+        let survivingServerLines = serverLineRuns.filter { run in
+            guard lastAccepted != nil, !localLineDigests.contains(run.digest) else { return true }
+            if sameRemoteWords && acceptedLines.contains(run.sourceDigest) { return false }
+            if let acceptedSourceWords,
+               !run.sourceWordDigests.isEmpty,
+               run.sourceWordDigests.isSubset(of: acceptedSourceWords),
+               localSourceWordKeys.isSuperset(of: run.sourceWordKeys),
+               run.sourceWordDigests.isDisjoint(with: localSourceWordDigests) {
+                return false
+            }
+            return true
+        }
+
+        struct WinningOrdinal {
+            let personRow: SyncRow
+            let personDigest: String
+            let stamp: SpeakerEditStamp
+            let editedAt: Int64?
+            let writer: String?
+            let transferred: Int64
+            let originalID: Int64
+        }
+
+        var winnerByOrdinal: [Int: WinningOrdinal] = [:]
+        for run in survivingServerLines {
+            let editedAt = run.rawRow?["editedAt"]?.int64Value
+            let writer = run.rawRow?["writer"]?.stringValue
+            let transferred = run.rawRow?["transferred"]?.int64Value ?? 0
+            for ord in run.ordinals {
+                winnerByOrdinal[ord] = WinningOrdinal(
+                    personRow: run.personRow, personDigest: run.personDigest, stamp: run.stamp,
+                    editedAt: editedAt, writer: writer, transferred: transferred, originalID: run.originalID
+                )
+            }
+        }
+        for run in survivingLocalLines {
+            let editedAt = run.rawRow?["editedAt"]?.int64Value
+            let writer = run.rawRow?["writer"]?.stringValue
+            let transferred = run.rawRow?["transferred"]?.int64Value ?? 0
+            for ord in run.ordinals {
+                if let existing = winnerByOrdinal[ord] {
+                    if run.stamp > existing.stamp {
+                        winnerByOrdinal[ord] = WinningOrdinal(
+                            personRow: run.personRow, personDigest: run.personDigest, stamp: run.stamp,
+                            editedAt: editedAt, writer: writer, transferred: transferred, originalID: run.originalID
+                        )
+                    }
+                } else {
+                    winnerByOrdinal[ord] = WinningOrdinal(
+                        personRow: run.personRow, personDigest: run.personDigest, stamp: run.stamp,
+                        editedAt: editedAt, writer: writer, transferred: transferred, originalID: run.originalID
+                    )
+                }
+            }
+        }
+
+        // Group winning per-ordinal overrides into contiguous per-utterance runs,
+        // preserving `transferred` and chronological ordering for undo.
+        let sortedOrdinals = winnerByOrdinal.keys.sorted()
+        var currentLineOrds: [Int] = []
+        var currentLineMeta: (personRow: SyncRow, personDigest: String, utt: Int?, editedAt: Int64?, writer: String?, transferred: Int64, originalID: Int64)?
+        func flushMergedLine() throws {
+            guard !currentLineOrds.isEmpty, let meta = currentLineMeta,
+                  let first = currentLineOrds.first, let last = currentLineOrds.last else {
+                currentLineOrds = []
+                currentLineMeta = nil
+                return
+            }
+            let selected = try JSONEncoder().encode(currentLineOrds)
+            let row: SyncRow = [
+                "turn": .string("remote-\(first)"),
+                "lastWord": .int(Int64(last)),
+                "transferred": .int(meta.transferred),
+                "selectedWords": .blob(selected),
+                "editedAt": meta.editedAt.map(SyncValue.int) ?? .null,
+                "writer": meta.writer.map(SyncValue.string) ?? .null
+            ]
+            orderedOps.append(OrderedPendingOp(
+                editedAt: meta.editedAt ?? 0,
+                originalID: meta.originalID,
+                tieBreaker: "l:\(first):\(meta.personDigest)",
+                build: { seq in .rawLine(oldID: seq, row: row, person: meta.personRow) }
+            ))
+            currentLineOrds = []
+            currentLineMeta = nil
+        }
+        for ord in sortedOrdinals {
+            let entry = winnerByOrdinal[ord]!
+            let utt = targetContext.utteranceByOrdinal[ord]
+            if let meta = currentLineMeta,
+               meta.personDigest == entry.personDigest,
+               meta.utt == utt,
+               meta.transferred == entry.transferred,
+               meta.editedAt == entry.editedAt,
+               meta.writer == entry.writer,
+               let prev = currentLineOrds.last,
+               ord == prev + 1 {
+                currentLineOrds.append(ord)
+            } else {
+                try flushMergedLine()
+                currentLineOrds = [ord]
+                currentLineMeta = (entry.personRow, entry.personDigest, utt, entry.editedAt, entry.writer, entry.transferred, entry.originalID)
+            }
+        }
+        try flushMergedLine()
+
+        // 3. Merge voice rejections per `(voice, externalID)` (U9, AC2).
+        var localRejMap: [VoiceExternalKey: (row: SyncRow, stamp: SpeakerEditStamp)] = [:]
+        for raw in (local.tables["voiceRejections"] ?? []).sorted(by: { ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0) }) {
+            let row = normalizedRow(raw, fallbackWriter: normalizedLocalWriter)
+            guard let voice = row["voice"]?.int64Value, let ext = row["externalID"]?.stringValue else { continue }
+            let key = VoiceExternalKey(voice: voice, externalID: ext)
+            let digest = voiceRejectionDigest(voice: Int(voice), externalID: ext)
+            localRejMap[key] = (row, stamp(for: row, fallbackWriter: normalizedLocalWriter, tieBreaker: digest))
+        }
+        var serverRejMap: [VoiceExternalKey: (row: SyncRow, stamp: SpeakerEditStamp)] = [:]
+        for row in (incoming.tables["voiceRejections"] ?? []).sorted(by: { ($0["id"]?.int64Value ?? 0) < ($1["id"]?.int64Value ?? 0) }) {
+            guard let voice = row["voice"]?.int64Value, let ext = row["externalID"]?.stringValue else { continue }
+            let key = VoiceExternalKey(voice: voice, externalID: ext)
+            let digest = voiceRejectionDigest(voice: Int(voice), externalID: ext)
+            serverRejMap[key] = (row, stamp(for: row, fallbackWriter: "", tieBreaker: digest))
+        }
+
+        let allRejKeys = Set(localRejMap.keys).union(serverRejMap.keys).sorted { lhs, rhs in
+            lhs.voice == rhs.voice ? lhs.externalID < rhs.externalID : lhs.voice < rhs.voice
+        }
+        for key in allRejKeys {
+            let digest = voiceRejectionDigest(voice: Int(key.voice), externalID: key.externalID)
+            let chosenRow: SyncRow?
+            switch (localRejMap[key], serverRejMap[key]) {
+            case (.some(let l), .some(let s)):
+                chosenRow = l.stamp >= s.stamp ? l.row : s.row
+            case (.some(let l), .none):
+                chosenRow = (lastAccepted != nil && acceptedRejections.contains(digest)) ? nil : l.row
+            case (.none, .some(let s)):
+                chosenRow = (lastAccepted != nil && acceptedRejections.contains(digest)) ? nil : s.row
+            case (.none, .none):
+                chosenRow = nil
+            }
+            if let chosenRow {
+                let editedAt = chosenRow["editedAt"]?.int64Value ?? 0
+                let origID = chosenRow["id"]?.int64Value ?? 0
+                orderedOps.append(OrderedPendingOp(
+                    editedAt: editedAt,
+                    originalID: origID,
+                    tieBreaker: "r:\(key.voice):\(key.externalID)",
+                    build: { seq in .rejection(oldID: seq, voice: key.voice, externalID: key.externalID, row: chosenRow) }
+                ))
+            }
+        }
+
+        // Preserve chronological edit order so `undoAssignment` always reverses the true latest edit.
+        let sortedOps = orderedOps.sorted { lhs, rhs in
+            if lhs.editedAt != rhs.editedAt { return lhs.editedAt < rhs.editedAt }
+            if lhs.originalID != rhs.originalID { return lhs.originalID < rhs.originalID }
+            return lhs.tieBreaker < rhs.tieBreaker
+        }
+        let pendingOps: [PendingSpeakerOp] = sortedOps.enumerated().map { idx, op in
+            op.build(Int64(idx + 1))
+        }
+
+        try appendPendingSpeakerOps(
+            pendingOps,
+            recordingKey: recordingKey,
+            runKey: runKey,
+            people: &mergedPeople,
+            assignments: &mergedAssignments,
+            rejections: &mergedRejections,
+            in: db
+        )
+
+        var result = winningSnapshot
+        result.tables["people"] = mergedPeople
+        result.tables["assignments"] = mergedAssignments
+        result.tables["voiceRejections"] = mergedRejections
+
+        // Compare semantic speaker digests (plus winning group stamps) against the winning baseline so
+        // identical converged states never trigger spurious re-uploads or writes.
+        let baselineGroups = winningIsLocal ? localGroups : serverGroups
+        let (mergedGroups, mergedLines, _, mergedRejs) = extractAssignmentDigests(from: result)
+        let (winGroups, winLines, _, winRejs) = extractAssignmentDigests(from: winningSnapshot)
+        var differsFromWinning = mergedGroups != winGroups || mergedLines != winLines || mergedRejs != winRejs
+        if !differsFromWinning {
+            for (voice, chosenStamp) in chosenGroupStamps {
+                if baselineGroups[voice]?.stamp != chosenStamp {
+                    differsFromWinning = true
+                    break
+                }
+            }
+        }
+        return (result, differsFromWinning)
+    }
+
+    private static func sourceTimelineWordDigest(key: SourceWordKey, personDigest: String) -> String {
+        let raw = "\(personDigest)|\(key.sourceStartUS):\(key.text)"
+        return SHA256.hash(data: Data(raw.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func extractAssignmentDigests(from snapshot: SyncRecordingSnapshot) -> (groups: [String: String], lines: [String], sourceLines: [String], rejections: [String]) {
         var peopleDigests: [String: String] = [:]
         for row in snapshot.tables["people"] ?? [] {
             guard let id = row["id"]?.stringValue else { continue }
@@ -2224,7 +4188,9 @@ extension MeetingDatabase {
         }
 
         let context = snapshotRemoteContext(from: snapshot)
+        let ranges = snapshotSourceRanges(from: snapshot)
         var lineDigests: [String] = []
+        var sourceWordDigests = Set<String>()
         for subRun in effectiveLineSubRuns(sortedAssignments: sortedAssignments, context: context) {
             guard let personDigest = peopleDigests[subRun.personID] else { continue }
             let matchedWords = subRun.ordinals.compactMap { num -> (span: Span, text: String)? in
@@ -2233,6 +4199,10 @@ extension MeetingDatabase {
             }
             if !matchedWords.isEmpty {
                 lineDigests.append(lineEditDigest(words: matchedWords, personDigest: personDigest))
+                for word in matchedWords {
+                    let key = SourceWordKey(sourceStartUS: sourceTimelineTime(word.span.startUS, in: ranges), text: word.text)
+                    sourceWordDigests.insert(sourceTimelineWordDigest(key: key, personDigest: personDigest))
+                }
             }
         }
 
@@ -2242,15 +4212,16 @@ extension MeetingDatabase {
                 rejectionDigests.append(voiceRejectionDigest(voice: Int(voice), externalID: externalID))
             }
         }
-        return (groupDigests, lineDigests.sorted(), rejectionDigests.sorted())
+        return (groupDigests, lineDigests.sorted(), sourceWordDigests.sorted(), rejectionDigests.sorted())
     }
 
     private static func snapshotsEquivalent(_ local: SyncRecordingSnapshot,
                                             _ incoming: SyncRecordingSnapshot,
+                                            tables: [String] = allExportedRecordingTables,
                                             in db: Database) -> Bool {
         let normalizedLocal = normalizeRelativeIDs(local)
         let normalizedIncoming = normalizeRelativeIDs(incoming)
-        for table in allExportedRecordingTables {
+        for table in tables {
             let columns = (try? db.columns(in: table)) ?? []
             let defaults: [String: SyncValue] = Dictionary(uniqueKeysWithValues: columns.map { col in
                 (col.name, defaultSyncValue(for: col))

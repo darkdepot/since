@@ -6,6 +6,8 @@ import WhisprCore
 
 extension Database {
     func removeTrimSchema() throws {
+        try execute(sql: "DROP TABLE IF EXISTS cut_packedAudio")
+        try execute(sql: "DROP TABLE IF EXISTS meetingTimeline")
         try execute(sql: "DROP TABLE IF EXISTS packedAudio")
         try execute(sql: "DROP TABLE IF EXISTS voiceRejections")
         try execute(sql: "DROP TABLE IF EXISTS voiceNames")
@@ -168,7 +170,7 @@ extension Database {
     let previous = Set(try files.contentsOfDirectory(atPath: backups.path))
     let migrated = try await MeetingStore.open(in: f.directory)
     let added = Set(try files.contentsOfDirectory(atPath: backups.path)).subtracting(previous)
-    try #require(added.count == 10)
+    try #require(added.count == 12)
     let backup = backups.appending(path: try #require(added.first { $0.hasPrefix("before-15-") }))
     let review = try await migrated.review(key)
     #expect(review.meeting.turns.map(review.author) == ["Я", "Первый", "Второй"])
@@ -177,7 +179,7 @@ extension Database {
 
     // Exercise the older reader's version guard without building another executable.
     try await migrated.undoAssignment(in: key)
-    try await migrated.disk.db.write { try $0.execute(sql: "PRAGMA user_version=25") }
+    try await migrated.disk.db.write { try $0.execute(sql: "PRAGMA user_version=27") }
     try await migrated.close()
     await #expect(throws: MeetingAudioError.incompatibleSchema) { try await MeetingStore.open(in: f.directory) }
     let database = f.root.appending(path: "localcalls.sqlite")

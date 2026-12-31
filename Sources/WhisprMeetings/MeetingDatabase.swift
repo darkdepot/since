@@ -202,7 +202,7 @@ final class MeetingDatabase: Sendable {
             DROP TABLE recordingJoins;
             ALTER TABLE recordingJoins_v23 RENAME TO recordingJoins;
             CREATE INDEX recordingJoinsRun ON recordingJoins(run);
-            """, Self.packedAudioSchema]
+            """, Self.packedAudioSchema, "", Self.timelineEditSchema] // Index 24 executed via applySpeakerEditStampMigration.
         let version = try db.read { try Int.fetchOne($0, sql: "PRAGMA user_version") ?? 0 }
         guard migrations.indices.contains(version) || version == migrations.count else {
             throw MeetingAudioError.incompatibleSchema
@@ -214,7 +214,11 @@ final class MeetingDatabase: Sendable {
                 if index == 11, try !db.tableExists("syntheticVoiceMeetings") {
                     try db.execute(sql: Self.syntheticMeetingSchema)
                 }
-                try db.execute(sql: migrations[index])
+                if index == 24 {
+                    try Self.applySpeakerEditStampMigration(db)
+                } else {
+                    try db.execute(sql: migrations[index])
+                }
                 if index == 3 {
                     let older = try String.fetchAll(db, sql: """
                         SELECT id FROM meetings WHERE outcome != 'recording'
@@ -282,6 +286,88 @@ final class MeetingDatabase: Sendable {
           PRIMARY KEY(meeting, channel),
           FOREIGN KEY(meeting, channel) REFERENCES tracks(meeting, channel));
         """
+
+    static let timelineEditSchema = """
+        CREATE TABLE IF NOT EXISTS meetingTimeline(
+          meeting TEXT PRIMARY KEY NOT NULL REFERENCES meetings(id) ON DELETE CASCADE,
+          editedAt INTEGER,
+          writer TEXT,
+          editID TEXT,
+          history TEXT NOT NULL DEFAULT '[]');
+        CREATE TABLE IF NOT EXISTS cut_packedAudio(
+          piece TEXT NOT NULL,
+          meeting TEXT NOT NULL,
+          channel TEXT NOT NULL CHECK(channel IN ('mic','remote')),
+          sha256 TEXT NOT NULL,
+          frames INTEGER NOT NULL CHECK(frames >= 0),
+          unreadableParts TEXT,
+          PRIMARY KEY(piece, channel));
+        CREATE INDEX IF NOT EXISTS piece_packedAudio ON cut_packedAudio(piece);
+        """
+
+    struct CutPackedAudio: Equatable, Sendable {
+        let piece: UUID
+        let meeting: UUID
+        let channel: Channel
+        let file: URL
+        let sha256: String
+        let frames: Int64
+        let unreadableParts: Set<Int>
+    }
+
+    static func nextTimelineEditTimestamp(_ db: Database, meeting: String, supplied: Int64?, now: Date) throws -> Int64 {
+        if let supplied { return supplied }
+        let nowUS = Int64((now.timeIntervalSince1970 * 1_000_000).rounded())
+        let prev = (try? Int64.fetchOne(db, sql: "SELECT editedAt FROM meetingTimeline WHERE meeting=?", arguments: [meeting])) ?? 0
+        return max(nowUS, prev + 1)
+    }
+
+    static func recordTimelineEdit(
+        _ db: Database,
+        meeting: UUID,
+        operation: UUID,
+        copyTo target: UUID? = nil,
+        editedAt: Int64?,
+        writer: String?,
+        now: Date
+    ) throws {
+        guard try db.tableExists("meetingTimeline") else { return }
+        let id = meeting.uuidString
+        let stamp = try nextTimelineEditTimestamp(db, meeting: id, supplied: editedAt, now: now)
+        let normalizedWriter = writer?.isEmpty == false ? writer : nil
+        var history: [String] = []
+        if let raw = try String.fetchOne(db, sql: "SELECT history FROM meetingTimeline WHERE meeting=?", arguments: [id]),
+           let decoded = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) {
+            history = decoded
+        }
+        let opString = operation.uuidString
+        if !history.contains(opString) {
+            history.append(opString)
+        }
+        let historyJSON = String(decoding: try JSONEncoder().encode(history), as: UTF8.self)
+        try db.execute(sql: """
+            INSERT OR REPLACE INTO meetingTimeline(meeting, editedAt, writer, editID, history)
+            VALUES (?, ?, ?, ?, ?)
+            """, arguments: [id, stamp, normalizedWriter, opString, historyJSON])
+        if let target {
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO meetingTimeline(meeting, editedAt, writer, editID, history)
+                VALUES (?, ?, ?, ?, ?)
+                """, arguments: [target.uuidString, stamp, normalizedWriter, opString, historyJSON])
+        }
+    }
+
+    private static func applySpeakerEditStampMigration(_ db: Database) throws {
+        for table in ["assignments", "cut_assignments", "voiceRejections"] where try db.tableExists(table) {
+            let columns = Set(try db.columns(in: table).map(\.name))
+            if !columns.contains("editedAt") {
+                try db.execute(sql: "ALTER TABLE \(table) ADD COLUMN editedAt INTEGER")
+            }
+            if !columns.contains("writer") {
+                try db.execute(sql: "ALTER TABLE \(table) ADD COLUMN writer TEXT")
+            }
+        }
+    }
 
     func cleanIncompleteBackups() throws {
         let dir = root.appending(path: "Backups")
@@ -381,10 +467,23 @@ final class MeetingDatabase: Sendable {
         } else {
             unreadable = []
         }
+        var file = packedFile(root: root, meeting: meeting, channel: channel)
+        // During pending-meet / done cleanup, a newly packed m4a lives in `stage-<op>/<ch>.m4a`
+        // until `cleanSplit` atomically renames it into place.
+        if try db.tableExists("splitJournal"),
+           let opString = try String.fetchOne(db, sql: """
+               SELECT id FROM splitJournal WHERE source=? AND kind!='expire' AND state!='prepared' LIMIT 1
+               """, arguments: [meeting.uuidString]) {
+            let staged = root.appending(path: "Meetings").appending(path: meeting.uuidString)
+                .appending(path: "stage-" + opString).appending(path: "\(channel.rawValue).m4a")
+            if FileManager.default.fileExists(atPath: staged.path) {
+                file = staged
+            }
+        }
         return PackedAudio(
             meeting: meeting,
             channel: channel,
-            file: packedFile(root: root, meeting: meeting, channel: channel),
+            file: file,
             sha256: row["sha256"],
             frames: row["frames"],
             verifiedAt: row["verifiedAt"],
@@ -394,8 +493,60 @@ final class MeetingDatabase: Sendable {
         )
     }
 
+    static func cutPackedAudio(_ db: Database, piece: UUID, channel: Channel, root: URL) throws -> CutPackedAudio? {
+        guard try db.tableExists("cut_packedAudio") else { return nil }
+        guard let row = try Row.fetchOne(db, sql: """
+            SELECT meeting, sha256, frames, unreadableParts FROM cut_packedAudio WHERE piece=? AND channel=?
+            """, arguments: [piece.uuidString, channel.rawValue]),
+              let meeting = UUID(uuidString: row["meeting"]) else { return nil }
+        let unreadable: Set<Int>
+        if let raw: String = row["unreadableParts"], !raw.isEmpty {
+            unreadable = Set(try JSONDecoder().decode([Int].self, from: Data(raw.utf8)))
+        } else {
+            unreadable = []
+        }
+        let file = root.appending(path: "Meetings").appending(path: meeting.uuidString)
+            .appending(path: "cut").appending(path: piece.uuidString).appending(path: "\(channel.rawValue).m4a")
+        return CutPackedAudio(
+            piece: piece,
+            meeting: meeting,
+            channel: channel,
+            file: file,
+            sha256: row["sha256"],
+            frames: row["frames"],
+            unreadableParts: unreadable
+        )
+    }
+
     func packedAudio(_ id: UUID, _ ch: Channel) throws -> PackedAudio? {
         try db.read { try Self.packedAudio($0, meeting: id, channel: ch, root: root) }
+    }
+
+    /// Atomically moves staged packed `.m4a` tracks into `Meetings/<source>/` and removes stale
+    /// `.m4a` files for channels that no longer have a `packedAudio` row. Idempotent on crash retry.
+    func finalizePackedAudioFiles(_ db: Database, source: UUID, operation: UUID) throws {
+        let fm = FileManager.default
+        let stage = staging(source, operation)
+        var touched = false
+        for ch in [Channel.mic, .remote] {
+            let staged = stage.appending(path: "\(ch.rawValue).m4a")
+            let destination = packedFile(source, ch)
+            if fm.fileExists(atPath: staged.path) {
+                try probe(ch, .splitFileRemoved)
+                guard rename(staged.path, destination.path) == 0 else {
+                    throw errno == ENOSPC ? MeetingAudioError.diskFull : .unavailable
+                }
+                touched = true
+            } else if try Self.packedAudio(db, meeting: source, channel: ch, root: root) == nil {
+                do {
+                    try fm.removeItem(at: destination)
+                    touched = true
+                } catch CocoaError.fileNoSuchFile {}
+            }
+        }
+        if touched, try Self.hasDirectory(folder(source)) {
+            try PartFile.syncDirectory(folder(source))
+        }
     }
 
     func removePackedAudioFiles(_ id: UUID) throws {
