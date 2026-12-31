@@ -3,10 +3,10 @@ import PackageDescription
 
 var dependencies: [Package.Dependency] = []
 var targets: [Target] = [
-    .target(name: "WhisprCore"),
-    .testTarget(name: "WhisprTests", dependencies: ["WhisprCore"])
+    .target(name: "SinceCore"),
+    .testTarget(name: "SinceCoreTests", dependencies: ["SinceCore"])
 ]
-var products: [Product] = [.library(name: "WhisprCore", targets: ["WhisprCore"])]
+var products: [Product] = [.library(name: "SinceCore", targets: ["SinceCore"])]
 #if os(macOS)
 dependencies.append(.package(url: "https://github.com/groue/GRDB.swift", exact: "7.12.0"))
 #if compiler(>=6.2)
@@ -14,24 +14,24 @@ dependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.
 #else
 dependencies.append(.package(url: "https://github.com/FluidInference/FluidAudio.git", exact: "0.18.5"))
 #endif
-for name in ["WhisprCapture", "WhisprMeetings", "WhisprAnalysis", "WhisprModels"] {
+for name in ["SinceCapture", "SinceMeetings", "SinceAnalysis", "SinceModels"] {
     products.append(.library(name: name, targets: [name]))
 }
 targets += [
-    .target(name: "WhisprModels", dependencies: ["WhisprCore"]),
-    .testTarget(name: "WhisprModelsTests", dependencies: ["WhisprModels", "WhisprCore", "WhisprAnalysis"]),
-    .target(name: "WhisprMeetings", dependencies: ["WhisprCore", .product(name: "GRDB", package: "GRDB.swift")]),
-    .target(name: "WhisprCaptureHAL"),
-    .target(name: "WhisprCapture", dependencies: ["WhisprCore", "WhisprMeetings", "WhisprCaptureHAL"]),
-    .target(name: "WhisprAnalysis", dependencies: ["WhisprCore", "WhisprMeetings", .product(name: "FluidAudio", package: "FluidAudio")]),
-    .testTarget(name: "WhisprEngineTests", dependencies: [
-        "WhisprCore", "WhisprCaptureHAL", "WhisprCapture", "WhisprMeetings", "WhisprAnalysis", .product(name: "GRDB", package: "GRDB.swift")
+    .target(name: "SinceModels", dependencies: ["SinceCore"]),
+    .testTarget(name: "SinceModelsTests", dependencies: ["SinceModels", "SinceCore", "SinceAnalysis"]),
+    .target(name: "SinceMeetings", dependencies: ["SinceCore", .product(name: "GRDB", package: "GRDB.swift")]),
+    .target(name: "SinceCaptureHAL"),
+    .target(name: "SinceCapture", dependencies: ["SinceCore", "SinceMeetings", "SinceCaptureHAL"]),
+    .target(name: "SinceAnalysis", dependencies: ["SinceCore", "SinceMeetings", .product(name: "FluidAudio", package: "FluidAudio")]),
+    .testTarget(name: "SinceEngineTests", dependencies: [
+        "SinceCore", "SinceCaptureHAL", "SinceCapture", "SinceMeetings", "SinceAnalysis", .product(name: "GRDB", package: "GRDB.swift")
     ])
 ]
 #endif
 
 let package = Package(
-    name: "Whispr",
+    name: "SinceEngine",
     platforms: [.macOS("27.0")],
     products: products,
     dependencies: dependencies,

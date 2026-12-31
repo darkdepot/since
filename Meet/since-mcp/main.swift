@@ -1,3 +1,0 @@
-import MeetKit
-
-MeetMCPServer.run()

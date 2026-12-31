@@ -1,0 +1,2469 @@
+import Foundation
+import GRDB
+import os
+import XCTest
+@testable import SinceKit
+
+/// End-to-end two-database sync tests for people, companies, labels, spaces, and owner emails
+/// (`syncItems` + `ItemSyncStore`), using strictly fictional fixtures.
+final class ItemSyncDatabaseTests: XCTestCase {
+
+    // MARK: - In-Memory Server Relay Harness
+
+    private final class MemoryItemServer {
+        var records: [ItemSyncKey: ItemRecord] = [:]
+        var uploadCount = 0
+
+        /// Pushes all pending uploads from `store`. Rejects stale revisions (forcing a fetch + merge),
+        /// matching CloudKit optimistic concurrency.
+        @discardableResult
+        func push(from store: ItemSyncStore, loseResponse: Bool = false) throws -> Int {
+            var pushed = 0
+            for outgoing in try store.preparePendingUploads() {
+                let key = ItemSyncKey(kind: outgoing.kind, id: outgoing.id)
+                let currentRev = records[key]?.version?.revision ?? 0
+                let nextRev = outgoing.version?.revision ?? 0
+                if nextRev > currentRev {
+                    records[key] = outgoing
+                    uploadCount += 1
+                    pushed += 1
+                    if !loseResponse {
+                        try store.confirmUpload(outgoing)
+                    }
+                }
+            }
+            return pushed
+        }
+
+        /// Pulls all server records into `store` in the requested order (canonical or reversed).
+        @discardableResult
+        func pull(into store: ItemSyncStore, reverseOrder: Bool = false) throws -> Int {
+            let keys = reverseOrder ? records.keys.sorted().reversed() : Array(records.keys.sorted())
+            var applied = 0
+            for key in keys {
+                guard let record = records[key] else { continue }
+                let result = try store.applyRemote(record)
+                if result.applied { applied += 1 }
+            }
+            return applied
+        }
+
+        /// Converges all stores to quiescence and returns total uploads performed.
+        @discardableResult
+        func converge(
+            _ stores: [ItemSyncStore],
+            reversePullOrder: Bool = false,
+            maxRounds: Int = 10
+        ) throws -> Int {
+            let startUploads = uploadCount
+            for _ in 0..<maxRounds {
+                var roundUploads = 0
+                for store in stores {
+                    roundUploads += try push(from: store)
+                }
+                for store in stores {
+                    _ = try pull(into: store, reverseOrder: reversePullOrder)
+                }
+                let stillDirty = try stores.contains { !(try $0.dirtyItemKeys().isEmpty) }
+                if roundUploads == 0 && !stillDirty {
+                    break
+                }
+            }
+            return uploadCount - startUploads
+        }
+    }
+
+    private func makeDB(clock: Date = calendarDate("2026-11-18T14:00:00Z")) throws -> AppDatabase {
+        try AppDatabase(url: nil, syncClock: { clock })
+    }
+
+    // MARK: - AC1: Different fields preserved, same field keeps latest edit
+
+    func testAC1DifferentFieldsPreserveBothAndSameFieldUsesLatestTimestampAcrossOrders() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+        let t4 = calendarDate("2026-11-18T14:04:00Z")
+        let t5 = calendarDate("2026-11-18T14:05:00Z")
+
+        for aUploadsFirst in [true, false] {
+            for loseFirstResponse in [false, true] {
+                let dbA = try makeDB(clock: t0)
+                let dbB = try makeDB(clock: t0)
+                let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+                let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+                let server = MemoryItemServer()
+
+                // Seed Maya Sato on A and sync to B.
+                let seeded = try dbA.savePerson(
+                    email: "maya@example.test",
+                    PersonChanges(name: "Maya Sato", role: "Designer", about: "Initial"),
+                    at: t0
+                ).person
+                try server.converge([storeA, storeB])
+                XCTAssertEqual(try dbB.person(seeded.id)?.name, "Maya Sato")
+                XCTAssertTrue(try storeA.dirtyItemKeys().isEmpty)
+                XCTAssertTrue(try storeB.dirtyItemKeys().isEmpty)
+
+                // Offline edits:
+                // Mac A edits `name` at t1, `role` at t2, and LATER edits `about` at t5.
+                // Mac B edits `role` at t4 (t2 < t4 < t5) and `name` is untouched on B.
+                // Per-field timestamps must ensure Mac B's `role` (t4) beats Mac A's `role` (t2)
+                // even though Mac A touched `about` later at t5!
+                try dbA.updatePerson(seeded.id, PersonChanges(name: "Maya Lin"), at: t1)
+                try dbA.updatePerson(seeded.id, PersonChanges(role: "Staff Designer"), at: t2)
+                try dbA.updatePerson(seeded.id, PersonChanges(about: "Leads design systems"), at: t5)
+
+                try dbB.updatePerson(seeded.id, PersonChanges(role: "Principal Designer"), at: t4)
+
+                let first = aUploadsFirst ? storeA : storeB
+                let second = aUploadsFirst ? storeB : storeA
+                try server.push(from: first, loseResponse: loseFirstResponse)
+                try server.pull(into: second)
+                try server.converge([storeA, storeB])
+
+                let personA = try XCTUnwrap(dbA.person(seeded.id))
+                let personB = try XCTUnwrap(dbB.person(seeded.id))
+                XCTAssertEqual(personA, personB, "aFirst=\(aUploadsFirst) lost=\(loseFirstResponse)")
+                XCTAssertEqual(personA.name, "Maya Lin")
+                XCTAssertEqual(personA.role, "Principal Designer")
+                XCTAssertEqual(personA.about, "Leads design systems")
+
+                // Applied remote edits must NOT be sent back on repeat sync.
+                XCTAssertTrue(try storeA.dirtyItemKeys().isEmpty)
+                XCTAssertTrue(try storeB.dirtyItemKeys().isEmpty)
+                let repeatUploads = try server.converge([storeA, storeB])
+                XCTAssertEqual(repeatUploads, 0)
+
+                // Equal timestamp tie-breaker: larger writer ("mac-b" > "mac-a") wins deterministically.
+                try dbA.updatePerson(seeded.id, PersonChanges(role: "Role A"), at: t3.addingTimeInterval(3600))
+                try dbB.updatePerson(seeded.id, PersonChanges(role: "Role B"), at: t3.addingTimeInterval(3600))
+                try server.converge([storeA, storeB])
+                XCTAssertEqual(try dbA.person(seeded.id)?.role, "Role B")
+                XCTAssertEqual(try dbB.person(seeded.id)?.role, "Role B")
+                XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+            }
+        }
+    }
+
+    // MARK: - AC2: Photo, label, company, and space travel with person
+
+    func testAC2PhotoLabelCompanyAndSpaceTravelWithPersonAcrossDeliveryOrders() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 64, height: 64))
+        let companyLogo = pngImage(width: 48, height: 48)
+
+        for reversePull in [false, true] {
+            let dbA = try makeDB(clock: t0)
+            let dbB = try makeDB(clock: t0)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            let server = MemoryItemServer()
+
+            let label = try dbA.createLabel(name: "Advisor", icon: "star", color: "teal", at: t0)
+            let company = try dbA.createCompany(
+                name: "Trellis",
+                description: "Design studio",
+                domains: ["trellis.example", "trellis.test"],
+                logo: companyLogo,
+                at: t0
+            )
+            let space = try dbA.createSpace(
+                name: "Product",
+                description: "Core product work",
+                icon: "bookmark",
+                color: "indigo",
+                context: "Weekly roadmap and launch reviews",
+                resources: [SpaceResourceInput(url: "https://linear.example/product", title: "Roadmap")],
+                at: t0
+            )
+            let maya = try dbA.savePerson(
+                email: "maya@trellis.example",
+                PersonChanges(
+                    name: "Maya Sato",
+                    label: .id(label.id),
+                    role: "Design Lead",
+                    company: .id(company.id),
+                    about: "External advisor",
+                    photo: .set(photoJPEG),
+                    space: .id(space.id)
+                ),
+                at: t1
+            ).person
+
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            let mayaB = try XCTUnwrap(dbB.person(maya.id))
+            XCTAssertEqual(mayaB, try dbA.person(maya.id), "reversePull=\(reversePull)")
+            XCTAssertEqual(try dbB.personPhoto(maya.id), photoJPEG)
+            XCTAssertEqual(try dbB.personSpace(maya.id), PersonSpace(spaceID: space.id, source: .explicit))
+
+            let companyB = try XCTUnwrap(dbB.company(company.id))
+            XCTAssertEqual(companyB, try dbA.company(company.id))
+            XCTAssertEqual(companyB.domains, ["trellis.example", "trellis.test"])
+            XCTAssertEqual(companyB.logo, companyLogo)
+
+            let labelB = try XCTUnwrap(dbB.labels().first { $0.id == label.id })
+            XCTAssertEqual(labelB, label)
+
+            let spaceB = try XCTUnwrap(dbB.space(space.id))
+            XCTAssertEqual(spaceB, try dbA.space(space.id))
+            XCTAssertEqual(spaceB.resources.map(\.url), ["https://linear.example/product"])
+            XCTAssertEqual(spaceB.resources.map(\.title), ["Roadmap"])
+
+            // Clearing photo, label, company, and explicit space propagates cleanly.
+            try dbA.updatePerson(
+                maya.id,
+                PersonChanges(
+                    label: PersonLabelChange.none,
+                    company: PersonCompanyChange.none,
+                    photo: .remove,
+                    space: PersonSpaceChange.none
+                ),
+                at: t2
+            )
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            let clearedB = try XCTUnwrap(dbB.person(maya.id))
+            XCTAssertNil(clearedB.labelID)
+            XCTAssertNil(clearedB.companyID)
+            XCTAssertTrue(clearedB.companyManual)
+            XCTAssertFalse(clearedB.hasPhoto)
+            XCTAssertNil(try dbB.personPhoto(maya.id))
+            XCTAssertNil(try dbB.personSpace(maya.id))
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
+    }
+
+    // MARK: - Companies, Labels, Spaces, Child Collections, and Local-Only Tables
+
+    func testCompaniesLabelsAndSpacesConvergeWithChildrenURLKeyDedupAndLocalCalendarSpaces() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+        let clockA = ClockBox(t0)
+        let clockB = ClockBox(t0)
+        let dbA = try AppDatabase(url: nil, syncClock: { clockA.now })
+        let dbB = try AppDatabase(url: nil, syncClock: { clockB.now })
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        // Seed company, label, and space.
+        let co = try dbA.createCompany(name: "Northwind", domains: ["northwind.example"], at: t0)
+        let space = try dbA.createSpace(
+            name: "Design",
+            description: "Shared studio",
+            resources: [SpaceResourceInput(url: "https://figma.example/kit", title: "UI Kit")],
+            at: t0
+        )
+        let defaultClient = try XCTUnwrap(dbA.labels().first { $0.name == "Client" })
+        try server.converge([storeA, storeB])
+
+        // Concurrent edits on company (different fields + concurrent domain additions).
+        try dbA.updateCompany(co.id, CompanyChanges(description: "Hardware partner", addDomains: ["nw-lab.example"]), at: t1)
+        try dbB.updateCompany(co.id, CompanyChanges(name: "Northwind Labs", addDomains: ["northwind.test"]), at: t2)
+
+        // Concurrent edits on default label (name on A, color on B).
+        try dbA.updateLabel(defaultClient.id, name: "Customer", at: t1)
+        try dbB.updateLabel(defaultClient.id, color: "green", at: t2)
+
+        // Concurrent edits on space:
+        // - A edits description and adds a shared URL with one title at t1
+        // - B edits context and adds the SAME URL (different scheme/trailing slash -> same urlKey!) with a newer title at t2
+        // - B also sets a local-only calendarSpace mapping that must NOT leak to A (U2).
+        try dbA.updateSpace(
+            space.id,
+            SpaceChanges(
+                description: "Design systems",
+                resources: [.add(SpaceResourceInput(url: "https://github.example/design/", title: "Old Title"))]
+            ),
+            at: t1
+        )
+        try dbB.updateSpace(
+            space.id,
+            SpaceChanges(
+                context: "Weekly design crits",
+                resources: [.add(SpaceResourceInput(url: "https://github.example/design", title: "Design Repo"))]
+            ),
+            at: t2
+        )
+        try dbB.setCalendarSpace(space.id, calendarID: "local-cal-b")
+
+        // Reorder spaces on B at t3.
+        clockB.now = t3
+        try dbB.reorderSpaces([space.id, AppDatabase.personalSpaceID])
+
+        try server.converge([storeA, storeB])
+
+        // Company converged with both fields and all 3 domains.
+        let coA = try XCTUnwrap(dbA.company(co.id))
+        let coB = try XCTUnwrap(dbB.company(co.id))
+        XCTAssertEqual(coA, coB)
+        XCTAssertEqual(coA.name, "Northwind Labs")
+        XCTAssertEqual(coA.description, "Hardware partner")
+        XCTAssertEqual(Set(coA.domains), ["northwind.example", "nw-lab.example", "northwind.test"])
+
+        // Label converged with both name and color edits.
+        let labelA = try XCTUnwrap(dbA.labels().first { $0.id == defaultClient.id })
+        let labelB = try XCTUnwrap(dbB.labels().first { $0.id == defaultClient.id })
+        XCTAssertEqual(labelA, labelB)
+        XCTAssertEqual(labelA.name, "Customer")
+        XCTAssertEqual(labelA.color, "green")
+
+        // Space converged with both fields, order, and deduplicated `urlKey` resource!
+        let spaceA = try XCTUnwrap(dbA.space(space.id))
+        let spaceB = try XCTUnwrap(dbB.space(space.id))
+        XCTAssertEqual(spaceA, spaceB)
+        XCTAssertEqual(spaceA.description, "Design systems")
+        XCTAssertEqual(spaceA.context, "Weekly design crits")
+        XCTAssertEqual(spaceA.position, 0)
+        XCTAssertEqual(spaceA.resources.count, 2, "duplicate urlKey must deduplicate into one row")
+        let repoResource = try XCTUnwrap(spaceA.resources.first { $0.url.contains("github.example/design") })
+        XCTAssertEqual(repoResource.title, "Design Repo")
+
+        // Local-only calendarSpaces must stay local to B.
+        XCTAssertEqual(try dbB.spaceDirectory().calendarSpaces["local-cal-b"], space.id)
+        XCTAssertNil(try dbA.spaceDirectory().calendarSpaces["local-cal-b"])
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    // MARK: - Agent Helper Edits
+
+    @MainActor
+    func testAgentHelperEditsMarkSyncItemsDirtyAndConverge() async throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let suiteName = "test-item-sync-agent-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let calendars = CalendarModel(
+            source: MeetingTestSource([]),
+            preferences: CalendarPreferences(defaults: defaults),
+            clock: FakeCalendarClock(t0)
+        )
+        let service = AgentMeetingService(database: dbA, calendars: calendars)
+        func agentCall(_ payload: [String: Any]) async throws -> [String: Any] {
+            var request = payload
+            request["protocol"] = AgentChannel.version
+            request["migration"] = AppDatabase.latestMigration
+            return try await service.respond(request)
+        }
+
+        let spaceResp = try await agentCall([
+            "operation": "save_space",
+            "name": "Engineering",
+            "description": "Platform team",
+            "addResources": [["url": "https://docs.example/eng", "title": "Handbook"]]
+        ])
+        let spaceID = try XCTUnwrap((spaceResp["id"] as? String).flatMap(UUID.init(uuidString:)))
+
+        let companyResp = try await agentCall([
+            "operation": "save_company",
+            "name": "Helios",
+            "domains": ["helios.example"],
+            "description": "Cloud vendor"
+        ])
+        let companyID = try XCTUnwrap((companyResp["id"] as? String).flatMap(UUID.init(uuidString:)))
+
+        let personResp = try await agentCall([
+            "operation": "save_person",
+            "email": "owen@helios.example",
+            "name": "Owen Park",
+            "role": "Architect",
+            "company": companyID.uuidString,
+            "space": spaceID.uuidString
+        ])
+        let personID = try XCTUnwrap((personResp["id"] as? String).flatMap(UUID.init(uuidString:)))
+
+        let dirtyKeys = Set(try storeA.dirtyItemKeys())
+        XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.space, id: spaceID.uuidString)))
+        XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.company, id: companyID.uuidString)))
+        XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.person, id: personID.uuidString)))
+
+        try server.converge([storeA, storeB])
+
+        XCTAssertEqual(try dbB.space(spaceID)?.name, "Engineering")
+        XCTAssertEqual(try dbB.space(spaceID)?.resources.first?.title, "Handbook")
+        XCTAssertEqual(try dbB.company(companyID)?.name, "Helios")
+        XCTAssertEqual(try dbB.person(personID)?.name, "Owen Park")
+        XCTAssertEqual(try dbB.person(personID)?.role, "Architect")
+        XCTAssertEqual(try dbB.personSpace(personID), PersonSpace(spaceID: spaceID, source: .explicit))
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    // MARK: - AC3: Owner emails union without owner-card loop
+
+    @MainActor
+    func testAC3OwnerEmailsUnionAcrossDatabasesWithoutOwnerCardLoop() async throws {
+        let now = calendarDate("2026-11-18T14:00:00Z")
+        let context = ReconcileContext(
+            now: now,
+            timeZone: .gmt,
+            firstLaunch: now.addingTimeInterval(-30 * 86_400),
+            lastReconcile: nil,
+            startup: false,
+            disabledIDs: []
+        )
+
+        for reversePull in [false, true] {
+            let dbA = try makeDB(clock: now)
+            let dbB = try makeDB(clock: now)
+            let dbC = try makeDB(clock: now)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            let storeC = ItemSyncStore(database: dbC, writer: "mac-c", accountHash: "acct-1", enabled: true)
+            let server = MemoryItemServer()
+
+            // Mac A owns nora@work.example; its calendar saw nora@personal.example as a guest (empty card).
+            let eventA = peopleEvent(
+                "evt-a",
+                now.addingTimeInterval(-3600),
+                participants: [person("nora@personal.example", "Nora"), person("owen@example.test", "Owen Park")],
+                owner: ["nora@work.example"]
+            )
+            // Mac B owns nora@personal.example; its calendar saw nora@work.example as a guest (empty card).
+            let eventB = peopleEvent(
+                "evt-b",
+                now.addingTimeInterval(-3600),
+                participants: [person("nora@work.example", "Nora"), person("liam@example.test", "Liam Brooks")],
+                owner: ["nora@personal.example"]
+            )
+            // Mac C owns a third address nora@studio.example.
+            let eventC = peopleEvent(
+                "evt-c",
+                now.addingTimeInterval(-3600),
+                participants: [person("nora@personal.example", "Nora")],
+                owner: ["nora@studio.example"]
+            )
+
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventA]), database: dbA).reconcile(context)
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventB]), database: dbB).reconcile(context)
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventC]), database: dbC).reconcile(context)
+
+            // Before sync, Mac A has an empty card for nora@personal.example and Mac B has one for nora@work.example.
+            XCTAssertNotNil(try dbA.person(email: "nora@personal.example"))
+            XCTAssertNotNil(try dbB.person(email: "nora@work.example"))
+
+            try server.converge([storeA, storeB, storeC], reversePullOrder: reversePull)
+
+            let expectedOwners = ["nora@personal.example", "nora@studio.example", "nora@work.example"]
+            XCTAssertEqual(try dbA.ownerProfile().emails, expectedOwners, "reversePull=\(reversePull)")
+            XCTAssertEqual(try dbB.ownerProfile().emails, expectedOwners)
+            XCTAssertEqual(try dbC.ownerProfile().emails, expectedOwners)
+
+            // No empty owner card remains on any Mac, while real people converged everywhere.
+            for email in expectedOwners {
+                XCTAssertNil(try dbA.person(email: email), "owner card must not linger on A: \(email)")
+                XCTAssertNil(try dbB.person(email: email), "owner card must not linger on B: \(email)")
+                XCTAssertNil(try dbC.person(email: email), "owner card must not linger on C: \(email)")
+            }
+            XCTAssertEqual(Set(try dbA.people(now: now).map(\.person.email)), ["liam@example.test", "owen@example.test"])
+            XCTAssertEqual(Set(try dbB.people(now: now).map(\.person.email)), ["liam@example.test", "owen@example.test"])
+            XCTAssertEqual(Set(try dbC.people(now: now).map(\.person.email)), ["liam@example.test", "owen@example.test"])
+
+            // Re-running reconcile on all Macs and repeating sync changes nothing and uploads nothing!
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventA]), database: dbA).reconcile(context)
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventB]), database: dbB).reconcile(context)
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventC]), database: dbC).reconcile(context)
+            let repeatUploads = try server.converge([storeA, storeB, storeC], reversePullOrder: reversePull)
+            XCTAssertEqual(repeatUploads, 0)
+            XCTAssertEqual(try dbA.ownerProfile().emails, expectedOwners)
+            XCTAssertEqual(try dbB.ownerProfile().emails, expectedOwners)
+        }
+    }
+
+    // MARK: - AC4: Kill-switch disabled keeps app behavior unchanged
+
+    func testAC4DisabledKillSwitchPreventsExchangeAndLeavesDatabaseUnchanged() throws {
+        XCTAssertFalse(ItemSync.enabled, "ItemSync.enabled must remain false until T11")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+
+        let dirtyNotifications = OSAllocatedUnfairLock(initialState: 0)
+        dbA.setSyncDirtyNotifier { dirtyNotifications.withLock { $0 += 1 } }
+
+        // Default ItemSyncStore uses ItemSync.enabled == false.
+        let defaultStoreA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1")
+        let defaultStoreB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1")
+
+        let maya = try dbA.savePerson(email: "maya@example.test", PersonChanges(name: "Maya Sato", role: "Designer"), at: t0).person
+        _ = try dbA.createCompany(name: "Trellis", domains: ["trellis.example"], at: t0)
+        _ = try dbA.createSpace(name: "Product", at: t0)
+
+        // With kill-switch off, item edits do not wake CloudSyncService and no exchange runs.
+        XCTAssertEqual(dirtyNotifications.withLock { $0 }, 0)
+        XCTAssertTrue(try defaultStoreA.dirtyItemKeys().isEmpty)
+        XCTAssertTrue(try defaultStoreA.preparePendingUploads().isEmpty)
+        XCTAssertNil(try defaultStoreA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+
+        var syntheticRemote = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: maya.id.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-a")
+        )
+        syntheticRemote.setField("email", value: .string("maya@example.test"), at: 100, writer: "mac-a")
+        syntheticRemote.setField("name", value: .string("Maya Sato"), at: 100, writer: "mac-a")
+
+        let applyResult = try defaultStoreB.applyRemote(syntheticRemote)
+        XCTAssertFalse(applyResult.applied)
+        XCTAssertFalse(applyResult.needsUpload)
+        XCTAssertNil(try dbB.person(maya.id), "disabled store must not apply remote items")
+    }
+
+    // MARK: - U1: Unknown kind and unknown fields preserved
+
+    func testUnknownKindAndUnknownFieldsPreservedAcrossLocalEdits() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let db = try makeDB(clock: t0)
+        let store = ItemSyncStore(database: db, writer: "mac-old", accountHash: "acct-1", enabled: true)
+
+        // 1. Unknown kind is stored verbatim and never applied or re-uploaded.
+        var unknownKind = ItemRecord(
+            kind: "futureWidget",
+            id: "widget-1",
+            version: ItemSyncVersion(revision: 3, writer: "mac-future")
+        )
+        unknownKind.setField("title", value: .string("Experimental"), at: 500, writer: "mac-future")
+        let unknownApply = try store.applyRemote(unknownKind)
+        XCTAssertTrue(unknownApply.applied)
+        XCTAssertFalse(unknownApply.needsUpload)
+        XCTAssertTrue(try store.dirtyItemKeys().isEmpty)
+        let storedUnknown = try XCTUnwrap(db.syncItemState(kind: "futureWidget", id: "widget-1"))
+        XCTAssertEqual(storedUnknown.baseline?.accepted?.kind, "futureWidget")
+        XCTAssertEqual(storedUnknown.baseline?.accepted?.id, "widget-1")
+        XCTAssertEqual(storedUnknown.baseline?.accepted?.version, unknownKind.version)
+        XCTAssertEqual(storedUnknown.baseline?.accepted?.content, unknownKind.content)
+        XCTAssertFalse(storedUnknown.dirty)
+
+        // 2. Known person with unknown scalar field, unknown text, and unknown child collection.
+        let personID = AppDatabase.personID(for: "maya@example.test")
+        var futurePerson = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: personID.uuidString,
+            version: ItemSyncVersion(revision: 2, writer: "mac-future")
+        )
+        futurePerson.setField("email", value: .string("maya@example.test"), at: 100, writer: "mac-future")
+        futurePerson.setField("name", value: .string("Maya Sato"), at: 100, writer: "mac-future")
+        futurePerson.setField("role", value: .string("Designer"), at: 100, writer: "mac-future")
+        futurePerson.setField("futureBadge", value: .string("gold"), at: 100, writer: "mac-future")
+        futurePerson.setText("futureNote", "Keep this text")
+        futurePerson.upsertChild(
+            "futureHandles",
+            strategy: .byID,
+            row: ItemChildRow(
+                id: "h-1",
+                fields: ["handle": ItemField(value: .string("@maya"), stamp: .edited(updatedAt: 100, writer: "mac-future"))]
+            )
+        )
+
+        let personApply = try store.applyRemote(futurePerson)
+        XCTAssertTrue(personApply.applied)
+        XCTAssertFalse(personApply.needsUpload)
+        XCTAssertEqual(try db.person(personID)?.name, "Maya Sato")
+
+        // Repeated delivery of a sparse snapshot without local edits must NOT trigger an echo upload.
+        let duplicateSparseApply = try store.applyRemote(futurePerson)
+        XCTAssertTrue(duplicateSparseApply.applied)
+        XCTAssertFalse(duplicateSparseApply.needsUpload)
+        XCTAssertTrue(try store.dirtyItemKeys().isEmpty)
+
+        // Local edit on older Mac must keep all unknown fields/texts/children in the outgoing upload!
+        try db.updatePerson(personID, PersonChanges(role: "Staff Designer"), at: t1)
+        let outgoing = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.person, id: personID.uuidString))
+        XCTAssertEqual(outgoing.content.fields["role"]?.value, .string("Staff Designer"))
+        XCTAssertEqual(outgoing.content.fields["futureBadge"]?.value, .string("gold"))
+        XCTAssertEqual(outgoing.content.texts["futureNote"], "Keep this text")
+        XCTAssertEqual(outgoing.content.children["futureHandles"]?.rows["h-1"]?.fields["handle"]?.value, .string("@maya"))
+
+        // 3. Unknown field inside a known `spaceResources` child row is preserved, including across
+        //    secondary-key (`urlKey`) deduplication when the local row has a smaller UUID than server's.
+        let spaceID = UUID()
+        let resourceID = UUID()
+        var futureSpace = ItemRecord(
+            kind: ItemSyncKind.space,
+            id: spaceID.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-future")
+        )
+        futureSpace.setField("name", value: .string("Ops"), at: 100, writer: "mac-future")
+        futureSpace.setField("position", value: .int(1), at: 100, writer: "mac-future")
+        futureSpace.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: resourceID.uuidString,
+                fields: [
+                    "url": ItemField(value: .string("https://ops.example"), stamp: .edited(updatedAt: 100, writer: "mac-future")),
+                    "urlKey": ItemField(value: .string("ops.example"), stamp: .edited(updatedAt: 100, writer: "mac-future")),
+                    "title": ItemField(value: .string("Runbook"), stamp: .edited(updatedAt: 100, writer: "mac-future")),
+                    "position": ItemField(value: .int(0), stamp: .edited(updatedAt: 100, writer: "mac-future")),
+                    "futurePinned": ItemField(value: .bool(true), stamp: .edited(updatedAt: 100, writer: "mac-future"))
+                ]
+            )
+        )
+        _ = try store.applyRemote(futureSpace)
+        try db.updateSpace(spaceID, SpaceChanges(description: "On-call rotation"), at: t1)
+        let outgoingSpace = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.space, id: spaceID.uuidString))
+        XCTAssertEqual(outgoingSpace.content.fields["description"]?.value, .string("On-call rotation"))
+        XCTAssertEqual(
+            outgoingSpace.content.children["resources"]?.rows[resourceID.uuidString]?.fields["futurePinned"]?.value,
+            .bool(true)
+        )
+
+        // 4. Secondary-key dedup with smaller local UUID preserves server row's unknown fields & texts.
+        let dedupSpace = try db.createSpace(name: "Dedup", at: t0)
+        try db.writer.write { rawDB in
+            try rawDB.execute(
+                sql: "INSERT INTO spaceResources(id, spaceID, url, urlKey, title, position) VALUES (?, ?, 'https://shared.example/doc', 'https://shared.example/doc', 'Local Title', 0)",
+                arguments: ["00000000-0000-0000-0000-000000000001", dedupSpace.id.uuidString]
+            )
+        }
+        var serverDedupSpace = ItemRecord(
+            kind: ItemSyncKind.space,
+            id: dedupSpace.id.uuidString,
+            version: ItemSyncVersion(revision: 2, writer: "mac-future")
+        )
+        serverDedupSpace.setField("name", value: .string("Dedup"), at: 200, writer: "mac-future")
+        serverDedupSpace.setField("position", value: .int(2), at: 200, writer: "mac-future")
+        serverDedupSpace.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF",
+                fields: [
+                    "url": ItemField(value: .string("https://shared.example/doc"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "urlKey": ItemField(value: .string("https://shared.example/doc"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "title": ItemField(value: .string("Server Title"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "position": ItemField(value: .int(0), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "futurePinned": ItemField(value: .bool(true), stamp: .edited(updatedAt: 200, writer: "mac-future"))
+                ],
+                texts: ["futureCaption": "Keep caption"]
+            )
+        )
+        let dedupApply = try store.applyRemote(serverDedupSpace)
+        XCTAssertTrue(dedupApply.needsUpload)
+        let outgoingDedup = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.space, id: dedupSpace.id.uuidString))
+        let dedupRow = try XCTUnwrap(outgoingDedup.content.children["resources"]?.rows["00000000-0000-0000-0000-000000000001"])
+        XCTAssertEqual(dedupRow.fields["futurePinned"]?.value, .bool(true))
+        XCTAssertEqual(dedupRow.texts["futureCaption"], "Keep caption")
+
+        // 5. Secondary-key dedup when the smaller UUID ALREADY existed on server with an old URL (/a),
+        //    local changed it to /b, and server added a larger UUID for /b carrying futurePinned + text.
+        let smallID = "00000000-0000-0000-0000-000000000010"
+        let largeID = "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFF0"
+        let renameSpace = try db.createSpace(name: "RenameDedup", at: t0)
+        var baseSpace = ItemRecord(
+            kind: ItemSyncKind.space,
+            id: renameSpace.id.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-seed")
+        )
+        baseSpace.setField("name", value: .string("RenameDedup"), at: 100, writer: "mac-seed")
+        baseSpace.setField("position", value: .int(3), at: 100, writer: "mac-seed")
+        baseSpace.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: smallID,
+                fields: [
+                    "url": ItemField(value: .string("https://docs.example/a"), stamp: .edited(updatedAt: 100, writer: "mac-seed")),
+                    "urlKey": ItemField(value: .string("https://docs.example/a"), stamp: .edited(updatedAt: 100, writer: "mac-seed")),
+                    "title": ItemField(value: .string("A"), stamp: .edited(updatedAt: 100, writer: "mac-seed")),
+                    "position": ItemField(value: .int(0), stamp: .edited(updatedAt: 100, writer: "mac-seed"))
+                ]
+            )
+        )
+        _ = try store.applyRemote(baseSpace)
+        // Local changes smallID URL from /a to /b.
+        try db.updateSpace(
+            renameSpace.id,
+            SpaceChanges(resources: [.update(UUID(uuidString: smallID)!, SpaceResourceInput(url: "https://docs.example/b", title: "A"))]),
+            at: t1
+        )
+        // Server still has smallID (/a) AND added largeID (/b) with unknown field + unknown text.
+        var serverRenameSpace = baseSpace
+        serverRenameSpace.version = ItemSyncVersion(revision: 2, writer: "mac-future")
+        serverRenameSpace.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: largeID,
+                fields: [
+                    "url": ItemField(value: .string("https://docs.example/b"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "urlKey": ItemField(value: .string("https://docs.example/b"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "title": ItemField(value: .string("B"), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "position": ItemField(value: .int(1), stamp: .edited(updatedAt: 200, writer: "mac-future")),
+                    "futurePinned": ItemField(value: .bool(true), stamp: .edited(updatedAt: 200, writer: "mac-future"))
+                ],
+                texts: ["futureNote": "Keep from largeID"]
+            )
+        )
+        let renameApply = try store.applyRemote(serverRenameSpace)
+        XCTAssertTrue(renameApply.needsUpload)
+        let outgoingRename = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.space, id: renameSpace.id.uuidString))
+        let mergedSmall = try XCTUnwrap(outgoingRename.content.children["resources"]?.rows[smallID])
+        XCTAssertEqual(mergedSmall.fields["futurePinned"]?.value, .bool(true))
+        XCTAssertEqual(mergedSmall.texts["futureNote"], "Keep from largeID")
+    }
+
+    // MARK: - End-to-End: In-flight pendingUpload + concurrent edit
+
+    func testInFlightPendingUploadStaysUnchangedAcrossSubsequentLocalEditAndUploadsFollowUp() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+
+        let maya = try dbA.savePerson(email: "maya@example.test", PersonChanges(name: "Maya Sato", role: "Lead"), at: t1).person
+        let rev1 = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+        XCTAssertEqual(rev1.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
+        XCTAssertEqual(rev1.content.fields["about"]?.value, .string(""))
+
+        // Local edit arrives BEFORE rev 1 is confirmed.
+        try dbA.updatePerson(maya.id, PersonChanges(about: "Leads mobile"), at: t2)
+
+        // Retrying prepareUpload must return the exact unconfirmed rev 1 snapshot unchanged.
+        let retried = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+        XCTAssertEqual(retried, rev1)
+
+        // Confirm rev 1: item must stay dirty so rev 2 carries `about = "Leads mobile"`.
+        try storeA.confirmUpload(rev1)
+        let stateAfterRev1 = try XCTUnwrap(dbA.syncItemState(kind: ItemSyncKind.person, id: maya.id.uuidString))
+        XCTAssertTrue(stateAfterRev1.dirty)
+
+        let rev2 = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+        XCTAssertEqual(rev2.version, ItemSyncVersion(revision: 2, writer: "mac-a"))
+        XCTAssertEqual(rev2.content.fields["about"]?.value, .string("Leads mobile"))
+        try storeA.confirmUpload(rev2)
+        XCTAssertFalse(try XCTUnwrap(dbA.syncItemState(kind: ItemSyncKind.person, id: maya.id.uuidString)).dirty)
+
+        // Deliver rev 2 to Mac B and verify convergence.
+        _ = try storeB.applyRemote(rev2)
+        XCTAssertEqual(try dbB.person(maya.id)?.about, "Leads mobile")
+        XCTAssertEqual(try dbB.person(maya.id)?.role, "Lead")
+    }
+
+    func testUnconfirmedUploadCoversChildAndParentDeletionPlusLostAcceptedResponse() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+        let t4 = calendarDate("2026-11-18T14:04:00Z")
+        let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 48, height: 48))
+
+        // 1. Edit + child deletion during an unconfirmed upload whose server response was LOST
+        //    after the server accepted rev 1 (and Mac B even advanced the server to rev 2).
+        do {
+            let dbA = try makeDB(clock: t0)
+            let dbB = try makeDB(clock: t0)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            let server = MemoryItemServer()
+
+            let space = try dbA.createSpace(
+                name: "Ops",
+                resources: [
+                    SpaceResourceInput(url: "https://ops.example/a", title: "Runbook A"),
+                    SpaceResourceInput(url: "https://ops.example/b", title: "Runbook B")
+                ],
+                at: t0
+            )
+            let maya = try dbA.savePerson(
+                email: "maya@example.test",
+                PersonChanges(name: "Maya Sato", role: "Lead", photo: .set(photoJPEG), space: .id(space.id)),
+                at: t0
+            ).person
+            try server.converge([storeA, storeB])
+
+            // Mac A edits Maya's role and uploads rev 2, server accepts it, response is LOST!
+            try dbA.updatePerson(maya.id, PersonChanges(role: "Staff Lead"), at: t1)
+            try server.push(from: storeA, loseResponse: true)
+            let rev2OnServer = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.person, id: maya.id.uuidString)])
+            XCTAssertEqual(rev2OnServer.version, ItemSyncVersion(revision: 2, writer: "mac-a"))
+
+            // While rev 2 is unconfirmed on Mac A, user edits `about` AND deletes photo + explicit space!
+            try dbA.updatePerson(
+                maya.id,
+                PersonChanges(about: "Platform lead", photo: .remove, space: PersonSpaceChange.none),
+                at: t2
+            )
+
+            // Retry before learning server accepted rev 2 must re-send exact rev 2 unchanged.
+            let retryPerson = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+            XCTAssertEqual(retryPerson, rev2OnServer)
+
+            // Mac B fetches rev 2, edits `name`, and uploads rev 3 (incorporating mac-a rev 2).
+            try server.pull(into: storeB)
+            try dbB.updatePerson(maya.id, PersonChanges(name: "Maya Lin"), at: t3)
+            try server.push(from: storeB)
+
+            // Mac A now pulls rev 3: must recognize its lost-response rev 2, keep Mac B's `name`,
+            // preserve Mac A's local `about` edit AND local photo/space removals, and stay dirty!
+            let rev3OnServer = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.person, id: maya.id.uuidString)])
+            let applyA = try storeA.applyRemote(rev3OnServer)
+            XCTAssertTrue(applyA.recognizedPendingUpload)
+            XCTAssertTrue(applyA.needsUpload)
+            XCTAssertEqual(try dbA.person(maya.id)?.name, "Maya Lin")
+            XCTAssertEqual(try dbA.person(maya.id)?.role, "Staff Lead")
+            XCTAssertEqual(try dbA.person(maya.id)?.about, "Platform lead")
+            XCTAssertNil(try dbA.personPhoto(maya.id))
+            XCTAssertNil(try dbA.personSpace(maya.id))
+
+            // Next sync converges both Macs with all edits and child deletions intact.
+            try server.converge([storeA, storeB])
+            XCTAssertEqual(try dbA.person(maya.id), try dbB.person(maya.id))
+            XCTAssertEqual(try dbB.person(maya.id)?.about, "Platform lead")
+            XCTAssertNil(try dbB.personPhoto(maya.id))
+            XCTAssertNil(try dbB.personSpace(maya.id))
+
+            // Also test child resource deletion on `space` during an unconfirmed upload + lost response accepted on server.
+            try dbA.updateSpace(space.id, SpaceChanges(description: "On-call"), at: t3)
+            try server.push(from: storeA, loseResponse: true)
+            let spaceRev2 = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.space, id: space.id.uuidString)])
+
+            // Remove Runbook B while rev 2 is unconfirmed.
+            try dbA.updateSpace(space.id, SpaceChanges(resources: [.removeURL("https://ops.example/b")]), at: t4)
+            XCTAssertEqual(try storeA.prepareUpload(kind: ItemSyncKind.space, id: space.id.uuidString), spaceRev2)
+
+            // Mac A fetches its own accepted rev 2 (lost response recovery): Runbook B removal must survive!
+            let spaceApply = try storeA.applyRemote(spaceRev2)
+            XCTAssertTrue(spaceApply.recognizedPendingUpload)
+            XCTAssertTrue(spaceApply.needsUpload)
+            XCTAssertEqual(try dbA.space(space.id)?.resources.map(\.title), ["Runbook A"])
+
+            try server.converge([storeA, storeB])
+            XCTAssertEqual(try dbB.space(space.id)?.resources.map(\.title), ["Runbook A"])
+            XCTAssertEqual(try dbB.space(space.id)?.description, "On-call")
+        }
+
+        // 2. Parent deletion during an unconfirmed upload: retry returns pending rev 1 unchanged,
+        //    and `confirmUpload` does NOT overwrite or resurrect the deleted local row.
+        do {
+            let dbA = try makeDB(clock: t0)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+
+            let owen = try dbA.savePerson(email: "owen@example.test", PersonChanges(name: "Owen Park"), at: t1).person
+            let pendingRev1 = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.person, id: owen.id.uuidString))
+            XCTAssertEqual(pendingRev1.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
+
+            // Delete the local person row while rev 1 is unconfirmed.
+            try dbA.deletePerson(owen.id)
+            XCTAssertNil(try dbA.person(owen.id))
+
+            // Retry still returns the unconfirmed rev 1 unchanged.
+            XCTAssertEqual(try storeA.prepareUpload(kind: ItemSyncKind.person, id: owen.id.uuidString), pendingRev1)
+
+            // Confirming rev 1 records server acceptance without resurrecting the deleted local row.
+            try storeA.confirmUpload(pendingRev1)
+            XCTAssertNil(try dbA.person(owen.id))
+            let finalState = try XCTUnwrap(dbA.syncItemState(kind: ItemSyncKind.person, id: owen.id.uuidString))
+            XCTAssertNil(finalState.baseline?.pendingUpload)
+            XCTAssertEqual(finalState.baseline?.accepted, pendingRev1)
+            XCTAssertFalse(finalState.dirty)
+        }
+    }
+
+    // MARK: - U13: Account Isolation
+
+    func testAccountSwitchPreservesLocalDataAndDoesNotLeakUntouchedItems() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let db = try makeDB(clock: t0)
+        let storeAcctA = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-a", enabled: true)
+        try storeAcctA.activateAccount()
+        let serverA = MemoryItemServer()
+
+        // 1. Account A confirms Maya with a photo and ownerEmails, then user edits Maya BEFORE switching accounts.
+        let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 48, height: 48))
+        let maya = try db.savePerson(
+            email: "maya@example.test",
+            PersonChanges(name: "Maya Sato", photo: .set(photoJPEG)),
+            at: t0
+        ).person
+        try db.writer.write { rawDB in
+            try rawDB.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('owner-a@example.test')")
+        }
+        try serverA.push(from: storeAcctA)
+        XCTAssertTrue(try storeAcctA.dirtyItemKeys().isEmpty)
+        try db.updatePerson(maya.id, PersonChanges(role: "Staff Designer"), at: t0.addingTimeInterval(60))
+
+        // 2. Another item (Liam) has an unconfirmed upload under acct-a.
+        let liam = try db.savePerson(email: "liam@example.test", PersonChanges(name: "Liam Brooks"), at: t0).person
+        _ = try XCTUnwrap(storeAcctA.prepareUpload(kind: ItemSyncKind.person, id: liam.id.uuidString))
+
+        // Switch to a different iCloud account: neither acct-a's dirty edit on Maya nor acct-a's
+        // unconfirmed upload on Liam leaks into acct-b, and all local data stays intact.
+        let storeAcctB = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-b", enabled: true)
+        try storeAcctB.activateAccount()
+        XCTAssertNotNil(try db.person(maya.id))
+        XCTAssertEqual(try db.personPhoto(maya.id), photoJPEG)
+        XCTAssertNotNil(try db.person(liam.id))
+        XCTAssertTrue(try storeAcctB.dirtyItemKeys().isEmpty)
+        XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty)
+        XCTAssertNil(try storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+
+        // Receiving a remote Maya (without photo) or ownerEmails from acct-b must NOT merge or leak
+        // acct-a's photo/ownerEmails into acct-b, and must NOT destroy acct-a's local photo on this Mac!
+        var remoteMayaB = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: maya.id.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-b")
+        )
+        remoteMayaB.setPreSyncField("email", value: .string("maya@example.test"), source: .owner, updatedAt: 100, writer: "mac-b")
+        remoteMayaB.setPreSyncField("name", value: .string("Maya B"), source: .owner, updatedAt: 100, writer: "mac-b")
+        remoteMayaB.setPreSyncField("photo", value: .null, source: .automaticOrFactory, updatedAt: nil, writer: "mac-b")
+        let applyMayaB = try storeAcctB.applyRemote(remoteMayaB)
+        XCTAssertFalse(applyMayaB.applied)
+        XCTAssertFalse(applyMayaB.needsUpload)
+        XCTAssertEqual(try db.personPhoto(maya.id), photoJPEG, "R8: account B fetch must not overwrite account A local data")
+
+        var remoteOwnersB = ItemRecord(
+            kind: ItemSyncKind.ownerEmails,
+            id: ItemSyncKind.ownerEmailsID,
+            version: ItemSyncVersion(revision: 1, writer: "mac-b")
+        )
+        remoteOwnersB.upsertChild("emails", strategy: .appendOnly, row: ItemChildRow(id: "owner-b@example.test"))
+        let applyOwnersB = try storeAcctB.applyRemote(remoteOwnersB)
+        XCTAssertFalse(applyOwnersB.applied)
+        XCTAssertFalse(applyOwnersB.needsUpload)
+        XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty, "account A data must never enter account B upload queue")
+
+        // Only items created or edited AFTER switching to acct-b upload to acct-b.
+        let owen = try db.savePerson(email: "owen@example.test", PersonChanges(name: "Owen Park"), at: t1).person
+        let uploadsB = try storeAcctB.preparePendingUploads()
+        XCTAssertEqual(uploadsB.map(\.id), [owen.id.uuidString])
+        XCTAssertEqual(uploadsB.first?.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
+        try storeAcctB.confirmUpload(uploadsB[0])
+
+        // Editing Maya AFTER switching to acct-b rebinds her cleanly to acct-b as rev 1.
+        try db.updatePerson(maya.id, PersonChanges(about: "Updated on acct-b"), at: t2)
+        let mayaUploadB = try XCTUnwrap(storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
+        XCTAssertEqual(mayaUploadB.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
+        XCTAssertEqual(mayaUploadB.content.fields["about"]?.value, .string("Updated on acct-b"))
+    }
+
+    // MARK: - Migration from v33-sync-archive without data loss
+
+    func testMigrationFromV33PreservesAllDataAndEnablesTwoDatabaseSync() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-migration-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("meet.sqlite")
+
+        let t0 = calendarDate("2026-11-10T10:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:00:00Z")
+        let stamp0 = AppDatabase.timestamp(t0)
+        let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 48, height: 48))
+        let companyLogo = pngImage(width: 48, height: 48)
+
+        let labelID = UUID()
+        let companyID = UUID()
+        let spaceID = UUID()
+        let resourceID = UUID()
+        let mayaID = AppDatabase.personID(for: "maya@trellis.example")
+
+        // Build a genuine v33-sync-archive database with fictional people, companies, labels, spaces, ownerEmails.
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            try AppDatabase.migrator.migrate(queue, upTo: "v33-sync-archive")
+            try queue.write { db in
+                try db.execute(
+                    sql: "INSERT INTO labels(id, name, icon, color, position, createdAt, updatedAt) VALUES (?, 'Advisor', 'star', 'teal', 4, ?, ?)",
+                    arguments: [labelID.uuidString, stamp0, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, 'Trellis', 'Legacy studio', 0, ?, ?)",
+                    arguments: [companyID.uuidString, stamp0, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO companyDomains(domain, companyID) VALUES ('trellis.example', ?)",
+                    arguments: [companyID.uuidString]
+                )
+                try db.execute(
+                    sql: "INSERT INTO companyLogos(companyID, image, updatedAt) VALUES (?, ?, ?)",
+                    arguments: [companyID.uuidString, companyLogo, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO spaces(id, name, description, icon, color, context, position, createdAt, updatedAt) VALUES (?, 'Product', 'Core', 'layers', 'blue', 'Roadmap context', 1, ?, ?)",
+                    arguments: [spaceID.uuidString, stamp0, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO spaceResources(id, spaceID, url, urlKey, title, position) VALUES (?, ?, 'https://linear.example/p', 'linear.example/p', 'Linear', 0)",
+                    arguments: [resourceID.uuidString, spaceID.uuidString]
+                )
+                try db.execute(
+                    sql: "INSERT INTO people(id, email, name, role, companyID, companyManual, labelID, about, createdAt, updatedAt) VALUES (?, 'maya@trellis.example', 'Maya Sato', 'Designer', ?, 1, ?, 'Pre-migration person', ?, ?)",
+                    arguments: [mayaID.uuidString, companyID.uuidString, labelID.uuidString, stamp0, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO personPhotos(personID, image, updatedAt) VALUES (?, ?, ?)",
+                    arguments: [mayaID.uuidString, photoJPEG, stamp0]
+                )
+                try db.execute(
+                    sql: "INSERT INTO personSpaces(personID, spaceID) VALUES (?, ?)",
+                    arguments: [mayaID.uuidString, spaceID.uuidString]
+                )
+                try db.execute(sql: "INSERT INTO ownerEmails(email) VALUES ('nora@work.example')")
+            }
+        }
+
+        // Open with AppDatabase -> runs v34-sync-items migration.
+        let migratedDB = try AppDatabase(url: url, syncClock: { t1 })
+        XCTAssertEqual(AppDatabase.latestMigration, "v34-sync-items")
+        XCTAssertTrue(try migratedDB.writer.read { try $0.tableExists("syncItems") })
+
+        // Verify zero data loss across every pre-existing table.
+        let migratedMaya = try XCTUnwrap(migratedDB.person(mayaID))
+        XCTAssertEqual(migratedMaya.name, "Maya Sato")
+        XCTAssertEqual(migratedMaya.role, "Designer")
+        XCTAssertEqual(migratedMaya.about, "Pre-migration person")
+        XCTAssertEqual(migratedMaya.companyID, companyID)
+        XCTAssertEqual(migratedMaya.labelID, labelID)
+        XCTAssertEqual(try migratedDB.personPhoto(mayaID), photoJPEG)
+        XCTAssertEqual(try migratedDB.personSpace(mayaID), PersonSpace(spaceID: spaceID, source: .explicit))
+        XCTAssertEqual(try migratedDB.company(companyID)?.logo, companyLogo)
+        XCTAssertEqual(try migratedDB.company(companyID)?.domains, ["trellis.example"])
+        XCTAssertEqual(try migratedDB.labels().first { $0.id == labelID }?.name, "Advisor")
+        XCTAssertEqual(try migratedDB.space(spaceID)?.resources.first?.url, "https://linear.example/p")
+        XCTAssertEqual(try migratedDB.ownerProfile().emails, ["nora@work.example"])
+
+        // Subsequent edits on the migrated DB trigger `syncItems` and converge cleanly to a second DB.
+        let peerDB = try makeDB(clock: t1)
+        let storeMigrated = ItemSyncStore(database: migratedDB, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storePeer = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        try migratedDB.updatePerson(mayaID, PersonChanges(role: "Design Director"), at: t1)
+        try server.converge([storeMigrated, storePeer])
+
+        let peerMaya = try XCTUnwrap(peerDB.person(mayaID))
+        XCTAssertEqual(peerMaya.name, "Maya Sato")
+        XCTAssertEqual(peerMaya.role, "Design Director")
+        XCTAssertEqual(peerMaya.about, "Pre-migration person")
+        XCTAssertEqual(try peerDB.personPhoto(mayaID), photoJPEG)
+        XCTAssertEqual(try peerDB.personSpace(mayaID), PersonSpace(spaceID: spaceID, source: .explicit))
+        // Referenced company, label, and space from v33 must also travel with the edited person (AC2).
+        let peerCompany = try XCTUnwrap(peerDB.company(companyID))
+        XCTAssertEqual(peerCompany.name, "Trellis")
+        XCTAssertEqual(peerCompany.domains, ["trellis.example"])
+        XCTAssertEqual(peerCompany.logo, companyLogo)
+        XCTAssertEqual(try peerDB.labels().first { $0.id == labelID }?.name, "Advisor")
+        let peerSpace = try XCTUnwrap(peerDB.space(spaceID))
+        XCTAssertEqual(peerSpace.name, "Product")
+        XCTAssertEqual(peerSpace.resources.first?.url, "https://linear.example/p")
+    }
+
+    // MARK: - Review Regression Tests (Round 1)
+
+    @MainActor
+    func testOwnerCardWithExplicitSpaceDoesNotLoopAcrossReconcileAndSync() async throws {
+        let now = calendarDate("2026-11-18T14:00:00Z")
+        let context = ReconcileContext(
+            now: now,
+            timeZone: .gmt,
+            firstLaunch: now.addingTimeInterval(-30 * 86_400),
+            lastReconcile: nil,
+            startup: false,
+            disabledIDs: []
+        )
+
+        let dbA = try makeDB(clock: now)
+        let dbB = try makeDB(clock: now)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let eventA = peopleEvent(
+            "evt-a",
+            now.addingTimeInterval(-3600),
+            participants: [person("nora@personal.example", "Nora")],
+            owner: ["nora@work.example"]
+        )
+        let eventB = peopleEvent(
+            "evt-b",
+            now.addingTimeInterval(-3600),
+            participants: [person("owen@example.test", "Owen Park")],
+            owner: ["nora@personal.example"]
+        )
+        _ = try await MeetingReconciler(source: MeetingTestSource([eventA]), database: dbA).reconcile(context)
+        _ = try await MeetingReconciler(source: MeetingTestSource([eventB]), database: dbB).reconcile(context)
+
+        // Assign ONLY an explicit space to the guest card for nora@personal.example on Mac A.
+        let noraID = AppDatabase.personID(for: "nora@personal.example")
+        let space = try dbA.createSpace(name: "Advisory", at: now)
+        try dbA.setPersonSpace(space.id, person: noraID)
+
+        try server.converge([storeA, storeB])
+
+        // Reconcile and sync repeatedly on both Macs: card + space must remain stable without looping.
+        for _ in 0..<3 {
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventA]), database: dbA).reconcile(context)
+            _ = try await MeetingReconciler(source: MeetingTestSource([eventB]), database: dbB).reconcile(context)
+            XCTAssertEqual(try dbA.personSpace(noraID), PersonSpace(spaceID: space.id, source: .explicit))
+            XCTAssertEqual(try dbB.personSpace(noraID), PersonSpace(spaceID: space.id, source: .explicit))
+            let extraUploads = try server.converge([storeA, storeB])
+            XCTAssertEqual(extraUploads, 0)
+        }
+    }
+
+    func testAutoCompaniesSharingWorkDomainConsolidateNonManualEmployees() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        for reversePull in [false, true] {
+            let dbA = try makeDB(clock: t0)
+            let dbB = try makeDB(clock: t0)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            let server = MemoryItemServer()
+
+            // Each Mac independently creates a different employee of studio.example -> two auto companies with distinct UUIDs.
+            let alice = try dbA.savePerson(email: "alice@studio.example", PersonChanges(name: "Alice"), at: t0).person
+            let bob = try dbB.savePerson(email: "bob@studio.example", PersonChanges(name: "Bob"), at: t0).person
+            XCTAssertNotEqual(alice.companyID, bob.companyID)
+
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            let aliceA = try XCTUnwrap(dbA.person(alice.id))
+            let bobA = try XCTUnwrap(dbA.person(bob.id))
+            let aliceB = try XCTUnwrap(dbB.person(alice.id))
+            let bobB = try XCTUnwrap(dbB.person(bob.id))
+
+            XCTAssertNotNil(aliceA.companyID)
+            XCTAssertEqual(aliceA.companyID, bobA.companyID, "both employees must share one company on A (reverse=\(reversePull))")
+            XCTAssertEqual(aliceB.companyID, bobB.companyID, "both employees must share one company on B (reverse=\(reversePull))")
+            XCTAssertEqual(aliceA.companyID, aliceB.companyID)
+
+            let companyA = try XCTUnwrap(aliceA.companyID.flatMap { try dbA.company($0) })
+            let companyB = try XCTUnwrap(aliceB.companyID.flatMap { try dbB.company($0) })
+            XCTAssertEqual(companyA.displayName, "studio.example")
+            XCTAssertEqual(companyB.displayName, "studio.example")
+            XCTAssertEqual(companyA.domains, ["studio.example"])
+            XCTAssertEqual(companyB.domains, ["studio.example"])
+        }
+    }
+
+    func testNamedCompanyDomainRemovalKeepsAutoLinkedEmployeesAcrossSync() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        // Create named company A (auto = 0) with domain studio.example and auto-link an employee.
+        let companyA = try dbA.createCompany(name: "Studio Alpha", domains: ["studio.example"], at: t0)
+        let emp = try dbA.savePerson(email: "claire@studio.example", PersonChanges(name: "Claire"), at: t0).person
+        XCTAssertEqual(emp.companyID, companyA.id)
+        XCTAssertFalse(emp.companyManual)
+
+        // Remove studio.example from named company A (per updateCompany contract, Claire stays in A)
+        // and assign studio.example to company B.
+        _ = try dbA.updateCompany(companyA.id, CompanyChanges(removeDomains: ["studio.example"]), at: t1)
+        let companyB = try dbA.createCompany(name: "Studio Beta", domains: ["studio.example"], at: t1)
+        XCTAssertEqual(try dbA.person(emp.id)?.companyID, companyA.id)
+
+        // Sync both companies and Claire to dbB: Claire must stay in named company A, NOT move to B!
+        try server.converge([storeA, storeB])
+        XCTAssertEqual(try dbB.company(companyB.id)?.domains, ["studio.example"])
+        XCTAssertEqual(try dbB.person(emp.id)?.companyID, companyA.id)
+        XCTAssertEqual(try dbA.person(emp.id)?.companyID, companyA.id)
+    }
+
+    func testConcurrentSpaceResourceURLTrailingSlashKeepsURLAndURLKeyConsistent() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let space = try dbA.createSpace(
+            name: "Docs",
+            resources: [SpaceResourceInput(url: "https://docs.example/a", title: "Doc A")],
+            at: t0
+        )
+        let resourceID = try XCTUnwrap(space.resources.first?.id)
+        try server.converge([storeA, storeB])
+
+        // Mac A edits URL to /b at t1; Mac B later edits URL to /a/ (same urlKey as /a!) at t2 > t1.
+        try dbA.updateSpace(
+            space.id,
+            SpaceChanges(resources: [.update(resourceID, SpaceResourceInput(url: "https://docs.example/b", title: "Doc A"))]),
+            at: t1
+        )
+        try dbB.updateSpace(
+            space.id,
+            SpaceChanges(resources: [.update(resourceID, SpaceResourceInput(url: "https://docs.example/a/", title: "Doc A"))]),
+            at: t2
+        )
+
+        try server.converge([storeA, storeB])
+
+        // Winning URL is https://docs.example/a/ and its stored urlKey must match https://docs.example/a, not /b!
+        XCTAssertEqual(try dbA.space(space.id)?.resources.first?.url, "https://docs.example/a/")
+        XCTAssertEqual(try dbB.space(space.id)?.resources.first?.url, "https://docs.example/a/")
+        let keyA = try dbA.writer.read { try String.fetchOne($0, sql: "SELECT urlKey FROM spaceResources WHERE id = ?", arguments: [resourceID.uuidString]) }
+        let keyB = try dbB.writer.read { try String.fetchOne($0, sql: "SELECT urlKey FROM spaceResources WHERE id = ?", arguments: [resourceID.uuidString]) }
+        XCTAssertEqual(keyA, "https://docs.example/a")
+        XCTAssertEqual(keyB, "https://docs.example/a")
+
+        // Removing by the displayed URL must find and remove the row cleanly.
+        try dbA.updateSpace(space.id, SpaceChanges(resources: [.removeURL("https://docs.example/a/")]), at: t2.addingTimeInterval(60))
+        XCTAssertTrue(try XCTUnwrap(dbA.space(space.id)).resources.isEmpty)
+    }
+
+    // MARK: - Disabled Tracking & Lifecycle Toggle Tests (AC4)
+
+    private func syncItemsTriggerNames(in db: AppDatabase) throws -> [String] {
+        try db.writer.read {
+            try String.fetchAll(
+                $0,
+                sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%' ORDER BY name"
+            )
+        }
+    }
+
+    private func syncItemsRowCount(in db: AppDatabase) throws -> Int {
+        try db.writer.read {
+            try Int.fetchOne($0, sql: "SELECT count(*) FROM syncItems") ?? 0
+        }
+    }
+
+    @MainActor
+    func testDisabledItemSyncLeavesZeroSyncItemsAndZeroTriggersAcrossAllEditsAndAgentHelper() async throws {
+        XCTAssertFalse(ItemSync.enabled)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-disabled-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("meet.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let db = try AppDatabase(url: url, syncClock: { t0 })
+        XCTAssertFalse(db.isItemSyncTrackingEnabled)
+        XCTAssertTrue(try syncItemsTriggerNames(in: db).isEmpty)
+        XCTAssertEqual(try syncItemsRowCount(in: db), 0)
+
+        // Direct edits across people, companies, labels, spaces, and owner emails.
+        let label = try db.createLabel(name: "Core", icon: "star", color: "blue", at: t0)
+        _ = try db.updateLabel(label.id, name: "Core Team", icon: "sparkles", color: "green", at: t1)
+
+        let companyA = try db.createCompany(name: "Northwind", domains: ["northwind.example"], logo: pngImage(width: 16, height: 16), at: t0)
+        _ = try db.updateCompany(companyA.id, CompanyChanges(description: "Updated desc", addDomains: ["nw.example"]), at: t1)
+        let companyB = try db.createCompany(name: "TempCo", domains: ["tempco.example"], at: t0)
+        _ = try db.mergeCompanies(into: companyA.id, from: companyB.id, at: t1)
+
+        let space = try db.createSpace(
+            name: "Product",
+            description: "Main",
+            resources: [SpaceResourceInput(url: "https://docs.example/spec", title: "Spec")],
+            at: t0
+        )
+        let space2 = try db.createSpace(name: "Design", at: t0)
+        try db.reorderSpaces(Array(try db.spaces().map(\.id).reversed()))
+        _ = try db.updateSpace(space.id, SpaceChanges(description: "Main v2"), at: t1)
+
+        let photo = try PersonPhoto.jpeg(pngImage(width: 16, height: 16))
+        let maya = try db.savePerson(
+            email: "maya@northwind.example",
+            PersonChanges(name: "Maya Sato", label: .id(label.id), role: "Designer", company: .id(companyA.id), photo: .set(photo), space: .id(space.id)),
+            at: t0
+        ).person
+        _ = try db.updatePerson(maya.id, PersonChanges(role: "Staff Designer", about: "Systems"), at: t1)
+        try db.setPersonSpace(space2.id, person: maya.id)
+
+        // Owner emails via calendar reconcile.
+        let context = ReconcileContext(
+            now: t1,
+            timeZone: .gmt,
+            firstLaunch: t0.addingTimeInterval(-86_400),
+            lastReconcile: nil,
+            startup: false,
+            disabledIDs: []
+        )
+        let event = peopleEvent(
+            "evt-disabled",
+            t0,
+            participants: [person("liam@northwind.example", "Liam Chen")],
+            owner: ["owner@northwind.example"]
+        )
+        _ = try await MeetingReconciler(source: MeetingTestSource([event]), database: db).reconcile(context)
+
+        // Agent helper edits via AgentMeetingService.
+        let suiteName = "test-item-sync-disabled-agent-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let calendars = CalendarModel(
+            source: MeetingTestSource([]),
+            preferences: CalendarPreferences(defaults: defaults),
+            clock: FakeCalendarClock(t1)
+        )
+        let service = AgentMeetingService(database: db, calendars: calendars)
+        func agentCall(_ payload: [String: Any]) async throws -> [String: Any] {
+            var request = payload
+            request["protocol"] = AgentChannel.version
+            request["migration"] = AppDatabase.latestMigration
+            return try await service.respond(request)
+        }
+        _ = try await agentCall(["operation": "save_space", "name": "Ops", "description": "Operations"])
+        _ = try await agentCall(["operation": "save_company", "name": "Harbor", "domains": ["harbor.example"]])
+        _ = try await agentCall(["operation": "save_person", "email": "owen@harbor.example", "name": "Owen Park", "role": "Architect"])
+
+        // Separate database handle (simulating another helper process opening the same file with sync disabled).
+        let secondHandle = try AppDatabase(url: url, syncClock: { t1 })
+        XCTAssertFalse(secondHandle.isItemSyncTrackingEnabled)
+        _ = try secondHandle.updatePerson(maya.id, PersonChanges(about: "Edited from second handle"), at: t1)
+        try secondHandle.deleteLabel(label.id)
+        try secondHandle.deleteSpace(space2.id)
+
+        // Repeated reopen with sync still disabled changes nothing and still creates zero triggers/rows.
+        let thirdHandle = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+        XCTAssertFalse(thirdHandle.isItemSyncTrackingEnabled)
+        XCTAssertTrue(try syncItemsTriggerNames(in: thirdHandle).isEmpty)
+        XCTAssertEqual(try syncItemsRowCount(in: thirdHandle), 0)
+        _ = try thirdHandle.updatePerson(maya.id, PersonChanges(role: "Principal Designer"), at: t1)
+
+        XCTAssertTrue(try syncItemsTriggerNames(in: db).isEmpty)
+        XCTAssertEqual(try syncItemsRowCount(in: db), 0)
+    }
+
+    func testDisabledItemSyncResourceAddRemove200CyclesDoesNotGrowSyncItems() throws {
+        XCTAssertFalse(ItemSync.enabled)
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let db = try makeDB(clock: t0)
+        XCTAssertTrue(try syncItemsTriggerNames(in: db).isEmpty)
+
+        let space = try db.createSpace(name: "Cycle Space", at: t0)
+        let company = try db.createCompany(name: "Cycle Co", domains: ["cycle-main.example"], at: t0)
+
+        for i in 0..<200 {
+            let at = t0.addingTimeInterval(Double(i))
+            _ = try db.updateSpace(
+                space.id,
+                SpaceChanges(resources: [.add(SpaceResourceInput(url: "https://cycle\(i).example/item", title: "Item \(i)"))]),
+                at: at
+            )
+            let resourceID = try XCTUnwrap(try db.space(space.id)?.resources.first?.id)
+            _ = try db.updateSpace(space.id, SpaceChanges(resources: [.remove(resourceID)]), at: at)
+
+            _ = try db.updateCompany(company.id, CompanyChanges(addDomains: ["dom\(i).example"]), at: at)
+            _ = try db.updateCompany(company.id, CompanyChanges(removeDomains: ["dom\(i).example"]), at: at)
+        }
+
+        XCTAssertTrue(try syncItemsTriggerNames(in: db).isEmpty)
+        XCTAssertEqual(try syncItemsRowCount(in: db), 0)
+    }
+
+    func testItemSyncToggleEnabledDisabledEnabledAcrossReopens() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-toggle-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("meet.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let peerDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let peerStore = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+        let aliceID: UUID
+
+        // 1. Open with sync enabled -> triggers installed, edits tracked and converged.
+        do {
+            let db1 = try AppDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
+            XCTAssertTrue(db1.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db1)), AppDatabase.syncItemsTriggerNames)
+
+            let alice = try db1.savePerson(
+                email: "alice@toggle.example",
+                PersonChanges(name: "Alice Park", role: "Engineer"),
+                at: t0
+            ).person
+            aliceID = alice.id
+
+            let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try server.converge([store1, peerStore])
+            XCTAssertEqual(try peerDB.person(aliceID)?.role, "Engineer")
+        }
+
+        // 2. Reopen with sync disabled -> triggers and field stamps stay active once ever enabled,
+        //    while ItemSyncStore(enabled: false) neither uploads nor applies remote changes.
+        let bobID: UUID
+        do {
+            let db2 = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+            XCTAssertTrue(db2.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db2)), AppDatabase.syncItemsTriggerNames)
+
+            _ = try db2.updatePerson(aliceID, PersonChanges(role: "Staff Engineer"), at: t1)
+            bobID = try db2.savePerson(email: "bob@toggle.example", PersonChanges(name: "Bob Reyes"), at: t1).person.id
+
+            let aliceState = try XCTUnwrap(db2.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
+            XCTAssertTrue(aliceState.dirty)
+            XCTAssertEqual(
+                aliceState.fieldStamps["role"],
+                .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
+            )
+            let bobState = try XCTUnwrap(db2.syncItemState(kind: ItemSyncKind.person, id: bobID.uuidString))
+            XCTAssertTrue(bobState.dirty)
+
+            let disabledStore = ItemSyncStore(database: db2, writer: "mac-a", accountHash: "acct-1", enabled: false)
+            XCTAssertTrue(try disabledStore.dirtyItemKeys().isEmpty)
+            XCTAssertTrue(try disabledStore.preparePendingUploads().isEmpty)
+            XCTAssertNil(try disabledStore.prepareUpload(kind: ItemSyncKind.person, id: aliceID.uuidString))
+
+            var remoteAlice = ItemRecord(
+                kind: ItemSyncKind.person,
+                id: aliceID.uuidString,
+                version: ItemSyncVersion(revision: 9, writer: "mac-b")
+            )
+            remoteAlice.setField("name", value: .string("Remote Name Ignored"), at: AppDatabase.syncMicroseconds(t2), writer: "mac-b")
+            let applyResult = try disabledStore.applyRemote(remoteAlice)
+            XCTAssertFalse(applyResult.applied)
+            XCTAssertFalse(applyResult.needsUpload)
+            XCTAssertEqual(try db2.person(aliceID)?.name, "Alice Park")
+        }
+
+        // 3. Reopen with sync enabled again -> disabled-phase edits (including Bob) and new edits converge.
+        do {
+            let db3 = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            XCTAssertTrue(db3.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db3)), AppDatabase.syncItemsTriggerNames)
+
+            _ = try db3.updatePerson(aliceID, PersonChanges(about: "Updated after re-enable"), at: t2)
+            let carol = try db3.savePerson(email: "carol@toggle.example", PersonChanges(name: "Carol Vega"), at: t2).person
+
+            let store3 = ItemSyncStore(database: db3, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let dirtyKeys = try store3.dirtyItemKeys()
+            XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.person, id: aliceID.uuidString)))
+            XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.person, id: bobID.uuidString)))
+            XCTAssertTrue(dirtyKeys.contains(ItemSyncKey(kind: ItemSyncKind.person, id: carol.id.uuidString)))
+
+            try server.converge([store3, peerStore])
+
+            let peerAlice = try XCTUnwrap(peerDB.person(aliceID))
+            XCTAssertEqual(peerAlice.role, "Staff Engineer")
+            XCTAssertEqual(peerAlice.about, "Updated after re-enable")
+            XCTAssertEqual(try peerDB.person(bobID)?.name, "Bob Reyes")
+            XCTAssertEqual(try peerDB.person(carol.id)?.name, "Carol Vega")
+            XCTAssertEqual(try server.converge([store3, peerStore]), 0)
+        }
+    }
+
+    func testIncompleteOrExtraTriggersRepairedOnDisabledReopenWithoutLosingEdits() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-repair-triggers-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("meet.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let peerDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let peerStore = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try peerStore.activateAccount()
+        let server = MemoryItemServer()
+
+        let aliceID: UUID
+        let companyID: UUID
+
+        // 1. Enable once and converge initial records, then corrupt the trigger set (drop 2, add 1 stray).
+        do {
+            let db1 = try AppDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
+            let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try store1.activateAccount()
+            companyID = try db1.createCompany(name: "Repair Co", domains: ["repair.example"], at: t0).id
+            aliceID = try db1.savePerson(email: "alice@repair.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
+            try server.converge([store1, peerStore])
+
+            try db1.writer.write { rawDB in
+                try rawDB.execute(sql: "DROP TRIGGER syncItems_people_update")
+                try rawDB.execute(sql: "DROP TRIGGER syncItems_companyDomains_insert")
+                try rawDB.execute(sql: """
+                    CREATE TRIGGER syncItems_stray_extra AFTER INSERT ON labels
+                    BEGIN
+                        SELECT 1;
+                    END
+                    """)
+            }
+        }
+
+        // 2. Reopen with itemSyncEnabled == false -> triggers repaired cleanly in one transaction,
+        //    edits on previously dropped trigger tables are tracked, exchange stays disabled.
+        do {
+            let dbOff = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+            XCTAssertTrue(dbOff.isItemSyncTrackingEnabled)
+            let triggers = Set(try syncItemsTriggerNames(in: dbOff))
+            XCTAssertEqual(triggers, AppDatabase.syncItemsTriggerNames)
+            XCTAssertFalse(triggers.contains("syncItems_stray_extra"))
+
+            _ = try dbOff.updatePerson(aliceID, PersonChanges(role: "Repaired Role"), at: t1)
+            _ = try dbOff.updateCompany(companyID, CompanyChanges(addDomains: ["repaired-extra.example"]), at: t1)
+
+            let aliceState = try XCTUnwrap(dbOff.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
+            XCTAssertTrue(aliceState.dirty)
+            XCTAssertEqual(
+                aliceState.fieldStamps["role"],
+                .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
+            )
+            XCTAssertTrue(try XCTUnwrap(dbOff.syncItemState(kind: ItemSyncKind.company, id: companyID.uuidString)).dirty)
+
+            let disabledStore = ItemSyncStore(database: dbOff, writer: "mac-a", accountHash: "acct-1", enabled: false)
+            XCTAssertTrue(try disabledStore.preparePendingUploads().isEmpty)
+        }
+
+        // 3. Reopen with itemSyncEnabled == true -> both edits converge and repeat sync uploads nothing.
+        do {
+            let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeOn.activateAccount()
+            try server.converge([storeOn, peerStore])
+
+            XCTAssertEqual(try peerDB.person(aliceID)?.role, "Repaired Role")
+            XCTAssertEqual(try peerDB.company(companyID)?.domains, ["repair.example", "repaired-extra.example"])
+            XCTAssertEqual(try server.converge([storeOn, peerStore]), 0)
+        }
+    }
+
+    @MainActor
+    func testGapRescanUploadsItemsCreatedAndEditedWhileDisabledWithoutFurtherEdits() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-rescan-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 24, height: 24))
+
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeB.activateAccount()
+        let server = MemoryItemServer()
+
+        let aliceID: UUID
+        let unaID: UUID
+        let existingCompanyID: UUID
+        let unaRevBeforeGap: Int64
+
+        // 1. Both Macs start enabled; seed Alice, Una (will stay untouched), and ExistingCo, then converge.
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeA1.activateAccount()
+
+            let existingCo = try dbA1.createCompany(name: "Existing Co", description: "Old desc", domains: ["existing.example"], at: t0)
+            existingCompanyID = existingCo.id
+            aliceID = try dbA1.savePerson(email: "alice@existing.example", PersonChanges(name: "Alice Park", role: "Engineer"), at: t0).person.id
+            unaID = try dbA1.savePerson(email: "una@untouched.example", PersonChanges(name: "Una Lin", role: "Analyst"), at: t0).person.id
+
+            try server.converge([storeA1, storeB])
+            XCTAssertEqual(try dbB.person(aliceID)?.role, "Engineer")
+            XCTAssertEqual(try dbB.person(unaID)?.role, "Analyst")
+            unaRevBeforeGap = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision)
+        }
+
+        // 2. Reopen Mac A with sync disabled; create person, label, auto company, space, owner email,
+        // and edit accepted Alice + ExistingCo without touching Una.
+        let offLabelID: UUID
+        let zedID: UUID
+        let offSpaceID: UUID
+        do {
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            XCTAssertTrue(dbAOff.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), AppDatabase.syncItemsTriggerNames)
+
+            _ = try dbAOff.updatePerson(aliceID, PersonChanges(role: "Principal Engineer"), at: t1)
+            _ = try dbAOff.updateCompany(existingCompanyID, CompanyChanges(description: "Described while off"), at: t1)
+
+            let offLabel = try dbAOff.createLabel(name: "Made While Off", icon: "star", color: "teal", at: t1)
+            offLabelID = offLabel.id
+
+            let zed = try dbAOff.savePerson(
+                email: "zed@offnew.example",
+                PersonChanges(name: "Zed Park", label: .id(offLabelID), role: "Founder", photo: .set(photoJPEG)),
+                at: t1
+            ).person
+            zedID = zed.id
+            XCTAssertNotNil(zed.companyID)
+
+            let offSpace = try dbAOff.createSpace(
+                name: "Off Space",
+                description: "Created while off",
+                resources: [SpaceResourceInput(url: "https://off.example/doc", title: "Off Doc")],
+                at: t1
+            )
+            offSpaceID = offSpace.id
+
+            let context = ReconcileContext(
+                now: t1,
+                timeZone: .gmt,
+                firstLaunch: t0.addingTimeInterval(-86_400),
+                lastReconcile: nil,
+                startup: false,
+                disabledIDs: []
+            )
+            let ownerEvent = peopleEvent(
+                "evt-off-owner",
+                t1,
+                participants: [person("zed@offnew.example", "Zed Park")],
+                owner: ["owner.off@own.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([ownerEvent]), database: dbAOff).reconcile(context)
+        }
+
+        // 3. Reopen Mac A with sync enabled again — NO new edits after re-enable!
+        do {
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeA2 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeA2.activateAccount()
+
+            // Prepare uploads once and verify untouched accepted Una is NOT uploaded at all.
+            let initialOutgoing = try storeA2.preparePendingUploads()
+            let uploadedKeys = Set(initialOutgoing.map { ItemSyncKey(kind: $0.kind, id: $0.id) })
+            XCTAssertFalse(uploadedKeys.contains(ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)),
+                           "unchanged accepted record must never be re-uploaded after a tracking gap")
+            for outgoing in initialOutgoing {
+                let key = ItemSyncKey(kind: outgoing.kind, id: outgoing.id)
+                server.records[key] = outgoing
+                server.uploadCount += 1
+                try storeA2.confirmUpload(outgoing)
+            }
+            try server.converge([storeA2, storeB])
+
+            // Every item created or edited while off must arrive on Mac B.
+            XCTAssertEqual(try dbB.person(aliceID)?.role, "Principal Engineer")
+            XCTAssertEqual(try dbB.company(existingCompanyID)?.description, "Described while off")
+            XCTAssertEqual(try dbB.labels().first { $0.id == offLabelID }?.name, "Made While Off")
+
+            let zedB = try XCTUnwrap(dbB.person(zedID))
+            XCTAssertEqual(zedB.name, "Zed Park")
+            XCTAssertEqual(zedB.labelID, offLabelID)
+            XCTAssertEqual(try dbB.personPhoto(zedID), photoJPEG)
+            let autoCoB = try XCTUnwrap(zedB.companyID.flatMap { try dbB.company($0) })
+            XCTAssertEqual(autoCoB.domains, ["offnew.example"])
+            XCTAssertTrue(autoCoB.auto)
+
+            let spaceB = try XCTUnwrap(dbB.space(offSpaceID))
+            XCTAssertEqual(spaceB.name, "Off Space")
+            XCTAssertEqual(spaceB.resources.first?.url, "https://off.example/doc")
+
+            XCTAssertTrue(try dbB.ownerProfile().emails.contains("owner.off@own.example"))
+
+            // Untouched accepted Una never bumped server revision, and a repeat sync uploads nothing.
+            XCTAssertEqual(server.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision, unaRevBeforeGap)
+            XCTAssertEqual(try server.converge([storeA2, storeB]), 0)
+        }
+    }
+
+    func testGapRescanDoesNotTouchOrUploadForeignAccountRows() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-foreign-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let serverAcct1 = MemoryItemServer()
+        let serverAcct2 = MemoryItemServer()
+        let dbBAcct2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBAcct2 = ItemSyncStore(database: dbBAcct2, writer: "mac-b", accountHash: "acct-2", enabled: true)
+        try storeBAcct2.activateAccount()
+
+        let foreignID: UUID
+        let ownID: UUID
+        let offID: UUID
+
+        // 1. Sync foreignID under acct-1, then switch active account to acct-2 and sync ownID.
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let store1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try store1.activateAccount()
+            foreignID = try dbA1.savePerson(email: "maya@acct1.example", PersonChanges(name: "Maya One"), at: t0).person.id
+            try serverAcct1.converge([store1])
+
+            let store2 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-2", enabled: true)
+            try store2.activateAccount()
+            ownID = try dbA1.savePerson(email: "liam@acct2.example", PersonChanges(name: "Liam Two"), at: t0).person.id
+            try serverAcct2.converge([store2, storeBAcct2])
+        }
+
+        // 2. Disable sync, create a new person while off, then re-enable sync.
+        do {
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            offID = try dbAOff.savePerson(email: "nora@acct2.example", PersonChanges(name: "Nora Off"), at: t1).person.id
+        }
+
+        do {
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let foreignState = try XCTUnwrap(dbA2.syncItemState(kind: ItemSyncKind.person, id: foreignID.uuidString))
+            XCTAssertEqual(foreignState.accountHash, "acct-1")
+            XCTAssertFalse(foreignState.dirty, "gap rescan must not dirty rows belonging to a different account")
+
+            let store2 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-2", enabled: true)
+            try store2.activateAccount()
+            XCTAssertFalse(try store2.dirtyItemKeys().contains(ItemSyncKey(kind: ItemSyncKind.person, id: foreignID.uuidString)))
+
+            try serverAcct2.converge([store2, storeBAcct2])
+            XCTAssertEqual(try dbBAcct2.person(ownID)?.name, "Liam Two")
+            XCTAssertEqual(try dbBAcct2.person(offID)?.name, "Nora Off")
+            XCTAssertNil(try dbBAcct2.person(foreignID), "prior-account row must never leak into the active account after a gap")
+        }
+    }
+
+    func testGapRescanAcrossTwoConsecutiveGapsAndRepeatedEnabledReopen() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-twice-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let t3 = calendarDate("2026-11-18T14:15:00Z")
+
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeB.activateAccount()
+        let server = MemoryItemServer()
+
+        let aliceID: UUID
+        do {
+            let dbA = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            aliceID = try dbA.savePerson(email: "alice@twice.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
+            try server.converge([storeA, storeB])
+        }
+
+        // Gap 1 (including two disabled opens before re-enabling).
+        let label1ID: UUID
+        do {
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            label1ID = try dbOff1.createLabel(name: "Gap One", at: t1).id
+        }
+        do {
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            XCTAssertTrue(dbOff2.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbOff2)), AppDatabase.syncItemsTriggerNames)
+        }
+        do {
+            let dbOn1 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeOn1 = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeOn1.activateAccount()
+            try server.converge([storeOn1, storeB])
+            XCTAssertEqual(try dbB.labels().first { $0.id == label1ID }?.name, "Gap One")
+        }
+
+        // Repeated reopen with sync enabled (no gap in between): must NOT mark all items dirty again.
+        do {
+            let dbOnRepeat = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dirtyCount = try dbOnRepeat.writer.read {
+                try Int.fetchOne($0, sql: "SELECT count(*) FROM syncItems WHERE dirty = 1") ?? 0
+            }
+            XCTAssertEqual(dirtyCount, 0, "reopening with sync still enabled must not run a second full rescan")
+
+            // Leave an unconfirmed in-flight pendingUpload before Gap 2 to confirm it survives the gap.
+            _ = try dbOnRepeat.updatePerson(aliceID, PersonChanges(role: "v1-inflight"), at: t2)
+            let storeRepeat = ItemSyncStore(database: dbOnRepeat, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeRepeat.activateAccount()
+            let pending = try XCTUnwrap(try storeRepeat.prepareUpload(kind: ItemSyncKind.person, id: aliceID.uuidString))
+            XCTAssertEqual(pending.content.fields["role"]?.value, .string("v1-inflight"))
+        }
+
+        // Gap 2: disable, add a second label, re-enable -> both pendingUpload and Gap Two converge cleanly.
+        let label2ID: UUID
+        do {
+            let dbOff3 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
+            label2ID = try dbOff3.createLabel(name: "Gap Two", at: t3).id
+        }
+        do {
+            let dbOn2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let aliceState = try XCTUnwrap(dbOn2.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
+            XCTAssertNotNil(aliceState.baseline?.pendingUpload, "pendingUpload must survive an off/on tracking gap")
+
+            let storeOn2 = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try storeOn2.activateAccount()
+            try server.converge([storeOn2, storeB])
+
+            XCTAssertEqual(try dbB.labels().first { $0.id == label2ID }?.name, "Gap Two")
+            XCTAssertEqual(try dbB.person(aliceID)?.role, "v1-inflight")
+            XCTAssertEqual(try server.converge([storeOn2, storeB]), 0)
+        }
+    }
+
+    // MARK: - Tracking Gap Across Account Switch & Sign-Out (U13)
+
+    @MainActor
+    func testGapAccountSwitchRebindsEditedForeignItemsOfAllKindsAndKeepsUnchangedForeignItemsIsolated() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-acct-all-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+        let urlOwnerOnly = dir.appendingPathComponent("mac-owner-untouched.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let serverX = MemoryItemServer()
+        let serverY = MemoryItemServer()
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+        try storeBY.activateAccount()
+
+        let personEditedID: UUID
+        let personUntouchedID: UUID
+        let companyEditedID: UUID
+        let companyUntouchedID: UUID
+        let labelEditedID: UUID
+        let labelUntouchedID: UUID
+        let spaceEditedID: UUID
+        let spaceUntouchedID: UUID
+
+        // 1. Seed and accept two items of each kind + ownerEmails under acct-x, then switch active account to acct-y.
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeX.activateAccount()
+
+            personEditedID = try dbA1.savePerson(email: "alice@alpha.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
+            personUntouchedID = try dbA1.savePerson(email: "una@alpha.example", PersonChanges(name: "Una", role: "v0"), at: t0).person.id
+            companyEditedID = try dbA1.createCompany(name: "Alpha Co", description: "Old", domains: ["alpha-co.example"], at: t0).id
+            companyUntouchedID = try dbA1.createCompany(name: "Still Co", description: "Keep", domains: ["still-co.example"], at: t0).id
+            labelEditedID = try dbA1.createLabel(name: "VIP", icon: "star", color: "blue", at: t0).id
+            labelUntouchedID = try dbA1.createLabel(name: "Archive", icon: "bookmark", color: "gray", at: t0).id
+            spaceEditedID = try dbA1.createSpace(name: "Roadmap", description: "Old space", at: t0).id
+            spaceUntouchedID = try dbA1.createSpace(name: "Quiet", description: "Keep space", at: t0).id
+
+            let context = ReconcileContext(
+                now: t0,
+                timeZone: .gmt,
+                firstLaunch: t0.addingTimeInterval(-86_400),
+                lastReconcile: nil,
+                startup: false,
+                disabledIDs: []
+            )
+            let ownerEvt = peopleEvent(
+                "evt-owner-x",
+                t0,
+                participants: [person("alice@alpha.example", "Alice")],
+                owner: ["owner.x@own-x.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([ownerEvt]), database: dbA1).reconcile(context)
+
+            try serverX.converge([storeX])
+
+            let storeY = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+        }
+
+        // 2. Disable sync while acct-y is active; edit one item of each kind + add owner email; leave untouched items alone.
+        do {
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            XCTAssertTrue(dbAOff.isItemSyncTrackingEnabled)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), AppDatabase.syncItemsTriggerNames)
+
+            _ = try dbAOff.updatePerson(personEditedID, PersonChanges(role: "Staff Lead"), at: t1)
+            _ = try dbAOff.updateCompany(companyEditedID, CompanyChanges(description: "New desc"), at: t1)
+            _ = try dbAOff.updateLabel(labelEditedID, color: "green", at: t1)
+            _ = try dbAOff.updateSpace(spaceEditedID, SpaceChanges(description: "New space"), at: t1)
+
+            let context = ReconcileContext(
+                now: t1,
+                timeZone: .gmt,
+                firstLaunch: t0.addingTimeInterval(-86_400),
+                lastReconcile: nil,
+                startup: false,
+                disabledIDs: []
+            )
+            let ownerEvt2 = peopleEvent(
+                "evt-owner-y",
+                t1,
+                participants: [person("alice@alpha.example", "Alice")],
+                owner: ["owner.y@own-y.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([ownerEvt2]), database: dbAOff).reconcile(context)
+        }
+
+        // 3. Re-enable sync under acct-y: edited items rebind and sync to Y; untouched items stay X and never reach Y.
+        do {
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+
+            try serverY.converge([storeY, storeBY])
+
+            XCTAssertEqual(try dbBY.person(personEditedID)?.role, "Staff Lead")
+            XCTAssertEqual(try dbBY.company(companyEditedID)?.description, "New desc")
+            XCTAssertEqual(try dbBY.labels().first { $0.id == labelEditedID }?.color, "green")
+            XCTAssertEqual(try dbBY.space(spaceEditedID)?.description, "New space")
+            XCTAssertTrue(try dbBY.ownerProfile().emails.contains("owner.y@own-y.example"))
+
+            XCTAssertNil(try dbBY.person(personUntouchedID))
+            XCTAssertNil(try dbBY.company(companyUntouchedID))
+            XCTAssertNil(try dbBY.labels().first { $0.id == labelUntouchedID })
+            XCTAssertNil(try dbBY.space(spaceUntouchedID))
+
+            for (kind, id) in [
+                (ItemSyncKind.person, personUntouchedID.uuidString),
+                (ItemSyncKind.company, companyUntouchedID.uuidString),
+                (ItemSyncKind.label, labelUntouchedID.uuidString),
+                (ItemSyncKind.space, spaceUntouchedID.uuidString)
+            ] {
+                let state = try XCTUnwrap(dbA2.syncItemState(kind: kind, id: id))
+                XCTAssertEqual(state.accountHash, "acct-x")
+                XCTAssertFalse(state.dirty)
+            }
+
+            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+        }
+
+        // 4. Verify untouched ownerEmails under acct-x does NOT leak into acct-y across a gap.
+        let serverOwnerX = MemoryItemServer()
+        let serverOwnerY = MemoryItemServer()
+        let dbBOwnerY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBOwnerY = ItemSyncStore(database: dbBOwnerY, writer: "mac-b-oy", accountHash: "acct-y", enabled: true)
+        try storeBOwnerY.activateAccount()
+        do {
+            let dbO1 = try AppDatabase(url: urlOwnerOnly, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeOX = ItemSyncStore(database: dbO1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeOX.activateAccount()
+            let context = ReconcileContext(
+                now: t0,
+                timeZone: .gmt,
+                firstLaunch: t0.addingTimeInterval(-86_400),
+                lastReconcile: nil,
+                startup: false,
+                disabledIDs: []
+            )
+            let evt = peopleEvent("evt-ox", t0, participants: [person("guest@ox.example", "Guest")], owner: ["owner.only@x.example"])
+            _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: dbO1).reconcile(context)
+            try serverOwnerX.converge([storeOX])
+            try dbO1.setActiveItemSyncAccount("acct-y")
+        }
+        do {
+            _ = try AppDatabase(url: urlOwnerOnly, syncClock: { t1 }, itemSyncEnabled: false)
+        }
+        do {
+            let dbO2 = try AppDatabase(url: urlOwnerOnly, syncClock: { t2 }, itemSyncEnabled: true)
+            let ownerState = try XCTUnwrap(dbO2.syncItemState(kind: ItemSyncKind.ownerEmails, id: ItemSyncKind.ownerEmailsID))
+            XCTAssertEqual(ownerState.accountHash, "acct-x")
+            XCTAssertFalse(ownerState.dirty)
+            let storeOY = ItemSyncStore(database: dbO2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeOY.activateAccount()
+            try serverOwnerY.converge([storeOY, storeBOwnerY])
+            XCTAssertFalse(try dbBOwnerY.ownerProfile().emails.contains("owner.only@x.example"))
+        }
+    }
+
+    func testGapAccountSwitchDetectsChildRowEditsOnForeignItems() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-acct-child-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let newPhoto = try PersonPhoto.jpeg(pngImage(width: 24, height: 24))
+        let newLogo = pngImage(width: 24, height: 24)
+
+        let serverX = MemoryItemServer()
+        let serverY = MemoryItemServer()
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+        try storeBY.activateAccount()
+
+        let photoPersonID: UUID
+        let spacePersonID: UUID
+        let targetSpaceID: UUID
+        let domainCompanyID: UUID
+        let logoCompanyID: UUID
+        let resourceSpaceID: UUID
+
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeX.activateAccount()
+
+            photoPersonID = try dbA1.savePerson(email: "photo@child.example", PersonChanges(name: "Photo Person"), at: t0).person.id
+            spacePersonID = try dbA1.savePerson(email: "spaced@child.example", PersonChanges(name: "Spaced Person"), at: t0).person.id
+            targetSpaceID = try dbA1.createSpace(name: "Assigned Space", at: t0).id
+            domainCompanyID = try dbA1.createCompany(name: "Domain Co", domains: ["dom-old.example"], at: t0).id
+            logoCompanyID = try dbA1.createCompany(name: "Logo Co", domains: ["logo-co.example"], at: t0).id
+            resourceSpaceID = try dbA1.createSpace(
+                name: "Resource Space",
+                resources: [SpaceResourceInput(url: "https://old.example/doc", title: "Old")],
+                at: t0
+            ).id
+
+            try serverX.converge([storeX])
+            try dbA1.setActiveItemSyncAccount("acct-y")
+        }
+
+        // Edit ONLY child tables during the gap while acct-y is active.
+        do {
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            try dbAOff.setPersonPhoto(photoPersonID, jpeg: newPhoto, at: t1)
+            try dbAOff.setPersonSpace(targetSpaceID, person: spacePersonID)
+            _ = try dbAOff.updateCompany(domainCompanyID, CompanyChanges(addDomains: ["dom-new.example"]), at: t1)
+            _ = try dbAOff.updateCompany(logoCompanyID, CompanyChanges(logo: .set(newLogo)), at: t1)
+            _ = try dbAOff.updateSpace(
+                resourceSpaceID,
+                SpaceChanges(resources: [.add(SpaceResourceInput(url: "https://new.example/spec", title: "Spec"))]),
+                at: t1
+            )
+        }
+
+        do {
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+
+            try serverY.converge([storeY, storeBY])
+
+            XCTAssertEqual(try dbBY.personPhoto(photoPersonID), newPhoto)
+            XCTAssertEqual(try dbBY.personSpace(spacePersonID), PersonSpace(spaceID: targetSpaceID, source: .explicit))
+            XCTAssertEqual(try dbBY.company(domainCompanyID)?.domains, ["dom-old.example", "dom-new.example"])
+            XCTAssertEqual(try dbBY.company(logoCompanyID)?.logo, newLogo)
+            let resURLs = try XCTUnwrap(try dbBY.space(resourceSpaceID)?.resources.map(\.url))
+            XCTAssertTrue(resURLs.contains("https://new.example/spec"))
+
+            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+        }
+    }
+
+    func testGapSignOutDuringGapPreservesEditsForReturnToXAndForSwitchToY() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        for signInAsY in [false, true] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-signout-\(signInAsY)-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+            let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+            let serverX = MemoryItemServer()
+            let serverY = MemoryItemServer()
+            let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
+            try storeBX.activateAccount()
+            let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+            try storeBY.activateAccount()
+
+            let aliceID: UUID
+            let unaID: UUID
+            let bobID: UUID
+            let unaRevBefore: Int64
+
+            do {
+                let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+                let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+                try storeX.activateAccount()
+                aliceID = try dbA1.savePerson(email: "alice@signout.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
+                unaID = try dbA1.savePerson(email: "una@signout.example", PersonChanges(name: "Una", role: "v0"), at: t0).person.id
+                try serverX.converge([storeX, storeBX])
+                unaRevBefore = try XCTUnwrap(serverX.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision)
+            }
+
+            // Disable sync, sign out while disabled, edit existing acct-x Alice and create new unbound Bob.
+            do {
+                let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+                try dbAOff.setActiveItemSyncAccount(nil)
+                _ = try dbAOff.updatePerson(aliceID, PersonChanges(role: "Edited while signed out"), at: t1)
+                bobID = try dbAOff.savePerson(email: "bob@signout.example", PersonChanges(name: "Bob Signed Out"), at: t1).person.id
+            }
+
+            // Re-enable while STILL signed out: acct-x rows keep accountHash = acct-x (Alice dirty with stamp);
+            // newly created Bob is unbound (accountHash = "") and dirty.
+            do {
+                let dbASignedOut = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+                let aliceState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
+                let unaState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: unaID.uuidString))
+                let bobState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: bobID.uuidString))
+                XCTAssertEqual(aliceState.accountHash, "acct-x")
+                XCTAssertTrue(aliceState.dirty)
+                XCTAssertEqual(
+                    aliceState.fieldStamps["role"],
+                    .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
+                )
+                XCTAssertEqual(unaState.accountHash, "acct-x")
+                XCTAssertFalse(unaState.dirty)
+                XCTAssertEqual(bobState.accountHash, "")
+                XCTAssertTrue(bobState.dirty)
+
+                if signInAsY {
+                    let storeY = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-y", enabled: true)
+                    try storeY.activateAccount()
+                    try serverY.converge([storeY, storeBY])
+                    // New unbound record uploads to Y; prior acct-x records (untouched Una and pre-switch Alice) do not leak to Y (U13).
+                    XCTAssertEqual(try dbBY.person(bobID)?.name, "Bob Signed Out")
+                    XCTAssertNil(try dbBY.person(unaID), "unchanged acct-x row must not leak into acct-y")
+                    XCTAssertNil(try dbBY.person(aliceID), "acct-x edit made before signing into acct-y must not leak into acct-y")
+                    XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+
+                    // Returning to X still delivers Alice's signed-out edit without loss.
+                    let storeX = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-x", enabled: true)
+                    try storeX.activateAccount()
+                    try serverX.converge([storeX, storeBX])
+                    XCTAssertEqual(try dbBX.person(aliceID)?.role, "Edited while signed out")
+                    XCTAssertEqual(serverX.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision, unaRevBefore)
+                    XCTAssertEqual(try serverX.converge([storeX, storeBX]), 0)
+                } else {
+                    let storeX = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-x", enabled: true)
+                    try storeX.activateAccount()
+                    try serverX.converge([storeX, storeBX])
+                    XCTAssertEqual(try dbBX.person(aliceID)?.role, "Edited while signed out")
+                    XCTAssertEqual(try dbBX.person(bobID)?.name, "Bob Signed Out")
+                    XCTAssertEqual(serverX.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision, unaRevBefore)
+                    XCTAssertEqual(try serverX.converge([storeX, storeBX]), 0)
+                }
+            }
+        }
+    }
+
+    func testGapForeignQueuedAndPendingUploadItemsWithAndWithoutGapEdits() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-foreign-queued-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+        let urlSame = dir.appendingPathComponent("mac-a-same.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let t3 = calendarDate("2026-11-18T14:15:00Z")
+
+        let serverX = MemoryItemServer()
+        let serverY = MemoryItemServer()
+        let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
+        try storeBX.activateAccount()
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+        try storeBY.activateAccount()
+
+        let queuedNoGapID: UUID
+        let queuedWithGapID: UUID
+        let pendingNoGapID: UUID
+        let pendingWithGapID: UUID
+
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeX.activateAccount()
+
+            queuedNoGapID = try dbA1.savePerson(email: "q-no@queue.example", PersonChanges(name: "Q No", role: "v0"), at: t0).person.id
+            queuedWithGapID = try dbA1.savePerson(email: "q-yes@queue.example", PersonChanges(name: "Q Yes", role: "v0"), at: t0).person.id
+            pendingNoGapID = try dbA1.savePerson(email: "p-no@queue.example", PersonChanges(name: "P No", role: "v0"), at: t0).person.id
+            pendingWithGapID = try dbA1.savePerson(email: "p-yes@queue.example", PersonChanges(name: "P Yes", role: "v0"), at: t0).person.id
+            try serverX.converge([storeX, storeBX])
+
+            // Queue edits under acct-x before switching to acct-y.
+            _ = try dbA1.updatePerson(queuedNoGapID, PersonChanges(role: "v1-queued"), at: t1)
+            _ = try dbA1.updatePerson(queuedWithGapID, PersonChanges(role: "v1-queued"), at: t1)
+            _ = try dbA1.updatePerson(pendingNoGapID, PersonChanges(role: "v1-pending"), at: t1)
+            _ = try dbA1.updatePerson(pendingWithGapID, PersonChanges(role: "v1-pending"), at: t1)
+
+            // Put the two pending items into in-flight pendingUpload (unconfirmed).
+            XCTAssertNotNil(try storeX.prepareUpload(kind: ItemSyncKind.person, id: pendingNoGapID.uuidString))
+            XCTAssertNotNil(try storeX.prepareUpload(kind: ItemSyncKind.person, id: pendingWithGapID.uuidString))
+
+            try dbA1.setActiveItemSyncAccount("acct-y")
+        }
+
+        // Disable sync under acct-y; edit one queued and one pending item while acct-y is active.
+        do {
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
+            _ = try dbAOff.updatePerson(queuedWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
+            _ = try dbAOff.updatePerson(pendingWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
+        }
+
+        // Re-enable under acct-y: unedited acct-x queued/pending items never leak to Y and keep pendingUpload
+        // intact for X; items edited AFTER switching to acct-y rebind and deliver to Y without losing any field.
+        do {
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+            try serverY.converge([storeY, storeBY])
+
+            XCTAssertNil(try dbBY.person(queuedNoGapID), "unedited queued acct-x item must not leak into acct-y")
+            XCTAssertNil(try dbBY.person(pendingNoGapID), "unedited pendingUpload acct-x item must not leak into acct-y")
+            XCTAssertNotNil(try dbA2.syncItemState(kind: ItemSyncKind.person, id: pendingNoGapID.uuidString)?.baseline?.pendingUpload)
+
+            XCTAssertEqual(try dbBY.person(queuedWithGapID)?.role, "v1-queued")
+            XCTAssertEqual(try dbBY.person(queuedWithGapID)?.about, "Edited under Y while off")
+            XCTAssertEqual(try dbBY.person(pendingWithGapID)?.role, "v1-pending")
+            XCTAssertEqual(try dbBY.person(pendingWithGapID)?.about, "Edited under Y while off")
+            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+
+            // Returning to acct-x delivers unedited queued and pendingUpload items with zero loss.
+            let storeX = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeX.activateAccount()
+            try serverX.converge([storeX, storeBX])
+
+            XCTAssertEqual(try dbBX.person(queuedNoGapID)?.role, "v1-queued")
+            XCTAssertEqual(try dbBX.person(pendingNoGapID)?.role, "v1-pending")
+            XCTAssertEqual(try serverX.converge([storeX, storeBX]), 0)
+        }
+
+        // Same-account pendingUpload edited while disabled: preserves pendingUpload unchanged first, then sends edit.
+        let serverSame = MemoryItemServer()
+        let dbBSame = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBSame = ItemSyncStore(database: dbBSame, writer: "mac-b-same", accountHash: "acct-x", enabled: true)
+        try storeBSame.activateAccount()
+        let samePendingID: UUID
+        do {
+            let db1 = try AppDatabase(url: urlSame, syncClock: { t0 }, itemSyncEnabled: true)
+            let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try store1.activateAccount()
+            samePendingID = try db1.savePerson(email: "same-pending@queue.example", PersonChanges(name: "Same", role: "v0"), at: t0).person.id
+            try serverSame.converge([store1, storeBSame])
+            _ = try db1.updatePerson(samePendingID, PersonChanges(role: "v1-inflight"), at: t1)
+            let prepared = try XCTUnwrap(try store1.prepareUpload(kind: ItemSyncKind.person, id: samePendingID.uuidString))
+            XCTAssertEqual(prepared.content.fields["role"]?.value, .string("v1-inflight"))
+        }
+        do {
+            let dbOff = try AppDatabase(url: urlSame, syncClock: { t2 }, itemSyncEnabled: false)
+            _ = try dbOff.updatePerson(samePendingID, PersonChanges(about: "Edited while off"), at: t2)
+            let state = try XCTUnwrap(dbOff.syncItemState(kind: ItemSyncKind.person, id: samePendingID.uuidString))
+            XCTAssertNotNil(state.baseline?.pendingUpload)
+            XCTAssertEqual(state.fieldStamps["about"], .edited(updatedAt: AppDatabase.syncMicroseconds(t2), writer: ""))
+        }
+        do {
+            let dbOn = try AppDatabase(url: urlSame, syncClock: { t3 }, itemSyncEnabled: true)
+            let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeOn.activateAccount()
+            let retry = try XCTUnwrap(try storeOn.prepareUpload(kind: ItemSyncKind.person, id: samePendingID.uuidString))
+            XCTAssertEqual(retry.content.fields["role"]?.value, .string("v1-inflight"))
+            XCTAssertEqual(retry.content.fields["about"]?.value, .string(""), "unconfirmed pendingUpload must be re-sent unchanged first")
+
+            try serverSame.converge([storeOn, storeBSame])
+            XCTAssertEqual(try dbBSame.person(samePendingID)?.role, "v1-inflight")
+            XCTAssertEqual(try dbBSame.person(samePendingID)?.about, "Edited while off")
+            XCTAssertEqual(try serverSame.converge([storeOn, storeBSame]), 0)
+        }
+    }
+
+    func testGapAccountSwitchAcrossTwoConsecutiveGapsIsIdempotent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-gap-acct-twice-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let t3 = calendarDate("2026-11-18T14:15:00Z")
+
+        let serverX = MemoryItemServer()
+        let serverY = MemoryItemServer()
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+        try storeBY.activateAccount()
+
+        let aliceID: UUID
+        let bobID: UUID
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeX.activateAccount()
+            aliceID = try dbA1.savePerson(email: "alice@two-acct.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
+            bobID = try dbA1.savePerson(email: "bob@two-acct.example", PersonChanges(name: "Bob", role: "v0"), at: t0).person.id
+            try serverX.converge([storeX])
+            try dbA1.setActiveItemSyncAccount("acct-y")
+        }
+
+        // Gap 1: edit Alice only.
+        do {
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            _ = try dbOff1.updatePerson(aliceID, PersonChanges(role: "v1-y"), at: t1)
+        }
+        do {
+            let dbOn1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+            try serverY.converge([storeY, storeBY])
+            XCTAssertEqual(try dbBY.person(aliceID)?.role, "v1-y")
+            XCTAssertNil(try dbBY.person(bobID))
+        }
+
+        // Gap 2: edit Bob (still bound to acct-x!) and edit Alice (now bound to acct-y).
+        do {
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
+            _ = try dbOff2.updatePerson(bobID, PersonChanges(role: "v2-bob-y"), at: t2)
+            _ = try dbOff2.updatePerson(aliceID, PersonChanges(about: "v2-alice-y"), at: t2)
+        }
+        do {
+            let dbOn2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+            try serverY.converge([storeY, storeBY])
+            XCTAssertEqual(try dbBY.person(bobID)?.role, "v2-bob-y")
+            XCTAssertEqual(try dbBY.person(aliceID)?.about, "v2-alice-y")
+            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+        }
+    }
+
+    func testDisableAndReenableAfterAutoCompanyConsolidationDoesNotLeakUnchangedForeignPerson() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-auto-no-leak-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+        let urlB = dir.appendingPathComponent("mac-b.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let serverX = MemoryItemServer()
+        let annID: UUID
+        let bobID: UUID
+
+        // 1. Two Macs on acct-x independently create employees of the same work domain;
+        //    auto-company consolidation updates one Mac's person.companyID to match the winning company.
+        do {
+            let dbA = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: urlB, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeAX = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            let storeBX = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-x", enabled: true)
+            try storeAX.activateAccount()
+            try storeBX.activateAccount()
+
+            annID = try dbA.savePerson(email: "ann@samedomain.example", PersonChanges(name: "Ann"), at: t0).person.id
+            bobID = try dbB.savePerson(email: "bob@samedomain.example", PersonChanges(name: "Bob"), at: t0).person.id
+            try serverX.converge([storeAX, storeBX])
+
+            // Switch BOTH Macs to acct-y so whichever Mac had its auto company consolidated is tested.
+            try dbA.setActiveItemSyncAccount("acct-y")
+            try dbB.setActiveItemSyncAccount("acct-y")
+        }
+
+        // 2. Disable and re-enable on both Macs with ZERO edits; neither Mac may leak unchanged X people into Y.
+        for (label, url) in [("mac-a", urlA), ("mac-b", urlB)] {
+            do {
+                _ = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+            }
+            let serverY = MemoryItemServer()
+            let dbBY = try AppDatabase(url: nil, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeBY = ItemSyncStore(database: dbBY, writer: "mac-peer-y", accountHash: "acct-y", enabled: true)
+            try storeBY.activateAccount()
+
+            let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            let storeY = ItemSyncStore(database: dbOn, writer: label, accountHash: "acct-y", enabled: true)
+            try storeY.activateAccount()
+
+            try serverY.converge([storeY, storeBY])
+            XCTAssertNil(try dbBY.person(annID), "\(label): unchanged acct-x person Ann must not leak to acct-y")
+            XCTAssertNil(try dbBY.person(bobID), "\(label): unchanged acct-x person Bob must not leak to acct-y")
+            XCTAssertEqual(serverY.uploadCount, 0, "\(label): no records should upload to acct-y without edits")
+        }
+    }
+
+    func testEditWhileDisabledSurvivesPullBeforePushOnReturnToPreviousAccount() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-xyx-pull-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let t3 = calendarDate("2026-11-18T14:15:00Z")
+        let t4 = calendarDate("2026-11-18T14:20:00Z")
+
+        let serverX = MemoryItemServer()
+        let serverY = MemoryItemServer()
+        let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
+        try storeBX.activateAccount()
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
+        try storeBY.activateAccount()
+
+        let personID: UUID
+
+        // 1. Seed P0 on acct-x and converge to BX.
+        do {
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeAX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeAX.activateAccount()
+            personID = try dbA1.savePerson(
+                email: "p0@xyx.example",
+                PersonChanges(name: "Acc Person 0", role: "Role 0", about: "About 0"),
+                at: t0
+            ).person.id
+            try serverX.converge([storeAX, storeBX])
+            try dbA1.setActiveItemSyncAccount("acct-y")
+        }
+
+        // 2. While disabled under acct-y, edit role; re-enable and sync to BY.
+        do {
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            _ = try dbOff1.updatePerson(personID, PersonChanges(role: "Role edited while off 1"), at: t1)
+        }
+        do {
+            let dbOnY = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
+            let storeAY = ItemSyncStore(database: dbOnY, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try storeAY.activateAccount()
+            try serverY.converge([storeAY, storeBY])
+            XCTAssertEqual(try dbBY.person(personID)?.role, "Role edited while off 1")
+            try dbOnY.setActiveItemSyncAccount("acct-x")
+        }
+
+        // 3. Meanwhile BX edits name on acct-x and pushes to serverX.
+        _ = try dbBX.updatePerson(personID, PersonChanges(name: "Name edited on BX"), at: t2)
+        try serverX.push(from: storeBX)
+
+        // 4. While disabled back on acct-x, Mac A edits about at t3 > t2 > t0.
+        do {
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
+            _ = try dbOff2.updatePerson(personID, PersonChanges(about: "About edited while off 2"), at: t3)
+        }
+
+        // 5. Re-enable on acct-x and PULL from serverX BEFORE pushing:
+        //    the per-field edit timestamp from step 4 must preserve `about` and merge BX's `name`.
+        do {
+            let dbOnX = try AppDatabase(url: urlA, syncClock: { t4 }, itemSyncEnabled: true)
+            let storeAX2 = ItemSyncStore(database: dbOnX, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try storeAX2.activateAccount()
+
+            _ = try serverX.pull(into: storeAX2)
+            XCTAssertEqual(try dbOnX.person(personID)?.about, "About edited while off 2", "pull-before-push must not lose edit made while disabled")
+            XCTAssertEqual(try dbOnX.person(personID)?.name, "Name edited on BX")
+
+            try serverX.converge([storeAX2, storeBX])
+            XCTAssertEqual(try dbBX.person(personID)?.about, "About edited while off 2")
+            XCTAssertEqual(try dbBX.person(personID)?.name, "Name edited on BX")
+            XCTAssertEqual(try serverX.converge([storeAX2, storeBX]), 0)
+        }
+    }
+}
+
+private final class ClockBox: @unchecked Sendable {
+    var now: Date
+    init(_ now: Date) { self.now = now }
+}

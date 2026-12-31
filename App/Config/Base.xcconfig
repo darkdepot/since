@@ -1,0 +1,34 @@
+MACOSX_DEPLOYMENT_TARGET = 27.0
+ARCHS = arm64
+SDKROOT = macosx
+SWIFT_VERSION = 5.0
+MARKETING_VERSION = 1.0.0
+CURRENT_PROJECT_VERSION = 1
+// Optional git commit SHA passed at build time (empty in ordinary local/Release builds).
+SINCE_BUILD_COMMIT =
+// Release builds supply these via xcodebuild or a local signing xcconfig.
+// Empty by default so local and Debug builds keep auto-updates disabled.
+// In xcconfig files, write https:/$()/... because // starts a comment.
+SPARKLE_FEED_URL =
+SPARKLE_PUBLIC_ED_KEY =
+// Release builds supply this via xcodebuild or a local signing xcconfig.
+// Empty by default so open-source and Debug builds never initialize CloudKit.
+ICLOUD_CONTAINER =
+// Automatically switch Release CODE_SIGN_ENTITLEMENTS to SinceApp/Since-iCloud.entitlements
+// whenever ICLOUD_CONTAINER is non-empty, keeping SinceApp/Since.entitlements when empty.
+SINCE_ENT_ = SinceApp/Since.entitlements
+SINCE_ENT_EMPTY_ONLY = $(SINCE_ENT_$(ICLOUD_CONTAINER:identifier))
+SINCE_RELEASE_ENTITLEMENTS = $(SINCE_ENT_EMPTY_ONLY:default=SinceApp/Since-iCloud.entitlements)
+// Release builds supply this via xcodebuild when signing with an iCloud provisioning profile.
+// Applied only to the SinceApp application target Release configuration, never to Swift packages or helpers.
+SINCE_PROVISIONING_PROFILE_SPECIFIER =
+CODE_SIGN_STYLE = Automatic
+CODE_SIGN_IDENTITY = Apple Development
+// Leave empty in the public repository; set a signing team in Xcode Signing & Capabilities
+// or via an optional LocalSigning.xcconfig file.
+DEVELOPMENT_TEAM =
+#include? "LocalSigning.xcconfig"
+ENABLE_APP_SANDBOX = NO
+ENABLE_HARDENED_RUNTIME = YES
+CLANG_ENABLE_MODULES = YES
+SWIFT_EMIT_LOC_STRINGS = YES
