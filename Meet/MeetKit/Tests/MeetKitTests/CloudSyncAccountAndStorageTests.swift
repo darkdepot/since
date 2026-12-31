@@ -311,11 +311,13 @@ import WhisprCore
         XCTAssertEqual(afterSignOut, baseline, "AC1: Sign-out must preserve every meeting, word, and audio file")
 
         // 2. Switch to Account B.
+        let commitsBeforeSwitchToB = await transportA.commitCalls
         await transportA.setAccountState(.available(accountHash: hashB), server: serverB)
         await transportA.emitAccountEvent(.switchAccounts(previousAccountHash: hashA, currentAccountHash: hashB))
-        let switchDeadline = ContinuousClock.now + .seconds(5)
-        while (await serviceA.activeAccount()) != hashB && ContinuousClock.now < switchDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Account B sync pass did not complete after switch") {
+            let active = await serviceA.activeAccount()
+            let commits = await transportA.commitCalls
+            return active == hashB && commits > commitsBeforeSwitchToB
         }
         await serviceA.waitForIdle()
 
@@ -423,11 +425,13 @@ import WhisprCore
         try await macA.db.updateSyncMeetingStage(ownQuotaA, stage: .quotaWait)
 
         // 6. Sign out of Account A, then sign into Account B via CKAccountChanged (`accountStatusDidChange`).
+        let resetsBeforeSignOut = await transportA.resetCalls
         await transportA.setAccountState(.signedOut)
         await transportA.emitAccountEvent(.signOut(previousAccountHash: hashA))
-        let signOutDeadline = ContinuousClock.now + .seconds(5)
-        while (await serviceA.activeAccount()) != nil && ContinuousClock.now < signOutDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Sign-out did not reset transport state") {
+            let waitReason = await serviceA.currentStatus().waitReason
+            let resets = await transportA.resetCalls
+            return waitReason == CloudSyncStatus.signInRequiredMessage && resets > resetsBeforeSignOut
         }
         await serviceA.waitForIdle()
 
@@ -525,11 +529,13 @@ import WhisprCore
         )
 
         // Switch Mac A -> Account B and record M_B_new.
+        let commitsBeforeSwitchToB = await transportA.commitCalls
         await transportA.setAccountState(.available(accountHash: hashB), server: serverB)
         await transportA.emitAccountEvent(.switchAccounts(previousAccountHash: hashA, currentAccountHash: hashB))
-        let toBDeadline = ContinuousClock.now + .seconds(5)
-        while (await serviceA.activeAccount()) != hashB && ContinuousClock.now < toBDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Account B sync pass did not complete after switch") {
+            let active = await serviceA.activeAccount()
+            let commits = await transportA.commitCalls
+            return active == hashB && commits > commitsBeforeSwitchToB
         }
         await serviceA.waitForIdle()
 
@@ -555,11 +561,18 @@ import WhisprCore
         await serviceB.waitForIdle()
 
         // Switch Mac A BACK to Account A.
+        let commitsBeforeSwitchToA = await transportA.commitCalls
         await transportA.setAccountState(.available(accountHash: hashA), server: serverA)
         await transportA.emitAccountEvent(.switchAccounts(previousAccountHash: hashB, currentAccountHash: hashA))
-        let toADeadline = ContinuousClock.now + .seconds(5)
-        while (await serviceA.activeAccount()) != hashA && ContinuousClock.now < toADeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Account A sync did not resume deferred upload and fetch after return") {
+            let active = await serviceA.activeAccount()
+            let commits = await transportA.commitCalls
+            let deferredStage = try macA.db.syncMeeting(noteA2Pending)?.stage
+            let importedNote = try macA.db.note(noteB2WhileAway)
+            return active == hashA
+                && commits > commitsBeforeSwitchToA
+                && deferredStage == .synced
+                && importedNote != nil
         }
         await serviceA.waitForIdle()
         await serviceA.syncNow()
@@ -2235,6 +2248,28 @@ import WhisprCore
 
         await localService.setEnabled(false)
     }
+}
+
+@MainActor
+func waitForCloudSyncCondition(
+    timeout: Duration = .seconds(5),
+    pollInterval: Duration = .milliseconds(10),
+    _ message: String = "Timed out waiting for sync condition",
+    file: StaticString = #filePath,
+    line: UInt = #line,
+    condition: () async throws -> Bool
+) async throws {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if try await condition() {
+            return
+        }
+        try await Task.sleep(for: pollInterval)
+    }
+    if try await condition() {
+        return
+    }
+    XCTFail(message, file: file, line: line)
 }
 
 private actor B1TestCapture: MeetingCapture {
