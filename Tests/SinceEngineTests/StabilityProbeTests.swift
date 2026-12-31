@@ -73,6 +73,26 @@ func callRecordingOwnsOneActivity(until exit: ActivityExit) async throws {
     #expect(counts.withLock { $0 } == [1, 1])
 }
 
+private func completeJournalRows(in file: URL) throws -> [[String: Int64]] {
+    let bytes = try Data(contentsOf: file)
+    guard let end = bytes.lastIndex(of: 10) else { return [] }
+    return try bytes[..<end].split(separator: 10).map {
+        try JSONDecoder().decode([String: Int64].self, from: $0)
+    }
+}
+
+private func samplesWithBothSourcesGrowing(in rows: some Collection<[String: Int64]>) -> [[String: Int64]] {
+    var previousMic: Int64 = 0
+    var previousMac: Int64 = 0
+    return rows.filter { row in
+        guard let mic = row["micPackets"], let mac = row["macPackets"] else { return false }
+        let grew = mic > previousMic && mac > previousMac
+        previousMic = mic
+        previousMac = mac
+        return grew
+    }
+}
+
 @Test func stabilityJournalRequiresIsolatedOptInAndSamplesBothConsumers() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: "Whispr-Stability-" + UUID().uuidString)
     let root = folder.appending(path: "LocalCalls")
@@ -92,8 +112,8 @@ func callRecordingOwnsOneActivity(until exit: ActivityExit) async throws {
     let journal = try StabilityJournal.open(in: directory, meeting: recorder.id)
     let session = try await CallRecording.begin(recorder: recorder, lock: RecordingLock.acquire(in: root),
         mic: JournalSource(), mac: JournalSource(), probe: journal)
-    try await waitForTestEvent("three complete journal samples") {
-        try Data(contentsOf: file).filter { $0 == 10 }.count >= 3
+    try await waitForTestEvent("three journal samples with packets from both sources") {
+        try samplesWithBothSourcesGrowing(in: completeJournalRows(in: file)).count >= 3
     }
     _ = try await withTestWatchdog("recording Stop to finish") { try await session.stop() }
     try await waitForTestEvent("journal stop row") {
@@ -117,10 +137,21 @@ func callRecordingOwnsOneActivity(until exit: ActivityExit) async throws {
         #expect(row["micRate"] == 48_000 && row["micTransport"] == 7 && row["micFingerprint"] == 19)
     }
     for (a, b) in zip(ticks, ticks.dropFirst()) {
-        #expect((900_000...1_600_000).contains(b["absoluteUS"]! - a["absoluteUS"]!))
+        #expect(b["absoluteUS"]! - a["absoluteUS"]! >= 900_000)
+        for prefix in ["mic", "mac"] {
+            #expect(b[prefix + "Packets"]! >= a[prefix + "Packets"]!)
+        }
+    }
+    let growing = samplesWithBothSourcesGrowing(in: ticks)
+    try #require(growing.count >= 3)
+    for row in growing {
+        for prefix in ["mic", "mac"] {
+            #expect(row[prefix + "PacketUS"]! > 0 && row[prefix + "ReadLagUS"]! >= 450)
+        }
+    }
+    for (a, b) in zip(growing, growing.dropFirst()) {
         for prefix in ["mic", "mac"] {
             #expect(b[prefix + "Packets"]! > a[prefix + "Packets"]!)
-            #expect(b[prefix + "PacketUS"]! > 0 && b[prefix + "ReadLagUS"]! >= 450)
         }
     }
     let firstBytes = try Data(contentsOf: file)

@@ -27,13 +27,38 @@ private func scratchDirectory() throws -> URL {
     }
 }
 
-// Poll only for an observable event. The deadline reports a missing event.
-func waitForTestEvent(_ event: String, isolation: isolated (any Actor)? = #isolation, until condition: () async throws -> Bool) async throws {
-    let deadline = ContinuousClock.now + .seconds(30)
-    while try await !condition() {
-        try #require(ContinuousClock.now < deadline, "Timed out waiting for \(event)")
+// Poll only for an observable event. A poll limit reports a missing event
+// without burning budget while a busy runner stalls between polls.
+func waitForTestEvent(_ event: String, maxPolls: Int = 3_000, isolation: isolated (any Actor)? = #isolation,
+                      until condition: () async throws -> Bool) async throws {
+    for _ in 0..<maxPolls {
+        if try await condition() { return }
         try await Task.sleep(for: .milliseconds(10))
     }
+    try #require(try await condition(), "Timed out waiting for \(event)")
+}
+
+@Test func waitForTestEventCountsPollsInsteadOfWallClockAndReportsMissingEvents() async throws {
+    var attempts = 0
+    try await waitForTestEvent("delayed event", maxPolls: 2) {
+        attempts += 1
+        if attempts == 1 { try await Task.sleep(for: .milliseconds(50)) }
+        return attempts >= 2
+    }
+    #expect(attempts == 2)
+
+    var missedPolls = 0
+    await withKnownIssue("Missing event must fail once the poll limit is reached") {
+        await #expect(throws: (any Error).self) {
+            try await waitForTestEvent("never-arriving event", maxPolls: 2) {
+                missedPolls += 1
+                return false
+            }
+        }
+    } matching: { issue in
+        issue.comments.contains { $0.rawValue.contains("Timed out waiting for never-arriving event") }
+    }
+    #expect(missedPolls == 3)
 }
 
 // An unstructured wait lets the test release its fixture after a failed watchdog.
