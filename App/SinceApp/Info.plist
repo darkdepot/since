@@ -30,7 +30,7 @@
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>
-            <key>UTTypeIdentifier</key><string>io.darkdepot.meet.reorder-row</string>
+            <key>UTTypeIdentifier</key><string>io.darkdepot.since.reorder-row</string>
             <key>UTTypeDescription</key><string>Since list row</string>
             <key>UTTypeConformsTo</key><array><string>public.data</string></array>
         </dict>

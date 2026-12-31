@@ -387,7 +387,7 @@ extension CallRecording: MeetingCapture {
         try await database.completeContinuation(link)
     }
 
-    private static let logger = Logger(subsystem: "MeetKit", category: "Recording")
+    private static let logger = Logger(subsystem: "SinceKit", category: "Recording")
 
     private func applyMeter(_ value: RecordingMeter) {
         progress = value
@@ -857,8 +857,8 @@ extension CallRecording: MeetingCapture {
             // An undone split's second part lives on in the first; the engine erases it at cleanup.
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEdits WHERE kind='merge' AND target=?",
                                    arguments: [id.uuidString]) == nil else { return (nil, false) }
-            // P1 #6: If a crash happened right after `meet.sqlite` retired a split second part and before
-            // `localcalls.sqlite` deleted the recording, finish deleting it instead of resurrecting the card.
+            // P1 #6: If a crash happened right after `since.sqlite` retired a split second part and before
+            // `recordings.sqlite` deleted the recording, finish deleting it instead of resurrecting the card.
             if let sync = try AppDatabase.syncMeeting(cardID, in: db),
                let deletedAt = sync.deletedAt, !deletedAt.isEmpty,
                sync.minReader >= SyncMeetingFormat.receivedEditMinReader,

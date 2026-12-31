@@ -40,7 +40,7 @@ package final class MeetingDeviceWriter: Sendable {
     private let drained: AsyncStream<Void>
     private let completion: AsyncStream<Void>.Continuation
     private let state = OSAllocatedUnfairLock(initialState: State())
-    private static let logger = Logger(subsystem: "io.darkdepot.whispr", category: "capture")
+    private static let logger = Logger(subsystem: "io.darkdepot.since", category: "capture")
 
     init(disk: MeetingDatabase, meeting: UUID, deadlineClock: (any RecordingDeadlineClock)? = nil,
          beforeWrite: (@Sendable () -> Void)? = nil) {

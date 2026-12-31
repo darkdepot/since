@@ -11,7 +11,7 @@ import AppKit
 import Foundation
 
 extension NSAttributedString.Key {
-    static let codeLanguageLabel = NSAttributedString.Key("MeetCodeLanguageLabel")
+    static let codeLanguageLabel = NSAttributedString.Key("SinceCodeLanguageLabel")
     public static let wikiLinkID = NSAttributedString.Key("NodeLinkID")
     public static let taskCheckbox = NSAttributedString.Key("TaskCheckbox")
 }

@@ -14,7 +14,7 @@ extension MeetingStore {
         }.value
     }
 
-    /// Removes a retired/losing split second part from `localcalls.sqlite` and disk (U9, AC2, AC3).
+    /// Removes a retired/losing split second part from `recordings.sqlite` and disk (U9, AC2, AC3).
     public func deleteRetiredSplitMeeting(_ id: UUID) async throws {
         try await deleteMeeting(id)
     }

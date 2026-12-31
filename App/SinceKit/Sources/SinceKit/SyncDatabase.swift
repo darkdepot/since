@@ -405,7 +405,7 @@ extension AppDatabase {
         }
     }
 
-    /// Returns eligible archive meetings (already-queued `archive = 1` rows plus un-enqueued ready `whispr:*` notes
+    /// Returns eligible archive meetings (already-queued `archive = 1` rows plus un-enqueued ready `local:*` notes
     /// and audio-less PLAUD cards with `ready`/`none` transcript status) ordered newest-first (`sortTime DESC, noteID ASC`),
     /// excluding deleted, edit-locked, merge-target, and `excludedNoteIDs` entries (U1, U6, AC1, AC4).
     public func nextArchiveSyncCandidates(
@@ -433,7 +433,7 @@ extension AppDatabase {
                               n.plaudID GLOB '\(RecordingNote.globPattern)'
                               AND n.transcriptStatus = 'ready'
                               AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
-                              AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
+                              AND substr(n.plaudID, \(RecordingNote.uuidStartIndex)) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
                           )
                           OR (
                               NOT (n.plaudID GLOB '\(RecordingNote.globPattern)')
@@ -451,7 +451,7 @@ extension AppDatabase {
                               n.plaudID GLOB '\(RecordingNote.globPattern)'
                               AND n.transcriptStatus = 'ready'
                               AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
-                              AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
+                              AND substr(n.plaudID, \(RecordingNote.uuidStartIndex)) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
                           )
                           OR (
                               NOT (n.plaudID GLOB '\(RecordingNote.globPattern)')
@@ -1011,7 +1011,7 @@ extension AppDatabase {
 
     /// Marks synced meetings mentioning `personID` via calendar participants dirty,
     /// and durably records `personID` in `syncDirtyPeople` so `CloudSyncService` can also
-    /// mark synced meetings referencing `personID` in `localcalls.sqlite`.
+    /// mark synced meetings referencing `personID` in `recordings.sqlite`.
     @discardableResult
     static func markOwnSyncMeetingsDirty(forPerson personID: UUID, at date: Date, in db: Database) throws -> Bool {
         guard try Bool.fetchOne(db, sql: """

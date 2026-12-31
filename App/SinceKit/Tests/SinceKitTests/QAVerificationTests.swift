@@ -23,17 +23,17 @@ import XCTest
 
     #if DEBUG
     func testValidationRejectsMissingAndRelativeDirectoryWithoutCreatingAnything() throws {
-        let missing = QAVerificationConfiguration.validate(environment: ["MEET_QA_MODE": "1"], homeDirectory: tempRoot)
+        let missing = QAVerificationConfiguration.validate(environment: ["SINCE_QA_MODE": "1"], homeDirectory: tempRoot)
         XCTAssertEqual(missing, .failure(.missingDirectory))
 
         let blank = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": "   "],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": "   "],
             homeDirectory: tempRoot
         )
         XCTAssertEqual(blank, .failure(.missingDirectory))
 
         let relative = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": "relative/qa-dir"],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": "relative/qa-dir"],
             homeDirectory: tempRoot
         )
         XCTAssertEqual(relative, .failure(.relativeDirectory("relative/qa-dir")))
@@ -45,14 +45,14 @@ import XCTest
         try FileManager.default.createDirectory(at: fakeLibrary, withIntermediateDirectories: true)
 
         let directLibrary = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": fakeLibrary.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": fakeLibrary.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(directLibrary, .failure(.forbiddenLocation(fakeLibrary.path)))
 
-        let nestedApp = fakeLibrary.appendingPathComponent("Application Support/Meet Dev/qa", isDirectory: true)
+        let nestedApp = fakeLibrary.appendingPathComponent("Application Support/Since Dev/qa", isDirectory: true)
         let nestedResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": nestedApp.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": nestedApp.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(nestedResult, .failure(.forbiddenLocation(nestedApp.path)))
@@ -61,21 +61,21 @@ import XCTest
         let symlinkToLibrary = tempRoot.appendingPathComponent("link-lib")
         try FileManager.default.createSymbolicLink(at: symlinkToLibrary, withDestinationURL: fakeLibrary)
         let directSymlinkResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": symlinkToLibrary.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": symlinkToLibrary.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(directSymlinkResult, .failure(.symlinkDirectory(symlinkToLibrary.path)))
 
         let throughSymlink = symlinkToLibrary.appendingPathComponent("subdir")
         let throughSymlinkResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": throughSymlink.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": throughSymlink.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(throughSymlinkResult, .failure(.forbiddenLocation(throughSymlink.path)))
         XCTAssertFalse(FileManager.default.fileExists(atPath: fakeLibrary.appendingPathComponent("subdir").path))
 
         let homeResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": fakeHome.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": fakeHome.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(homeResult, .failure(.forbiddenLocation(fakeHome.path)))
@@ -88,7 +88,7 @@ import XCTest
         try Data("keep-me".utf8).write(to: existingFile)
 
         let result = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": foreignDir.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": foreignDir.path],
             homeDirectory: tempRoot.appendingPathComponent("other-home", isDirectory: true)
         )
         XCTAssertEqual(result, .failure(.nonEmptyDirectory(foreignDir.path)))
@@ -98,7 +98,7 @@ import XCTest
         let regularFile = tempRoot.appendingPathComponent("not-a-dir.txt")
         try Data("file".utf8).write(to: regularFile)
         let fileResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": regularFile.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": regularFile.path],
             homeDirectory: tempRoot.appendingPathComponent("other-home", isDirectory: true)
         )
         XCTAssertEqual(fileResult, .failure(.notADirectory(regularFile.path)))
@@ -109,7 +109,7 @@ import XCTest
         let freshDir = tempRoot.appendingPathComponent("fresh-qa", isDirectory: true)
 
         let freshResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": freshDir.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": freshDir.path],
             homeDirectory: fakeHome
         )
         let config = try freshResult.get()
@@ -119,7 +119,7 @@ import XCTest
         // Existing empty directory is accepted.
         try config.prepareDirectory()
         let emptyResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": freshDir.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": freshDir.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(try emptyResult.get().directory, config.directory)
@@ -129,7 +129,7 @@ import XCTest
         session.agent.stop()
 
         let reuseResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": freshDir.path],
+            environment: ["SINCE_QA_MODE": "1", "SINCE_QA_DIR": freshDir.path],
             homeDirectory: fakeHome
         )
         XCTAssertEqual(reuseResult, .failure(.nonEmptyDirectory(freshDir.path)))
@@ -141,8 +141,8 @@ import XCTest
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
 
-        let dbA = try AppDatabase(url: dirA.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
-        let dbB = try AppDatabase(url: dirB.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
+        let dbA = try AppDatabase(url: dirA.appendingPathComponent("since.sqlite"), profileColor: { .blue })
+        let dbB = try AppDatabase(url: dirB.appendingPathComponent("since.sqlite"), profileColor: { .blue })
 
         let referenceNow = QAVerificationConfiguration.defaultReferenceDate
         try await QAVerificationFixtures.seed(database: dbA, referenceNow: referenceNow)
@@ -253,7 +253,7 @@ import XCTest
         ]
         let record = QAReadinessRecord.make(
             infoDictionary: info,
-            bundleIdentifier: "io.darkdepot.meet.dev",
+            bundleIdentifier: "io.darkdepot.since.dev",
             pid: 9999,
             readyAt: QAVerificationConfiguration.defaultReferenceDate
         )
@@ -262,7 +262,7 @@ import XCTest
 
         let decoded = try JSONDecoder().decode(QAReadinessRecord.self, from: Data(contentsOf: target))
         XCTAssertEqual(decoded.app, "Since Dev")
-        XCTAssertEqual(decoded.bundleIdentifier, "io.darkdepot.meet.dev")
+        XCTAssertEqual(decoded.bundleIdentifier, "io.darkdepot.since.dev")
         XCTAssertEqual(decoded.version, "1.2.3")
         XCTAssertEqual(decoded.build, "42")
         XCTAssertEqual(decoded.commit, "0123456789abcdef0123456789abcdef01234567")

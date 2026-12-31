@@ -96,7 +96,7 @@ extension PreparationTests {
         let models = [f.model(.echo, name: "echo"), f.model(.voices, name: "voices"), f.model(.recognition, name: "speech")]
         let echo = f.kit.appending(path: models[0].files[0].path)
         let voices = f.kit.appending(path: models[1].files[0].path)
-        let database = f.kit.appending(path: "localcalls.sqlite")
+        let database = f.kit.appending(path: "recordings.sqlite")
         let recording = f.kit.appending(path: "Meetings/fictional/mic.pcm")
         try f.write(Data("fictional database".utf8), to: database)
         try f.write(Data([2, 3, 5]), to: recording)

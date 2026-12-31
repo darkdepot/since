@@ -41,8 +41,8 @@ import SinceCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         let suite = "sidebar-recording-origin-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)

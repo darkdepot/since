@@ -31,14 +31,14 @@ package final class StabilityJournal: Sendable {
     private init(_ fd: Int32) { file = FileHandle(fileDescriptor: fd, closeOnDealloc: true) }
 
     package static func directory(for storeRoot: URL, allowedRoot: URL?, environment: [String: String] = ProcessInfo.processInfo.environment) throws -> URL? {
-        guard environment["WHISPR_STABILITY_PROBE"] == "1" else { return nil }
+        guard environment["SINCE_STABILITY_PROBE"] == "1" else { return nil }
         func canonical(_ url: URL) -> URL { url.resolvingSymlinksInPath().standardizedFileURL }
         guard let allowedRoot else { throw CocoaError(.fileWriteNoPermission) }
         let root = canonical(allowedRoot)
         let parent = root.deletingLastPathComponent()
         guard root.path == canonical(storeRoot).path,
-              root.lastPathComponent == "LocalCalls",
-              parent.lastPathComponent.hasPrefix("Whispr-Stability-"),
+              root.lastPathComponent == EngineDirectory.rootName,
+              parent.lastPathComponent.hasPrefix("Since-Stability-"),
               parent.deletingLastPathComponent().path == canonical(FileManager.default.temporaryDirectory).path,
               !root.pathComponents.starts(with: canonical(EngineDirectory.standardRoot).pathComponents)
         else { throw CocoaError(.fileWriteNoPermission) }

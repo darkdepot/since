@@ -5,10 +5,10 @@ import AppKit
 
 /// Measures high-cost interactions at real-data scale:
 /// a 1100-utterance transcript (the longest real one is ~150k characters) and a
-/// sidebar collapse over a 300-note feed. Prints timings; opt-in via MEET_PERF=1.
+/// sidebar collapse over a 300-note feed. Prints timings; opt-in via SINCE_PERF=1.
 @MainActor final class PerformanceProbeTests: XCTestCase {
     override func setUpWithError() throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["MEET_PERF"] == "1", "Set MEET_PERF=1 to run performance probes")
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SINCE_PERF"] == "1", "Set SINCE_PERF=1 to run performance probes")
     }
 
     static func longTranscript(utterances: Int = 1100) -> String {
@@ -77,7 +77,7 @@ import AppKit
         for _ in 0..<2000 {
             for style in [DSType.bodyLarge, .bodyStrong, .captionTabular] { _ = DSResolvedText.of(style) }
         }
-        report("meetText-body-x6000", [ContinuousClock.now - clock])
+        report("sinceText-body-x6000", [ContinuousClock.now - clock])
     }
 
     func testMeetingReconciliationOnThreeHundredRecordings() async throws {

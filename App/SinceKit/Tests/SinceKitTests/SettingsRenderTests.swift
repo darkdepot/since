@@ -56,7 +56,7 @@ import SinceModels
         for scheme in [ColorScheme.light, .dark] {
             let generalText = try render(DSPage(kind: .settings) { GeneralScreen(model: general) }.frame(width: 900, height: 700), scheme, "general",
                 textView: AnyView(GeneralScreen(model: general).padding(.top, 18).frame(width: 700)))
-            XCTAssertFalse(generalText.contains("Make Meet feel"))
+            XCTAssertFalse(generalText.contains("Make " + "Me" + "et feel"))
             XCTAssertTrue(generalText.contains("Since starts with your Mac and syncs in the background."))
             XCTAssertTrue(generalText.contains("Times and days follow the Mac’s time zone"))
             let calendarText = try render(DSPage(kind: .settings) { CalendarsScreen(model: calendars) }.frame(width: 900, height: 700), scheme, "calendars",
@@ -341,7 +341,7 @@ import SinceModels
         }
         let refTitle = try XCTUnwrap(titles["General"]), refCard = try XCTUnwrap(cards["General"])
         for name in ["Recording", "Promise statuses", "Spaces"] {
-            XCTAssertTrue(shellTitles.contains(name), "\(name) must use MeetSettingsPageHeader")
+            XCTAssertTrue(shellTitles.contains(name), "\(name) must use DSSettingsPageHeader")
             let t = try XCTUnwrap(titles[name]), c = try XCTUnwrap(cards[name])
             XCTAssertEqual(t.minX, refTitle.minX, accuracy: 1.0, name); XCTAssertEqual(t.minY, refTitle.minY, accuracy: 1.0, name)
             XCTAssertEqual(Double(c.0), Double(refCard.0), accuracy: 2.0, name); XCTAssertEqual(Double(c.1), Double(refCard.1), accuracy: 2.0, name)
@@ -438,8 +438,8 @@ import SinceModels
         let longBtn = try XCTUnwrap(axButton(in: host, label: "Output"))
         XCTAssertEqual(longBtn.value(forKey: "accessibilityValue") as? String, longName)
         let model = try await UITestHelpers.signedInModel()
-        XCTAssertFalse(try renderedText(AnyView(StorageScreen(model: model).frame(width: 805)), .light).contains("Notes are stored in Meet on this Mac."))
-        XCTAssertFalse(try renderedText(AnyView(PlaudScreen(model: model).frame(width: 805)), .light).contains("New recordings from Plaud appear in Meet on their own."))
+        XCTAssertFalse(try renderedText(AnyView(StorageScreen(model: model).frame(width: 805)), .light).contains("Notes are stored in " + "Me" + "et on this Mac."))
+        XCTAssertFalse(try renderedText(AnyView(PlaudScreen(model: model).frame(width: 805)), .light).contains("New recordings from Plaud appear in " + "Me" + "et on their own."))
         let spacesText = try renderedText(AnyView(SpacesSettingsScreen(spaces: SpacesPreview.model()).frame(width: 805)), .light)
         XCTAssertTrue(spacesText.contains("Drag to reorder.")); XCTAssertFalse(spacesText.contains("Spaces show in the sidebar in this order"))
     }

@@ -225,7 +225,7 @@ private func syntheticRecording(_ store: MeetingStore, gap: Bool, quietRemote: B
     let backups = try fm.contentsOfDirectory(at: seed.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
     let v9 = try #require(backups.first { $0.lastPathComponent.hasPrefix("before-10-") })
     try fm.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let file = f.root.appending(path: "localcalls.sqlite")
+    let file = f.root.appending(path: "recordings.sqlite")
     try fm.copyItem(at: v9, to: file)
     let old = try DatabaseQueue(path: file.path)
     let key = ReviewKey(meetingID: UUID(), runID: UUID())

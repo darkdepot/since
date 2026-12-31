@@ -51,11 +51,11 @@ import Darwin
 
     /// Run each mode in a fresh process. Headless RSS is a diagnostic, not a GUI memory proof.
     func testHeadlessMemoryBreakdown() async throws {
-        guard let mode = ProcessInfo.processInfo.environment["MEET_PICKER_MEMORY_MODE"] else {
+        guard let mode = ProcessInfo.processInfo.environment["SINCE_PICKER_MEMORY_MODE"] else {
             throw XCTSkip("Opt in to a single fresh-process picker memory probe")
         }
         let scenario = mode.replacingOccurrences(of: "-reset", with: "").replacingOccurrences(of: "note-", with: "")
-        let atlasDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"] ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
+        let atlasDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SINCE_PICKER_ATLAS_DIRECTORY"] ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         // This optional comparison keeps a hosted note present before opening
         // the picker. It never opens/warms the picker before its baseline.
         var note: NSHostingView<AnyView>?
@@ -169,7 +169,7 @@ import Darwin
         host.layoutSubtreeIfNeeded()
         let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: rep)
-        if reset && ProcessInfo.processInfo.environment["MEET_PICKER_MEMORY_MODE"]?.hasSuffix("-reset") == true {
+        if reset && ProcessInfo.processInfo.environment["SINCE_PICKER_MEMORY_MODE"]?.hasSuffix("-reset") == true {
             host.rootView = AnyView(EmptyView()); host.layoutSubtreeIfNeeded()
         }
         return host

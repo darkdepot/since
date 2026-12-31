@@ -29,8 +29,8 @@ import SinceCore
     private func makeFolder(_ name: String) async throws -> FolderRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         return FolderRig(root: dir, db: db, store: store, transfer: SyncMeetingTransfer(database: db, store: store))
     }
 
@@ -193,7 +193,7 @@ import SinceCore
         XCTAssertEqual(participantsB.map { "\($0.email)|\($0.name)|\($0.organizer)|\($0.declined)" },
                        participantsA.map { "\($0.email)|\($0.name)|\($0.organizer)|\($0.declined)" })
 
-        // Verify words and speaker names in localcalls.sqlite + RecordingTranscript match.
+        // Verify words and speaker names in recordings.sqlite + RecordingTranscript match.
         let runB = try await folderB.store.analysisRun(for: recID)
         XCTAssertEqual(runB.status, .complete)
         XCTAssertNil(runB.step)
@@ -259,7 +259,7 @@ import SinceCore
             if case .invalid(let reason) = error {
                 XCTAssertEqual(reason, TrimRules.foreignReason)
             } else {
-                XCTFail("Unexpected MeetReadError: \(error)")
+                XCTFail("Unexpected CardReadError: \(error)")
             }
         }
     }
@@ -307,10 +307,10 @@ import SinceCore
     }
 
     private func detectDatabaseWrite(before: DatabaseContentSnapshot, after: DatabaseContentSnapshot) -> String? {
-        if before.appTables != after.appTables { return "meet.sqlite table contents changed" }
-        if before.recTables != after.recTables { return "localcalls.sqlite table contents changed" }
-        if before.appChanges != after.appChanges { return "meet.sqlite writer totalChangesCount changed (\(before.appChanges) -> \(after.appChanges))" }
-        if before.recChanges != after.recChanges { return "localcalls.sqlite writer totalChangesCount changed (\(before.recChanges) -> \(after.recChanges))" }
+        if before.appTables != after.appTables { return "since.sqlite table contents changed" }
+        if before.recTables != after.recTables { return "recordings.sqlite table contents changed" }
+        if before.appChanges != after.appChanges { return "since.sqlite writer totalChangesCount changed (\(before.appChanges) -> \(after.appChanges))" }
+        if before.recChanges != after.recChanges { return "recordings.sqlite writer totalChangesCount changed (\(before.recChanges) -> \(after.recChanges))" }
         return nil
     }
 
@@ -586,8 +586,8 @@ import SinceCore
     func testAC6PlaudCardWithoutAudioRecordingAccepted() async throws {
         let dirA = root.appending(path: "plaud-a")
         let dirB = root.appending(path: "plaud-b")
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -657,7 +657,7 @@ import SinceCore
         let cards = resolved.cards.filter { !$0.isSecondaryRecording }
         XCTAssertEqual(Set(cards.map(\.id)), Set([noteA, noteB]))
 
-        // Both recordings exist independently in Folder B's localcalls.sqlite.
+        // Both recordings exist independently in Folder B's recordings.sqlite.
         let closedIDs = try await folderB.store.closedMeetingIDs()
         XCTAssertEqual(Set(closedIDs), Set([recA, recB]))
     }
@@ -1026,7 +1026,7 @@ import SinceCore
             ]
         )
         let contRecID = UUID()
-        // Record a join boundary at 3s in localcalls.sqlite and a completed 5-min gap divider in meet.sqlite.
+        // Record a join boundary at 3s in recordings.sqlite and a completed 5-min gap divider in since.sqlite.
         try await folderA.store.disk.db.write { db in
             try db.execute(sql: "INSERT INTO recordingJoins(part, run, offsetUS) VALUES (?, ?, ?)",
                            arguments: [contRecID.uuidString, key.runID.uuidString, 3 * sec])
@@ -1042,7 +1042,7 @@ import SinceCore
         let imported = try await folderB.transfer.importPackage(pkg)
         XCTAssertEqual(imported, .applied(noteID: noteID))
 
-        // Verify both recordingJoins in localcalls.sqlite and recordingContinuations in meet.sqlite transferred.
+        // Verify both recordingJoins in recordings.sqlite and recordingContinuations in since.sqlite transferred.
         let joinCount = try await folderB.store.disk.db.read { db in
             try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingJoins WHERE run = ? AND offsetUS = ?",
                              arguments: [key.runID.uuidString, 3 * sec])
@@ -1139,7 +1139,7 @@ import SinceCore
         )
         let pkg = try await folderA.transfer.exportPackage(noteID: noteA, writer: "mac-a", revision: 1)
 
-        // Crash right after Step 2 so notes + localcalls exist, but syncMeetings is still absent.
+        // Crash right after Step 2 so notes + recordings exist, but syncMeetings is still absent.
         do {
             _ = try await folderB.transfer.importPackage(pkg) { step in
                 if step == .afterAppDB { throw CrashAfterApp() }
@@ -1191,8 +1191,8 @@ import SinceCore
     func testPlaudFirstImportWithStatusNoneDoesNotOverwriteExistingLocalTranscript() async throws {
         let dirA = root.appending(path: "r2-3-a")
         let dirB = root.appending(path: "r2-3-b")
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -1220,9 +1220,9 @@ import SinceCore
         let dirA = root.appending(path: "r2-4-a")
         let dirB = root.appending(path: "r2-4-b")
         let dirRecv = root.appending(path: "r2-4-recv")
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
-        let dbRecv = try AppDatabase(url: dirRecv.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
+        let dbRecv = try AppDatabase(url: dirRecv.appending(path: "since.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
         let transferRecv = SyncMeetingTransfer(database: dbRecv, store: nil)
@@ -1509,7 +1509,7 @@ import SinceCore
             XCTAssertNotEqual(newRecID, recA)
             let pendingContinuations = try await folderB.db.recordingContinuations()
             XCTAssertTrue(pendingContinuations.isEmpty)
-            // The new recording got its own card in meet.sqlite immediately.
+            // The new recording got its own card in since.sqlite immediately.
             let newCard = try XCTUnwrap(try folderB.db.note(RecordingNote.id(newRecID)))
             XCTAssertEqual(newCard.plaudID, RecordingNote.source(newRecID))
         }
@@ -1519,8 +1519,8 @@ import SinceCore
         // Part A: PLAUD rev 2 with empty transcript must NOT overwrite existing ready transcript.
         let dirA = root.appending(path: "s430-ac3-plaud-a")
         let dirB = root.appending(path: "s430-ac3-plaud-b")
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -1537,7 +1537,7 @@ import SinceCore
 
         // Another Mac sends rev 2 with empty transcript / status .none.
         let dirC = root.appending(path: "s430-ac3-plaud-c")
-        let dbC = try AppDatabase(url: dirC.appending(path: "meet.sqlite"))
+        let dbC = try AppDatabase(url: dirC.appending(path: "since.sqlite"))
         let transferC = SyncMeetingTransfer(database: dbC, store: nil)
         _ = try XCTUnwrap(try dbC.save(recording: plaud, transcript: nil, empty: .notTranscribed))
         let pkg2 = try await transferC.exportPackage(noteID: noteA1.id, writer: "mac-c", revision: 2,
@@ -1699,7 +1699,7 @@ import SinceCore
         try await folderB.db.delete(plaudNoteB)
 
         let appURLB = try XCTUnwrap(folderB.db.fileURL)
-        let recURLB = folderB.store.disk.root.appending(path: "localcalls.sqlite")
+        let recURLB = folderB.store.disk.root.appending(path: "recordings.sqlite")
         let appHitsAfterDelete = try await folderB.db.writer.read { try Self.findForbiddenText(allSecrets, in: $0) }
         let recHitsAfterDelete = try await folderB.store.disk.db.read { try Self.findForbiddenText(recSecrets, in: $0) }
         XCTAssertEqual(appHitsAfterDelete, [])
@@ -1806,7 +1806,7 @@ import SinceCore
         try await controller.delete(recID)
 
         let appURL = try XCTUnwrap(folder.db.fileURL)
-        let recURL = folder.store.disk.root.appending(path: "localcalls.sqlite")
+        let recURL = folder.store.disk.root.appending(path: "recordings.sqlite")
 
         let appHits = try await folder.db.writer.read { try Self.findForbiddenText(plaudWords + recWords, in: $0) }
         let recHits = try await folder.store.disk.db.read { try Self.findForbiddenText(recWords, in: $0) }
@@ -1830,7 +1830,7 @@ import SinceCore
         // Case 1: Database from main (v28-sync-meetings) with a surviving meeting and an already-deleted meeting.
         let upgradeDir = root.appending(path: "upgrade-from-main")
         try FileManager.default.createDirectory(at: upgradeDir, withIntermediateDirectories: true)
-        let upgradeURL = upgradeDir.appending(path: "meet.sqlite")
+        let upgradeURL = upgradeDir.appending(path: "since.sqlite")
 
         let keepID = AppDatabase.noteID(for: "main-keep-1").uuidString
         let delID = AppDatabase.noteID(for: "main-deleted-1").uuidString
@@ -1883,7 +1883,7 @@ import SinceCore
             let preUpgradeHits = try pool.read { try Self.findForbiddenText(deletedWords, in: $0) }
             XCTAssertFalse(preUpgradeHits.isEmpty, "Pre-v30 DB should retain tombstoned words in FTS5 shadow tables")
             XCTAssertFalse(try Self.findForbiddenBytes(deletedWords, in: upgradeURL).isEmpty,
-                           "Pre-v30 raw meet.sqlite should retain tombstoned FTS5 bytes")
+                           "Pre-v30 raw since.sqlite should retain tombstoned FTS5 bytes")
 
             let rows = try pool.read { db in
                 (
@@ -1953,7 +1953,7 @@ import SinceCore
         // tombstoned segment where FTS5 'optimize' would be a no-op, whereas 'rebuild' erases it).
         let singleSegDir = root.appending(path: "upgrade-single-segment")
         try FileManager.default.createDirectory(at: singleSegDir, withIntermediateDirectories: true)
-        let singleSegURL = singleSegDir.appending(path: "meet.sqlite")
+        let singleSegURL = singleSegDir.appending(path: "since.sqlite")
         let singleSegWords = ["SingleSegmentTitleWord", "SingleSegmentTranscriptWord", "SingleSegmentBodyWord", "SingleSegmentDescWord"]
         do {
             let pool = try DatabasePool(path: singleSegURL.path)
@@ -2797,20 +2797,20 @@ import SinceCore
         let rev1 = try await folderSeed.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
         try await folderSeed.close()
 
-        // Clone the exact origin folder (same runID, localcalls.sqlite, meet.sqlite, and WAV files)
+        // Clone the exact origin folder (same runID, recordings.sqlite, since.sqlite, and WAV files)
         // so clean import and crash-retry start from bit-for-bit identical origin state.
         let cleanDir = root.appending(path: "rev-crash-clean")
         let crashDir = root.appending(path: "rev-crash-retry")
         try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
         try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
 
-        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "meet.sqlite"))
-        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "since.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "Recordings")))
         let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
                                     transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
 
-        let crashDB = try AppDatabase(url: crashDir.appending(path: "meet.sqlite"))
-        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let crashDB = try AppDatabase(url: crashDir.appending(path: "since.sqlite"))
+        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "Recordings")))
         let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
                                     transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
 
@@ -2847,7 +2847,7 @@ import SinceCore
         let cleanResult = try await folderClean.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow)
         XCTAssertEqual(cleanResult, .applied(noteID: noteID))
 
-        // Interrupted first reverse import on Mac A: crashes right after writing localcalls.sqlite.
+        // Interrupted first reverse import on Mac A: crashes right after writing recordings.sqlite.
         do {
             _ = try await folderCrash.transfer.importPackage(rev2, localWriter: "mac-a", now: fixedNow) { step in
                 if step == .afterRecordingDB { throw CrashAfterRec() }
@@ -2954,13 +2954,13 @@ import SinceCore
         try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
         try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
 
-        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "meet.sqlite"))
-        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "since.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "Recordings")))
         let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
                                     transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
 
-        let crashDB = try AppDatabase(url: crashDir.appending(path: "meet.sqlite"))
-        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let crashDB = try AppDatabase(url: crashDir.appending(path: "since.sqlite"))
+        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "Recordings")))
         let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
                                     transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
 
@@ -3086,12 +3086,12 @@ import SinceCore
         let delCrashDir = root.appending(path: "merge-voices-forget-crash")
         try FileManager.default.copyItem(at: folderDelSeed.root, to: delCleanDir)
         try FileManager.default.copyItem(at: folderDelSeed.root, to: delCrashDir)
-        let delCleanDB = try AppDatabase(url: delCleanDir.appending(path: "meet.sqlite"))
-        let delCleanStore = try await MeetingStore.open(in: EngineDirectory(root: delCleanDir.appending(path: "LocalCalls")))
+        let delCleanDB = try AppDatabase(url: delCleanDir.appending(path: "since.sqlite"))
+        let delCleanStore = try await MeetingStore.open(in: EngineDirectory(root: delCleanDir.appending(path: "Recordings")))
         let folderDelClean = FolderRig(root: delCleanDir, db: delCleanDB, store: delCleanStore,
                                        transfer: SyncMeetingTransfer(database: delCleanDB, store: delCleanStore))
-        let delCrashDB = try AppDatabase(url: delCrashDir.appending(path: "meet.sqlite"))
-        let delCrashStore = try await MeetingStore.open(in: EngineDirectory(root: delCrashDir.appending(path: "LocalCalls")))
+        let delCrashDB = try AppDatabase(url: delCrashDir.appending(path: "since.sqlite"))
+        let delCrashStore = try await MeetingStore.open(in: EngineDirectory(root: delCrashDir.appending(path: "Recordings")))
         let folderDelCrash = FolderRig(root: delCrashDir, db: delCrashDB, store: delCrashStore,
                                        transfer: SyncMeetingTransfer(database: delCrashDB, store: delCrashStore))
         let folderDelPeer = try await makeFolder("merge-voices-forget-peer")

@@ -22,9 +22,9 @@ import XCTest
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
 
-        let dbURL = root.appending(path: "meet.sqlite")
+        let dbURL = root.appending(path: "since.sqlite")
         let db = try AppDatabase(url: dbURL)
-        let recordingRoot = root.appending(path: "Whispr")
+        let recordingRoot = root.appending(path: "Recordings")
         let settings = RecordingSettings(
             root: recordingRoot,
             preferences: RecordingPreferences(defaults: defaults),

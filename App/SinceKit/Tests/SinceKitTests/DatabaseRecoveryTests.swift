@@ -101,7 +101,7 @@ extension DatabaseRecoveryTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         try Data("Synthetic corrupt database".utf8).write(to: url)
         let opening = Result { try AppDatabase(url: url) }
         guard case .failure(let error) = opening else { return XCTFail("Expected a corrupt-file error") }
@@ -133,7 +133,7 @@ extension DatabaseRecoveryTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let parent = root.appendingPathComponent("blocked")
         try Data("A file blocks the database directory".utf8).write(to: parent)
-        let url = parent.appendingPathComponent("meet.sqlite")
+        let url = parent.appendingPathComponent("since.sqlite")
         var opens = 0
         let open = { opens += 1; return try AppDatabase(url: url) }
         let initial = Result(catching: open)
@@ -178,7 +178,7 @@ extension DatabaseRecoveryTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let parent = root.appendingPathComponent("blocked")
         try Data("Blocks initial database opening".utf8).write(to: parent)
-        let url = parent.appendingPathComponent("meet.sqlite")
+        let url = parent.appendingPathComponent("since.sqlite")
         let open = { try AppDatabase(url: url) }
         let record = try syntheticRecord("scheduled-recovery", "2026-11-05T12:00:00", title: "Scheduled recovery")
         let source = ImportSource([[record]])

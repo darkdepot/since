@@ -5,7 +5,7 @@ import os
 /// The session owns the event history until Stop, even if the Mac consumer exits early.
 package final class RebuildJournal: Sendable {
     private let latest = OSAllocatedUnfairLock(initialState: [RebuildEvent]())
-    private let queue = DispatchQueue(label: "io.darkdepot.whispr.rebuild-journal", qos: .utility)
+    private let queue = DispatchQueue(label: "io.darkdepot.since.rebuild-journal", qos: .utility)
     private let signal: any DispatchSourceUserDataAdd
     private let persist: @Sendable ([RebuildEvent], Int) throws -> Void
     // Only the serial disk queue accesses the committed prefix.
@@ -55,7 +55,7 @@ package final class RebuildJournal: Sendable {
         } catch {
             // Replay the full history atomically after any partial append.
             committed.withLock { $0 = 0 }
-            Logger(subsystem: "io.darkdepot.whispr", category: "capture").error(
+            Logger(subsystem: "io.darkdepot.since", category: "capture").error(
                 "Mac capture rebuild at \(last.positionUS) us: \(last.reason.rawValue, privacy: .public); meeting journal unavailable"
             )
         }

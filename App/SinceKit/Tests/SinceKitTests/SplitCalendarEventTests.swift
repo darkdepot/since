@@ -512,7 +512,7 @@ extension RecordingEditTests {
             try await f.close()
         }
 
-        // 2. Crash in pending-meet -> reopen finishes split and binds single empty event atomically & idempotently.
+        // 2. Crash in pending-app -> reopen finishes split and binds single empty event atomically & idempotently.
         do {
             let f = try await fixture()
             let event = splitEvent("recover-event", offsetSeconds: 180, title: "Recovered Sync")

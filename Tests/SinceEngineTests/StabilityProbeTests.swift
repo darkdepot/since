@@ -94,17 +94,17 @@ private func samplesWithBothSourcesGrowing(in rows: some Collection<[String: Int
 }
 
 @Test func stabilityJournalRequiresIsolatedOptInAndSamplesBothConsumers() async throws {
-    let folder = FileManager.default.temporaryDirectory.appending(path: "Whispr-Stability-" + UUID().uuidString)
-    let root = folder.appending(path: "LocalCalls")
+    let folder = FileManager.default.temporaryDirectory.appending(path: "Since-Stability-" + UUID().uuidString)
+    let root = folder.appending(path: EngineDirectory.rootName)
     defer { try? FileManager.default.removeItem(at: folder) }
-    let enabled = ["WHISPR_STABILITY_PROBE": "1"]
+    let enabled = ["SINCE_STABILITY_PROBE": "1"]
     let store = try await MeetingStore.open(in: TestCatalog.directory(at: root), deadlineClock: TestRecordingClock())
     let recorder = try await store.createRecording()
     let file = folder.appending(path: recorder.id.uuidString + ".jsonl")
     #expect(try StabilityJournal.directory(for: root, allowedRoot: root, environment: [:]) == nil)
     #expect(!FileManager.default.fileExists(atPath: file.path))
     #expect(throws: CocoaError.self) {
-        try StabilityJournal.directory(for: EngineDirectory.standardRoot, allowedRoot: EngineDirectory.standardRoot, environment: ["WHISPR_STABILITY_PROBE": "1"])
+        try StabilityJournal.directory(for: EngineDirectory.standardRoot, allowedRoot: EngineDirectory.standardRoot, environment: ["SINCE_STABILITY_PROBE": "1"])
     }
     #expect(throws: CocoaError.self) { try StabilityJournal.directory(for: root, allowedRoot: nil, environment: enabled) }
     #expect(throws: CocoaError.self) { try StabilityJournal.directory(for: root, allowedRoot: folder, environment: enabled) }

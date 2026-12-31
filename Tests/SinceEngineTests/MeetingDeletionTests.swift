@@ -252,7 +252,7 @@ struct MeetingDeletionTests {
         let key = try await f.record(store)
         let token = "Synthetic-" + UUID().uuidString
         let bytes = Data(token.utf8)
-        let file = f.root.appending(path: "localcalls.sqlite")
+        let file = f.root.appending(path: "recordings.sqlite")
         let copy = f.root.appending(path: "Backups/before-17-\(UUID().uuidString).sqlite")
         try await store.disk.db.write { db in
             try db.execute(sql: "INSERT INTO words VALUES (?,'remote',0,?,0,1000)",

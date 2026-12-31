@@ -281,7 +281,7 @@ import PDFKit
     private func signedInModel() async throws -> AppModel { try await UITestHelpers.signedInModel() }
     private func capture<V: View>(_ view: V, name: String, width: CGFloat = 1440, height: CGFloat, checkContent: Bool = true) throws {
         try UITestHelpers.capture(view, name: name, width: width, height: height, checkContent: checkContent,
-                                      renderDirEnv: "MEET_PEOPLE_RENDER_DIR", defaultDirName: "people-renders")
+                                      renderDirEnv: "SINCE_PEOPLE_RENDER_DIR", defaultDirName: "people-renders")
     }
     private func renderedText<V: View>(_ view: V) throws -> String { try UITestHelpers.renderedText(view) }
     private func mount<V: View>(_ view: V) -> (NSWindow, NSHostingView<AnyView>) { UITestHelpers.mount(view, height: 80) }

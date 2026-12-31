@@ -48,7 +48,7 @@ import Combine
                 let sorted = samples.sorted()
                 let p95 = sorted[94]
                 let report: [String: Any] = ["path": path, "samples": samples.count, "units": "milliseconds", "p50": sorted[49],
-                    "p95": p95, "max": sorted.last!, "withinMeetDevThreshold": p95 <= 5,
+                    "p95": p95, "max": sorted.last!, "withinSinceDevThreshold": p95 <= 5,
                     "bodyBytes": body.utf8.count, "transcriptBytes": transcript.utf8.count,
                     "mode": "WAL FULL+fullfsync", "boundary": "write start through success return/completion and MainActor scheduling",
                     "judgment": "Headless test observation; repeat on Since Dev before Release"]

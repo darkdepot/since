@@ -1,0 +1,7 @@
+{
+  "mcpServers": {
+    "since": {
+      "command": "/Applications/Since.app/Contents/Helpers/since-mcp"
+    }
+  }
+}

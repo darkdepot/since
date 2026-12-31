@@ -69,9 +69,7 @@ public struct SyncMeetingMetadata: Codable, Equatable, Sendable {
 /// Format-1 JSON payload (compressed with RFC 1950 zlib for storage/transfer, U5).
 public struct SyncMeetingContent: Codable, Equatable, Sendable {
     public enum CodingKeys: String, CodingKey {
-        case format, minReader, recording
-        /// Legacy wire key; kept for compatibility with existing iCloud data.
-        case app = "meet"
+        case format, minReader, app, recording
     }
 
     public var format: Int
@@ -359,7 +357,7 @@ public enum SyncTransferError: Error, Equatable, Sendable {
     case ioFailed
 }
 
-/// Packs a meeting from two local databases (`localcalls.sqlite` + `meet.sqlite`) into a single
+/// Packs a meeting from two local databases (`recordings.sqlite` + `since.sqlite`) into a single
 /// compressed transfer file and imports it into another data folder (U3, U5, U6, U7, U8, U9, U10, U13).
 public struct SyncMeetingTransfer: Sendable {
     public let database: AppDatabase
@@ -377,7 +375,7 @@ public struct SyncMeetingTransfer: Sendable {
 
     /// Packs one closed, processed meeting into a `SyncMeetingPackage`.
     /// When `unreadableParts` is nil, automatically inspects WAV part files read-only without
-    /// modifying `localcalls.sqlite` (U9). Re-assembles if the recording changes mid-read (U8).
+    /// modifying `recordings.sqlite` (U9). Re-assembles if the recording changes mid-read (U8).
     /// Raises `minReader` to `SyncMeetingFormat.receivedEditMinReader` when exported by a non-origin Mac (U9).
     public func exportPackage(noteID: UUID,
                               writer: String,
@@ -606,7 +604,7 @@ public struct SyncMeetingTransfer: Sendable {
     }
 
     /// Imports one meeting package in strict U13 order:
-    /// 1) Recording DB (`localcalls.sqlite`), 2) App DB (`meet.sqlite`), 3) `syncMeetings` version last.
+    /// 1) Recording DB (`recordings.sqlite`), 2) App DB (`since.sqlite`), 3) `syncMeetings` version last.
     public func importPackage(_ package: SyncMeetingPackage,
                               accountHash: String = "",
                               localWriter: String? = nil,
@@ -805,7 +803,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // Capture pre-import recording-side speaker baseline for legacy v31 `lastAccepted` rows
-        // that lack `peopleNames`, before Step 1 overwrites `localcalls.sqlite`.
+        // that lack `peopleNames`, before Step 1 overwrites `recordings.sqlite`.
         let preStep1SpeakerBaseline: (names: [String: String], voiceNameIDs: Set<String>)
         if let recordingID, let store,
            let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil {
@@ -814,7 +812,7 @@ public struct SyncMeetingTransfer: Sendable {
             preStep1SpeakerBaseline = ([:], [])
         }
 
-        // Step 1: Recording DB (`localcalls.sqlite`) first (U13).
+        // Step 1: Recording DB (`recordings.sqlite`) first (U13).
         var recordingChanged = false
         var hadLocalSpeakerEdits = false
         var recordingNeedsUpload = false
@@ -905,7 +903,7 @@ public struct SyncMeetingTransfer: Sendable {
         // When a recording update arrives on a card whose transcript or mentioned person names
         // diverged locally (either because local speaker edits survived, a local person rename was
         // kept, or a prior local edit could not be transferred on a crash-retry after `afterRecordingDB`),
-        // regenerate `notes.transcript` from localcalls.sqlite using the merged local + incoming names.
+        // regenerate `notes.transcript` from recordings.sqlite using the merged local + incoming names.
         var renderedLocalTranscript: String?
         let recordingPayloadUpdated = existingSync?.lastAccepted?.recordingContentSHA256 != recordingFingerprints?.contentSHA256
         if content.recording != nil, let recordingID, let store {
@@ -1017,7 +1015,7 @@ public struct SyncMeetingTransfer: Sendable {
             }
         }
 
-        // Step 2: App DB (`meet.sqlite`) second, without writing `syncMeetings` yet (U13).
+        // Step 2: App DB (`since.sqlite`) second, without writing `syncMeetings` yet (U13).
         var updatedSeenRevisions = existingSync?.lastAccepted?.seenRevisions ?? [:]
         if let existingSync {
             updatedSeenRevisions[existingSync.writer] = max(updatedSeenRevisions[existingSync.writer] ?? -1, existingSync.revision)
@@ -1036,7 +1034,7 @@ public struct SyncMeetingTransfer: Sendable {
         let capturedReceivedEditsEnabled = receivedMeetingEditsEnabled
 
         // Pre-compute surviving cut pieces (P1 #2) and losing split children (P1 #3, P1 #5) from `store`
-        // BEFORE the `meet.sqlite` transaction so legacy pre-v26 splits survive sequential trims.
+        // BEFORE the `since.sqlite` transaction so legacy pre-v26 splits survive sequential trims.
         var survivingCutPieceIDs: Set<String> = []
         var losingSplitTargets: [(source: String, target: UUID)] = []
         if case .replacedByIncoming(let winningHistory) = capturedTimelineOutcome, let recordingID, let store {
@@ -1664,7 +1662,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
     }
 
-    /// Removes a retired/losing split second part's card from `meet.sqlite` without leaving dangling links.
+    /// Removes a retired/losing split second part's card from `since.sqlite` without leaving dangling links.
     /// When `moveNotesTo` is provided (the surviving source card on the creating Mac), preserves any
     /// owner-written notes, links, documents, and promises by moving them onto `moveNotesTo`.
     private static func eraseRetiredSplitCard(
@@ -2186,7 +2184,7 @@ public struct SyncMeetingTransfer: Sendable {
 
         // 4. Note row (`notes`).
         // Distinguish:
-        // - Crash-recovery placeholder for a `whispr:` recording (`title == "Recording"` from
+        // - Crash-recovery placeholder for a `local:` recording (`title == "Recording"` from
         //   `MeetingRecording.reconcile` between Step 1 and Step 2): restore true title, start, and callApp.
         // - Pre-existing local PLAUD card without `lastAccepted`: never overwrite an existing non-empty
         //   transcript or downgrade `ready` status to `none`/`processing`.

@@ -23,7 +23,7 @@ import XCTest
         }
         _ = DSDocumentResolvedText.of(style)
         let after = measure(500) { _ = DSDocumentResolvedText.of(style) }
-        print(String(format: "UI-SMOOTH meetDocumentText: %.1f µs → %.2f µs per Text", before, after))
+        print(String(format: "UI-SMOOTH sinceDocumentText: %.1f µs → %.2f µs per Text", before, after))
         let font = DSTypography.font(size: style.size, weight: style.weight)
         XCTAssertEqual(DSDocumentResolvedText.of(style).extraLeading,
                        max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: font as NSFont)))

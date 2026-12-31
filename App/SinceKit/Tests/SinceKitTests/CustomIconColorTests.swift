@@ -261,8 +261,8 @@ import GRDB
         let colors = try XCTUnwrap(controller.panel)
         let inside = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: 10, y: 10), modifierFlags: [], timestamp: 0,
             windowNumber: colors.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
-        if ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] != "1", inside.window == nil {
-            throw XCTSkip("Event-to-window routing requires WindowServer; opt in with MEET_HOST_UI_TESTS=1")
+        if ProcessInfo.processInfo.environment["SINCE_HOST_UI_TESTS"] != "1", inside.window == nil {
+            throw XCTSkip("Event-to-window routing requires WindowServer; opt in with SINCE_HOST_UI_TESTS=1")
         }
         XCTAssertTrue(inside.window === colors, "The host must provide an actual window-backed event")
         XCTAssertNotNil(presenter.handle(inside))

@@ -167,7 +167,7 @@ private func legacyV8Meeting(in f: ReviewFixture) async throws -> ReviewKey {
     let backups = try fm.contentsOfDirectory(at: seed.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
     let v8 = try #require(backups.first { $0.lastPathComponent.hasPrefix("before-9-") })
     try fm.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let url = f.root.appending(path: "localcalls.sqlite")
+    let url = f.root.appending(path: "recordings.sqlite")
     try fm.copyItem(at: v8, to: url)
     let old = try DatabaseQueue(path: url.path)
     let key = ReviewKey(meetingID: UUID(), runID: UUID())

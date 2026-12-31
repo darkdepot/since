@@ -186,7 +186,7 @@ public actor CloudSyncService {
         let accountHash: String
     }
 
-    private static let logger = Logger(subsystem: "MeetKit", category: "CloudSync")
+    private static let logger = Logger(subsystem: "SinceKit", category: "CloudSync")
     private static let maxConflictRetries = 3
 
     private let database: AppDatabase
@@ -1146,7 +1146,7 @@ public actor CloudSyncService {
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
 
-        // 0. Resolve any renamed/deleted people into dirty own meetings referencing them in localcalls.sqlite.
+        // 0. Resolve any renamed/deleted people into dirty own meetings referencing them in recordings.sqlite.
         if let store {
             await drainDirtyPeople(store: store, generation: currentGen)
         }

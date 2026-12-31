@@ -92,7 +92,7 @@ import SinceCore
     let backups = try fm.contentsOfDirectory(at: seed.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
     let v6 = try #require(backups.first { $0.lastPathComponent.hasPrefix("before-7-") })
     try fm.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let url = f.root.appending(path: "localcalls.sqlite")
+    let url = f.root.appending(path: "recordings.sqlite")
     try fm.copyItem(at: v6, to: url)
     let old = try DatabaseQueue(path: url.path)
     let meeting = UUID(), first = UUID(), second = UUID()

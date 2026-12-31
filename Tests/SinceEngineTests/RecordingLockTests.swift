@@ -5,7 +5,7 @@ import SinceMeetings
 
 @Test func testDataCanBeIsolatedWithoutChangingRecordingLockLocation() throws {
     let standard = try EngineDirectory(root: EngineDirectory.standardRoot)
-    #expect(standard.root == URL.applicationSupportDirectory.appending(path: "LocalCalls", directoryHint: .isDirectory))
+    #expect(standard.root == URL.applicationSupportDirectory.appending(path: "Since/Recordings", directoryHint: .isDirectory))
     let isolated = try EngineDirectory(root: "/tmp/isolated data")
     #expect(isolated.probes.path == "/tmp/isolated data/Probes")
     #expect(EngineDirectory.standardRoot == standard.root)
@@ -30,8 +30,8 @@ import SinceMeetings
     try fm.removeItem(at: stand.root)
 
     try fm.createDirectory(at: stand.root, withIntermediateDirectories: true)
-    let linkedDB = stand.root.appending(path: "localcalls.sqlite")
-    try fm.createSymbolicLink(at: linkedDB, withDestinationURL: base.appending(path: "localcalls.sqlite"))
+    let linkedDB = stand.root.appending(path: EngineDirectory.databaseFileName)
+    try fm.createSymbolicLink(at: linkedDB, withDestinationURL: base.appending(path: EngineDirectory.databaseFileName))
     #expect(throws: CocoaError.self) { try EngineDirectory.stand(in: base) }
     try fm.removeItem(at: linkedDB)
 

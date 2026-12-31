@@ -988,7 +988,7 @@ import PDFKit
         let people = SpacesPreview.peopleModel()
         let localID = UUID(), plaudID = UUID()
         let localCard = MeetingCard(recording: NoteRow(id: localID, plaudID: "", title: "Own Call", plaudTitle: "Own Call", manualTitle: nil,
-                                                               start: "2026-11-20T10:00:00Z", durationSeconds: 900, transcriptStatus: .ready, callApp: "Meet"), meeting: nil)
+                                                               start: "2026-11-20T10:00:00Z", durationSeconds: 900, transcriptStatus: .ready, callApp: "Zoom"), meeting: nil)
         let plaudCard = MeetingCard(recording: NoteRow(id: plaudID, plaudID: "plaud-1", title: "Imported Call", plaudTitle: "Imported Call", manualTitle: nil,
                                                                start: "2026-11-20T11:00:00Z", durationSeconds: 7560, transcriptStatus: .ready), meeting: nil)
         let spaces = SpacesPreview.model(people: people)
@@ -1153,8 +1153,8 @@ import PDFKit
                 }
                 XCTAssertGreaterThan(content, 200, "Blank main content: \(name) \(scheme)")
             }
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
-                let directory = ProcessInfo.processInfo.environment["MEET_SPACES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
+                let directory = ProcessInfo.processInfo.environment["SINCE_SPACES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent("spaces-renders")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

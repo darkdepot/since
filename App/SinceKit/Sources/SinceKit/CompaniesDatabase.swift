@@ -196,8 +196,7 @@ public enum CompanyError: LocalizedError, Equatable {
 }
 
 extension AppDatabase {
-    static let labelNamespaceName = "app.meet.labels"
-    static let labelNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b812-9dad-11d1-80b4-00c04fd430c8")!, name: labelNamespaceName)
+    static let labelNamespace = UUID(uuidString: "0A930C17-C918-531F-87AA-B8FB49FC0115")!
     /// Default labels (the orange one is «Friend» rather than «Personal» to avoid colliding with a seeded space:
     /// «Personal» is also the seeded space, and both sit side by side on the person page).
     static let defaultLabels: [(name: String, type: String, icon: String, color: String)] = [

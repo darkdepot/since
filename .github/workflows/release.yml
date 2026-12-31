@@ -189,13 +189,26 @@ jobs:
                   sys.exit(1)
           '
 
+      - name: Hold draft release
+        if: vars.RELEASE_HOLD == 'true'
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          echo "RELEASE_HOLD=true: keeping signed release ${RELEASE_TAG} as a draft."
+
       - name: Publish release
+        if: vars.RELEASE_HOLD != 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.ref_name }}
           GITHUB_RUN_NUMBER: ${{ github.run_number }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          RELEASE_HOLD: ${{ vars.RELEASE_HOLD }}
         run: |
+          if [ "${RELEASE_HOLD:-}" = "true" ]; then
+            echo "RELEASE_HOLD=true: skipping publish for ${RELEASE_TAG}."
+            exit 0
+          fi
           ./script/release.sh \
             --check-latest \
             --tag "$RELEASE_TAG" \

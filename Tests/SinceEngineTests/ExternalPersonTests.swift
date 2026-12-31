@@ -182,7 +182,7 @@ extension Database {
     try await migrated.disk.db.write { try $0.execute(sql: "PRAGMA user_version=27") }
     try await migrated.close()
     await #expect(throws: MeetingAudioError.incompatibleSchema) { try await MeetingStore.open(in: f.directory) }
-    let database = f.root.appending(path: "localcalls.sqlite")
+    let database = f.root.appending(path: "recordings.sqlite")
     try files.removeItem(at: database)
     try files.copyItem(at: backup, to: database)
     let restored = try await MeetingStore.open(in: f.directory)

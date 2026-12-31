@@ -52,7 +52,7 @@ import CoreText
     }
 
     func testInlineLinksKeepSourceAndNativeNavigationAcrossSummaryNotesAndDocumentTheme() async throws {
-        let source = "Read [Linear I-264](https://linear.app/acme/issue/I-264) and https://github.com/acme/Meet\n\nTail"
+        let source = "Read [Linear I-264](https://linear.app/acme/issue/I-264) and https://github.com/acme/Since\n\nTail"
         for dark in [false, true] {
             for editable in [false, true] {
                 let configuration = editable ? DSMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
@@ -119,7 +119,7 @@ import CoreText
     }
 
     func testBareURLAndUntitledMarkdownLinkBothShowDomainAndCaretRestoresSource() async throws {
-        let source = "https://github.com/acme/Meet [https://linear.app/path](https://linear.app/path) [](https://localhost:8443/path)\n\nTail"
+        let source = "https://github.com/acme/Since [https://linear.app/path](https://linear.app/path) [](https://localhost:8443/path)\n\nTail"
         let (window, editor) = try await mount(source, configuration: DSMarkdownTheme.configuration(), editable: true, dark: true)
         defer { window.close() }
         XCTAssertEqual(try decorations(editor).compactMap { $0.content?.label?.string }, ["github.com", "linear.app", "localhost:8443"])

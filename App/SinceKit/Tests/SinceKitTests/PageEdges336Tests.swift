@@ -212,7 +212,7 @@ import XCTest
         let meetingRow: (any NSAccessibilityProtocol) -> Bool = { $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").contains("Venue walkthrough") }
         // Only a missing tree skips; a row without its participant button fails.
         guard UITestHelpers.accessible(host, meetingRow) != nil else {
-            throw XCTSkip("SwiftUI accessibility tree is unavailable in headless test runs; opt in with MEET_HOST_UI_TESTS=1")
+            throw XCTSkip("SwiftUI accessibility tree is unavailable in headless test runs; opt in with SINCE_HOST_UI_TESTS=1")
         }
         let avatar = try XCTUnwrap(UITestHelpers.accessible(host) { $0.accessibilityLabel() == people[0].displayName },
                                    "The meeting row is there, its participant button is not")

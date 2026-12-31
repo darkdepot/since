@@ -169,10 +169,10 @@ import XCTest
         XCTAssertThrowsError(try promises.addLink(url: "HTTPS://linear.app/acme/issue/I-203/shared-album", title: "", to: id)) {
             XCTAssertEqual($0 as? PromisesStoreError, .duplicateLink)
         }
-        try promises.addLink(url: "github.com/acme/meet/pull/80", title: "PR", to: id)
+        try promises.addLink(url: "github.com/acme/since/pull/80", title: "PR", to: id)
         let links = promises.links(try XCTUnwrap(promises.selectedPromise))
         XCTAssertEqual(links.count, 2)
-        XCTAssertEqual(links.last?.url, "https://github.com/acme/meet/pull/80")
+        XCTAssertEqual(links.last?.url, "https://github.com/acme/since/pull/80")
         XCTAssertNil(links.last?.linearIdentifier)
         promises.removeLink(try XCTUnwrap(links.last))
         XCTAssertEqual(promises.links(try XCTUnwrap(promises.selectedPromise)).count, 1)

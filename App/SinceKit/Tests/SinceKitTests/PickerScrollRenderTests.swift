@@ -8,12 +8,12 @@ import Darwin
     /// A/B the existing content shadow against the backing-shape pattern that
     /// DSMainPanel already uses. The grid/controller/glyph source are identical.
     func testMountedCollectionScrollCPUAndPostCloseRSS() async throws {
-        guard let variant = ProcessInfo.processInfo.environment["MEET_PICKER_SCROLL_RENDER"] else {
+        guard let variant = ProcessInfo.processInfo.environment["SINCE_PICKER_SCROLL_RENDER"] else {
             throw XCTSkip("Opt in to the mounted scroll/render comparison")
         }
         _ = NSApplication.shared
         let displayOnly = variant.hasSuffix("-display")
-        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SINCE_PICKER_ATLAS_DIRECTORY"]
             ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let note = NSHostingView(rootView: Text("Meeting notes").frame(width: 700, height: 640))
         note.frame.size = NSSize(width: 700, height: 640)

@@ -4,7 +4,7 @@ import Combine
 import GRDB
 @testable import SinceKit
 
-/// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path App/SinceKit --filter DatabaseWriteCostTests
+/// Diagnostic only: SINCE_WRITE_COST=1 swift test --package-path App/SinceKit --filter DatabaseWriteCostTests
 /// Uses temporary files and fake sources, never the owner's database or network.
 /// Thresholds are judged on a Release or Since Dev build outside the test sandbox.
 @MainActor final class DatabaseWriteCostTests: XCTestCase {
@@ -50,8 +50,8 @@ import GRDB
     private let paths = ["title", "description", "icon", "iconPicker", "notesAutosave", "pageExit", "calendarImport", "plaudImport"]
 
     func testRealWritePathsReportNormalAndDurableCosts() async throws {
-        guard ProcessInfo.processInfo.environment["MEET_WRITE_COST"] == "1" else {
-            throw XCTSkip("Opt in with MEET_WRITE_COST=1 to run the database write-cost benchmark")
+        guard ProcessInfo.processInfo.environment["SINCE_WRITE_COST"] == "1" else {
+            throw XCTSkip("Opt in with SINCE_WRITE_COST=1 to run the database write-cost benchmark")
         }
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-write-cost-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

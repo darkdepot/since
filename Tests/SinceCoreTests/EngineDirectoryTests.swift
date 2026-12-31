@@ -11,7 +11,7 @@ import Testing
         #expect(!files.isEmpty)
         for file in files {
             let source = try String(contentsOf: file, encoding: .utf8)
-            #expect(!source.contains("WHISPR_LOCAL_CALLS_ROOT") && !source.contains("environmentKey"), "\(target)/\(file.lastPathComponent)")
+            #expect(!source.contains("SINCE_RECORDINGS_ROOT") && !source.contains("environmentKey"), "\(target)/\(file.lastPathComponent)")
         }
     }
 }

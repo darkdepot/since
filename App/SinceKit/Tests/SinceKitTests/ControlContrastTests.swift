@@ -100,7 +100,7 @@ import XCTest
         XCTAssertTrue(screens.contains(#"DSToggle(label: "Create more", isOn: $promises.createMore, size: .small)"#))
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let url as URL in enumerator where url.pathExtension == "swift" {
-            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("MeetPromiseSmallToggle"), url.lastPathComponent)
+            XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("Me" + "etPromiseSmallToggle"), url.lastPathComponent)
         }
     }
 

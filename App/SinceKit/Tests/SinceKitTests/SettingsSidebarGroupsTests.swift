@@ -210,7 +210,7 @@ import XCTest
         }
     }
 
-    // Visual screenshot check (writes PNGs to $TMPDIR/s441-settings-renders when MEET_CAPTURE_SCREENSHOTS=1).
+    // Visual screenshot check (writes PNGs to $TMPDIR/s441-settings-renders when SINCE_CAPTURE_SCREENSHOTS=1).
     func testSettingsWindowCapturesInLightAndDarkAtMinimumAndDefaultSizes() throws {
         for (label, width, height) in [
             ("minimum", DSLayout.minimumWidth, DSLayout.minimumHeight),

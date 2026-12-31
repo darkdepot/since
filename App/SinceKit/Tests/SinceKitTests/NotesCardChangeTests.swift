@@ -86,16 +86,16 @@ import GRDB
         let event = meetingEvent("Follow", now.addingTimeInterval(-7200))
         try AgentSummaryTests().seed(db, event: event)
         let note = try AgentSummaryTests().note(db, "follow", at: event.start)
-        let meet = AppModel(source: ImportSource([[]]), database: db,
+        let app = AppModel(source: ImportSource([[]]), database: db,
             preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { self.now })
-        meet.selectedID = event.meetingID; meet.selectedTab = .notes
+        app.selectedID = event.meetingID; app.selectedTab = .notes
         let editor = NSTextView(); try model.mountTestEditor(editor, to: event.meetingID)
         editor.insertText("Unsaved", replacementRange: NSRange(location: 0, length: 0))
         try await db.autoLinkImported(noteID: note.id, events: [event], enabledIDs: ["a"])
-        for _ in 0..<100 where meet.selectedID != note.id { try await Task.sleep(for: .milliseconds(5)) }
-        meet.refreshFeed(now: now, timeZone: .gmt)
-        XCTAssertEqual(meet.selectedID, note.id); XCTAssertEqual(meet.selectedNote?.id, note.id)
-        XCTAssertEqual(meet.selectedTab, .notes)
+        for _ in 0..<100 where app.selectedID != note.id { try await Task.sleep(for: .milliseconds(5)) }
+        app.refreshFeed(now: now, timeZone: .gmt)
+        XCTAssertEqual(app.selectedID, note.id); XCTAssertEqual(app.selectedNote?.id, note.id)
+        XCTAssertEqual(app.selectedTab, .notes)
         XCTAssertEqual(try stored(db, note.id), "Unsaved")
     }
     func testBodyMoveFailureRollsBackTheLinkAndEveryRegisteredTableWithoutNotification() async throws {

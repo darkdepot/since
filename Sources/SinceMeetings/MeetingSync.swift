@@ -223,7 +223,7 @@ public struct SyncRecordingImportOutcome: Equatable, Sendable {
 extension MeetingStore {
     /// Checks every registered part file's SHA-256 and sample count (falling back to an intact
     /// local `packedAudio` copy, or a `.remote` packed track that has not been downloaded yet)
-    /// without calling `readPart` and without mutating `localcalls.sqlite` (U9, U11).
+    /// without calling `readPart` and without mutating `recordings.sqlite` (U9, U11).
     public func unreadableParts(for meeting: UUID) async throws -> Set<SyncUnreadablePart> {
         try await Self.io {
             let recording = try disk.snapshot(meeting)
@@ -486,7 +486,7 @@ extension MeetingStore {
 
     /// Exports one closed, processed recording's published run, `splitTables` (without `cutPieces`),
     /// speaker `people`, continuation `recordingJoins`, and `voiceFingerprints` (U5, U10).
-    /// Never modifies `localcalls.sqlite`, even when `unreadableParts` overlays unreadable gaps (U5, U8, U9).
+    /// Never modifies `recordings.sqlite`, even when `unreadableParts` overlays unreadable gaps (U5, U8, U9).
     public func exportSyncRecording(_ meeting: UUID,
                                     unreadableParts: Set<SyncUnreadablePart> = [],
                                     writer: String? = nil) async throws -> SyncRecordingSnapshot {
@@ -506,7 +506,7 @@ extension MeetingStore {
         }
     }
 
-    /// Atomically imports one published recording snapshot into `localcalls.sqlite` (U5, U7, U9, U10, U13).
+    /// Atomically imports one published recording snapshot into `recordings.sqlite` (U5, U7, U9, U10, U13).
     /// Re-issues database-assigned IDs (`assignments.id`, `voiceRejections.id`, `people.linkedAtAssignment`),
     /// skips unknown columns, applies schema defaults for missing columns, merges speaker edits and
     /// accepts matching `voiceFingerprints` without recomputation, and writes zero rows when identical.
@@ -807,7 +807,7 @@ extension MeetingDatabase {
         // U10: carry `voiceFingerprints` for the published run of non-synthetic meetings.
         // When unreadable parts are projected into gaps during export (e.g. original WAV deleted
         // with no packedAudio), project the exported `inputHash` for already-valid stored
-        // fingerprints without mutating `localcalls.sqlite` (AC3, U9, U10).
+        // fingerprints without mutating `recordings.sqlite` (AC3, U9, U10).
         let isSynthetic = try Int.fetchOne(db, sql: "SELECT 1 FROM syntheticVoiceMeetings WHERE meeting=?",
                                            arguments: [key]) != nil
         if !isSynthetic, try db.tableExists("voiceFingerprints") {
@@ -1152,7 +1152,7 @@ extension MeetingDatabase {
             } else if incomingTimelineInfo.stamp != .none,
                       incomingTimelineInfo.stamp.writer != (localWriter ?? ""),
                       (lastAccepted?.timelineSHA256 ?? lastAccepted?.contentSHA256) != incomingFingerprints.timelineSHA256 {
-                // Retry after a crash between Step 1 (`localcalls.sqlite`) and Step 2 (`meet.sqlite`):
+                // Retry after a crash between Step 1 (`recordings.sqlite`) and Step 2 (`since.sqlite`):
                 // local already matches a peer-authored incoming timeline that Since has not yet accepted,
                 // so still inform Since to finish applying the winning timeline metadata and retiring any
                 // losing local split parts (P1 #5). Never fires on speaker-only updates with identical timeline.

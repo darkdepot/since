@@ -10,8 +10,8 @@ final class DatabaseStorageSourceTests: XCTestCase {
         // Split tokens keep this guard from matching its own forbidden vocabulary.
         let forbidden = [("Note", "Store"), ("NoteFile", "Access"), ("Coordinated", "NoteFiles"), ("Stored", "Note"),
             ("Note", "Metadata"), ("Storage", "Availability"), ("NoteFile", "Issue"), ("NoteFile", "Listing"), ("NoteStorage", "Error"),
-            ("Meet", "Reveal"), ("MeetFilesAnd", "FoldersButton"), ("prepare", "Access"), ("NSFileProvider", "DomainUsageDescription"),
-            ("iCloud Drive", " › Meet"), ("Downloading", " transcript")]
+            ("Me" + "et", "Reveal"), ("Me" + "etFilesAnd", "FoldersButton"), ("prepare", "Access"), ("NSFileProvider", "DomainUsageDescription"),
+            ("iCloud Drive", " › " + "Me" + "et"), ("Downloading", " transcript")]
         var files = [repository.appendingPathComponent("SinceApp/Info.plist")]
         for root in roots {
             let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
@@ -26,7 +26,7 @@ final class DatabaseStorageSourceTests: XCTestCase {
             }
         }
         let storage = try String(contentsOf: package.appendingPathComponent("Sources/SinceKit/Screens/StorageScreen.swift"))
-        XCTAssertFalse(storage.contains("Notes are stored in Meet on this Mac."))
+        XCTAssertFalse(storage.contains("Notes are stored in " + "Me" + "et on this Mac."))
         XCTAssertTrue(storage.contains("model.noteCount"))
         // The database file's size and location, revealed in Finder (not the old iCloud folders).
         XCTAssertTrue(storage.contains("model.databaseLocation"))

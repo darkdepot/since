@@ -55,7 +55,7 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertLessThanOrEqual(instructions.unicodeScalars.count, 4096)
     }
     func testInitializationDoesNotNeedDatabaseAndMissingDatabaseToolGivesAction() throws {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("meet.sqlite")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("since.sqlite")
         let server = MCPServer(url: url)
         XCTAssertNotNil(try response(server, ["jsonrpc": "2.0", "id": 1, "method": "initialize"])["result"])
         let result = try response(server, ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_meetings"]])

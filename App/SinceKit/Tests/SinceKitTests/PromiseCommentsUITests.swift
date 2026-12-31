@@ -5,7 +5,7 @@ import PDFKit
 @testable import SinceKit
 
 /// Promise comments rendered in light and dark.
-/// MEET_CAPTURE_SCREENSHOTS=1 writes PNGs to $MEET_PROMISES_RENDER_DIR (or TMPDIR/promises-renders).
+/// SINCE_CAPTURE_SCREENSHOTS=1 writes PNGs to $SINCE_PROMISES_RENDER_DIR (or TMPDIR/promises-renders).
 @MainActor final class PromiseCommentsUITests: XCTestCase {
     func testCommentCardsRepliesAndComposerRenderInBothThemes() throws {
         let promises = PromisesPreview.commentsModel()
@@ -95,8 +95,8 @@ import PDFKit
                 } }
                 XCTAssertGreaterThan(content, 200, "Blank: \(name) \(scheme)")
             }
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
-                let directory = ProcessInfo.processInfo.environment["MEET_PROMISES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
+                let directory = ProcessInfo.processInfo.environment["SINCE_PROMISES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent("promises-renders")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

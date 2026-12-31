@@ -238,7 +238,7 @@ extension MeetingRecordingTests {
     }
 
     func testRecordFromOpenMeetingSelectsItsTranscript() async throws {
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
@@ -259,7 +259,7 @@ extension MeetingRecordingTests {
     }
 
     func testBackgroundAttachmentKeepsOpenMeetingAndNotesAcrossStaleFeedRefresh() async throws {
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         let controller = MeetingRecording(database: db, settings: settings())
         let (model, meeting) = try await openMeeting(in: db, controller: controller)
         let id = UUID()
@@ -278,7 +278,7 @@ extension MeetingRecordingTests {
     }
 
     func testCalendarMeetingLinkDraftSurvivesRecordingAttachInRealSplitWindow() async throws {
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         let (model, meeting) = try await openMeeting(in: db, controller: MeetingRecording(database: db, settings: settings()))
         let (win, host) = UITestHelpers.makeWindow(rootView: AppView(model: model).frame(width: 960, height: 640), width: 960, height: 640)
         defer { DSOpenPopovers.open.reversed().forEach { $0.dismiss() }; UITestHelpers.tearDownWindow(win) }
@@ -716,8 +716,8 @@ extension MeetingRecordingTests {
     }
 
     func testReleaseExcludesMarkedSyntheticAndReconcilesOrdinaryCallsOnceWithoutCalendarLinks() async throws {
-        let settings = try XCTUnwrap(RecordingSettings.live(bundleID: "io.darkdepot.meet", data: root.appending(path: "Meet")))
-        let catalog = try EngineDirectory(root: root.appending(path: "LocalCalls"))
+        let settings = try XCTUnwrap(RecordingSettings.live(bundleID: "io.darkdepot.since", data: root.appending(path: "Since")))
+        let catalog = try EngineDirectory(root: root.appending(path: "Since/Recordings"))
         let source = try await MeetingStore.open(in: catalog)
         let tagged = UUID(), ordinary = UUID(), second = UUID(), removed = UUID(), probeID = UUID()
         let probe = try EngineDirectory(root: catalog.probes.appending(path: "00F-Call-Fiction"))
@@ -745,7 +745,7 @@ extension MeetingRecordingTests {
         }
         try await source.close()
 
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         try await db.writer.write {
             try $0.execute(sql: "INSERT INTO deletedPlaudIDs(id,plaudID) VALUES (?,?)",
                            arguments: [RecordingNote.id(removed).uuidString, RecordingNote.source(removed)])
@@ -1758,7 +1758,7 @@ extension MeetingRecordingTests {
         for committed in [false, true] {
             let folder = root.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let path = folder.appending(path: "meet.sqlite")
+            let path = folder.appending(path: "since.sqlite")
             let db = try AppDatabase(url: path)
             let dir = try EngineDirectory(root: folder.appending(path: "audio"))
             let seed = try await MeetingStore.open(in: dir)

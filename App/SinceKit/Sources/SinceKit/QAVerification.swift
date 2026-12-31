@@ -17,26 +17,26 @@ public enum QAVerificationError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .missingDirectory:
-            "MEET_QA_DIR must be set to an absolute path for a temporary verification directory."
+            "SINCE_QA_DIR must be set to an absolute path for a temporary verification directory."
         case .relativeDirectory(let path):
-            "MEET_QA_DIR must be an absolute path: \(path)"
+            "SINCE_QA_DIR must be an absolute path: \(path)"
         case .forbiddenLocation(let path):
-            "MEET_QA_DIR cannot point to root, the home directory, or anything inside ~/Library: \(path)"
+            "SINCE_QA_DIR cannot point to root, the home directory, or anything inside ~/Library: \(path)"
         case .symlinkDirectory(let path):
-            "MEET_QA_DIR cannot be a symbolic link: \(path)"
+            "SINCE_QA_DIR cannot be a symbolic link: \(path)"
         case .notADirectory(let path):
-            "MEET_QA_DIR must point to a directory, not a file: \(path)"
+            "SINCE_QA_DIR must point to a directory, not a file: \(path)"
         case .nonEmptyDirectory(let path):
-            "MEET_QA_DIR must be an empty or non-existent directory: \(path)"
+            "SINCE_QA_DIR must be an empty or non-existent directory: \(path)"
         }
     }
 }
 
 /// Validated, isolated configuration for Debug-only UI verification launches.
 public struct QAVerificationConfiguration: Equatable, Sendable {
-    public static let modeEnvironmentKey = "MEET_QA_MODE"
-    public static let directoryEnvironmentKey = "MEET_QA_DIR"
-    public static let nowEnvironmentKey = "MEET_QA_NOW"
+    public static let modeEnvironmentKey = "SINCE_QA_MODE"
+    public static let directoryEnvironmentKey = "SINCE_QA_DIR"
+    public static let nowEnvironmentKey = "SINCE_QA_NOW"
     public static let readinessFilename = "ready.json"
     public static let buildCommitInfoKey = "SinceBuildCommit"
     /// Fixed reference moment (2026-11-18T14:30:00Z) so dates and relative labels match every run.

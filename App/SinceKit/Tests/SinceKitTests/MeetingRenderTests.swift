@@ -88,7 +88,7 @@ import GRDB
             // No 420 pt title cap; person, company and space pages draw this row with a summary under
             // the title and their own people; PageEdges336Tests checks the home row is unchanged otherwise.
             // Stable accessibility identifier for UI verification; the drawing is unchanged.
-            // Mechanical Meet* -> DS* symbol rename; the drawing is unchanged.
+            // Mechanical DS* symbol rename; the drawing is unchanged.
             ("struct DSNoteRow: View {", "struct DSGroupLabel", "07b49720cfb8e72660c3ff6ac59cae9e0a1b01e00e85f603e0b275cdee9fcf9d")
         ] {
             let lower = try XCTUnwrap(rows.range(of: start)?.lowerBound)

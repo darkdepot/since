@@ -52,14 +52,14 @@ struct GigaAMAudioTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"].map {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"].map {
         FileManager.default.fileExists(atPath: URL(filePath: $0).appending(path: "Models/GigaAMCoreML/tokens.json").path)
     } == true))
     func clientAcceptsAllThreePCMFormatsWithOnlyCoreMLPresent() async throws {
         let fm = FileManager.default, root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root.appending(path: "Models"), withIntermediateDirectories: true)
-        let kit = URL(filePath: try #require(ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"]))
+        let kit = URL(filePath: try #require(ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"]))
         let path = "Models/GigaAMCoreML"
         try fm.createSymbolicLink(at: root.appending(path: path), withDestinationURL: kit.appending(path: path))
         let client = RecognitionClient(kit: ModelKit(root: root))
@@ -73,11 +73,11 @@ struct GigaAMAudioTests {
         }
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"].map {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"].map {
         FileManager.default.fileExists(atPath: URL(filePath: $0).appending(path: "Models/GigaAMCoreML/tokens.json").path)
     } == true))
     func syntheticWordAcrossEncoderSeamIsRecognizedOnce() async throws {
-        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"]))
+        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"]))
         let (cuts, words) = try await TestCatalog.runBlocking {
             let recognizer = try GigaAMRecognizer(models: root.appending(path: "Models/GigaAMCoreML"))
             // eSpeak NG 1.52, Russian voice, default rate: «библиотека». No recorded audio.
@@ -103,11 +103,11 @@ struct GigaAMAudioTests {
         #expect(span.startUS < 9_000_000 && 9_000_000 < span.endUS)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"].map {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"].map {
         FileManager.default.fileExists(atPath: URL(filePath: $0).appending(path: "Models/GigaAMCoreML/tokens.json").path)
     } == true))
     func voicedSeamKeepsAQuieterWordBetweenPhrases() async throws {
-        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"]))
+        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"]))
         let texts = try await TestCatalog.runBlocking {
             let recognizer = try GigaAMRecognizer(models: root.appending(path: "Models/GigaAMCoreML"))
             let fixtures = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
@@ -126,11 +126,11 @@ struct GigaAMAudioTests {
         #expect(texts == sideWords + ["библиотека"] + sideWords)
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"].map {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"].map {
         FileManager.default.fileExists(atPath: URL(filePath: $0).appending(path: "Models/GigaAMCoreML/tokens.json").path)
     } == true))
     func disjointPausePreservesTheEndAndStartOfEachPhrase() async throws {
-        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"]))
+        let root = URL(filePath: try #require(ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"]))
         let repeats = 13
         let texts = try await TestCatalog.runBlocking {
             let recognizer = try GigaAMRecognizer(models: root.appending(path: "Models/GigaAMCoreML"))
@@ -149,11 +149,11 @@ struct GigaAMAudioTests {
         #expect(texts == Array(repeating: expected, count: repeats).flatMap { $0 })
     }
 
-    @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_GATE_SYNTHETIC_MODELS"] != nil))
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_GATE_SYNTHETIC_MODELS"] != nil))
     func compiledCPUHeadRecognizesFictionAndBoundsWords() throws {
         let env = ProcessInfo.processInfo.environment
-        let models = URL(filePath: try #require(env["WHISPR_GATE_SYNTHETIC_MODELS"]))
-        let wav = URL(filePath: try #require(env["WHISPR_GATE_SYNTHETIC_WAV"]))
+        let models = URL(filePath: try #require(env["SINCE_GATE_SYNTHETIC_MODELS"]))
+        let wav = URL(filePath: try #require(env["SINCE_GATE_SYNTHETIC_WAV"]))
         let recognizer = try GigaAMRecognizer(models: models)
         let empty = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString + ".wav")
         defer { try? FileManager.default.removeItem(at: empty) }

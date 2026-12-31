@@ -11,7 +11,7 @@ import Testing
     try manager.createDirectory(at: meeting.deletingLastPathComponent(), withIntermediateDirectories: true)
     let recording = Data([1, 2, 3])
     try recording.write(to: meeting)
-    let database = root.appending(path: "localcalls.sqlite")
+    let database = root.appending(path: "recordings.sqlite")
     try Data("fictional catalog".utf8).write(to: database)
     let digest = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     let models = [(ModelRole.recognition, "recognizer"), (.voices, "speakers"), (.echo, "cleaner")].map { role, name in

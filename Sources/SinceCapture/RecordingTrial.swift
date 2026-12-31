@@ -29,7 +29,7 @@ package actor RecordingTrial {
 
     package static func scenarioArgument(root: URL?) -> ProbeScenario? {
         guard let scenario = scenario(for: Array(CommandLine.arguments.dropFirst())),
-              Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "io.darkdepot.whispr.dev",
+              Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "io.darkdepot.since.dev",
               let root = root?.resolvingSymlinksInPath(),
               root.deletingLastPathComponent().standardizedFileURL.path ==
                 EngineDirectory.standardRoot.appending(path: "Probes").resolvingSymlinksInPath().standardizedFileURL.path,

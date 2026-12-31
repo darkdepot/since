@@ -125,8 +125,8 @@ xcodebuild build-for-testing \
 
 echo "Running Feed, Meeting, and Promises scenarios..."
 # Per `man xcodebuild`, TEST_RUNNER_* must be passed as environment variables before xcodebuild.
-TEST_RUNNER_MEET_QA_ROOT="$QA_ROOT" \
-TEST_RUNNER_MEET_QA_EXPECTED_COMMIT="$COMMIT" \
+TEST_RUNNER_SINCE_QA_ROOT="$QA_ROOT" \
+TEST_RUNNER_SINCE_QA_EXPECTED_COMMIT="$COMMIT" \
 xcodebuild test-without-building \
   -project "$PROJECT" \
   -scheme SinceUITests \
@@ -174,7 +174,7 @@ for ready_path in ready_files:
     for field in ("app", "bundleIdentifier", "version", "build", "commit"):
         if not str(ready.get(field, "")).strip():
             sys.exit(f"Readiness file {ready_path} missing required field: {field}")
-    if ready["bundleIdentifier"] != "io.darkdepot.meet.dev":
+    if ready["bundleIdentifier"] != "io.darkdepot.since.dev":
         sys.exit(f"Unexpected bundleIdentifier in {ready_path}: {ready['bundleIdentifier']}")
     if ready["commit"] != expected_commit:
         sys.exit(f"Readiness commit mismatch in {ready_path}: got {ready['commit']}, expected {expected_commit}")

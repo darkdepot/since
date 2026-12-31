@@ -242,8 +242,8 @@ import UniformTypeIdentifiers
                 }
                 XCTAssertGreaterThan(content, 200, "Blank main content: \(name) \(scheme)")
             }
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
-                let directory = ProcessInfo.processInfo.environment["MEET_SPACES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
+                let directory = ProcessInfo.processInfo.environment["SINCE_SPACES_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent("spaces-renders")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

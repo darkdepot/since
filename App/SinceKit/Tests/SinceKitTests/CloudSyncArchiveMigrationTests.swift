@@ -38,9 +38,9 @@ import SinceCore
 
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
-        let engineRoot = dir.appending(path: "LocalCalls")
+        let engineRoot = dir.appending(path: "Recordings")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
         let store = try await MeetingStore.open(in: EngineDirectory(root: engineRoot))
         let suite = "cloud-sync-archive-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -1029,7 +1029,7 @@ import SinceCore
             ]
         )
 
-        // Start a trim leaving splitJournal in pending-meet (`hasConflictingJournal == true`).
+        // Start a trim leaving splitJournal in pending-app (`hasConflictingJournal == true`).
         let op1 = UUID()
         let pendingTrim = try await macA.store.trimRecording(recID, .before, at: 2 * sec, operation: op1)
         let conflicting = try await macA.store.hasConflictingJournal(for: recID)

@@ -6,14 +6,14 @@ import Foundation
 
 /// The production identifier is the only identity allowed to open Since's data.
 public enum AppIdentity {
-    public static let releaseBundleIdentifier = "io.darkdepot.meet"
-    public static let devBundleIdentifier = "io.darkdepot.meet.dev"
-    public static let releaseDataDirectoryName = "Meet"
-    public static let devDataDirectoryName = "Meet Dev"
-    public static let devRecordingDirectoryName = "Whispr"
-    public static let databaseFileName = "meet.sqlite"
-    public static let reorderRowTypeIdentifier = "io.darkdepot.meet.reorder-row"
-    public static let unitTestingEnvironmentKey = "MEET_UNIT_TESTING"
+    public static let releaseBundleIdentifier = "io.darkdepot.since"
+    public static let devBundleIdentifier = "io.darkdepot.since.dev"
+    public static let releaseDataDirectoryName = "Since"
+    public static let devDataDirectoryName = "Since Dev"
+    public static let recordingsDirectoryName = "Recordings"
+    public static let databaseFileName = "since.sqlite"
+    public static let reorderRowTypeIdentifier = "io.darkdepot.since.reorder-row"
+    public static let unitTestingEnvironmentKey = "SINCE_UNIT_TESTING"
 
     public static func dataDirectory(forBundleIdentifier identifier: String?) -> URL {
         let name = identifier == releaseBundleIdentifier ? releaseDataDirectoryName : devDataDirectoryName

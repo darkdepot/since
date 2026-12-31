@@ -24,7 +24,7 @@ private struct FictionalCatalog {
         root = FileManager.default.temporaryDirectory.appending(path: "voices-test-\(UUID().uuidString)")
         _ = try TestCatalog.directory(at: root)
         FileManager.default.createFile(atPath: root.appending(path: "meetings.lock").path, contents: Data())
-        db = try DatabaseQueue(path: root.appending(path: "localcalls.sqlite").path)
+        db = try DatabaseQueue(path: root.appending(path: "recordings.sqlite").path)
     }
 
     @discardableResult

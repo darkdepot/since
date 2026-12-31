@@ -4,7 +4,7 @@ import GRDB
 
 /// Regression guards for the data/MCP paths at 2,000 cards (Debug build).
 /// Limits are generous (about 10x the measured cost) so a loaded machine stays green.
-/// `MEET_PERF_DB=<copy of meet.sqlite>` also prints the same numbers for a real database.
+/// `SINCE_PERF_DB=<copy of since.sqlite>` also prints the same numbers for a real database.
 @MainActor final class DataMCPPerformanceTests: XCTestCase {
     /// The fixture's newest recording, with a long transcript and a promise on it.
     static func fixture() throws -> (AppDatabase, card: UUID, promise: UUID) {
@@ -108,7 +108,7 @@ import GRDB
     }
 
     func testRealDatabaseNumbers() throws {
-        guard let path = ProcessInfo.processInfo.environment["MEET_PERF_DB"] else { throw XCTSkip("MEET_PERF_DB is not set") }
+        guard let path = ProcessInfo.processInfo.environment["SINCE_PERF_DB"] else { throw XCTSkip("SINCE_PERF_DB is not set") }
         // A private copy, migrated to this build like Since would (the given file is never written).
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("since-perf-\(UUID().uuidString).sqlite")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)

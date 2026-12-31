@@ -112,7 +112,7 @@ import GRDB
     func testClosedAppErrorNamesSinceOrSinceDev() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("app-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: root) }
-        let dev = root.appendingPathComponent("Meet Dev"), prod = root.appendingPathComponent("Meet")
+        let dev = root.appendingPathComponent("Since Dev"), prod = root.appendingPathComponent("Since")
         XCTAssertThrowsError(try AgentSocketClient(directory: dev).request(["operation": "ping"])) {
             XCTAssertEqual($0.localizedDescription, "Since Dev is not running. Open Since Dev and try again: writes and upcoming meetings need it.")
             XCTAssertEqual(($0 as? AgentChannelError)?.code, "open_since")
@@ -120,8 +120,8 @@ import GRDB
         XCTAssertThrowsError(try AgentSocketClient(directory: prod).request(["operation": "ping"])) {
             XCTAssertEqual($0.localizedDescription, "Since is not running. Open Since and try again: writes and upcoming meetings need it.")
         }
-        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev")), "Since Dev")
-        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet")), "Since")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since.dev")), "Since Dev")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since")), "Since")
     }
 
     // MARK: 10. The close card shows the agent's link
@@ -327,7 +327,7 @@ import GRDB
             }
         } }
         XCTAssertGreaterThan(maxX, minX, "\(name): glyphs render")
-        if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1", let png = bitmap.representation(using: .png, properties: [:]) {
+        if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1", let png = bitmap.representation(using: .png, properties: [:]) {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("inline-edit-geometry")
             try? FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try? png.write(to: root.appendingPathComponent("\(name)-\(scheme)-\(editing ? "editing" : "resting").png"))

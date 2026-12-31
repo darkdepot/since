@@ -226,7 +226,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     }
     @ObservationIgnored private var settings: UserDefaults?
     var defaults: UserDefaults { settings ?? .standard }
-    static let newestFirstKey = "meetInboxNewestFirst"
+    static let newestFirstKey = "inboxNewestFirst"
     /// New space sheet; nil when closed.
     public var draft: SpaceDraft?
     /// Delete space confirmation for this space; nil when closed.

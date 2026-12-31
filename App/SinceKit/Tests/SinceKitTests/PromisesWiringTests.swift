@@ -178,7 +178,7 @@ import GRDB
         let store = DatabasePromisesStore(database: db, now: { self.now })
         let model = PromisesModel(store: store, timeZone: .gmt, now: { self.now })
         let row = try db.createPromise(PromiseDraft(title: "X", direction: .owe, personName: "Лора")).promise
-        try model.addLink(url: "github.com/acme/meet/pull/80", title: "PR 80", to: row.id)
+        try model.addLink(url: "github.com/acme/since/pull/80", title: "PR 80", to: row.id)
         XCTAssertEqual(try db.promise(row.id)?.links.first?.title, "PR 80")
     }
 

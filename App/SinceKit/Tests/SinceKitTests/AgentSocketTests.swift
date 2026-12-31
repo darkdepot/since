@@ -6,8 +6,8 @@ final class AgentSocketTests: XCTestCase {
     func testProductionAndDevChannelsCanHoldIndependentLocksAndSockets() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("d-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: root) }
-        let production = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").lastPathComponent)
-        let dev = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev").lastPathComponent)
+        let production = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since").lastPathComponent)
+        let dev = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since.dev").lastPathComponent)
         let productionLease = try AgentInstanceLock(directory: production)
         let devLease = try AgentInstanceLock(directory: dev)
         let productionServer = try AgentSocketServer(lease: productionLease) { _ in ["ok": true, "app": "Since"] }
@@ -68,7 +68,7 @@ extension AgentSocketTests {
     /// Subprocess entry point, selected by -XCTest. Normal suite invocation does no work here.
     func testProcessLockContender() throws {
         let env = ProcessInfo.processInfo.environment
-        guard let path = env["MEET_LOCK_TEST"], let name = env["MEET_LOCK_NAME"] else { return }
+        guard let path = env["SINCE_LOCK_TEST"], let name = env["SINCE_LOCK_NAME"] else { return }
         let directory = URL(fileURLWithPath: path), fm = FileManager.default
         for _ in 0..<1000 {
             if fm.fileExists(atPath: directory.appendingPathComponent("start").path) { break }
@@ -103,7 +103,7 @@ extension AgentSocketTests {
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
             process.arguments = ["xctest", "-XCTest", "SinceKitTests.AgentSocketTests/testProcessLockContender", bundle.path]
             var env = ProcessInfo.processInfo.environment
-            env["MEET_LOCK_TEST"] = directory.path; env["MEET_LOCK_NAME"] = name
+            env["SINCE_LOCK_TEST"] = directory.path; env["SINCE_LOCK_NAME"] = name
             process.environment = env
             process.standardOutput = FileHandle.nullDevice; process.standardError = FileHandle.nullDevice
             try process.run()

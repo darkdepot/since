@@ -44,8 +44,8 @@ import SinceCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         let suite = "cloud-sync-plaud-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -232,8 +232,8 @@ import SinceCore
         let dirB = root.appending(path: "two-db-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -448,8 +448,8 @@ import SinceCore
             let dirB = root.appending(path: "conflict-\(suffix)-b")
             try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-            let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-            let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+            let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+            let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
 
             let server = ArchiveFakeCloudServer()
             let transportA = ArchiveFakeCloudTransport(server: server, clientID: "a-\(suffix)", enforceConflicts: true)
@@ -528,8 +528,8 @@ import SinceCore
         let dirB = root.appending(path: "del-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -698,7 +698,7 @@ import SinceCore
         ]
         XCTAssertEqual(events.value, expected, "AC4: PLAUD cards must interleave with audio meetings newest-first after new meetings")
 
-        // Verify PLAUD cards uploaded with empty audio and never created entries in localcalls.sqlite.
+        // Verify PLAUD cards uploaded with empty audio and never created entries in recordings.sqlite.
         let serverPlaudNewest = await server.record(named: plaudNewest.id.uuidString)
         let serverPlaudMiddle = await server.record(named: plaudMiddle.id.uuidString)
         XCTAssertEqual(serverPlaudNewest?.metadata?.audio, [])
@@ -998,8 +998,8 @@ import SinceCore
         let dirB = root.appending(path: "late-plaud-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -1084,7 +1084,7 @@ import SinceCore
     func testPlaudArchiveHandlesFutureMinReaderOwnCrashRecoveryAndAccountSwitch() async throws {
         let dirA = root.appending(path: "u9-edge-a")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
-        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "since.sqlite"))
 
         let hashA = CloudSyncAccountIdentity.hash(recordName: "_plaud-acct-a")
         let hashB = CloudSyncAccountIdentity.hash(recordName: "_plaud-acct-b")

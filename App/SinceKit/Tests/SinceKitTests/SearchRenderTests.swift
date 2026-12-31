@@ -142,7 +142,7 @@ import Combine
         for case let file as URL in files where file.pathExtension == "swift" {
             let source = try String(contentsOf: file)
             XCTAssertFalse(source.contains("Search is coming soon"), file.lastPathComponent)
-            XCTAssertFalse(source.contains("MeetSearchSoonButton"), file.lastPathComponent)
+            XCTAssertFalse(source.contains("Me" + "etSearchSoonButton"), file.lastPathComponent)
             XCTAssertFalse(source.contains("NSCursor"), file.lastPathComponent)
         }
     }

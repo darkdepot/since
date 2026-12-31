@@ -58,7 +58,7 @@ final class IconCatalogTests: XCTestCase {
             XCTAssertEqual(catalog.searchEmojis(query.uppercased()).count, count, query)
         }
         XCTAssertEqual(catalog.searchEmojis("ёлка"), catalog.searchEmojis("елка"))
-        XCTAssertEqual(catalog.searchEmojis("meeting"), catalog.searchEmojis("meet"))
+        XCTAssertEqual(catalog.searchEmojis("meeting"), catalog.searchEmojis("mee"))
         XCTAssertTrue(catalog.searchEmojis("eeting").isEmpty)
         XCTAssertTrue(catalog.searchEmojis("!!!").isEmpty)
     }

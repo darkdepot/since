@@ -7,7 +7,7 @@ import SinceMeetings
 
 /// Dev-only entry before the normal app session, calendar and Plaud sync.
 public struct RecordingProbe {
-    public static let commands = ["--whispr-pair", "--whispr-reference", "--whispr-load"]
+    public static let commands = ["--since-pair", "--since-reference", "--since-load"]
 
     enum Failure: String, Error {
         case invalidDirectory, modelsUnavailable, microphoneUnavailable, macAudioUnavailable
@@ -22,7 +22,7 @@ public struct RecordingProbe {
         guard bundleID == AppIdentity.devBundleIdentifier, data.lastPathComponent == AppIdentity.devDataDirectoryName else { throw Failure.invalidDirectory }
         // The final directory does not exist yet. Resolving the whole URL can miss a linked parent.
         var root = data.deletingLastPathComponent()
-        for name in [AppIdentity.devDataDirectoryName, AppIdentity.devRecordingDirectoryName, "Probes", id.uuidString] {
+        for name in [AppIdentity.devDataDirectoryName, AppIdentity.recordingsDirectoryName, "Probes", id.uuidString] {
             root.appendPathComponent(name, isDirectory: true)
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: root.path)) != nil {
                 throw Failure.invalidDirectory
@@ -37,15 +37,15 @@ public struct RecordingProbe {
             let root = try directory(for: id, bundleID: Bundle.main.bundleIdentifier, data: data)
             let fm = FileManager.default
             switch command {
-            case "--whispr-pair", "--whispr-load":
+            case "--since-pair", "--since-load":
                 try fm.createDirectory(at: root.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try fm.createDirectory(at: root, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-            case "--whispr-reference":
-                // The operator stages one closed, synthetic stand copy under Meet Dev.
+            case "--since-reference":
+                // The operator stages one closed, synthetic stand copy under Since Dev.
                 try checkReferenceDirectory(root)
             default: throw Failure.invalidDirectory
             }
-            if command == "--whispr-load" {
+            if command == "--since-load" {
                 do {
                     try await runLoadProbe(in: root)
                     appendLoadReport(in: root, line: "probeComplete=1")
@@ -57,12 +57,12 @@ public struct RecordingProbe {
                     throw error
                 }
             }
-            let kit = ModelKit(root: data.appending(path: AppIdentity.devRecordingDirectoryName))
+            let kit = ModelKit(root: data.appending(path: AppIdentity.recordingsDirectoryName))
             guard try await kit.readiness().allSatisfy(\.isReady) else { throw Failure.modelsUnavailable }
             let store = try await MeetingStore.open(in: EngineDirectory(root: root))
             let probe = Self(directory: root, store: store, queue: ProcessingQueue(store: store, kit: kit))
             do {
-                if command == "--whispr-pair" {
+                if command == "--since-pair" {
                     try await probe.pair()
                 } else {
                     try await probe.compareReference()

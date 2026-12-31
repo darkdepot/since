@@ -375,7 +375,7 @@ import PDFKit
 
         // Legacy persisted failure message containing package name is sanitized too.
         let legacyText = DSSyncSources.plaudFailureText(
-            SyncFailure(message: "The Plaud MCP tool was not found. Install @plaud-ai/mcp@0.3.14 globally, then reopen Meet.", date: now),
+            SyncFailure(message: "The Plaud MCP tool was not found. Install @plaud-ai/mcp@0.3.14 globally, then reopen Since.", date: now),
             now: now
         )
         XCTAssertTrue(legacyText.hasPrefix("Last sync failed "))

@@ -15,5 +15,5 @@
   {"pid": 603, "parent": 600, "responsible": 600, "application": "com.electron.wispr-flow.helper", "bundleID": "com.electron.wispr-flow.helper", "input": false, "output": false},
   {"pid": 700, "parent": 1, "responsible": 700, "application": "com.example.viewer"},
   {"pid": 701, "parent": 1, "responsible": 700, "application": "com.apple.WebKit.GPU", "bundleID": "com.apple.WebKit.GPU", "input": false, "output": false},
-  {"pid": 800, "parent": 1, "responsible": 800, "application": "io.darkdepot.meet", "bundleID": "io.darkdepot.meet", "input": false, "output": false}
+  {"pid": 800, "parent": 1, "responsible": 800, "application": "io.darkdepot.since", "bundleID": "io.darkdepot.since", "input": false, "output": false}
 ]

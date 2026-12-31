@@ -433,7 +433,7 @@ final class ProbeDeviceIO {
 
 /// Changes of the system preference are observations. The IOProc stays on its selected ID.
 final class ProbeDefaultInputMonitor {
-    private let queue = DispatchQueue(label: "Whispr.probe.default-input")
+    private let queue = DispatchQueue(label: "Since.probe.default-input")
     private let system = AudioObjectID(kAudioObjectSystemObject)
     private var key = address(kAudioHardwarePropertyDefaultInputDevice, kAudioObjectPropertyScopeGlobal)
     private let listener: AudioObjectPropertyListenerBlock
@@ -466,7 +466,7 @@ struct TapObservation: Sendable {
 /// Blocking HAL operations (including permission dialogs and teardown) stay off
 /// the microphone writer. Only the immutable stream handle and observations cross queues.
 actor ProbeSystemTap {
-    private let queue = DispatchSerialQueue(label: "Whispr.probe.system")
+    private let queue = DispatchSerialQueue(label: "Since.probe.system")
     nonisolated var unownedExecutor: UnownedSerialExecutor { queue.asUnownedSerialExecutor() }
     nonisolated let observation = OSAllocatedUnfairLock(initialState: TapObservation())
     private let markerSpeaker: AudioObjectID?
@@ -490,7 +490,7 @@ actor ProbeSystemTap {
 
     #if DEBUG
     /// The Dev microphone agent's nested app: Debug recordings keep it out of the Mac track whenever it starts.
-    static let agentMicBundleID = "io.darkdepot.whispr.agentmic"
+    static let agentMicBundleID = "io.darkdepot.since.agentmic"
     #endif
 
     static func makeDescription(excluding process: AudioObjectID) throws -> CATapDescription {
@@ -502,14 +502,14 @@ actor ProbeSystemTap {
         #endif
         if !bundleIDs.isEmpty { desc.bundleIDs = bundleIDs }
         desc.isPrivate = true
-        desc.name = "Whispr system audio"
+        desc.name = "Since system audio"
         desc.muteBehavior = .unmuted
         return desc
     }
 
     private func start() throws {
         var config: [String: Any] = [
-            kAudioAggregateDeviceNameKey: "Whispr system probe",
+            kAudioAggregateDeviceNameKey: "Since system probe",
             kAudioAggregateDeviceUIDKey: UUID().uuidString,
             kAudioAggregateDeviceIsPrivateKey: true,
             kAudioAggregateDeviceTapAutoStartKey: true

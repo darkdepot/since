@@ -3,12 +3,12 @@ import SinceKit
 
 final class SinceAppTests: XCTestCase {
     func testHostedAppMetadataAndLocalPackageLink() throws {
-        XCTAssertEqual(ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"], "1")
+        XCTAssertEqual(ProcessInfo.processInfo.environment[AppIdentity.unitTestingEnvironmentKey], "1")
         #if DEBUG
-        let expectedIdentifier = "io.darkdepot.meet.dev"
+        let expectedIdentifier = AppIdentity.devBundleIdentifier
         let expectedName = "Since Dev"
         #else
-        let expectedIdentifier = "io.darkdepot.meet"
+        let expectedIdentifier = AppIdentity.releaseBundleIdentifier
         let expectedName = "Since"
         #endif
         XCTAssertEqual(Bundle.main.bundleIdentifier, expectedIdentifier)
@@ -31,7 +31,7 @@ final class SinceAppTests: XCTestCase {
             let explanation = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: key) as? String)
             XCTAssertFalse(explanation.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, key)
             XCTAssertTrue(explanation.contains("Since"), key)
-            XCTAssertFalse(explanation.contains("Meet"), key)
+            XCTAssertFalse(explanation.contains("Me" + "et"), key)
         }
         let date = try XCTUnwrap(PlaudTime.parseUTC("2026-11-03T12:32:00"))
         XCTAssertEqual(PlaudTime.display(date, timeZone: try XCTUnwrap(TimeZone(identifier: "Etc/GMT-8"))), "2026-11-03 20:32")

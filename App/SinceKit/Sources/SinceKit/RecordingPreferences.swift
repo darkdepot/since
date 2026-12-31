@@ -31,11 +31,11 @@ struct RecordingDevices: Sendable, Equatable {
 
 @MainActor @Observable final class RecordingPreferences {
     enum Failure: Error { case microphoneUnavailable, microphoneDenied, macAudioDenied, outputUnavailable }
-    static let microphoneUIDKey = "meetRecordingMicrophoneUID"
-    static let outputUIDKey = "meetPlaybackOutputUID"
-    static let meetingRemindersKey = "meetMeetingReminders"
-    static let callDetectionKey = "meetCallDetection"
-    static let stopAutomaticallyKey = "meetStopAutomatically"
+    static let microphoneUIDKey = "recordingMicrophoneUID"
+    static let outputUIDKey = "playbackOutputUID"
+    static let meetingRemindersKey = "meetingReminders"
+    static let callDetectionKey = "callDetection"
+    static let stopAutomaticallyKey = "stopAutomatically"
     private let defaults: UserDefaults
     var microphoneUID: String? {
         didSet { defaults.set(microphoneUID, forKey: Self.microphoneUIDKey) }

@@ -20,15 +20,15 @@
     "install": [],
     "start": "bash App/scripts/qa-since.sh",
     "ready": {
-      "command": "python3 -c 'import json, os, pathlib, subprocess; out = pathlib.Path(os.environ.get(\"QA_OUTPUT_DIR\") or (pathlib.Path(os.environ.get(\"TMPDIR\", \"/tmp\")) / \"since-qa-output\")); p = out / \"ready.json\"; r = json.loads(p.read_text()); exp = subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"], text=True).strip(); assert r.get(\"bundleIdentifier\") == \"io.darkdepot.meet.dev\" and r.get(\"version\") and r.get(\"build\") and r.get(\"commit\") == exp, r; print(\"READY\", r[\"version\"], r[\"build\"], r[\"commit\"])'",
-      "identity": "Since Dev writes ready.json inside the isolated QA directory only after the main window is visible and synthetic data is loaded. It records bundleIdentifier (io.darkdepot.meet.dev), version, build, and commit (passed at build time via SINCE_BUILD_COMMIT=$(git rev-parse HEAD)); SinceUITests verifies the commit matches HEAD and exports feed.mp4, meeting.mp4, and promises.mp4."
+      "command": "python3 -c 'import json, os, pathlib, subprocess; out = pathlib.Path(os.environ.get(\"QA_OUTPUT_DIR\") or (pathlib.Path(os.environ.get(\"TMPDIR\", \"/tmp\")) / \"since-qa-output\")); p = out / \"ready.json\"; r = json.loads(p.read_text()); exp = subprocess.check_output([\"git\", \"rev-parse\", \"HEAD\"], text=True).strip(); assert r.get(\"bundleIdentifier\") == \"io.darkdepot.since.dev\" and r.get(\"version\") and r.get(\"build\") and r.get(\"commit\") == exp, r; print(\"READY\", r[\"version\"], r[\"build\"], r[\"commit\"])'",
+      "identity": "Since Dev writes ready.json inside the isolated QA directory only after the main window is visible and synthetic data is loaded. It records bundleIdentifier (io.darkdepot.since.dev), version, build, and commit (passed at build time via SINCE_BUILD_COMMIT=$(git rev-parse HEAD)); SinceUITests verifies the commit matches HEAD and exports feed.mp4, meeting.mp4, and promises.mp4."
     },
     "data": {
       "source": "synthetic",
-      "description": "Deterministic fictional dataset seeded through AppDatabase inside an explicit empty temporary MEET_QA_DIR with MEET_QA_MODE=1 (fixed reference time 2026-11-18T14:30:00Z UTC; fictional owner Nora Lin, people Owen Park, Maya Sato, Liam Brooks; 3 meetings with transcripts, summaries, and notes; 3 promises). Scenarios in scheme SinceUITests: Feed (testFeedScenario), Meeting (testMeetingScenario), and Promises (testPromisesScenario)."
+      "description": "Deterministic fictional dataset seeded through AppDatabase inside an explicit empty temporary SINCE_QA_DIR with SINCE_QA_MODE=1 (fixed reference time 2026-11-18T14:30:00Z UTC; fictional owner Nora Lin, people Owen Park, Maya Sato, Liam Brooks; 3 meetings with transcripts, summaries, and notes; 3 promises). Scenarios in scheme SinceUITests: Feed (testFeedScenario), Meeting (testMeetingScenario), and Promises (testPromisesScenario)."
     },
     "forbiddenActions": [
-      "Never read or modify ~/Library/Application Support/Meet, ~/Library/Application Support/Meet Dev, ~/Library/Application Support/LocalCalls, standard UserDefaults, or Keychain",
+      "Never read or modify ~/Library/Application Support/Since, ~/Library/Application Support/Since Dev, standard UserDefaults, or Keychain",
       "Never trigger EventKit calendar access, microphone or Mac audio capture, speech model downloads, Plaud login or sync, Sparkle updates, login item registration, or macOS permission prompts",
       "Never make external network requests or write outside the temporary QA directory and run workspace",
       "Never close unrelated user applications; inspect exported MP4 frames before publishing and discard any recording containing private windows or notifications"

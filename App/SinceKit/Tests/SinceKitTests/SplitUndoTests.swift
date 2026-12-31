@@ -660,7 +660,7 @@ extension PromiseQuoteSourcesTests {
         let second = try await rig.controller.editRecording(rig.recordingID, .split(at: 8_000_000))
         let p = try rig.db.createPromise(.init(title: "Soon deleted", direction: .owe, personName: "Clara Bell",
                                                cardID: RecordingNote.id(second), quote: secret, quoteAt: 2)).promise
-        let backup = rig.root.appending(path: "meet.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
+        let backup = rig.root.appending(path: "since.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
         let copy = try DatabaseQueue(path: backup.path)
         try rig.db.writer.backup(to: copy)
         try copy.close()

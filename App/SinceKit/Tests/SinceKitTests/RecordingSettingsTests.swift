@@ -70,29 +70,29 @@ import XCTest
 
     func testReleaseUsesStandardEngineLibraryOnlyWithReleaseIdentity() throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        let data = support.appending(path: "Meet")
-        let root = try XCTUnwrap(RecordingSettings.root(bundleID: "io.darkdepot.meet", data: data))
-        XCTAssertEqual(root.path, support.appending(path: "LocalCalls").path)
-        XCTAssertEqual(RecordingSettings.live(bundleID: "io.darkdepot.meet", data: data)?.voiceNamingEnabled, true)
-        XCTAssertNil(RecordingSettings.root(bundleID: "io.darkdepot.meet.dev", data: data))
+        let data = support.appending(path: "Since")
+        let root = try XCTUnwrap(RecordingSettings.root(bundleID: "io.darkdepot.since", data: data))
+        XCTAssertEqual(root.path, data.appending(path: "Recordings").path)
+        XCTAssertEqual(RecordingSettings.live(bundleID: "io.darkdepot.since", data: data)?.voiceNamingEnabled, true)
+        XCTAssertNil(RecordingSettings.root(bundleID: "io.darkdepot.since.dev", data: data))
         XCTAssertNil(RecordingSettings.root(bundleID: nil, data: data))
     }
 
     func testOnlySinceDevCanUseItsOwnRecordingDirectory() throws {
-        let dev = "io.darkdepot.meet.dev"
+        let dev = "io.darkdepot.since.dev"
         let data = AppIdentity.dataDirectory(forBundleIdentifier: dev)
         let root = try XCTUnwrap(RecordingSettings.root(bundleID: dev, data: data))
-        XCTAssertEqual(root.path, data.appending(path: "Whispr").path)
+        XCTAssertEqual(root.path, data.appending(path: "Recordings").path)
         XCTAssertEqual(RecordingSettings.live(bundleID: dev, data: data)?.voiceNamingEnabled, true)
-        XCTAssertNil(RecordingSettings.root(bundleID: "io.darkdepot.meet", data: data))
+        XCTAssertNil(RecordingSettings.root(bundleID: "io.darkdepot.since", data: data))
         XCTAssertNil(RecordingSettings.root(bundleID: nil, data: data))
         let temporary = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: temporary) }
-        let linked = temporary.appending(path: "Meet Dev")
+        let linked = temporary.appending(path: "Since Dev")
         try FileManager.default.createDirectory(at: linked, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: linked.appending(path: "Whispr"), withDestinationURL: temporary)
+        try FileManager.default.createSymbolicLink(at: linked.appending(path: "Recordings"), withDestinationURL: temporary)
         XCTAssertNil(RecordingSettings.root(bundleID: dev, data: linked))
-        XCTAssertNil(RecordingSettings.root(bundleID: dev, data: data.deletingLastPathComponent().appending(path: "Meet")))
+        XCTAssertNil(RecordingSettings.root(bundleID: dev, data: data.deletingLastPathComponent().appending(path: "Since")))
     }
 }
 

@@ -26,13 +26,8 @@ import SwiftUI
     static func plaudFailureReason(_ message: String) -> String {
         if message.contains("@plaud-ai/mcp")
             || message.contains("Node.js was not found")
-            || message == PlaudError.legacyToolSyncFailureMessage
-            || message == PlaudError.legacySinceToolSyncFailureMessage
-            || message == PlaudError.legacyToolSetupMessage {
+            || message == PlaudError.legacySinceToolSyncFailureMessage {
             return PlaudError.toolSyncFailureMessage
-        }
-        if message == PlaudError.legacyRateLimitedMessage {
-            return PlaudError.rateLimited.localizedDescription
         }
         return message
     }

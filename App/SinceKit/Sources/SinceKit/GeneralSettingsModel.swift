@@ -62,12 +62,12 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
     }
 }
 @MainActor public final class GeneralSettingsModel: ObservableObject {
-    public static let iCloudSyncEnabledKey = "meetICloudSyncEnabled"
-    public static let iCloudSyncDisabledReasonKey = "meetICloudSyncDisabledReason"
-    public static let summaryPromptKey = "meetSummaryPrompt"
-    public static let timeFormatKey = "meetTimeFormat"
-    public static let timeZoneKey = "meetTimeZone"
-    public static let appearanceKey = "meetAppearance"
+    public static let iCloudSyncEnabledKey = "iCloudSyncEnabled"
+    public static let iCloudSyncDisabledReasonKey = "iCloudSyncDisabledReason"
+    public static let summaryPromptKey = "summaryPrompt"
+    public static let timeFormatKey = "timeFormat"
+    public static let timeZoneKey = "timeZone"
+    public static let appearanceKey = "appearance"
 
     @Published public var summaryPrompt: String {
         didSet { defaults.set(summaryPrompt, forKey: Self.summaryPromptKey) }
@@ -125,10 +125,7 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
                 applyAppearance: @escaping (NSAppearance.Name?) -> Void = { _ in }) {
         self.defaults = defaults; self.login = login; self.iCloudSyncAvailable = iCloudSyncAvailable
         self.applyAppearance = applyAppearance
-        let savedPrompt = defaults.string(forKey: Self.summaryPromptKey)
-        summaryPrompt = (savedPrompt == nil || savedPrompt == SummaryPresentation.legacyDefaultPrompt)
-            ? SummaryPresentation.defaultPrompt
-            : savedPrompt!
+        summaryPrompt = defaults.string(forKey: Self.summaryPromptKey) ?? SummaryPresentation.defaultPrompt
         timeFormat = defaults.string(forKey: Self.timeFormatKey).flatMap(TimeFormat.init(rawValue:)) ?? .twentyFourHour
         let savedZone = defaults.string(forKey: Self.timeZoneKey) ?? ""
         timeZoneIdentifier = TimeZone(identifier: savedZone) == nil ? "" : savedZone

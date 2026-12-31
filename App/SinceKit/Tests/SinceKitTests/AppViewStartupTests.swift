@@ -24,14 +24,14 @@ import SinceCore
             let view = AppView(model: model, calendars: calendars, navigation: navigation)
             let shell = try UITestHelpers.renderedText(view.frame(width: DSWindowDimensions.minimumWidth, height: DSWindowDimensions.minimumHeight))
             let home = try UITestHelpers.renderedText(HomeScreen(model: model, calendars: calendars).frame(width: 700, height: 600))
-            XCTAssertTrue(shell.contains("Meetings") && shell.contains("Settings") && !shell.contains("Welcome to Meet"))
+            XCTAssertTrue(shell.contains("Meetings") && shell.contains("Settings") && !shell.contains("Welcome to " + "Me" + "et"))
             XCTAssertTrue(home.contains("No meetings yet") && !home.contains("Connect Plaud"))
             XCTAssertEqual(home.contains("Allow access"), entry.access == .notDetermined)
             XCTAssertEqual(home.contains("No upcoming meetings"), entry.access == .fullAccess)
             if entry.access == .notDetermined {
                 for (name, w, h) in [("home-empty-960x640", DSWindowDimensions.minimumWidth, DSWindowDimensions.minimumHeight),
                                      ("home-empty-1280x820", DSWindowDimensions.width, DSWindowDimensions.height)] {
-                    try UITestHelpers.capture(view, name: name, width: w, height: h, renderDirEnv: "MEET_STARTUP_RENDER_DIR", defaultDirName: "startup-renders")
+                    try UITestHelpers.capture(view, name: name, width: w, height: h, renderDirEnv: "SINCE_STARTUP_RENDER_DIR", defaultDirName: "startup-renders")
                 }
             }
         }
@@ -62,7 +62,7 @@ import SinceCore
         let home = try UITestHelpers.renderedText(HomeScreen(model: model, calendars: calendars).frame(width: 700, height: 600))
         let shell = try UITestHelpers.renderedText(AppView(model: model, calendars: calendars, navigation: navigation)
             .frame(width: DSWindowDimensions.minimumWidth, height: DSWindowDimensions.minimumHeight))
-        XCTAssertTrue(home.contains("No meetings yet") && home.contains("New recording") && !home.contains("Welcome to Meet"))
+        XCTAssertTrue(home.contains("No meetings yet") && home.contains("New recording") && !home.contains("Welcome to " + "Me" + "et"))
         XCTAssertTrue(shell.contains("New recording"))
         if let button = UITestHelpers.accessible(host, { $0.accessibilityLabel() == "New recording" || $0.accessibilityTitle() == "New recording" }) {
             XCTAssertTrue(button.accessibilityPerformPress())

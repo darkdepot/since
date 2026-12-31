@@ -94,7 +94,7 @@ import XCTest
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("i317-storage-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let url = folder.appendingPathComponent("meet.sqlite")
+        let url = folder.appendingPathComponent("since.sqlite")
         XCTAssertEqual(StorageUsage.bytes(at: url), 0, "no file yet")
         do {
             let db = try AppDatabase(url: url)

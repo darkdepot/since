@@ -2,13 +2,15 @@ import Foundation
 
 /// The data root can be isolated for probes without moving the Mac-wide recording lock.
 public struct EngineDirectory: Sendable {
-    public static let rootName = "LocalCalls"
-    public static let databaseFileName = "localcalls.sqlite"
+    public static let rootName = "Recordings"
+    public static let databaseFileName = "recordings.sqlite"
     public static let lockFileName = "meetings.lock"
     public static let probesName = "Probes"
 
     public static var standardRoot: URL {
-        URL.applicationSupportDirectory.appending(path: rootName, directoryHint: .isDirectory)
+        URL.applicationSupportDirectory
+            .appending(path: "Since", directoryHint: .isDirectory)
+            .appending(path: rootName, directoryHint: .isDirectory)
     }
 
     public let root: URL

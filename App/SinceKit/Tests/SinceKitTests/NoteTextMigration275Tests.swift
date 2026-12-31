@@ -44,7 +44,7 @@ final class NoteTextMigration275Tests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("text-migration-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let before: (schema: [Row], tables: [String: [Row]]) = try {
             let writer = try DatabaseQueue(path: url.path)
             try AppDatabase.migrator.migrate(writer, upTo: "v8-note-profiles")
@@ -119,7 +119,7 @@ final class NoteTextMigration275Tests: XCTestCase {
     @MainActor func testMCPServerStillDoesNotFindNotesDescriptionOrSummaryWords() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-text-search-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let app = try AppDatabase(url: url)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("mcp-text-search", "2026-11-03T08:00:00", title: "Legacy"), transcript: "legacy transcript"))
         let server = MCPServer(url: url)

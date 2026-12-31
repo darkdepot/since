@@ -20,7 +20,7 @@ All build, signing, notarization, packaging, and Sparkle appcast steps live in `
 | `APP_STORE_CONNECT_API_ISSUER_ID` | App Store Connect API Issuer ID (UUID). |
 | `SPARKLE_PRIVATE_ED_KEY` | Single-line Ed25519 private key exported with Sparkle `generate_keys -x`. Passed to `generate_appcast` via stdin only. |
 | `SPARKLE_PUBLIC_ED_KEY` | Matching 32-byte base64 Ed25519 public key embedded into `Since.app` (`SUPublicEDKey`). |
-| `ICLOUD_CONTAINER` | Optional (paired with `DEVELOPER_ID_PROFILE_BASE64`). CloudKit container identifier (for example, `iCloud.com.example.since`). Leave both unset to build without iCloud sync. |
+| `ICLOUD_CONTAINER` | Optional (paired with `DEVELOPER_ID_PROFILE_BASE64`). CloudKit container identifier (for Since: `iCloud.io.darkdepot.since`). Leave both unset to build without iCloud sync. |
 | `DEVELOPER_ID_PROFILE_BASE64` | Optional (paired with `ICLOUD_CONTAINER`). Base64-encoded macOS Developer ID provisioning profile (`base64 -i Since_Developer_ID.provisionprofile \| tr -d '\n'`). |
 
 ## Optional iCloud sync setup
@@ -29,7 +29,7 @@ Set both `ICLOUD_CONTAINER` and `DEVELOPER_ID_PROFILE_BASE64` in the `release` e
 
 ### 1. Create the Developer ID provisioning profile
 
-1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since (`io.darkdepot.meet`), enable **iCloud** with **CloudKit**, attach your iCloud container, and enable **Push Notifications** (required for the `com.apple.developer.aps-environment` entitlement used by CloudKit sync).
+1. In the Apple Developer portal (**Certificates, Identifiers & Profiles › Identifiers**), open the explicit macOS App ID for Since (`io.darkdepot.since`), enable **iCloud** with **CloudKit**, attach the Since iCloud container (`iCloud.io.darkdepot.since`), and enable **Push Notifications** (required for the `com.apple.developer.aps-environment` entitlement used by CloudKit sync).
 2. Under **Profiles**, create a **Developer ID** provisioning profile for macOS targeting that App ID and select the same `Developer ID Application` certificate stored in `DEVELOPER_ID_CERTIFICATE_P12_BASE64`.
 3. Download the `.provisionprofile` file, encode it without newlines (`base64 -i Since_Developer_ID.provisionprofile | tr -d '\n'`), and save it to `DEVELOPER_ID_PROFILE_BASE64` alongside `ICLOUD_CONTAINER`.
 
@@ -115,7 +115,16 @@ git push origin v1.0.0
    - Imports the Developer ID certificate into a temporary keychain (always deleted on exit), archives Release `Since.app` (`arm64`), and embeds `SUFeedURL=https://github.com/darkdepot/since/releases/latest/download/appcast.xml` and `SUPublicEDKey`.
    - Verifies code signatures across `Since.app`, every bundled helper in `Contents/Helpers`, and `Sparkle.framework`, submits a zip to Apple `notarytool --wait`, staples the notarization ticket to `Since.app`, and re-zips `Since.zip` after stapling.
    - Generates and signs `appcast.xml` with Sparkle `generate_appcast --ed-key-file -` (reading the private key from stdin).
-   - Creates a **draft** GitHub Release with `Since.zip` and `appcast.xml`, verifies both assets are attached, and publishes the release as `latest` only in the final step. Any earlier failure leaves the release invisible to users.
+   - Creates a **draft** GitHub Release with `Since.zip` and `appcast.xml`, verifies both assets are attached, and publishes the release as `latest` only in the final step (unless `RELEASE_HOLD` is set to `true`). Any earlier failure leaves the release invisible to users.
+
+## Holding a release as a draft (`RELEASE_HOLD`)
+
+If you want to build, sign, notarize, and upload a release without publishing it to automatic Sparkle updates yet (for example, while migrating existing Macs to a new bundle identifier or iCloud container):
+
+1. In GitHub **Settings › Secrets and variables › Actions › Variables** (at the repository level or in the `release` environment), create a variable named `RELEASE_HOLD` with the value `true`.
+2. Tag and push the release as usual (`vMAJOR.MINOR.PATCH`). The workflow runs `script/release.sh`, signs and notarizes `Since.app`, generates `appcast.xml`, and creates the **draft** GitHub Release with both assets attached, then skips the **Publish release** step so the release stays a draft and does not become `latest`.
+3. Download `Since.zip` directly from the draft release for staged installation.
+4. Once all Macs are ready to receive updates, publish the draft release as `latest` on GitHub and delete the `RELEASE_HOLD` variable (or unset it) so future releases publish automatically again.
 
 ## Local unsigned build
 
