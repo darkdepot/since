@@ -4,26 +4,26 @@ import SwiftUI
 // happened, «Undo» and its shortcut. Every undoable action shows it from `MeetUndo`;
 // the motion pass animates it here: in from the bottom edge, out the same way.
 
-enum MeetUndoToastMetrics {
-    static let bottom: CGFloat = MeetSpace.s300
+enum DSUndoToastMetrics {
+    static let bottom: CGFloat = DSSpace.s300
     static let maxWidth: CGFloat = 420
 }
 
-struct MeetUndoToast: View {
-    let undo: MeetUndo
+struct DSUndoToast: View {
+    let undo: AppUndo
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var shown: MeetUndo.Toast?
+    @State private var shown: AppUndo.Toast?
     @State private var presented = false
     @State private var clearTask: Task<Void, Never>?
-    private var hiddenOffset: CGFloat { MeetSize.controlLg + MeetUndoToastMetrics.bottom }
+    private var hiddenOffset: CGFloat { DSSize.controlLg + DSUndoToastMetrics.bottom }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             if let toast = undo.toast ?? shown {
-                MeetUndoToastCard(message: toast.message, working: toast.working, undo: undo.undoToast, close: { undo.dismiss(toast.id) })
+                DSUndoToastCard(message: toast.message, working: toast.working, undo: undo.undoToast, close: { undo.dismiss(toast.id) })
                     .onHover { undo.hold($0) }
-                    .padding(.bottom, MeetUndoToastMetrics.bottom).padding(.horizontal, MeetSpace.s200)
-                    .animation(presented ? MeetMotion.toastIn : MeetMotion.toastOut) { content in
+                    .padding(.bottom, DSUndoToastMetrics.bottom).padding(.horizontal, DSSpace.s200)
+                    .animation(presented ? DSMotion.toastIn : DSMotion.toastOut) { content in
                         content.opacity(presented ? 1 : 0).offset(y: presented || reduceMotion ? 0 : hiddenOffset)
                     }
                     .allowsHitTesting(undo.toast != nil).accessibilityHidden(undo.toast == nil)
@@ -48,42 +48,42 @@ struct MeetUndoToast: View {
 }
 
 /// The card alone (component gallery and the window's toast).
-struct MeetUndoToastCard: View {
+struct DSUndoToastCard: View {
     let message: String
     var working = false
     var undo: () -> Void = {}
     var close: () -> Void = {}
     var body: some View {
-        HStack(spacing: MeetSpace.s150) {
-            if working { MeetSpinner(color: .textSecondary) }
-            Text(message).meetText(.footnote).foregroundStyle(MeetColor.textPrimary.color).lineLimit(1).truncationMode(.middle)
+        HStack(spacing: DSSpace.s150) {
+            if working { DSSpinner(color: .textSecondary) }
+            Text(message).dsText(.footnote).foregroundStyle(DSColor.textPrimary.color).lineLimit(1).truncationMode(.middle)
             if !working { actions }
         }
         // The same height with or without the buttons.
-        .frame(minHeight: MeetSize.controlSm)
-        .padding(.leading, MeetSpace.s200).padding(.trailing, working ? MeetSpace.s200 : MeetSpace.s075)
-        .padding(.vertical, MeetSpace.s075)
-        .meetMaxWidth(MeetUndoToastMetrics.maxWidth)
-        .background(MeetColor.bgSurface.color, in: Capsule())
-        .overlay(Capsule().strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+        .frame(minHeight: DSSize.controlSm)
+        .padding(.leading, DSSpace.s200).padding(.trailing, working ? DSSpace.s200 : DSSpace.s075)
+        .padding(.vertical, DSSpace.s075)
+        .dsMaxWidth(DSUndoToastMetrics.maxWidth)
+        .background(DSColor.bgSurface.color, in: Capsule())
+        .overlay(Capsule().strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
         .contentShape(Capsule())
         .compositingGroup()
-        .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
-        .environment(\.meetSurface, .bgSurface)
+        .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
+        .environment(\.dsSurface, .bgSurface)
         .accessibilityElement(children: .contain).accessibilityLabel(message)
         .accessibilityIdentifier("undo-toast")
     }
 
     @ViewBuilder private var actions: some View {
         Button(action: undo) {
-            HStack(spacing: MeetSpace.s075) {
-                Text("Undo").meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
-                Text("⌘Z").meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+            HStack(spacing: DSSpace.s075) {
+                Text("Undo").dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
+                Text("⌘Z").dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
             }
-        }.buttonStyle(MeetButtonStyle(variant: .secondary, size: .sm, horizontalPadding: MeetSpace.s125))
+        }.buttonStyle(DSButtonStyle(variant: .secondary, size: .sm, horizontalPadding: DSSpace.s125))
             .fixedSize()
             .help("Undo (⌘Z)").accessibilityLabel("Undo").accessibilityIdentifier("undo-toast-undo")
-        MeetButton(variant: .ghost, size: .sm, icon: .actionClose, iconSize: MeetSize.iconSm, action: close)
+        DSButton(variant: .ghost, size: .sm, icon: .actionClose, iconSize: DSSize.iconSm, action: close)
             .accessibilityLabel("Dismiss").help("Dismiss")
     }
 }
@@ -102,5 +102,5 @@ private struct MaxWidthLayout: Layout {
     }
 }
 private extension View {
-    func meetMaxWidth(_ maxWidth: CGFloat) -> some View { MaxWidthLayout(maxWidth: maxWidth) { self } }
+    func dsMaxWidth(_ maxWidth: CGFloat) -> some View { MaxWidthLayout(maxWidth: maxWidth) { self } }
 }

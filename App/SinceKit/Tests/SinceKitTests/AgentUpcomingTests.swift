@@ -1,12 +1,12 @@
 import XCTest
 import GRDB
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentUpcomingTests: XCTestCase {
     let now = calendarDate("2026-11-11T12:00:00Z")
     func testLiveCalendarWindowFiltersNamesAndSummaryWithoutRequiringDatabaseRows() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ongoing = meetingEvent("ongoing", now.addingTimeInterval(-1800), title: "Встреча хранилища")
         let soon = meetingEvent("soon", now.addingTimeInterval(2 * 86400), title: "Встреча команды")
         let distant = meetingEvent("distant", now.addingTimeInterval(29 * 86400))
@@ -23,7 +23,7 @@ import Darwin
         try await db.link(noteID: recording.id, to: ongoing)
         _ = try await db.setSummary(id: recording.id, markdown: "Live summary")
         let service = AgentMeetingService(database: db, calendars: calendars)
-        for invalid: [String: Any] in [["protocol": 999, "migration": MeetDatabase.latestMigration], ["protocol": AgentChannel.version, "migration": "future"], ["protocol": true, "migration": MeetDatabase.latestMigration]] {
+        for invalid: [String: Any] in [["protocol": 999, "migration": AppDatabase.latestMigration], ["protocol": AgentChannel.version, "migration": "future"], ["protocol": true, "migration": AppDatabase.latestMigration]] {
             do { _ = try await service.respond(invalid.merging(["operation": "set_summary", "meeting": recording.id.uuidString, "content": "Must not change"]) { a, _ in a }); XCTFail("Mismatched writer accepted") } catch {}
             XCTAssertEqual(try db.summary(recording.id)?.body, "Live summary")
         }
@@ -40,7 +40,7 @@ import Darwin
         XCTAssertEqual(reads.first?.1, ["a"])
         let all = try await service.respond(["operation": "upcoming", "days": 30])
         XCTAssertTrue(try XCTUnwrap(all["meetings"] as? [[String: Any]]).contains { $0["id"] as? String == distant.meetingID.uuidString })
-        for invalid: [String: Any] in [["days": 31], ["days": 0], ["days": true], ["days": 1.5], ["to": MeetDatabase.timestamp(now.addingTimeInterval(31 * 86400))]] {
+        for invalid: [String: Any] in [["days": 31], ["days": 0], ["days": true], ["days": 1.5], ["to": AppDatabase.timestamp(now.addingTimeInterval(31 * 86400))]] {
             do { _ = try await service.respond(invalid.merging(["operation": "upcoming"]) { a, _ in a }); XCTFail("Accepted \(invalid)") } catch {}
         }
         _ = try await service.respond(["operation": "upcoming", "days": 1])
@@ -51,14 +51,14 @@ import Darwin
     func testUpcomingCursorsSurviveCompletionAndManyConcurrentLists() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("c-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let source = MeetingTestSource([meetingEvent("first", now), meetingEvent("second", now.addingTimeInterval(3600))])
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now))
         let service = AgentMeetingService(database: db, calendars: calendars)
         let lease = try AgentInstanceLock(directory: directory)
         let socket = try AgentSocketServer(lease: lease) { try await service.respond($0) }
         defer { socket.stop() }
-        let s = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let s = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
         func call(_ cursor: String? = nil) async throws -> [String: Any] {
             var args: [String: Any] = ["when": "upcoming", "limit": 1]
             if let cursor { args["cursor"] = cursor }
@@ -88,7 +88,7 @@ import Darwin
     func testMCPUsesSocketForSaveAndUpcomingFreezesAppListAndFallsBackForMissingMeeting() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("u-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = (0..<4).map { meetingEvent("future-\($0)", now.addingTimeInterval(Double($0 + 1) * 3600), title: "Встреча \($0)") }
         let source = MeetingTestSource(events)
         let defaults = UserDefaults(suiteName: UUID().uuidString)!
@@ -98,7 +98,7 @@ import Darwin
         let socket = try AgentSocketServer(lease: lease) { try await service.respond($0) }
         defer { socket.stop() }
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "write", name: "Stored", start: now.addingTimeInterval(-3600), duration: 60), transcript: "Read text"))
-        let s = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let s = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
         func call(_ name: String, _ args: [String: Any]) async throws -> [String: Any] {
             try await Task.detached { try s.call(name, args) }.value
         }
@@ -147,7 +147,7 @@ extension AgentUpcomingTests {
     func testSlowUpcomingExceedsOldFiveSecondBudgetWithoutFailing() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("slow-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("slow-calendar", now.addingTimeInterval(3600))
         let source = MeetingTestSource([event])
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now))
@@ -158,7 +158,7 @@ extension AgentUpcomingTests {
             return try await service.respond(request)
         }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
         let result = try await Task.detached { try server.call("list_meetings", ["when": "upcoming"]) }.value
         XCTAssertEqual((result["meetings"] as? [[String: Any]])?.first?["id"] as? String, event.meetingID.uuidString)
     }
@@ -166,7 +166,7 @@ extension AgentUpcomingTests {
     func testLostSummaryAcknowledgementReportsUnknownOutcomeAndNeverRetriesWrite() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ack-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try PlaudRecording(id: "lost-ack", name: "Acknowledgement", start: now, duration: 60)
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Stored"))
         let calendars = CalendarModel(source: MeetingTestSource(), preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now))
@@ -192,7 +192,7 @@ extension AgentUpcomingTests {
             XCTAssertEqual(error.code, "outcome_unknown")
             for term in ["get_meeting", "writtenAt", "save_summary", "blindly"] { XCTAssertTrue(error.message.contains(term)) }
         }
-        let reader = MeetMCPServer(database: db)
+        let reader = MCPServer(database: db)
         let details = try reader.call("get_meeting", ["meeting": note.id.uuidString])
         XCTAssertEqual(details["summary"] as? String, "Committed exactly once")
         XCTAssertNotNil(details["writtenAt"])

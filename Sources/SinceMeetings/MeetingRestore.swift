@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 extension MeetingStore {
     public func restorePiece(_ piece: UUID, to meeting: UUID, operation: UUID,
@@ -51,7 +51,7 @@ extension MeetingStore {
                     try db.execute(sql: "UPDATE splitJournal SET state='pending-meet',people=? WHERE id=?",
                                    arguments: [try JSONEncoder().encode([String: String]()), operation.uuidString])
                     return PendingSplit(kind: .restore, operation: operation, source: meeting, meetingID: piece,
-                                        cutUS: 0, people: [:], meetRejected: false)
+                                        cutUS: 0, people: [:], appRejected: false)
                 }
             } catch {
                 try disk.db.writeWithoutTransaction {

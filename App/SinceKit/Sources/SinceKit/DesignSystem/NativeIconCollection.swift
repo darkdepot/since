@@ -15,14 +15,14 @@ import CoreText
     init(_ emoji: String) {
         image = nil
         sourceRect = nil
-        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, MeetSize.iconLg, nil)
+        let font = CTFontCreateWithName("AppleColorEmoji" as CFString, DSSize.iconLg, nil)
         let line = CTLineCreateWithAttributedString(NSAttributedString(string: emoji,
             attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
         self.line = line
         var ascent: CGFloat = 0, descent: CGFloat = 0
         let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-        origin = CGPoint(x: (MeetIconPickerMetrics.cell - width) / 2,
-                         y: (MeetIconPickerMetrics.cell - ascent - descent) / 2 + descent)
+        origin = CGPoint(x: (DSIconPickerMetrics.cell - width) / 2,
+                         y: (DSIconPickerMetrics.cell - ascent - descent) / 2 + descent)
     }
     func draw(in context: CGContext) {
         context.saveGState()
@@ -30,7 +30,7 @@ import CoreText
             // Software snapshots still crop; the live layer path below shares
             // one atlas image and changes only its texture coordinates.
             let cropped = sourceRect.flatMap { image.cropping(to: $0) } ?? image
-            context.draw(cropped, in: CGRect(x: 0, y: 0, width: MeetIconPickerMetrics.cell, height: MeetIconPickerMetrics.cell))
+            context.draw(cropped, in: CGRect(x: 0, y: 0, width: DSIconPickerMetrics.cell, height: DSIconPickerMetrics.cell))
         } else if let line {
             context.textMatrix = .identity; context.textPosition = origin
             CTLineDraw(line, context)
@@ -125,8 +125,8 @@ struct NativeIconCollection: NSViewRepresentable {
     func makeCoordinator() -> IconPickerCollectionController { IconPickerCollectionController() }
     func makeNSView(context: Context) -> NSScrollView { context.coordinator.makeScrollView() }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? MeetIconPickerMetrics.width,
-               height: min(proposal.height ?? MeetIconPickerMetrics.contentHeight, MeetIconPickerMetrics.contentHeight))
+        CGSize(width: proposal.width ?? DSIconPickerMetrics.width,
+               height: min(proposal.height ?? DSIconPickerMetrics.contentHeight, DSIconPickerMetrics.contentHeight))
     }
     func updateNSView(_ view: NSScrollView, context: Context) {
         switch content {
@@ -399,7 +399,7 @@ struct NativeIconCollection: NSViewRepresentable {
         defer { CATransaction.commit() }
         effectiveAppearance.performAsCurrentDrawingAppearance {
             layer.cornerRadius = 6
-            layer.backgroundColor = current || hovered || keyboardSelected ? NSColor(MeetColor.bgActive.color).cgColor : NSColor.clear.cgColor
+            layer.backgroundColor = current || hovered || keyboardSelected ? NSColor(DSColor.bgActive.color).cgColor : NSColor.clear.cgColor
             layer.contentsGravity = .resize
             layer.contentsScale = CGFloat(EmojiAtlasManifest.scale)
             layer.contentsRect = glyph?.contentsRect ?? CGRect(x: 0, y: 0, width: 1, height: 1)
@@ -431,7 +431,7 @@ struct NativeIconCollection: NSViewRepresentable {
     override func accessibilityPerformPress() -> Bool { guard let press else { return false }; press(); return true }
     override func draw(_ dirtyRect: NSRect) {
         if current || hovered || keyboardSelected {
-            NSColor(MeetColor.bgActive.color).setFill()
+            NSColor(DSColor.bgActive.color).setFill()
             NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
         }
         if let context = NSGraphicsContext.current?.cgContext {
@@ -450,8 +450,8 @@ struct NativeIconCollection: NSViewRepresentable {
     func configure(title: String, top: CGFloat) {
         self.top = top
         let paragraph = NSMutableParagraphStyle(); paragraph.minimumLineHeight = 20; paragraph.maximumLineHeight = 20
-        text = NSAttributedString(string: title, attributes: [.font: MeetTypography.font(size: 14, weight: MeetWeight.regular) as NSFont,
-            .foregroundColor: NSColor(MeetColor.textSecondary.color), .kern: MeetType.footnote.tracking, .paragraphStyle: paragraph])
+        text = NSAttributedString(string: title, attributes: [.font: DSTypography.font(size: 14, weight: DSWeight.regular) as NSFont,
+            .foregroundColor: NSColor(DSColor.textSecondary.color), .kern: DSType.footnote.tracking, .paragraphStyle: paragraph])
         setAccessibilityElement(true); setAccessibilityRole(.staticText); setAccessibilityLabel(title)
         needsDisplay = true
     }

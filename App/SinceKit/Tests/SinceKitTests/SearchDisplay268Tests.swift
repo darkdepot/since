@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import PDFKit
 import CoreText
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchDisplay268Tests: XCTestCase {
     func testMarkdownAcrossRunsRetainsOnlyTheMatchedVisibleCharacters() {
@@ -41,14 +41,14 @@ import CoreText
                        "…Speaker and **code**…")
         let snippet = SearchText("`**literal**` and #general").displayPlainText
         let result = NoteSearchResult(id: UUID(), title: SearchText("Title"), snippet: snippet, start: "")
-        XCTAssertEqual(MeetSearchResult(result: result, day: "Today", time: "11:59 PM").accessibilityText,
+        XCTAssertEqual(DSSearchResult(result: result, day: "Today", time: "11:59 PM").accessibilityText,
                        "Title, **literal** and #general, Today, 11:59 PM")
     }
 
     func testSearchAccessibilityLabelIsCleanAndSingleLine() {
         let result = NoteSearchResult(id: UUID(), title: SearchText("Calendar\nname"),
             snippet: SearchText("**Speaker 2** · 48:14\n# Fees\n- [Pricing](https://example.com)").displayPlainText, start: "")
-        let row = MeetSearchResult(result: result, day: "Today", time: "11:59 PM")
+        let row = DSSearchResult(result: result, day: "Today", time: "11:59 PM")
         XCTAssertEqual(row.accessibilityText, "Calendar name, Speaker 2 · 48:14 Fees Pricing, Today, 11:59 PM")
         XCTAssertFalse(row.accessibilityText.contains("\n"))
         XCTAssertFalse(row.accessibilityText.contains("**"))
@@ -142,8 +142,8 @@ import CoreText
         XCTAssertGreaterThan(runs.count, 1, "Emoji must exercise real CoreText font fallback")
         var boundary = CGPoint.zero
         CTRunGetPositions(runs[1], CFRange(location: 0, length: 1), &boundary)
-        let base = MeetColor.nsColor(hex: MeetColor.bgSurface.hex(dark: true)!)
-        let accent = MeetColor.nsColor(hex: MeetColor.searchHighlight.hex(dark: true)!)
+        let base = DSColor.nsColor(hex: DSColor.bgSurface.hex(dark: true)!)
+        let accent = DSColor.nsColor(hex: DSColor.searchHighlight.hex(dark: true)!)
         let context = try XCTUnwrap(CGContext(data: nil, width: 180, height: 20, bitsPerComponent: 8, bytesPerRow: 720,
             space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         context.setFillColor(base.cgColor); context.fill(CGRect(x: 0, y: 0, width: 180, height: 20))
@@ -176,9 +176,9 @@ import CoreText
                 let result = NoteSearchResult(id: UUID(), title: SearchText(String(repeating: "Calendar title ", count: 20)),
                     snippet: SearchText(String(repeating: "Very long fees snippet ", count: 20)), start: "", icon: icon, tileColor: .purple)
                 var frames: [String: CGRect] = [:]
-                let row = MeetSearchResult(result: result, day: "Today", time: "11:59 PM", highlighted: true)
-                    .environment(\.meetMeasureToolbarGlyphs, true)
-                    .overlayPreferenceValue(MeetShellBounds.self) { anchors in GeometryReader { proxy in
+                let row = DSSearchResult(result: result, day: "Today", time: "11:59 PM", highlighted: true)
+                    .environment(\.dsMeasureToolbarGlyphs, true)
+                    .overlayPreferenceValue(DSShellBounds.self) { anchors in GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
                     }}
@@ -194,13 +194,13 @@ import CoreText
                 XCTAssertEqual(600 - timeFrame.maxX, 12, accuracy: 0.01)
                 XCTAssertEqual(timeFrame.height, 36, accuracy: 0.01)
                 let timeReference = try render(VStack(alignment: .trailing, spacing: 0) {
-                    Text("Today").meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
-                    Text("11:59 PM").meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    Text("Today").dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
+                    Text("11:59 PM").dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                 }.fixedSize(), scheme: scheme, width: timeFrame.width, height: 36)
                 // Inter's colon is extracted as a private-use glyph in PDFKit.
                 XCTAssertTrue(timeReference.text.contains("11") && timeReference.text.contains("59 PM"), timeReference.text)
                 let timeWidth = ("11:59 PM" as NSString).size(withAttributes: [
-                    .font: MeetTypography.font(size: 13, weight: MeetWeight.regular), .kern: -0.04]).width
+                    .font: DSTypography.font(size: 13, weight: DSWeight.regular), .kern: -0.04]).width
                 XCTAssertGreaterThanOrEqual(timeFrame.width, timeWidth)
                 for y in 0..<36 { for x in 0..<Int(timeFrame.width) {
                     XCTAssertEqual(pixel(shot.bitmap, x + Int(timeFrame.minX), y + Int(timeFrame.minY)),
@@ -208,7 +208,7 @@ import CoreText
                 }}
                 XCTAssertTrue(shot.text.contains("…"), shot.text)
                 // Compare the actual row crop to the shared icon, including its own hex color.
-                let reference = try render(MeetNoteIcon(title: result.title.text, icon: icon, tileColor: .purple), scheme: scheme, width: 28, height: 28)
+                let reference = try render(DSNoteIcon(title: result.title.text, icon: icon, tileColor: .purple), scheme: scheme, width: 28, height: 28)
                 for y in 0..<28 { for x in 0..<28 {
                     XCTAssertEqual(pixel(shot.bitmap, x + 12, y + 10), pixel(reference.bitmap, x, y), "\(scheme) \(icon) \(x),\(y)")
                 }}
@@ -251,7 +251,7 @@ import CoreText
 
     private struct Shot { let bitmap: NSBitmapImageRep; let text: String }
     private func render<V: View>(_ view: V, scheme: ColorScheme, width: CGFloat, height: CGFloat) throws -> Shot {
-        let content = view.frame(width: width, height: height).background(MeetColor.bgHover.color).environment(\.colorScheme, scheme)
+        let content = view.frame(width: width, height: height).background(DSColor.bgHover.color).environment(\.colorScheme, scheme)
         let renderer = ImageRenderer(content: content); renderer.scale = 1
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
         let data = NSMutableData(); let consumer = try XCTUnwrap(CGDataConsumer(data: data))

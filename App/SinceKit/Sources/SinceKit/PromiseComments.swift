@@ -77,7 +77,7 @@ enum PromiseCommentLimit {
     static let body = 10_000
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static func registerPromiseCommentsMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v16-promise-comments") { db in
             // Forward only, starts empty. One level of replies (parentID is a top-level

@@ -1,7 +1,7 @@
 #if DEBUG
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// Explicit debug-only entry in a disposable temporary catalog. No HAL device opens.
 package enum RecordingFixture {

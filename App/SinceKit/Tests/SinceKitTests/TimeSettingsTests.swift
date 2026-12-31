@@ -1,14 +1,14 @@
 import XCTest
 import AppKit
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class TimeSettingsTests: XCTestCase {
     func testHomeTimeColumnFitsLongestTwelveHourValue() throws {
-        let time = Text("11:59 PM").meetText(.body).monospacedDigit().lineLimit(1).fixedSize()
+        let time = Text("11:59 PM").dsText(.body).monospacedDigit().lineLimit(1).fixedSize()
         let image = try XCTUnwrap(ImageRenderer(content: time).cgImage)
         // Person, company and space pages draw the same row and time column.
-        XCTAssertGreaterThanOrEqual(MeetSize.noteTime, CGFloat(image.width))
+        XCTAssertGreaterThanOrEqual(DSSize.noteTime, CGFloat(image.width))
     }
 
     func testSettingsPersistAndInvalidStoredValuesUsePreviousDefaults() {
@@ -56,12 +56,12 @@ import SwiftUI
 
     func testHomeRegroupsDaysAndTodayLabelWithoutChangingSavedDatesOrTranscript() async throws {
         let now = calendarDate("2026-11-04T10:00:00Z")
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         _ = try store.save(recording: syntheticRecord("before-midnight", "2026-11-03T23:30:00"), transcript: "**Speaker 1** · 2:15\nHello\n")
         _ = try store.save(recording: syntheticRecord("after-midnight", "2026-11-04T00:30:00"), transcript: "Hello")
         let saved = try store.notes().map(\.date)
         let settings = GeneralSettingsModel(defaults: defaults(), login: FakeLoginController())
-        let model = MeetModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
         model.configureTimeSettings(settings)
         XCTAssertEqual(model.days.count, 2)
         XCTAssertEqual(model.searchDay(model.days[0].date), "Today")
@@ -92,7 +92,7 @@ import SwiftUI
         settings.timeZoneIdentifier = "Asia/Tokyo"
         settings.timeFormat = .twelveHour
         XCTAssertEqual(calendars.days.first?.date, calendarDate("2026-11-04T15:00:00Z"))
-        XCTAssertEqual(MeetUpcomingMeetingRow(event: event, timeZone: calendars.displayTimeZone, timeFormat: calendars.timeFormat).timeRange, "8:30 AM – 9:30 AM")
+        XCTAssertEqual(DSUpcomingMeetingRow(event: event, timeZone: calendars.displayTimeZone, timeFormat: calendars.timeFormat).timeRange, "8:30 AM – 9:30 AM")
         clock.timeZone = TimeZone(identifier: "Etc/GMT-8")!
         await calendars.refresh()
         model.configureMeetings(calendars)
@@ -120,8 +120,8 @@ import SwiftUI
         await source.setTranscript(included.id, [syntheticTranscript()])
         let calendarSource = FakeCalendarSource()
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-86400))
-        let store = try MeetDatabase(url: nil)
-        let model = MeetModel(source: source, database: store, preferences: preferences, timeZone: systemZone, now: { now })
+        let store = try AppDatabase(url: nil)
+        let model = AppModel(source: source, database: store, preferences: preferences, timeZone: systemZone, now: { now })
         let calendars = CalendarModel(source: calendarSource, preferences: CalendarPreferences(defaults: defaults()), clock: FakeCalendarClock(now, timeZone: systemZone))
         let settings = GeneralSettingsModel(defaults: defaults(), login: FakeLoginController())
         model.configureTimeSettings(settings)
@@ -143,7 +143,7 @@ import SwiftUI
     }
 
     func testTimezoneOptionsContainAllSystemIdentifiersAndCurrentUTCOffsets() throws {
-        let options = MeetTimeZoneOption.options(at: calendarDate("2026-11-04T12:00:00Z"))
+        let options = TimeZoneOption.options(at: calendarDate("2026-11-04T12:00:00Z"))
         XCTAssertEqual(options.first?.title, "Same as this Mac")
         XCTAssertEqual(Set(options.dropFirst().map(\.id)), Set(TimeZone.knownTimeZoneIdentifiers))
         XCTAssertEqual(options.first { $0.id == "Asia/Kathmandu" }?.title, "Kathmandu (UTC+05:45)")
@@ -177,7 +177,7 @@ import SwiftUI
         let companies = CompaniesPreview.model()
         let spaces = SpacesPreview.model()
         let promises = PromisesPreview.model()
-        let cases: [(name: String, apply: (MeetTimeFormat) -> Void, read: () -> String, twentyFour: String, twelve: String)] = [
+        let cases: [(name: String, apply: (TimeFormat) -> Void, read: () -> String, twentyFour: String, twelve: String)] = [
             ("PeopleModel.time", { people.timeFormat = $0 }, { people.time(date) }, "14:32", "2:32 PM"),
             ("CompaniesModel.time", { companies.timeFormat = $0 }, { companies.time(date) }, "14:32", "2:32 PM"),
             ("SpacesModel.time", { spaces.timeFormat = $0 }, { spaces.time(date) }, "14:32", "2:32 PM"),
@@ -204,11 +204,11 @@ import SwiftUI
         let companies = CompaniesPreview.model(people: people)
         let spaces = SpacesPreview.model(people: people)
         let promises = PromisesPreview.model()
-        let (window, _) = MeetUITestHelpers.mount(
-            MeetView(model: model, general: general, people: people, promises: promises, companies: companies, spaces: spaces),
+        let (window, _) = UITestHelpers.mount(
+            AppView(model: model, general: general, people: people, promises: promises, companies: companies, spaces: spaces),
             width: 960, height: 640
         )
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
 
         let watchedPeopleTime = ObservedValues { people.time(now) }
         defer { watchedPeopleTime.cancel() }
@@ -309,13 +309,13 @@ import SwiftUI
             let promise = Promise(title: "Send draft", status: .todo, direction: .owe, personName: "Nolan", dueDate: "2025-11-20", createdAt: now)
             let pickerStore = InMemoryPromisesStore(promises: [promise], now: { now })
             let pickerModel = PromisesModel(store: pickerStore, timeZone: zone, now: { now })
-            let (window, host) = MeetUITestHelpers.mount(
+            let (window, host) = UITestHelpers.mount(
                 PromiseDuePicker(promises: pickerModel, current: promise.dueDate.flatMap(pickerModel.day)) { pickerModel.setDue($0, for: promise.id) }
                     .environment(\.calendar, baseCalendar),
                 width: 320, height: 520
             )
-            defer { MeetUITestHelpers.tearDownWindow(window) }
-            let picker = try XCTUnwrap(MeetUITestHelpers.findSubview(of: NSDatePicker.self, in: host), zone.identifier)
+            defer { UITestHelpers.tearDownWindow(window) }
+            let picker = try XCTUnwrap(UITestHelpers.findSubview(of: NSDatePicker.self, in: host), zone.identifier)
             let pickerCalendar = try XCTUnwrap(picker.calendar, zone.identifier)
             XCTAssertEqual(picker.timeZone, zone, zone.identifier)
             XCTAssertEqual(pickerCalendar.timeZone, zone, zone.identifier)
@@ -339,11 +339,11 @@ import SwiftUI
         ]), timeZone: .gmt, now: { now })
         let companies = CompaniesPreview.model(people: people)
         let promises = PromisesPreview.model(now: now)
-        let (window, _) = MeetUITestHelpers.mount(
-            MeetView(model: model, general: general, people: people, promises: promises, companies: companies),
+        let (window, _) = UITestHelpers.mount(
+            AppView(model: model, general: general, people: people, promises: promises, companies: companies),
             width: 960, height: 640
         )
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
 
         let watchedPeopleDays = ObservedValues { people.days(for: person.id).count }
         let watchedCompanyTime = ObservedValues { companies.time(late) }
@@ -372,7 +372,7 @@ import SwiftUI
     }
 
     private func defaults() -> UserDefaults { UserDefaults(suiteName: "test-time-settings-" + UUID().uuidString)! }
-    private func model(_ now: Date) throws -> MeetModel {
-        MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
+    private func model(_ now: Date) throws -> AppModel {
+        AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
     }
 }

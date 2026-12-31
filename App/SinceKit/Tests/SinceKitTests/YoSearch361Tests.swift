@@ -1,10 +1,10 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// «ё» and «е» are equivalent in meeting search.
 @MainActor final class YoSearch361Tests: XCTestCase {
     func testEitherSpellingFindsBothInTitleTranscriptNotesAndByClaude() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let plain = try XCTUnwrap(db.save(recording: syntheticRecord("plain", "2026-11-01T08:00:00"),
                                           transcript: "позвали волонтеров к причалу"))
         let yo = try XCTUnwrap(db.save(recording: syntheticRecord("yo", "2026-11-02T08:00:00", title: "Остров Кян: волонтёры"),
@@ -23,7 +23,7 @@ import XCTest
     }
 
     func testTwoWordsMatchTitleAndTranscriptInTheOtherSpelling() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let island = try XCTUnwrap(db.save(recording: syntheticRecord("island", "2026-11-01T08:00:00", title: "Волонтёры"),
                                            transcript: "покрасили зеленый маяк"))
         _ = try XCTUnwrap(db.save(recording: syntheticRecord("other", "2026-11-02T08:00:00", title: "Волонтёры"), transcript: "тишина"))
@@ -33,7 +33,7 @@ import XCTest
     }
 
     func testBothSpellingsAreHighlightedAndTheExactSpellingRanksFirst() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let island = try XCTUnwrap(db.save(recording: syntheticRecord("island", "2026-11-01T08:00:00",
             title: "Остров Кян: волонтёры"), transcript: "тишина"))
         let plain = try XCTUnwrap(db.save(recording: syntheticRecord("plain", "2026-11-02T08:00:00", title: "Сводка"),
@@ -64,7 +64,7 @@ import XCTest
     }
 
     func testAWordWithYoInItsEndingFindsItsOtherForms() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let calendar = try XCTUnwrap(db.save(recording: syntheticRecord("calendar", "2026-11-01T08:00:00"),
                                              transcript: "обновление календаря"))
         let housing = try XCTUnwrap(db.save(recording: syntheticRecord("housing", "2026-11-02T08:00:00"), transcript: "аренда жилья"))
@@ -73,8 +73,8 @@ import XCTest
     }
 
     func testARareOtherSpellingNeverPushesTheTypedSpellingOutOfTheList() throws {
-        let db = try MeetDatabase(url: nil)
-        let typed = try (1...MeetDatabase.appSearchLimit).map { index in
+        let db = try AppDatabase(url: nil)
+        let typed = try (1...AppDatabase.appSearchLimit).map { index in
             try XCTUnwrap(db.save(recording: syntheticRecord("plain-\(index)", "2026-11-01T08:00:00"),
                                   transcript: "позвали волонтеров к причалу")).id
         }
@@ -88,7 +88,7 @@ import XCTest
 
     /// A word with two «ё» keeps finding its other forms in its own spelling.
     func testAWordWithTwoYoStillFindsItsOtherFormsInItsSpelling() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let form = try XCTUnwrap(db.save(recording: syntheticRecord("form", "2026-11-01T08:00:00"),
                                          transcript: "четырёхколёсного прицепа"))
         let plain = try XCTUnwrap(db.save(recording: syntheticRecord("plain", "2026-11-02T08:00:00"),
@@ -97,7 +97,7 @@ import XCTest
     }
 
     /// The Claude (MCP) search_meetings read, as MeetMCPServer calls it.
-    private func claude(_ db: MeetDatabase, _ query: String) throws -> [NoteSearchResult] {
+    private func claude(_ db: AppDatabase, _ query: String) throws -> [NoteSearchResult] {
         try db.search(query, from: nil, to: nil, after: nil, limit: 100,
                       includeSummaries: true, includeNotes: true, includeDocuments: true).results
     }

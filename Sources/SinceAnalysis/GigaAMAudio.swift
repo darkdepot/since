@@ -1,7 +1,7 @@
 @preconcurrency import AVFoundation
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 package enum GigaAMAudio {
     /// Product derivatives are mono, 16 kHz. Read only the current VAD or

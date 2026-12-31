@@ -1,9 +1,9 @@
 import XCTest
-import WhisprCapture
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCapture
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 @MainActor final class AppUpdatesTests: XCTestCase {
     private var root: URL!
@@ -25,7 +25,7 @@ import WhisprCore
         super.tearDown()
     }
 
-    private func meetRoot() -> URL {
+    private func appRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // MeetKitTests
             .deletingLastPathComponent() // Tests
@@ -136,7 +136,7 @@ import WhisprCore
         let (controller, model, calls) = (h.controller, h.model, h.calls)
         defer { h.work.cancel() }
 
-        let id = await controller.start(MeetMeeting(event: meetingEvent("Harbor", Date())))
+        let id = await controller.start(CalendarMeeting(event: meetingEvent("Harbor", Date())))
         XCTAssertNotNil(id)
         let call = try XCTUnwrap(calls().last)
 
@@ -188,7 +188,7 @@ import WhisprCore
         let (controller, model, calls) = (h.controller, h.model, h.calls)
         defer { h.work.cancel() }
 
-        let id = await controller.start(MeetMeeting(event: meetingEvent("Bay", Date())))
+        let id = await controller.start(CalendarMeeting(event: meetingEvent("Bay", Date())))
         XCTAssertNotNil(id)
         let call = try XCTUnwrap(calls().last)
 
@@ -221,7 +221,7 @@ import WhisprCore
         let (controller, model) = (h.controller, h.model)
         defer { h.work.cancel() }
 
-        let startTask = Task { await controller.start(MeetMeeting(event: meetingEvent("Creek", Date()))) }
+        let startTask = Task { await controller.start(CalendarMeeting(event: meetingEvent("Creek", Date()))) }
         try await waitUntil { controller.busy && releaseRequest != nil }
 
         var resumed = 0
@@ -242,7 +242,7 @@ import WhisprCore
         let (controller, model, presenter) = (h.controller, h.model, h.presenter)
         defer { h.work.cancel() }
 
-        let id = await controller.start(MeetMeeting(event: meetingEvent("Fjord", Date())))
+        let id = await controller.start(CalendarMeeting(event: meetingEvent("Fjord", Date())))
         XCTAssertNotNil(id)
 
         // Case A: Sparkle postpones relaunch, user also tries to quit and cancels ->
@@ -304,7 +304,7 @@ import WhisprCore
     // MARK: 3. Info.plist, Base.xcconfig, Xcode project, and THIRD_PARTY_NOTICES contracts
 
     func testBuildSettingsInfoPlistAndProjectPinSparkleWithoutSecrets() throws {
-        let root = meetRoot()
+        let root = appRoot()
 
         let plistData = try Data(contentsOf: root.appendingPathComponent("Meet/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
@@ -337,7 +337,7 @@ import WhisprCore
         // since-mcp target must not link Sparkle.
         XCTAssertTrue(pbxproj.contains("packageProductDependencies = (B00000000000000000000071);"))
 
-        let noticesURL = try XCTUnwrap(MeetIcon.bundle.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt"))
+        let noticesURL = try XCTUnwrap(DSIcon.bundle.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt"))
         let notices = try String(contentsOf: noticesURL, encoding: .utf8)
         for required in [
             "Package:  sparkle",

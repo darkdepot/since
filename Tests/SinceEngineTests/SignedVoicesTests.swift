@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceCore
+@testable import SinceMeetings
 
 private let second: Int64 = 1_000_000
 

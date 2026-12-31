@@ -2,18 +2,18 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class WonderAlignmentTests: XCTestCase {
     private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
         .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
 
     func testUpdatedMetricsAndSingleContentColumnAreUsedByConsumers() throws {
-        XCTAssertEqual(MeetSize.noteRow, 44)
-        XCTAssertEqual(MeetLayout.utteranceGap, 24)
-        XCTAssertEqual(MeetLayout.content, 805) // Linear-style project column.
-        XCTAssertEqual(MeetRadius.window, 16)
-        XCTAssertEqual(MeetRadius.panel, 8)
+        XCTAssertEqual(DSSize.noteRow, 44)
+        XCTAssertEqual(DSLayout.utteranceGap, 24)
+        XCTAssertEqual(DSLayout.content, 805) // Linear-style project column.
+        XCTAssertEqual(DSRadius.window, 16)
+        XCTAssertEqual(DSRadius.panel, 8)
         let shell = try source("DesignSystem/Shells.swift")
         let note = try source("DesignSystem/MeetNotePage.swift")
         XCTAssertTrue(shell.contains("content.frame(maxWidth: MeetLayout.content"))
@@ -23,7 +23,7 @@ import PDFKit
         XCTAssertEqual(shell.components(separatedBy: "cornerRadius: MeetRadius.panel").count - 1, 3) // clip, shadow backing, border
         XCTAssertTrue(shell.contains("spacing: settings ? .zero : MeetLayout.sidebarItemGap"))
         XCTAssertTrue(shell.contains("padding(.bottom, MeetLayout.sidebarTopGap + MeetSpace.s025)"))
-        XCTAssertEqual(MeetSpace.s025, 2)
+        XCTAssertEqual(DSSpace.s025, 2)
     }
 
     func testToolbarHasOneWindowOwnerAndStaticButtonAndIconFramesInBothHomeStates() async throws {
@@ -45,11 +45,11 @@ import PDFKit
         XCTAssertTrue(view.contains("withTransaction(Transaction(animation: nil))"))
         XCTAssertFalse(view.contains(".transaction {"), "Window-wide suppression also cancels spinner animations")
         let now = Date()
-        let database = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now))
+        let database = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now))
         await model.start()
         let navigation = SidebarCoordinator { false }
-        let home = MeetView(model: model, navigation: navigation)
+        let home = AppView(model: model, navigation: navigation)
         for collapsed in [false, true] {
             if navigation.isCollapsed != collapsed { navigation.toggleOnHome() }
             let frames = try toolbarFrames(home)
@@ -61,32 +61,32 @@ import PDFKit
             XCTAssertEqual(try XCTUnwrap(frames.glyphs[.sidebar]), CGRect(x: collapsed ? 90 : 188, y: 18, width: 16, height: 16))
             XCTAssertEqual(try XCTUnwrap(frames.glyphs[.search]), CGRect(x: collapsed ? 120 : 168, y: 18, width: 16, height: 16))
         }
-        XCTAssertTrue(try toolbarFrames(MeetView(model: model, initialSettings: .integrations)).buttons.isEmpty)
+        XCTAssertTrue(try toolbarFrames(AppView(model: model, initialSettings: .integrations)).buttons.isEmpty)
         let note = try XCTUnwrap(database.save(recording: syntheticRecord("toolbar-note", "2026-11-04T09:00:00"), transcript: "Test transcript"))
         await model.waitForNotes { !$0.isEmpty }
         model.selectedID = note.id
-        XCTAssertTrue(try toolbarFrames(MeetView(model: model)).buttons.isEmpty)
+        XCTAssertTrue(try toolbarFrames(AppView(model: model)).buttons.isEmpty)
     }
 
     func testGlyphMeasurementsDefaultOffAndOrdinaryButtonsDoNotOptIn() throws {
-        let toolbar = MeetToolbarControls(toggleSidebar: {})
+        let toolbar = DSToolbarControls(toggleSidebar: {})
         XCTAssertTrue(try toolbarFrames(toolbar, measureGlyphs: nil).glyphs.isEmpty, "Production toolbar must not publish glyph preferences")
         let ordinary = HStack {
-            MeetButton(variant: .ghost, size: .sm, icon: .navSidebar) {}
-            MeetButton(variant: .ghost, size: .sm, icon: .actionSearch) {}
+            DSButton(variant: .ghost, size: .sm, icon: .navSidebar) {}
+            DSButton(variant: .ghost, size: .sm, icon: .actionSearch) {}
         }
         XCTAssertTrue(try toolbarFrames(ordinary).glyphs.isEmpty, "Test flag alone must not instrument unrelated buttons")
     }
 
     func testAllMeasurementAnchorsAreAbsentWithoutTestOptIn() async throws {
         let now = Date()
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(now))
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(now))
         await model.start()
         let navigation = SidebarCoordinator { false }
-        let home = MeetView(model: model, navigation: navigation)
+        let home = AppView(model: model, navigation: navigation)
         let fixtures: [(String, AnyView)] = [
             ("Home expanded", AnyView(home)),
-            ("Settings", AnyView(MeetView(model: model, initialSettings: .integrations)))
+            ("Settings", AnyView(AppView(model: model, initialSettings: .integrations)))
         ]
         for flag in [nil, false] as [Bool?] {
             for (name, view) in fixtures {
@@ -106,14 +106,14 @@ import PDFKit
 
     func testOtherButtonsWithSameIconsCannotReplaceToolbarGlyphBounds() async throws {
         let now = Date()
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(now))
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(now))
         await model.start()
         let navigation = SidebarCoordinator { false }
-        let home = MeetView(model: model, navigation: navigation)
+        let home = AppView(model: model, navigation: navigation)
             .overlay(alignment: .bottomTrailing) {
                 HStack {
-                    MeetButton(variant: .ghost, size: .sm, icon: .navSidebar) {}
-                    MeetButton(variant: .ghost, size: .sm, icon: .actionSearch) {}
+                    DSButton(variant: .ghost, size: .sm, icon: .navSidebar) {}
+                    DSButton(variant: .ghost, size: .sm, icon: .actionSearch) {}
                 }
             }
         for collapsed in [false, true] {
@@ -134,13 +134,13 @@ import PDFKit
         for flipped in [false, true] {
             let parent = flipped ? FlippedGeometryView() : NSView()
             parent.frame = NSRect(x: 0, y: 0, width: 200, height: 100)
-            let chrome = MeetWindowChrome.ChromeView()
+            let chrome = DSWindowChrome.ChromeView()
             chrome.frame = parent.bounds
             parent.addSubview(chrome)
-            for layout in MeetWindowLayout.allCases {
+            for layout in DSWindowLayout.allCases {
                 for width: CGFloat in [12, 14] {
                     for index in 0..<3 {
-                        let frame = MeetWindowChrome.trafficLightFrame(index: index, size: CGSize(width: width, height: width), layout: layout)
+                        let frame = DSWindowChrome.trafficLightFrame(index: index, size: CGSize(width: width, height: width), layout: layout)
                         let converted = chrome.convert(frame, to: parent)
                         let button = NSView(frame: converted)
                         parent.addSubview(button)
@@ -156,54 +156,54 @@ import PDFKit
     }
 
     func testEveryTextLineFitsItsApprovedControlHeight() throws {
-        let controls: [(String, MeetType, CGFloat)] = [
-            ("Button md", .footnoteStrong, MeetSize.controlMd), ("Button sm", .captionStrong, MeetSize.controlSm),
-            ("Tab", .footnoteStrong, MeetSize.controlMd),
-            ("Date Field", .footnoteStrong, MeetSize.controlMd), ("Sidebar Item", .footnoteStrong, MeetSize.controlLg),
-            ("Settings nav", .footnoteStrong, MeetSize.controlLg),
-            ("Range day", .caption, MeetSize.day), ("Range weekday", .captionStrong, MeetSize.weekday),
-            ("Note Row", .bodyStrong, MeetSize.noteRow), ("Settings Row", .body, 82)
+        let controls: [(String, DSType, CGFloat)] = [
+            ("Button md", .footnoteStrong, DSSize.controlMd), ("Button sm", .captionStrong, DSSize.controlSm),
+            ("Tab", .footnoteStrong, DSSize.controlMd),
+            ("Date Field", .footnoteStrong, DSSize.controlMd), ("Sidebar Item", .footnoteStrong, DSSize.controlLg),
+            ("Settings nav", .footnoteStrong, DSSize.controlLg),
+            ("Range day", .caption, DSSize.day), ("Range weekday", .captionStrong, DSSize.weekday),
+            ("Note Row", .bodyStrong, DSSize.noteRow), ("Settings Row", .body, 82)
         ]
         for (name, style, height) in controls {
             XCTAssertLessThanOrEqual(style.lineHeight, height, name)
-            XCTAssertLessThanOrEqual(CGFloat(try image(Text("Hg jp 09:30").meetText(style)).height), height, name)
+            XCTAssertLessThanOrEqual(CGFloat(try image(Text("Hg jp 09:30").dsText(style)).height), height, name)
         }
-        XCTAssertLessThanOrEqual(MeetType.bodyStrong.lineHeight, MeetSize.noteRow)
+        XCTAssertLessThanOrEqual(DSType.bodyStrong.lineHeight, DSSize.noteRow)
     }
 
     func testNoteTimeKeepsFullSizeAndOneLineInTwelveHourReadyColumn() throws {
-        let time = Text("09:00").meetText(.caption).monospacedDigit().lineLimit(1)
+        let time = Text("09:00").dsText(.caption).monospacedDigit().lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-        XCTAssertEqual(MeetSize.noteTime, 80)
+        XCTAssertEqual(DSSize.noteTime, 80)
         // The unchanged Inter tabular digits have a 46-pixel natural box at scale 1.
         // Keep that upper bound explicit; the wider column also accommodates 11:59 PM.
         XCTAssertLessThanOrEqual(try image(time).width, 46, "The unchanged time font must not grow into the row gap")
-        XCTAssertEqual(try image(time.frame(width: MeetSize.noteTime)).height, 18, "09:00 must never wrap or scale down")
+        XCTAssertEqual(try image(time.frame(width: DSSize.noteTime)).height, 18, "09:00 must never wrap or scale down")
         let reference = (try pdf(time).string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         for width: CGFloat in [668, 700] {
-            let row = try pdf(MeetNoteRow(title: String(repeating: "Planning ", count: 30), time: "09:00").frame(width: width))
+            let row = try pdf(DSNoteRow(title: String(repeating: "Planning ", count: 30), time: "09:00").frame(width: width))
             let page = try XCTUnwrap(row.page(at: 0))
             let selection = try XCTUnwrap(row.findString(reference, withOptions: []).first, "Time must stay untruncated")
             let bounds = selection.bounds(for: page)
             XCTAssertLessThanOrEqual(bounds.maxX, width + 1)
             // No title cap; the full time glyph box stays inside its 80 pt column at the row's end.
-            XCTAssertGreaterThanOrEqual(bounds.minX, width - MeetSize.noteTime)
+            XCTAssertGreaterThanOrEqual(bounds.minX, width - DSSize.noteTime)
             XCTAssertLessThanOrEqual(bounds.width, 46)
         }
     }
 
     func testLongRealLabelsAndMultilineCardsFitMinimumWindowColumnWithoutOverlap() throws {
         // 960 - 216 sidebar - 4 panel margin - 96 horizontal gutters = 644.
-        let width = MeetLayout.minimumWidth - MeetLayout.sidebar - MeetSpace.s050 - 2 * MeetLayout.pageGutter
+        let width = DSLayout.minimumWidth - DSLayout.sidebar - DSSpace.s050 - 2 * DSLayout.pageGutter
         XCTAssertEqual(width, 644)
         let fixtures: [(String, AnyView, [String])] = [
-            ("note", AnyView(MeetNoteRow(title: "Партнёрская консультация", time: "16:29")), ["Партнёрская консультация"]),
-            ("settings", AnyView(MeetSettingsCard {
-                MeetSettingsRow(title: "Sync new recordings automatically", detail: "New recordings from Plaud appear in Meet on their own.") {
-                    MeetToggle(label: "Sync new recordings automatically", isOn: .constant(true))
+            ("note", AnyView(DSNoteRow(title: "Партнёрская консультация", time: "16:29")), ["Партнёрская консультация"]),
+            ("settings", AnyView(DSSettingsCard {
+                DSSettingsRow(title: "Sync new recordings automatically", detail: "New recordings from Plaud appear in Meet on their own.") {
+                    DSToggle(label: "Sync new recordings automatically", isOn: .constant(true))
                 }
-                MeetCardDivider()
-                MeetSettingsRow(title: "Connected", detail: "Last synced 3h ago", status: .connected) { MeetButton(title: "Sync now", variant: .secondary) {} }
+                DSCardDivider()
+                DSSettingsRow(title: "Connected", detail: "Last synced 3h ago", status: .connected) { DSButton(title: "Sync now", variant: .secondary) {} }
             }), ["Sync new recordings automatically", "New recordings from Plaud appear in Meet on their own.", "Connected", "Last synced 3h ago", "Sync now"])
         ]
         for (name, fixture, labels) in fixtures {
@@ -235,26 +235,26 @@ import PDFKit
         }
     }
 
-    private func toolbarFrames<V: View>(_ view: V, measureGlyphs: Bool? = true) throws -> (buttons: [MeetToolbarControl: CGRect], glyphs: [MeetToolbarControl: CGRect], shells: [String: CGRect]) {
-        var buttons: [MeetToolbarControl: CGRect] = [:]
-        var glyphs: [MeetToolbarControl: CGRect] = [:]
+    private func toolbarFrames<V: View>(_ view: V, measureGlyphs: Bool? = true) throws -> (buttons: [DSToolbarControl: CGRect], glyphs: [DSToolbarControl: CGRect], shells: [String: CGRect]) {
+        var buttons: [DSToolbarControl: CGRect] = [:]
+        var glyphs: [DSToolbarControl: CGRect] = [:]
         var shells: [String: CGRect] = [:]
-        let measured = view.environment(\.meetNativeControls, false)
-            .transformEnvironment(\.meetMeasureToolbarGlyphs) { if let measureGlyphs { $0 = measureGlyphs } }
+        let measured = view.environment(\.dsNativeControls, false)
+            .transformEnvironment(\.dsMeasureToolbarGlyphs) { if let measureGlyphs { $0 = measureGlyphs } }
             .frame(width: 960, height: 640)
-            .overlayPreferenceValue(MeetToolbarBounds.self) { anchors in
+            .overlayPreferenceValue(DSToolbarBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { buttons = anchors.mapValues { proxy[$0] } }()
                     Color.clear
                 }
             }
-            .overlayPreferenceValue(MeetButtonGlyphBounds.self) { anchors in
+            .overlayPreferenceValue(DSButtonGlyphBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { glyphs = anchors.mapValues { proxy[$0] } }()
                     Color.clear
                 }
             }
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { shells = anchors.mapValues { proxy[$0] } }()
                     Color.clear

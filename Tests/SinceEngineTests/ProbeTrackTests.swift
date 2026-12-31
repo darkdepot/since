@@ -1,7 +1,7 @@
 import Foundation
 import Testing
-@testable import WhisprCapture
-import WhisprCore
+@testable import SinceCapture
+import SinceCore
 
 @Test func pauseInsideOneBufferRemovesSameSamplesFromBothWAVs() throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

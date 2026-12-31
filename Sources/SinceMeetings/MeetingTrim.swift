@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 public enum TrimEdge: String, Sendable { case before, after }
 

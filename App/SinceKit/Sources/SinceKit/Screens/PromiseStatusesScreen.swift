@@ -21,17 +21,17 @@ struct PromiseStatusesSettingsScreen: View {
     @State private var hitFrames: [HitTarget: CGRect] = [:]
     var body: some View {
         let statuses = promises.statuses
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Promise statuses", detail: "Drag to reorder within a stage.")
-            VStack(alignment: .leading, spacing: MeetSpace.s250) {
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "Promise statuses", detail: "Drag to reorder within a stage.")
+            VStack(alignment: .leading, spacing: DSSpace.s250) {
                 ForEach(PromiseStage.allCases, id: \.self) { stage in
                     group(stage, statuses.filter { $0.stage == stage })
                 }
-                MeetInlineError(message: promises.statusRenameErrorID == nil ? promises.statusError : nil, style: .caption)
-                    .meetShellMeasurement("status-page-error")
+                DSInlineError(message: promises.statusRenameErrorID == nil ? promises.statusError : nil, style: .caption)
+                    .dsShellMeasurement("status-page-error")
             }
         }
-        .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+        .padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
         .onAppear { if promises.statusRenameErrorID == nil { promises.clearStatusError() } }
         .onDisappear { promises.clearStatusError() }
         .onChange(of: draft) { _, new in
@@ -44,18 +44,18 @@ struct PromiseStatusesSettingsScreen: View {
 
     private func group(_ stage: PromiseStage, _ rows: [PromiseStatus]) -> some View {
         let drag = previewDrag.flatMap { $0.stage == stage ? ($0.id, $0.index) : nil }
-        return VStack(alignment: .leading, spacing: MeetSpace.s075) {
-            MeetSettingsGroupHeader(title: stage.title) {
-                MeetIconButton(label: "Add status to " + stage.title, action: {
+        return VStack(alignment: .leading, spacing: DSSpace.s075) {
+            DSSettingsGroupHeader(title: stage.title) {
+                DSIconButton(label: "Add status to " + stage.title, action: {
                     if let added = promises.addStatus(in: stage) {
-                        MeetEditClickPoint.clear()
+                        DSEditClickPoint.clear()
                         start(.name(added.id), added.name)
                     }
-                }) { MeetLucideIcon(name: "plus", size: MeetSize.iconMd) }.padding(.trailing, MeetSpace.s050)
-            }.frame(height: MeetPromiseStatusMetrics.stageHeader)
-            MeetSettingsCard {
-                MeetReorderList(items: rows, rowHeight: MeetPromiseStatusMetrics.row, slotInset: MeetSpace.s075,
-                                drag: drag, coordinateSpace: stage, clickSlop: MeetReorderMetrics.clickSlop + 0.01,
+                }) { DSLucideIcon(name: "plus", size: DSSize.iconMd) }.padding(.trailing, DSSpace.s050)
+            }.frame(height: DSPromiseStatusMetrics.stageHeader)
+            DSSettingsCard {
+                DSReorderList(items: rows, rowHeight: DSPromiseStatusMetrics.row, slotInset: DSSpace.s075,
+                                drag: drag, coordinateSpace: stage, clickSlop: DSReorderMetrics.clickSlop + 0.01,
                                 canDrag: { editing != .name($0.id) && editing != .description($0.id) },
                                 move: { id, index in promises.moveStatus(id, to: index) },
                                 tapPoint: { id, point in handleJitterTap(id, at: point) },
@@ -65,38 +65,38 @@ struct PromiseStatusesSettingsScreen: View {
             }
         }
         .accessibilityElement(children: .contain).accessibilityLabel(stage.title)
-        .meetShellMeasurement("status-stage-" + stage.rawValue)
+        .dsShellMeasurement("status-stage-" + stage.rawValue)
     }
 
     private func row(_ status: PromiseStatus, drawnIndex: Int, in rows: [PromiseStatus], stage: PromiseStage) -> some View {
         let index = rows.firstIndex(of: status) ?? drawnIndex
         let canDelete = rows.count > 1 && !status.isDefault
         return VStack(alignment: .leading, spacing: .zero) {
-            HStack(spacing: MeetSpace.s150) {
+            HStack(spacing: DSSpace.s150) {
                 Button { colorFor = status.id } label: {
-                    MeetPromiseStatusGlyph(status: status).frame(width: MeetSize.iconMd, height: MeetSize.iconMd).contentShape(Rectangle())
+                    DSPromiseStatusGlyph(status: status).frame(width: DSSize.iconMd, height: DSSize.iconMd).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain).accessibilityLabel("Color of " + status.name).help("Color")
-                .meetReorderHitFrame(in: stage) { hitFrames[.color(status.id)] = $0 }
-                .meetShellMeasurement("status-color-" + status.id)
-                .meetPopover(isPresented: Binding(get: { colorFor == status.id }, set: { if !$0 { colorFor = nil } }), constrainToWindow: true) {
-                    MeetPromiseStatusColorPicker(status: status) { hex in colorFor = nil; promises.setStatusColor(status.id, hex) }
+                .dsReorderHitFrame(in: stage) { hitFrames[.color(status.id)] = $0 }
+                .dsShellMeasurement("status-color-" + status.id)
+                .dsPopover(isPresented: Binding(get: { colorFor == status.id }, set: { if !$0 { colorFor = nil } }), constrainToWindow: true) {
+                    DSPromiseStatusColorPicker(status: status) { hex in colorFor = nil; promises.setStatusColor(status.id, hex) }
                 }
                 if editing == .name(status.id) {
                     let target = Editing.name(status.id), token = editToken
-                    MeetInPlaceTextEditor(text: $draft, style: MeetType.footnoteStrong.documentType, color: .textPrimary,
+                    DSInPlaceTextEditor(text: $draft, style: DSType.footnoteStrong.documentType, color: .textPrimary,
                                           placeholder: "Status name", limit: PromiseStatusLimit.name, accessibilityName: "Status name",
                                           tryCommit: { text, kind in commit(target, token: token, text: text, kind: kind) },
                                           cancel: { cancel(target, token: token) })
                         .id(token)
                 } else {
-                    Text(status.name).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color).lineLimit(1).fixedSize()
-                        .meetEditTrigger("Rename") { start(.name(status.id), status.name) }
-                        .meetReorderHitFrame(in: stage) { hitFrames[.name(status.id)] = $0 }
-                        .meetShellMeasurement("status-name-" + status.id)
+                    Text(status.name).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color).lineLimit(1).fixedSize()
+                        .dsEditTrigger("Rename") { start(.name(status.id), status.name) }
+                        .dsReorderHitFrame(in: stage) { hitFrames[.name(status.id)] = $0 }
+                        .dsShellMeasurement("status-name-" + status.id)
                     if editing == .description(status.id) {
                         let target = Editing.description(status.id), token = editToken
-                        MeetInPlaceTextEditor(text: $draft, style: MeetType.caption.documentType, color: .textPrimary,
+                        DSInPlaceTextEditor(text: $draft, style: DSType.caption.documentType, color: .textPrimary,
                                               placeholder: "Add a description…", limit: PromiseStatusLimit.description,
                                               accessibilityName: "Status description",
                                               tryCommit: { text, kind in commit(target, token: token, text: text, kind: kind) },
@@ -104,42 +104,42 @@ struct PromiseStatusesSettingsScreen: View {
                             .id(token)
                     } else {
                         if !status.description.isEmpty {
-                            Text(status.description).meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+                            Text(status.description).dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
                                 .lineLimit(1).truncationMode(.tail)
-                                .meetEditTrigger("Edit description") { start(.description(status.id), status.description) }
-                                .meetReorderHitFrame(in: stage) { hitFrames[.description(status.id)] = $0 }
-                                .meetShellMeasurement("status-description-" + status.id)
+                                .dsEditTrigger("Edit description") { start(.description(status.id), status.description) }
+                                .dsReorderHitFrame(in: stage) { hitFrames[.description(status.id)] = $0 }
+                                .dsShellMeasurement("status-description-" + status.id)
                         }
                         Spacer(minLength: 0)
                     }
                 }
-                if status.isDefault { MeetPromiseStatusDefaultTag() }
-                MeetIconButton(label: "Actions for " + status.name, size: MeetPromiseStatusMetrics.iconButton, active: menuFor == status.id,
-                               action: { menuFor = status.id }) { MeetIconView(icon: .actionMore, size: MeetSize.iconSm) }
-                .meetReorderHitFrame(in: stage) { hitFrames[.menu(status.id)] = $0 }
-                .meetShellMeasurement("status-menu-" + status.id)
-                .meetPopover(isPresented: Binding(get: { menuFor == status.id }, set: { if !$0 { menuFor = nil } }), constrainToWindow: true) {
-                    MeetLucideMenu(items: menuItems(status, index: index, count: rows.count, canDelete: canDelete), label: "Status actions") { menuFor = nil }
+                if status.isDefault { DSPromiseStatusDefaultTag() }
+                DSIconButton(label: "Actions for " + status.name, size: DSPromiseStatusMetrics.iconButton, active: menuFor == status.id,
+                               action: { menuFor = status.id }) { DSIconView(icon: .actionMore, size: DSSize.iconSm) }
+                .dsReorderHitFrame(in: stage) { hitFrames[.menu(status.id)] = $0 }
+                .dsShellMeasurement("status-menu-" + status.id)
+                .dsPopover(isPresented: Binding(get: { menuFor == status.id }, set: { if !$0 { menuFor = nil } }), constrainToWindow: true) {
+                    DSLucideMenu(items: menuItems(status, index: index, count: rows.count, canDelete: canDelete), label: "Status actions") { menuFor = nil }
                 }
             }
-            .padding(.leading, MeetSpace.s200).padding(.trailing, MeetSpace.s150).padding(.vertical, MeetSpace.s100)
-            .frame(minHeight: MeetPromiseStatusMetrics.row)
+            .padding(.leading, DSSpace.s200).padding(.trailing, DSSpace.s150).padding(.vertical, DSSpace.s100)
+            .frame(minHeight: DSPromiseStatusMetrics.row)
             .contentShape(Rectangle())
             .accessibilityElement(children: .contain)
             .accessibilityLabel([status.name, status.description, status.isDefault ? "Default" : ""].filter { !$0.isEmpty }.joined(separator: ", "))
-            .accessibilityAction(named: "Rename") { MeetEditClickPoint.clear(); start(.name(status.id), status.name) }
-            .accessibilityAction(named: "Edit description") { MeetEditClickPoint.clear(); start(.description(status.id), status.description) }
+            .accessibilityAction(named: "Rename") { DSEditClickPoint.clear(); start(.name(status.id), status.name) }
+            .accessibilityAction(named: "Edit description") { DSEditClickPoint.clear(); start(.description(status.id), status.description) }
             // Only the moves this row can make, as its menu offers them.
-            .meetMoveActions(up: index > 0, down: index < rows.count - 1) { promises.moveStatus(status.id, by: $0) }
-            .meetShellMeasurement("status-row-" + status.id)
+            .dsMoveActions(up: index > 0, down: index < rows.count - 1) { promises.moveStatus(status.id, by: $0) }
+            .dsShellMeasurement("status-row-" + status.id)
             if promises.statusRenameErrorID == status.id, let error = promises.statusError {
-                MeetInlineError(message: error, style: .caption)
-                    .padding(.leading, MeetSpace.s200).padding(.trailing, MeetSpace.s150).padding(.bottom, MeetSpace.s100)
-                    .meetShellMeasurement("status-rename-error-" + status.id)
+                DSInlineError(message: error, style: .caption)
+                    .padding(.leading, DSSpace.s200).padding(.trailing, DSSpace.s150).padding(.bottom, DSSpace.s100)
+                    .dsShellMeasurement("status-rename-error-" + status.id)
             }
         }
         .overlay(alignment: .top) {
-            if drawnIndex > 0 { MeetCardDivider(inset: MeetSpace.s200) }
+            if drawnIndex > 0 { DSCardDivider(inset: DSSpace.s200) }
         }
     }
 
@@ -147,17 +147,17 @@ struct PromiseStatusesSettingsScreen: View {
         guard let status = promises.statuses.first(where: { $0.id == id }) else { return }
         if hitFrames[.color(id)]?.contains(point) == true { colorFor = id }
         else if hitFrames[.menu(id)]?.contains(point) == true { menuFor = id }
-        else if hitFrames[.name(id)]?.contains(point) == true { MeetEditClickPoint.promoteActiveClick(); start(.name(id), status.name) }
+        else if hitFrames[.name(id)]?.contains(point) == true { DSEditClickPoint.promoteActiveClick(); start(.name(id), status.name) }
         else if !status.description.isEmpty, hitFrames[.description(id)]?.contains(point) == true {
-            MeetEditClickPoint.promoteActiveClick(); start(.description(id), status.description)
+            DSEditClickPoint.promoteActiveClick(); start(.description(id), status.description)
         }
     }
 
-    private func menuItems(_ status: PromiseStatus, index: Int, count: Int, canDelete: Bool) -> [MeetLucideMenu.Item] {
-        var items: [MeetLucideMenu.Item] = [
-            .init(id: "rename", title: "Rename", icon: "pencil") { MeetEditClickPoint.clear(); start(.name(status.id), status.name) },
+    private func menuItems(_ status: PromiseStatus, index: Int, count: Int, canDelete: Bool) -> [DSLucideMenu.Item] {
+        var items: [DSLucideMenu.Item] = [
+            .init(id: "rename", title: "Rename", icon: "pencil") { DSEditClickPoint.clear(); start(.name(status.id), status.name) },
             .init(id: "description", title: status.description.isEmpty ? "Add description" : "Edit description", icon: "pencil") {
-                MeetEditClickPoint.clear(); start(.description(status.id), status.description)
+                DSEditClickPoint.clear(); start(.description(status.id), status.description)
             },
             .init(id: "color", title: "Color", icon: "palette") { colorFor = status.id }
         ]
@@ -192,7 +192,7 @@ struct PromiseStatusesSettingsScreen: View {
         promises.clearStatusError()
     }
     @discardableResult
-    private func commit(_ target: Editing, token: UUID, text: String, kind: MeetInPlaceTextEditor.CommitKind) -> Bool {
+    private func commit(_ target: Editing, token: UUID, text: String, kind: DSInPlaceTextEditor.CommitKind) -> Bool {
         guard editing == target, editToken == token else { return true }
         if kind == .blur, refusedDraft != nil { return false }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)

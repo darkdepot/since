@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class TranscriptRecoveryTests: XCTestCase {
     private func page(offset: Int, total: Int = 3, cursor: String? = nil, uids: [String?]) throws -> PlaudTranscriptPage {
@@ -23,7 +23,7 @@ final class TranscriptRecoveryTests: XCTestCase {
         let record = try syntheticRecord("mixed", "2026-11-03T10:00:00")
         let source = ImportSource([[record]])
         await source.setTranscript(record.id, [first, last])
-        let store = try MeetDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
+        let store = try AppDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
         try await importer.importPeriod(from: record.start, through: record.start, timeZone: .gmt)
         let notes = try store.notes()
         let note = try XCTUnwrap(notes.first)
@@ -59,7 +59,7 @@ final class TranscriptRecoveryTests: XCTestCase {
                         XCTAssertEqual(error as? PlaudError, .unreadableTranscript)
                     }
                 } else {
-                    let importer = PlaudImporter(source: source, database: try MeetDatabase(url: nil))
+                    let importer = PlaudImporter(source: source, database: try AppDatabase(url: nil))
                     _ = try? await importer.sync(policy: SyncPolicy(firstLaunch: record.start, lastSync: nil, lastFullScan: nil), now: record.start)
                     let failures = await importer.failures
                     XCTAssertEqual(failures.first?.error as? PlaudError, unreadable ? .unreadableTranscript : nil, missing)
@@ -134,7 +134,7 @@ final class TranscriptRecoveryTests: XCTestCase {
         for period in [false, true] {
             let source = ImportSource([[record]])
             await source.setTranscript(record.id, [decoded])
-            let store = try MeetDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
+            let store = try AppDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
             if period { try await importer.importPeriod(from: record.start, through: record.start, timeZone: .gmt) }
             else {
                 let result = try await importer.sync(policy: SyncPolicy(firstLaunch: record.start, lastSync: nil, lastFullScan: nil), now: record.start)
@@ -172,7 +172,7 @@ final class TranscriptRecoveryTests: XCTestCase {
             let records = try [syntheticRecord("one", "2026-11-03T09:00:00"), syntheticRecord("two", "2026-11-03T10:00:00")]
             let source = ImportSource([records])
             for record in records { await source.failTranscript(record.id, .rateLimited) }
-            let importer = PlaudImporter(source: source, database: try MeetDatabase(url: nil))
+            let importer = PlaudImporter(source: source, database: try AppDatabase(url: nil))
             do {
                 if period { try await importer.importPeriod(from: records[0].start, through: records[1].start, timeZone: .gmt) }
                 else { _ = try await importer.sync(policy: SyncPolicy(firstLaunch: records[0].start, lastSync: nil, lastFullScan: nil), now: records[1].start) }
@@ -187,7 +187,7 @@ final class TranscriptRecoveryTests: XCTestCase {
         let records: [[String: Any]] = (0..<100).map { ["id": "r-\($0)", "name": "Synthetic", "start_at": "2026-11-03T10:00:00", "duration": 60000] }
         let bytes = try JSONSerialization.data(withJSONObject: ["data": records, "page": 1, "page_size": 100])
         let transport = StubTransport(try [toolResult(String(decoding: bytes, as: UTF8.self)), toolResult("HTTP 429 too many requests", isError: true)])
-        let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: try MeetDatabase(url: nil))
+        let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: try AppDatabase(url: nil))
         let date = try XCTUnwrap(PlaudTime.parseUTC("2026-11-03T10:00:00"))
         do { try await importer.importPeriod(from: date, through: date, timeZone: .gmt); XCTFail("Rate limit hidden in page.errors") }
         catch { XCTAssertEqual(error as? PlaudError, .rateLimited) }
@@ -200,7 +200,7 @@ final class TranscriptRecoveryTests: XCTestCase {
     func testPartialSyncAndPeriodKeepFailureRowsUntilThatRecordingSucceedsAndRetryAllCursors() async throws {
         for cached in [false, true] {
             let records = try [syntheticRecord("first", "2026-11-03T11:00:00"), syntheticRecord("bad", "2026-11-03T10:00:00", title: "Older recording"), syntheticRecord("last", "2026-11-03T09:00:00")]
-            let source = ImportSource([records]), store = try MeetDatabase(url: nil)
+            let source = ImportSource([records]), store = try AppDatabase(url: nil)
             if cached { _ = try store.save(recording: records[1], transcript: "Keep cached text") }
             for record in records { await source.setTranscript(record.id, [syntheticTranscript()]) }
             // First page succeeds, second page points back to itself. The next traversal must restart at page zero.
@@ -210,7 +210,7 @@ final class TranscriptRecoveryTests: XCTestCase {
             await source.setTranscript("bad", [first, .init(total: 2, offset: 1, limit: 1, nextCursor: "1", segments: last.segments)])
             let now = records[0].start.addingTimeInterval(3600)
             let preferences = MemoryFeedPreferences(records[2].start)
-            let model = MeetModel(source: source, database: store, preferences: preferences, timeZone: .gmt, now: { now })
+            let model = AppModel(source: source, database: store, preferences: preferences, timeZone: .gmt, now: { now })
             await model.sync(manual: true)
             XCTAssertNil(model.syncError); XCTAssertEqual(model.lastSync, now); XCTAssertEqual(preferences.lastSync, now)
             XCTAssertEqual(model.authentication, .signedIn)
@@ -256,7 +256,7 @@ final class TranscriptRecoveryTests: XCTestCase {
             await source.setTranscript(record.id, [.init(total: 1, offset: 0, limit: 500, nextCursor: nil, segments: [])])
         }
         let now = records[1].start.addingTimeInterval(3600)
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(records[0].start), now: { now })
+        let model = AppModel(source: source, database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(records[0].start), now: { now })
         await model.performImport(from: records[0].start, through: records[1].start)
         XCTAssertEqual(model.importMessage, "Import complete. 2 recordings couldn't be loaded.")
         XCTAssertEqual(Set(model.unreadableRecordings.map(\.id)), ["one", "two"])
@@ -287,7 +287,7 @@ final class TranscriptRecoveryTests: XCTestCase {
                 else { await source.setFailure(error) }
                 let preferences = MemoryFeedPreferences(record.start)
                 preferences.lastSync = record.start.addingTimeInterval(-3600)
-                let model = MeetModel(source: source, database: try MeetDatabase(url: nil), preferences: preferences, now: { record.start })
+                let model = AppModel(source: source, database: try AppDatabase(url: nil), preferences: preferences, now: { record.start })
                 await model.sync(manual: true)
                 XCTAssertNotNil(model.syncError, "\(error)")
                 XCTAssertEqual(model.lastSync, record.start.addingTimeInterval(-3600))

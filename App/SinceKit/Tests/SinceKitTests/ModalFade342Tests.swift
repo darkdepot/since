@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor @Observable private final class ModalFadeHarness {
     var item: String?
@@ -20,9 +20,9 @@ import XCTest
     }
 
     private func window<V: View>(_ view: V) -> (NSWindow, NSHostingView<V>) {
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: view)
+        let (window, host) = UITestHelpers.makeWindow(rootView: view)
         window.appearance = NSAppearance(named: .aqua)
-        host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain(0.05)
+        host.layoutSubtreeIfNeeded(); UITestHelpers.drain(0.05)
         return (window, host)
     }
 
@@ -42,7 +42,7 @@ import XCTest
         let end = Date().addingTimeInterval(duration)
         var values: [CGFloat] = []
         while Date() < end {
-            MeetUITestHelpers.drain(0.008)
+            UITestHelpers.drain(0.008)
             values.append(try corner(host, alpha: alpha))
         }
         return values
@@ -53,8 +53,8 @@ import XCTest
         let spaces = SpacesPreview.model()
         spaces.pendingDeletion = SpacesPreview.platform
         let (window, host) = window(Page { SpacesOverlays(spaces: spaces) })
-        defer { MeetUITestHelpers.tearDownWindow(window) }
-        MeetUITestHelpers.drain(0.3)
+        defer { UITestHelpers.tearDownWindow(window) }
+        UITestHelpers.drain(0.3)
         return try corner(host)
     }
 
@@ -63,15 +63,15 @@ import XCTest
         XCTAssertLessThan(full, 235, "The scrim darkens the corner")
         let spaces = SpacesPreview.model()
         let (window, host) = window(Page { SpacesOverlays(spaces: spaces) })
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         XCTAssertEqual(try corner(host), 255, accuracy: 2)
 
         spaces.pendingDeletion = SpacesPreview.platform
         let early = try frames(host, for: 0.1)
         XCTAssertTrue(early.contains { $0 > full + 4 && $0 < 251 }, "No frame of the fade in the first 0.1 s (full \(full)): \(early)")
-        MeetUITestHelpers.drain(0.2)
+        UITestHelpers.drain(0.2)
         XCTAssertEqual(try corner(host), full, accuracy: 2, "The scrim stands fully at 0.3 s")
-        XCTAssertTrue(MeetOpenDialogs.isPresented(in: window))
+        XCTAssertTrue(DSOpenDialogs.isPresented(in: window))
     }
 
     // MARK: - Leaving window
@@ -82,8 +82,8 @@ import XCTest
         var body: some View {
             Button { state.pageClicks += 1 } label: { Color.white.frame(width: 760, height: 520) }.buttonStyle(.plain)
                 .overlay {
-                    MeetModal(state.item) { name in
-                        MeetSpaceDeleteOverlay(name: name, cancel: { state.item = nil }) {
+                    DSModal(state.item) { name in
+                        DSSpaceDeleteOverlay(name: name, cancel: { state.item = nil }) {
                             state.deletes += 1
                             state.item = nil
                         }
@@ -110,18 +110,18 @@ import XCTest
         let state = ModalFadeHarness()
         state.item = "Operations"
         let (window, host) = window(DeletePage(state: state))
-        defer { MeetUITestHelpers.tearDownWindow(window) }
-        MeetUITestHelpers.drain(0.3)
-        XCTAssertTrue(MeetOpenDialogs.isPresented(in: window))
+        defer { UITestHelpers.tearDownWindow(window) }
+        UITestHelpers.drain(0.3)
+        XCTAssertTrue(DSOpenDialogs.isPresented(in: window))
         let full = try corner(host)
 
         state.item = nil
-        MeetUITestHelpers.drain(0.02)
+        UITestHelpers.drain(0.02)
         XCTAssertLessThan(try corner(host), 253, "The dialog is still fading out")
         XCTAssertGreaterThan(try corner(host), full + 2, "The dialog is fading out, not standing")
-        XCTAssertFalse(MeetOpenDialogs.isPresented(in: window), "A leaving dialog is not an open dialog")
-        XCTAssertEqual(MeetOpenDialogs.topLayer(in: window), .page)
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(try key(53, "\u{1b}", in: window)), "Esc goes on to the page")
+        XCTAssertFalse(DSOpenDialogs.isPresented(in: window), "A leaving dialog is not an open dialog")
+        XCTAssertEqual(DSOpenDialogs.topLayer(in: window), .page)
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(try key(53, "\u{1b}", in: window)), "Esc goes on to the page")
         try click(NSPoint(x: 380, y: 260), in: window)
         XCTAssertEqual(state.pageClicks, 1, "A click on the leaving card reaches the page")
         XCTAssertEqual(state.deletes, 0)
@@ -131,16 +131,16 @@ import XCTest
         let state = ModalFadeHarness()
         state.item = "Operations"
         let (window, _) = window(DeletePage(state: state))
-        defer { MeetUITestHelpers.tearDownWindow(window) }
-        MeetUITestHelpers.drain(0.3)
+        defer { UITestHelpers.tearDownWindow(window) }
+        UITestHelpers.drain(0.3)
 
         NSApp.sendEvent(try key(51, "\u{8}", .command, in: window))
-        MeetUITestHelpers.drain(0.02)
+        UITestHelpers.drain(0.02)
         XCTAssertEqual(state.deletes, 1)
         NSApp.sendEvent(try key(51, "\u{8}", .command, in: window))
         _ = window.performKeyEquivalent(with: try key(51, "\u{8}", .command, in: window))
         try click(NSPoint(x: 380, y: 260), in: window)
-        MeetUITestHelpers.drain(0.2)
+        UITestHelpers.drain(0.2)
         XCTAssertEqual(state.deletes, 1, "A second ⌘⌫ or click while the dialog leaves deletes nothing")
     }
 
@@ -148,19 +148,19 @@ import XCTest
         let state = ModalFadeHarness()
         state.item = "Operations"
         let (window, host) = window(DeletePage(state: state))
-        defer { MeetUITestHelpers.tearDownWindow(window) }
-        MeetUITestHelpers.drain(0.3)
+        defer { UITestHelpers.tearDownWindow(window) }
+        UITestHelpers.drain(0.3)
         let full = try corner(host)
 
         state.item = nil
-        MeetUITestHelpers.drain(0.03)
+        UITestHelpers.drain(0.03)
         state.item = "Platform"
-        MeetUITestHelpers.drain(0.3)
+        UITestHelpers.drain(0.3)
         XCTAssertEqual(try corner(host), full, accuracy: 2)
-        XCTAssertTrue(MeetOpenDialogs.isPresented(in: window))
-        XCTAssertTrue(try MeetUITestHelpers.renderedText(DeletePage(state: state)).contains("Platform"))
+        XCTAssertTrue(DSOpenDialogs.isPresented(in: window))
+        XCTAssertTrue(try UITestHelpers.renderedText(DeletePage(state: state)).contains("Platform"))
         NSApp.sendEvent(try key(53, "\u{1b}", in: window))
-        MeetUITestHelpers.drain(0.02)
+        UITestHelpers.drain(0.02)
         XCTAssertNil(state.item, "Esc closes the reopened dialog")
         XCTAssertEqual(state.deletes, 0)
     }
@@ -180,51 +180,51 @@ import XCTest
     func testNewSpaceKeepsItsTextWhileLeaving() throws {
         let spaces = SpacesPreview.model()
         let (window, host) = window(Page { SpacesOverlays(spaces: spaces) })
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         spaces.startNewSpace(); spaces.editDraft { $0.name = "Harbor" }
-        MeetUITestHelpers.drain(0.3)
+        UITestHelpers.drain(0.3)
         XCTAssertNotNil(field("Harbor", in: window))
 
         spaces.cancelNewSpace()
-        MeetUITestHelpers.drain(0.02)
+        UITestHelpers.drain(0.02)
         XCTAssertLessThan(try corner(host), 253, "The sheet is still fading out")
         XCTAssertNotNil(field("Harbor", in: window), "The leaving sheet keeps its text")
-        MeetUITestHelpers.drain(0.3)
+        UITestHelpers.drain(0.3)
         XCTAssertNil(field("Harbor", in: window))
         XCTAssertEqual(try corner(host), 255, accuracy: 2)
     }
 
     func testNewPromiseInMeetViewKeepsItsTextWhileLeavingAndGivesUpTheKeys() async throws {
-        let model = try await MeetUITestHelpers.signedInModel()
+        let model = try await UITestHelpers.signedInModel()
         let promises = PromisesPreview.model()
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: MeetView(model: model, people: promises.people, promises: promises)
+        let (window, host) = UITestHelpers.makeWindow(rootView: AppView(model: model, people: promises.people, promises: promises)
             .frame(width: 1120, height: 760), width: 1120, height: 760)
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         promises.showList(); promises.startNew(); promises.editDraft { $0.title = "Send the deck" }
-        await MeetUITestHelpers.settle(host); MeetUITestHelpers.drain(0.3)
+        await UITestHelpers.settle(host); UITestHelpers.drain(0.3)
         let title = try XCTUnwrap(field("Send the deck", in: window))
-        window.makeFirstResponder(title); MeetUITestHelpers.drain(0.02)
+        window.makeFirstResponder(title); UITestHelpers.drain(0.02)
 
         promises.cancelNew()
-        MeetUITestHelpers.drain(0.02)
+        UITestHelpers.drain(0.02)
         XCTAssertNotNil(field("Send the deck", in: window), "The leaving sheet keeps its text")
         XCTAssertFalse((window.firstResponder as? NSView)?.isDescendant(of: title) ?? false, "The leaving field gives up the keys")
-        MeetUITestHelpers.drain(0.3)
+        UITestHelpers.drain(0.3)
         XCTAssertNil(field("Send the deck", in: window))
     }
 
     /// New space opened while New promise still fades out takes the caret in its own first field;
     /// the leaving sheet's title sat higher on screen and won, then took the caret away with it.
     func testNewWindowOpenedWhileAnotherLeavesFocusesItsOwnFirstField() async throws {
-        let model = try await MeetUITestHelpers.signedInModel()
+        let model = try await UITestHelpers.signedInModel()
         let promises = PromisesPreview.model(), spaces = SpacesPreview.model()
         spaces.showInbox(); spaces.inboxSelection = SpacesPreview.domainPromise
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: MeetView(model: model, people: promises.people, promises: promises, spaces: spaces)
+        let (window, host) = UITestHelpers.makeWindow(rootView: AppView(model: model, people: promises.people, promises: promises, spaces: spaces)
             .frame(width: 1120, height: 760), width: 1120, height: 760)
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         window.makeKeyAndOrderFront(nil)
         promises.startNew(); promises.editDraft { $0.title = "Send contract" }
-        await MeetUITestHelpers.settle(host); MeetUITestHelpers.drain(0.3)
+        await UITestHelpers.settle(host); UITestHelpers.drain(0.3)
         let leavingTitle = try XCTUnwrap(field("Send contract", in: window))
 
         // One update: New promise starts leaving (MeetMotion.fast) as New space arrives and picks its field.
@@ -277,12 +277,12 @@ import XCTest
         let spaces = SpacesPreview.model()
         spaces.startNewSpace(); spaces.editDraft { $0.name = "Harbor" }
         let kept = try XCTUnwrap(spaces.draft)
-        let open = try create(in: MeetNewSpaceSheet(spaces: spaces, last: kept))
+        let open = try create(in: DSNewSpaceSheet(spaces: spaces, last: kept))
         XCTAssertTrue(open.enabled)
         XCTAssertEqual(open.help, "")
 
         spaces.cancelNewSpace()
-        let leaving = try create(in: MeetNewSpaceSheet(spaces: spaces, last: kept))
+        let leaving = try create(in: DSNewSpaceSheet(spaces: spaces, last: kept))
         XCTAssertTrue(leaving.enabled, "The leaving sheet keeps Create enabled")
         XCTAssertEqual(leaving.help, open.help)
     }
@@ -290,19 +290,19 @@ import XCTest
     // MARK: - No fade where nothing comes or goes
 
     func testAnotherPromiseInTheOpenWindowKeepsTheScrim() async throws {
-        let model = try await MeetUITestHelpers.signedInModel()
+        let model = try await UITestHelpers.signedInModel()
         let promises = PromisesPreview.model()
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: MeetView(model: model, people: promises.people, promises: promises)
+        let (window, host) = UITestHelpers.makeWindow(rootView: AppView(model: model, people: promises.people, promises: promises)
             .frame(width: 1120, height: 760), width: 1120, height: 760)
         window.appearance = NSAppearance(named: .aqua)
-        defer { MeetUITestHelpers.tearDownWindow(window) }
-        await MeetUITestHelpers.settle(host); MeetUITestHelpers.drain(0.1)
+        defer { UITestHelpers.tearDownWindow(window) }
+        await UITestHelpers.settle(host); UITestHelpers.drain(0.1)
         let page = try corner(host)
 
         let ids = promises.groups.flatMap(\.promises).map(\.id)
         XCTAssertGreaterThan(ids.count, 1)
         promises.present(ids[0])
-        MeetUITestHelpers.drain(0.3)
+        UITestHelpers.drain(0.3)
         let full = try corner(host)
         XCTAssertLessThan(full, page - 10, "The promise window's scrim is up")
         promises.present(ids[1])
@@ -315,9 +315,9 @@ import XCTest
         let spaces = SpacesPreview.model()
         let full = try fullScrim()
         spaces.pendingDeletion = SpacesPreview.platform
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: Page { SpacesOverlays(spaces: spaces) })
+        let (window, host) = UITestHelpers.makeWindow(rootView: Page { SpacesOverlays(spaces: spaces) })
         window.appearance = NSAppearance(named: .aqua)
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         XCTAssertEqual(try corner(host), full, accuracy: 2, "A window open when Meet appears does not fade in")
     }
 
@@ -334,14 +334,14 @@ import XCTest
         let panel = try XCTUnwrap(controller.panel)
         let content = try XCTUnwrap(panel.contentView)
         let early = try frames(content, for: 0.1, alpha: true)
-        MeetUITestHelpers.drain(0.25)
+        UITestHelpers.drain(0.25)
         let full = try corner(content, alpha: true)
         XCTAssertGreaterThan(full, 30, "The scrim stands at 0.35 s")
         XCTAssertTrue(early.contains { $0 > 3 && $0 < full - 3 }, "The quit question fades in: \(early) → \(full)")
 
         panel.cancelOperation(nil)
         XCTAssertFalse(panel.isVisible, "An answer hides the quit question at once")
-        XCTAssertFalse(MeetOpenDialogs.isPresented(in: main))
+        XCTAssertFalse(DSOpenDialogs.isPresented(in: main))
     }
 
     // MARK: - One rule
@@ -364,7 +364,7 @@ import XCTest
         // The motion lives once, in Interaction.swift, on MeetMotion's durations and curve.
         let interaction = try source("DesignSystem/Interaction.swift")
         XCTAssertTrue(interaction.contains(".animation(visible ? MeetMotion.arrive : .easeOut(duration: MeetMotion.fast)) { $0.opacity(visible ? 1 : 0) }"))
-        XCTAssertEqual(MeetMotion.base, 0.2); XCTAssertEqual(MeetMotion.fast, 0.12)
+        XCTAssertEqual(DSMotion.base, 0.2); XCTAssertEqual(DSMotion.fast, 0.12)
         // Opacity is not motion: Reduce Motion keeps the fade, as it does for menus.
         let modal = try XCTUnwrap(interaction.components(separatedBy: "struct MeetModal<").last?.components(separatedBy: "extension View {").first)
         XCTAssertFalse(modal.contains("reduceMotion"))

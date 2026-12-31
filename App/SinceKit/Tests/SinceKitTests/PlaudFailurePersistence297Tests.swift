@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PlaudFailurePersistence297Tests: XCTestCase {
     private let now = calendarDate("2026-12-23T12:00:00Z")
@@ -9,8 +9,8 @@ import SwiftUI
 
     private func renderFlat<V: View>(_ view: V) throws -> String {
         try renderedScreenText(
-            view.environment(\.meetNativeControls, false)
-                .environment(\.meetPreviewState, .normal)
+            view.environment(\.dsNativeControls, false)
+                .environment(\.dsPreviewState, .normal)
                 .environment(\.colorScheme, .light)
         ).replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
     }
@@ -25,10 +25,10 @@ import SwiftUI
             let source = ImportSource([[]])
             await source.setAuth(.notSignedIn)
             await source.setFailure(error)
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
             preferences.plaudEnabled = true
-            let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
             let calendars = CalendarModel.preview()
 
             await model.performImport(from: first, through: now)
@@ -38,8 +38,8 @@ import SwiftUI
             XCTAssertNil(model.plaudFailure, "Must not record sync failure for \(error)")
             XCTAssertNil(preferences.plaudFailure, "Must not persist sync failure for \(error)")
             XCTAssertNil(model.syncError, "Must not set syncError for \(error)")
-            XCTAssertNil(MeetSyncSources(model: model, calendars: calendars).issue, "Sidebar must stay calm for \(error)")
-            let button = MeetMeetingsSyncButton(model: model)
+            XCTAssertNil(DSSyncSources(model: model, calendars: calendars).issue, "Sidebar must stay calm for \(error)")
+            let button = DSMeetingsSyncButton(model: model)
             XCTAssertFalse(button.hasError, "Sync button must not show error dot for \(error)")
             XCTAssertEqual(button.accessibilityValue, "")
 
@@ -53,12 +53,12 @@ import SwiftUI
     func testFirstSignInNetworkFailureSurvivesRelaunchAndNotSignedInStartupUntilSyncSucceeds() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
 
         let failingSignIn = SignInFailureSource(signInError: .network, auth: .notSignedIn)
         let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         firstPrefs.plaudEnabled = true
-        let firstLaunch = MeetModel(source: failingSignIn, database: db,
+        let firstLaunch = AppModel(source: failingSignIn, database: db,
                                     preferences: firstPrefs,
                                     timeZone: .gmt, now: { self.now })
         await firstLaunch.connect()
@@ -71,7 +71,7 @@ import SwiftUI
         // Relaunch on the same defaults where authentication() reports .notSignedIn.
         let relaunchSource = ImportSource([[]])
         await relaunchSource.setAuth(.notSignedIn)
-        let relaunched = MeetModel(source: relaunchSource, database: db,
+        let relaunched = AppModel(source: relaunchSource, database: db,
                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                    timeZone: .gmt, now: { self.now })
         await relaunched.start()
@@ -82,12 +82,12 @@ import SwiftUI
         XCTAssertEqual(relaunched.syncError, PlaudError.network.localizedDescription)
 
         let calendars = CalendarModel.preview()
-        let sources = MeetSyncSources(model: relaunched, calendars: calendars)
+        let sources = DSSyncSources(model: relaunched, calendars: calendars)
         XCTAssertEqual(sources.issue, .plaud)
         let generalText = try renderFlat(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700))
         XCTAssertTrue(generalText.contains("Last sync failed ") && generalText.contains(PlaudError.network.localizedDescription),
                       "Settings › General › Sync must display the persisted failure: \(generalText)")
-        let button = MeetMeetingsSyncButton(model: relaunched)
+        let button = DSMeetingsSyncButton(model: relaunched)
         XCTAssertTrue(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "Sync failed: \(PlaudError.network.localizedDescription)")
 
@@ -98,8 +98,8 @@ import SwiftUI
         XCTAssertNil(DefaultsFeedPreferences(defaults: defaults, now: first).plaudFailure)
         XCTAssertEqual(relaunched.plaudSyncState, .ready)
         XCTAssertNil(relaunched.syncError)
-        XCTAssertNil(MeetSyncSources(model: relaunched, calendars: calendars).issue)
-        XCTAssertFalse(MeetMeetingsSyncButton(model: relaunched).hasError)
+        XCTAssertNil(DSSyncSources(model: relaunched, calendars: calendars).issue)
+        XCTAssertFalse(DSMeetingsSyncButton(model: relaunched).hasError)
     }
 
     // MARK: Expired or lost sign-in on a previously connected Mac records sync failure at startup
@@ -107,13 +107,13 @@ import SwiftUI
     func testStartupExpiredAuthenticationOnPreviouslyConnectedMacRecordsFailureImmediately() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
         preferences.hasConnected = true
 
         let source = ImportSource([[]])
         await source.setAuth(.expired)
-        let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
         let calendars = CalendarModel.preview()
 
         await model.start()
@@ -127,9 +127,9 @@ import SwiftUI
         XCTAssertEqual(model.syncError, expectedMessage)
         XCTAssertEqual(model.authentication, .expired)
 
-        let sources = MeetSyncSources(model: model, calendars: calendars)
+        let sources = DSSyncSources(model: model, calendars: calendars)
         XCTAssertEqual(sources.issue, .plaud)
-        let button = MeetMeetingsSyncButton(model: model)
+        let button = DSMeetingsSyncButton(model: model)
         XCTAssertTrue(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "Sync failed: \(expectedMessage)")
         XCTAssertEqual(button.tooltip, "Sync now\n\(expectedMessage)")
@@ -143,7 +143,7 @@ import SwiftUI
 
     func testStartupNotSignedInOnPreviouslyConnectedMacMatchesSyncFailureMessage() async throws {
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
 
         // Reference: what sync() records when Plaud reports .notSignedIn on a previously connected Mac.
         let syncDefaults = suite()
@@ -151,7 +151,7 @@ import SwiftUI
         syncPrefs.hasConnected = true
         let syncSource = ImportSource([[]])
         await syncSource.setFailure(.notSignedIn)
-        let syncModel = MeetModel(source: syncSource, database: db, preferences: syncPrefs, timeZone: .gmt, now: { self.now })
+        let syncModel = AppModel(source: syncSource, database: db, preferences: syncPrefs, timeZone: .gmt, now: { self.now })
         await syncModel.sync(manual: true)
         let syncFailureMessage = try XCTUnwrap(syncModel.plaudFailure?.message)
 
@@ -161,7 +161,7 @@ import SwiftUI
         startPrefs.hasConnected = true
         let startSource = ImportSource([[]])
         await startSource.setAuth(.notSignedIn)
-        let startModel = MeetModel(source: startSource, database: db, preferences: startPrefs, timeZone: .gmt, now: { self.now })
+        let startModel = AppModel(source: startSource, database: db, preferences: startPrefs, timeZone: .gmt, now: { self.now })
         await startModel.start()
 
         let startFailure = try XCTUnwrap(startModel.plaudFailure)
@@ -170,8 +170,8 @@ import SwiftUI
         XCTAssertEqual(startPrefs.plaudFailure, startFailure)
         XCTAssertEqual(startModel.syncError, syncFailureMessage)
         XCTAssertEqual(startModel.authentication, .expired)
-        XCTAssertEqual(MeetSyncSources(model: startModel, calendars: CalendarModel.preview()).issue, .plaud)
-        let button = MeetMeetingsSyncButton(model: startModel)
+        XCTAssertEqual(DSSyncSources(model: startModel, calendars: CalendarModel.preview()).issue, .plaud)
+        let button = DSMeetingsSyncButton(model: startModel)
         XCTAssertTrue(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "Sync failed: \(syncFailureMessage)")
     }
@@ -181,12 +181,12 @@ import SwiftUI
     func testCancellingImportPreservesExistingFailureAcrossAllWindowSurfaces() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
         preferences.hasConnected = true
 
         let source = CancellableImportSource()
-        let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
         let calendars = CalendarModel.preview()
 
         // First create a real persisted failure.
@@ -216,11 +216,11 @@ import SwiftUI
             let plaudScreen = PlaudScreen(model: model)
             XCTAssertEqual(plaudScreen.connectionStatus, .failed)
             XCTAssertTrue(plaudScreen.statusDetail.contains(failure.message))
-            let sources = MeetSyncSources(model: model, calendars: calendars)
+            let sources = DSSyncSources(model: model, calendars: calendars)
             XCTAssertEqual(sources.issue, .plaud)
             let generalText = try renderFlat(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700))
             XCTAssertTrue(generalText.contains("Last sync failed ") && generalText.contains(failure.message))
-            let button = MeetMeetingsSyncButton(model: model)
+            let button = DSMeetingsSyncButton(model: model)
             XCTAssertTrue(button.hasError)
             XCTAssertEqual(button.accessibilityValue, "Sync failed: \(failure.message)")
             XCTAssertEqual(button.tooltip, "Sync now\n\(failure.message)")
@@ -230,12 +230,12 @@ import SwiftUI
     func testCancellingImportWithoutPriorFailureShowsNoFailureAnywhere() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
         preferences.hasConnected = true
 
         let source = CancellableImportSource()
-        let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
         let calendars = CalendarModel.preview()
 
         await source.setMode(.cancelWithPlaudError)
@@ -247,9 +247,9 @@ import SwiftUI
         XCTAssertEqual(model.plaudSyncState, .ready)
         XCTAssertNil(model.syncError)
         XCTAssertNotEqual(PlaudScreen(model: model).connectionStatus, .failed)
-        let sources = MeetSyncSources(model: model, calendars: calendars)
+        let sources = DSSyncSources(model: model, calendars: calendars)
         XCTAssertNil(sources.issue)
-        let button = MeetMeetingsSyncButton(model: model)
+        let button = DSMeetingsSyncButton(model: model)
         XCTAssertFalse(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "")
     }
@@ -259,19 +259,19 @@ import SwiftUI
     func testUnconnectedMacWithNoActionsStaysCalmAcrossRelaunch() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let source = ImportSource([[]])
         await source.setAuth(.notSignedIn)
         let calendars = CalendarModel.preview()
 
         let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         firstPrefs.plaudEnabled = true
-        let firstLaunch = MeetModel(source: source, database: db,
+        let firstLaunch = AppModel(source: source, database: db,
                                     preferences: firstPrefs,
                                     timeZone: .gmt, now: { self.now })
         await firstLaunch.start()
 
-        let relaunched = MeetModel(source: source, database: db,
+        let relaunched = AppModel(source: source, database: db,
                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                    timeZone: .gmt, now: { self.now })
         await relaunched.start()
@@ -282,9 +282,9 @@ import SwiftUI
             XCTAssertNil(model.syncError)
             XCTAssertNil(model.importMessage)
             XCTAssertNotEqual(PlaudScreen(model: model).connectionStatus, .failed)
-            let sources = MeetSyncSources(model: model, calendars: calendars)
+            let sources = DSSyncSources(model: model, calendars: calendars)
             XCTAssertNil(sources.issue)
-            let button = MeetMeetingsSyncButton(model: model)
+            let button = DSMeetingsSyncButton(model: model)
             XCTAssertFalse(button.hasError)
             XCTAssertEqual(button.accessibilityValue, "")
             let generalText = try renderFlat(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700))
@@ -300,14 +300,14 @@ import SwiftUI
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
         preferences.hasConnected = true
         let dbError = NSError(domain: "PlaudFailurePersistenceTests", code: 1, userInfo: [NSLocalizedDescriptionKey: "Synthetic database open failure"])
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .failure(dbError), preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .failure(dbError), preferences: preferences, timeZone: .gmt, now: { self.now })
 
         await model.sync(manual: true)
         XCTAssertEqual(model.syncError, dbError.localizedDescription)
         XCTAssertNil(model.plaudFailure)
         XCTAssertNil(preferences.plaudFailure)
         XCTAssertEqual(model.plaudSyncState, .ready)
-        XCTAssertNil(MeetSyncSources(model: model, calendars: CalendarModel.preview()).issue)
+        XCTAssertNil(DSSyncSources(model: model, calendars: CalendarModel.preview()).issue)
     }
 
     private func waitUntil(_ condition: () -> Bool) async {

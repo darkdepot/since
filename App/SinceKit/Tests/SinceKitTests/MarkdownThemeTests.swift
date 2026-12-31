@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import CoreText
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MarkdownThemeTests: XCTestCase {
     func styled(_ text: String, configuration: MarkdownEditorConfiguration) -> NSAttributedString {
@@ -140,8 +140,8 @@ import CoreText
         XCTAssertEqual(out.attribute(.foregroundColor, at: link, effectiveRange: nil) as? NSColor, .green)
     }
     func testTableInlineCodeUsesTheSharedCodeTokenAndKeepsUpstreamDefaultSize() throws {
-        let c = MeetMarkdownTheme.configuration()
-        let base = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16))
+        let c = DSMarkdownTheme.configuration()
+        let base = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16))
         let source = "Plain `code`"
         let index = (source as NSString).range(of: "code").location
         let cell = MarkdownStyler.formattedCellString(source, baseFont: base, header: false,

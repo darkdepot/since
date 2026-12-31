@@ -2,12 +2,12 @@ import Foundation
 import GRDB
 import os
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
-@MainActor final class VoiceNamingMeetTests: XCTestCase {
+@MainActor final class VoiceNamingAppTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     private let sec: Int64 = 1_000_000
     private let levels: [Int16] = [2_000, 6_000, 10_000]
@@ -69,7 +69,7 @@ import WhisprCore
         return writer.id
     }
 
-    private func makeController(db: MeetDatabase, voiceNamingEnabled: Bool) -> MeetingRecording {
+    private func makeController(db: AppDatabase, voiceNamingEnabled: Bool) -> MeetingRecording {
         let models = SpeechModels(
             inspect: { [] },
             prepare: { _ in },
@@ -86,14 +86,14 @@ import WhisprCore
         return MeetingRecording(database: db, settings: settings)
     }
 
-    private func transcriptText(_ mcp: MeetMCPServer, recordingID: UUID) throws -> String {
+    private func transcriptText(_ mcp: MCPServer, recordingID: UUID) throws -> String {
         let result = try mcp.call("get_transcript", ["meeting": RecordingNote.id(recordingID).uuidString])
         return result["text"] as? String ?? ""
     }
 
     func testMeetDevShowsSameVoiceNameInScreenSearchMCPAndHandlesRenameDeleteAndEdits() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let embed = makeEmbedder()
         let aglaya = try db.createSpeaker(named: "Аглая Тестовая")
         let boris = try db.createSpeaker(named: "Борис Тестовый")
@@ -146,7 +146,7 @@ import WhisprCore
         let runTask = Task { await controller.run(store: store, queue: devQueue) }
         defer { runTask.cancel() }
 
-        let mcp = MeetMCPServer(database: db, now: { Date() }, timeZone: .gmt)
+        let mcp = MCPServer(database: db, now: { Date() }, timeZone: .gmt)
         // Wait until Meeting 2 becomes ready in Meet.
         try await waitFor {
             guard let note = try db.note(RecordingNote.id(m2ID)) else { return false }
@@ -228,8 +228,8 @@ import WhisprCore
     }
 
     func testReleaseBuildNeverComputesOrDisplaysVoiceNamesOnScreenSearchOrMCP() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let calls = OSAllocatedUnfairLock(initialState: 0)
         let embed = makeEmbedder(calls: calls)
         let aglaya = try db.createSpeaker(named: "Аглая Релизная")
@@ -278,7 +278,7 @@ import WhisprCore
         let runTask = Task { await controller.run(store: store, queue: releaseQueue) }
         defer { runTask.cancel() }
 
-        let mcp = MeetMCPServer(database: db, now: { Date() }, timeZone: .gmt)
+        let mcp = MCPServer(database: db, now: { Date() }, timeZone: .gmt)
         try await waitFor {
             try db.note(RecordingNote.id(m2ID))?.transcriptStatus == .ready
                 && db.note(RecordingNote.id(m3ID))?.transcriptStatus == .ready
@@ -308,8 +308,8 @@ import WhisprCore
     }
 
     func testMeetDevNotAnnaSuppressesSimilarVoiceRecognizesRealPersonAndSupportsUndo() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let aglaya = try db.createSpeaker(named: "Аглая Тестовая")
         let levels = self.levels
         let vectors: [[Float]] = [
@@ -366,7 +366,7 @@ import WhisprCore
         let runTask = Task { await controller.run(store: store, queue: devQueue) }
         defer { runTask.cancel() }
 
-        let mcp = MeetMCPServer(database: db, now: { Date() }, timeZone: .gmt)
+        let mcp = MCPServer(database: db, now: { Date() }, timeZone: .gmt)
         try await waitFor { try db.note(RecordingNote.id(m2ID))?.transcriptStatus == .ready }
 
         // Meeting 2 initially shows Aglaya as a voice-named line (`voiceNamedPerson == aglaya.id`).

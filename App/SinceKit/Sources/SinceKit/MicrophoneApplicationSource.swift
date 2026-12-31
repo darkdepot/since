@@ -1,5 +1,5 @@
 import AppKit
-import WhisprCapture
+import SinceCapture
 
 enum MicrophoneSample: Equatable, Sendable {
     case applications(Set<MicrophoneApplication>, output: Set<MicrophoneApplication> = [])

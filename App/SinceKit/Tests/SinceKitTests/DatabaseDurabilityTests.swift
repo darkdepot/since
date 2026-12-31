@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 final class DatabaseDurabilityTests: XCTestCase {
     func testFileWriterUsesFullDiskSyncInWALAfterOpeningAndReopening() throws {
@@ -9,7 +9,7 @@ final class DatabaseDurabilityTests: XCTestCase {
         let url = directory.appendingPathComponent("meet.sqlite")
 
         for opening in 0..<2 {
-            let database = try MeetDatabase(url: url)
+            let database = try AppDatabase(url: url)
             try database.writer.writeWithoutTransaction { db in
                 XCTAssertFalse(db.isInsideTransaction)
                 XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA synchronous"), 2, "Opening \(opening): FULL must survive GRDB's WAL setup")
@@ -28,7 +28,7 @@ final class DatabaseDurabilityTests: XCTestCase {
     }
 
     func testMemoryAndReadOnlyConnectionsKeepTheirExistingConfiguration() throws {
-        let memory = try MeetDatabase(url: nil)
+        let memory = try AppDatabase(url: nil)
         let reference = try DatabaseQueue()
         let defaults = try reference.writeWithoutTransaction { db in
             (try Int.fetchOne(db, sql: "PRAGMA synchronous"), try Int.fetchOne(db, sql: "PRAGMA fullfsync"))
@@ -42,8 +42,8 @@ final class DatabaseDurabilityTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Meet-readonly-durability-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("meet.sqlite")
-        let writable = try MeetDatabase(url: url)
-        let readOnly = try MeetDatabase(readOnlyAt: url)
+        let writable = try AppDatabase(url: url)
+        let readOnly = try AppDatabase(readOnlyAt: url)
         try readOnly.writer.writeWithoutTransaction { db in
             XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA fullfsync"), 0, "Durability is configured only on the application's writable pool")
             XCTAssertThrowsError(try db.execute(sql: "INSERT INTO noteTitles (id, title) VALUES ('readonly', 'Rejected')"))

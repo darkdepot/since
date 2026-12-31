@@ -13,7 +13,7 @@ public enum CalendarTone: String, Sendable, CaseIterable {
     }
 }
 
-public struct MeetCalendar: Identifiable, Equatable, Sendable {
+public struct SourceCalendar: Identifiable, Equatable, Sendable {
     public let id: String
     public let title: String
     public let account: String
@@ -107,7 +107,7 @@ public struct CalendarParticipant: Equatable, Hashable, Sendable {
 public protocol CalendarSource: Sendable {
     func accessStatus() async -> CalendarAccess
     func requestAccess() async throws
-    func calendars() async throws -> [MeetCalendar]
+    func calendars() async throws -> [SourceCalendar]
     func events(in interval: DateInterval, calendarIDs: Set<String>) async throws -> [CalendarEvent]
     func calendarItems(withExternalIdentifier identifier: String) async throws -> [CalendarEvent]
     func changes() async -> AsyncStream<Void>

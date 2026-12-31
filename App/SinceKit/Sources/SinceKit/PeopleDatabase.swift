@@ -180,7 +180,7 @@ public struct PersonFeedSettings: Equatable, Sendable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Separate UUIDv5 namespace: a person id is a pure function of the normalized email.
     public static let personNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b811-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.people")
     public static func personID(for email: String) -> UUID { uuidV5(namespace: personNamespace, name: PersonEmail.normalize(email)) }

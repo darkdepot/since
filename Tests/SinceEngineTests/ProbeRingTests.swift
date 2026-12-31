@@ -2,10 +2,10 @@ import CoreAudio
 import Foundation
 import Testing
 import os
-import WhisprCaptureHAL
-@testable import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+import SinceCaptureHAL
+@testable import SinceCapture
+import SinceCore
+import SinceMeetings
 
 private func deliver(_ samples: [Float], to ring: OpaquePointer, hostUS: UInt64, sampleTime: Double? = nil, scalar: Double? = nil) {
     var stamp = AudioTimeStamp()

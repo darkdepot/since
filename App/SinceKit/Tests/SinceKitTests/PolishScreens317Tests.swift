@@ -1,24 +1,24 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Comments, transcript, People, Promises and Settings polish checks.
 @MainActor final class PolishScreens317Tests: XCTestCase {
     // One initials rule for people, speakers, the owner and avatar stacks.
     func testOneInitialsRuleEverywhere() {
-        XCTAssertEqual(MeetInitials.of("Nora Quill"), "NQ")
-        XCTAssertEqual(MeetInitials.of("Nora van der Quill"), "NQ", "first and last word")
-        XCTAssertEqual(MeetInitials.of("Speaker 2"), "S2")
-        XCTAssertEqual(MeetInitials.of("j.smith@legalfirm.test"), "J", "an email gives one letter")
-        XCTAssertEqual(MeetInitials.of("Nora"), "N")
-        XCTAssertEqual(MeetInitials.of("  "), "")
+        XCTAssertEqual(NameInitials.of("Nora Quill"), "NQ")
+        XCTAssertEqual(NameInitials.of("Nora van der Quill"), "NQ", "first and last word")
+        XCTAssertEqual(NameInitials.of("Speaker 2"), "S2")
+        XCTAssertEqual(NameInitials.of("j.smith@legalfirm.test"), "J", "an email gives one letter")
+        XCTAssertEqual(NameInitials.of("Nora"), "N")
+        XCTAssertEqual(NameInitials.of("  "), "")
         let person = Person(email: "nora@example.com", name: "Nora Quill")
-        XCTAssertEqual(MeetAvatarStack.initials("Nora Quill"), String(person.initials.prefix(1)), "participant surfaces show the first letter")
+        XCTAssertEqual(DSAvatarStack.initials("Nora Quill"), String(person.initials.prefix(1)), "participant surfaces show the first letter")
         XCTAssertEqual(TranscriptUtterance(id: 0, speaker: "Nora Quill", timecode: "00:01", content: "Hi").initials, person.initials)
         XCTAssertEqual(Person(email: "nora@example.com").initials, "N")
-        XCTAssertEqual(MeetInitials.fit("NQ", size: 16), "N", "up to 20 pt holds one letter")
-        XCTAssertEqual(MeetInitials.fit("NQ", size: 20), "N")
-        XCTAssertEqual(MeetInitials.fit("NQ", size: 22), "NQ")
-        XCTAssertEqual(MeetInitials.fit("NQ", size: 48), "NQ", "the profile avatar shows both, as the person page")
+        XCTAssertEqual(NameInitials.fit("NQ", size: 16), "N", "up to 20 pt holds one letter")
+        XCTAssertEqual(NameInitials.fit("NQ", size: 20), "N")
+        XCTAssertEqual(NameInitials.fit("NQ", size: 22), "NQ")
+        XCTAssertEqual(NameInitials.fit("NQ", size: 48), "NQ", "the profile avatar shows both, as the person page")
     }
 
     // Consecutive turns of one speaker form a group.
@@ -43,7 +43,7 @@ import XCTest
             XCTAssertEqual(line.exactDate, promises.exactTime(line.at))
         }
         let comment = PromiseComment(promiseID: promise.id, author: .owner, body: "x",
-                                     createdAt: MeetDatabase.timestamp(now.addingTimeInterval(-7200)))
+                                     createdAt: AppDatabase.timestamp(now.addingTimeInterval(-7200)))
         XCTAssertEqual(promises.commentTime(comment), promises.relativeTime(comment.created))
         XCTAssertEqual(promises.commentExactTime(comment), promises.exactTime(comment.created))
     }
@@ -69,12 +69,12 @@ import XCTest
 
     // A space without an icon shows the New space default, never a letter.
     func testSpaceWithoutIconUsesTheDefaultGlyph() {
-        XCTAssertEqual(MeetSpaceGlyph.defaultIcon, "box")
+        XCTAssertEqual(DSSpaceGlyph.defaultIcon, "box")
     }
 
     // The default label no longer shares the seeded space's name.
     func testDefaultLabelIsFriendNotPersonal() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let labels = try db.labels().map(\.name)
         XCTAssertEqual(labels, ["Team", "Client", "Partner", "Friend"])
         XCTAssertFalse(labels.contains("Personal"))
@@ -97,14 +97,14 @@ import XCTest
         let url = folder.appendingPathComponent("meet.sqlite")
         XCTAssertEqual(StorageUsage.bytes(at: url), 0, "no file yet")
         do {
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             XCTAssertEqual(db.fileURL?.standardizedFileURL, url.standardizedFileURL)
             let total = StorageUsage.bytes(at: url)
             let main = (try FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.int64Value ?? 0
             XCTAssertGreaterThan(main, 0)
             XCTAssertGreaterThanOrEqual(total, main, "WAL and shm count too")
         }
-        XCTAssertNil(try MeetDatabase(url: nil).fileURL, "in memory has no location")
+        XCTAssertNil(try AppDatabase(url: nil).fileURL, "in memory has no location")
         XCTAssertEqual(StorageUsage.text(0), "0 KB")
         XCTAssertNotEqual(StorageUsage.text(0), "Zero KB")
         for bytes: Int64 in [1, 579, 1_024, 2_048_000] {
@@ -118,7 +118,7 @@ import XCTest
     func testAccountNameThatRepeatsTheLoginIsNotAName() throws {
         XCTAssertEqual(OwnerNameDefault.accountName(full: "Office", short: "office"), "")
         XCTAssertEqual(OwnerNameDefault.accountName(full: " Nora Quill ", short: "nora"), "Nora Quill")
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         XCTAssertTrue(try db.offerOwnerName("Office", source: .account))
         XCTAssertEqual(try db.ownerProfile().name, "Office", "an older launch stored the login name")
         XCTAssertTrue(try db.offerOwnerName("", source: .account))
@@ -127,23 +127,23 @@ import XCTest
         XCTAssertFalse(try db.offerOwnerName("", source: .account))
         XCTAssertEqual(try db.ownerProfile().name, "Nora", "the owner's own name is never cleared")
         let profile = OwnerProfileModel(contactsName: { nil }, accountName: { OwnerNameDefault.accountName(full: "Office", short: "office") })
-        profile.attachDatabase(try MeetDatabase(url: nil))
+        profile.attachDatabase(try AppDatabase(url: nil))
         XCTAssertEqual(profile.profile.name, "")
         XCTAssertEqual(profile.displayName, "You")
-        MeetOwner.setName("")
+        OwnerContext.setName("")
     }
 
     // All-day-only calendars are marked; regular ones are not.
     func testAllDayOnlyCalendarFlag() {
-        XCTAssertFalse(MeetCalendar(id: "a", title: "Work", account: "Google").allDayOnly)
-        XCTAssertTrue(MeetCalendar(id: "b", title: "Birthdays", account: "Other", allDayOnly: true).allDayOnly)
+        XCTAssertFalse(SourceCalendar(id: "a", title: "Work", account: "Google").allDayOnly)
+        XCTAssertTrue(SourceCalendar(id: "b", title: "Birthdays", account: "Other", allDayOnly: true).allDayOnly)
     }
 
     // Previews use neutral domains and no real workspace.
     func testPreviewsHaveNoRealMailboxesOrWorkspace() {
         let emails = PeoplePreview.people.map(\.email)
         XCTAssertFalse(emails.contains { $0.hasSuffix("@gmail.com") })
-        XCTAssertFalse(MeetComponentSamples.linkSamples.contains { $0.url.contains("darkdepot") })
+        XCTAssertFalse(DSComponentSamples.linkSamples.contains { $0.url.contains("darkdepot") })
     }
 
     // The history line reads as one sentence, no comma before the separator.

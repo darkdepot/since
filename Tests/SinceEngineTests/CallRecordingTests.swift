@@ -3,9 +3,9 @@ import CoreAudio
 import Foundation
 import os
 import Testing
-@testable import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+@testable import SinceCapture
+import SinceCore
+import SinceMeetings
 
 @Test func buttonRecordingKeepsAuthorizedWarmupAndPresentationLead() async throws {
     let clock = try CaptureClock(startUS: 500_000)

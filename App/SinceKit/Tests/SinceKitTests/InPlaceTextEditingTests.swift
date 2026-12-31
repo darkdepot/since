@@ -2,7 +2,7 @@ import AppKit
 import GRDB
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class InPlaceTextEditingTests: XCTestCase {
     private let now = calendarDate("2026-11-14T08:00:00Z")
@@ -11,7 +11,7 @@ import XCTest
     override func tearDown() {
         windows.forEach { $0.contentView = nil; $0.orderOut(nil); $0.close() }
         windows.removeAll()
-        MeetEditClickPoint.clear()
+        DSEditClickPoint.clear()
         super.tearDown()
     }
 
@@ -22,9 +22,9 @@ import XCTest
     private func mount<V: View>(_ view: V, width: CGFloat = 700, height: CGFloat = 320,
                                 scheme: ColorScheme = .light, retina: Bool = false) -> (NSWindow, NSHostingView<AnyView>) {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
+        TextRendering.configure()
         let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-        let host = NSHostingView(rootView: AnyView(view.environment(\.meetNativeControls, true).environment(\.colorScheme, scheme)))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.dsNativeControls, true).environment(\.colorScheme, scheme)))
         host.appearance = appearance
         let rect = NSRect(x: 0, y: 0, width: width, height: height)
         let window: NSWindow = retina
@@ -47,20 +47,20 @@ import XCTest
         }
     }
 
-    private func activeTextView(in view: NSView) -> MeetInPlaceTextView.TextView? {
-        if let textView = view as? MeetInPlaceTextView.TextView { return textView }
+    private func activeTextView(in view: NSView) -> DSInPlaceTextView.TextView? {
+        if let textView = view as? DSInPlaceTextView.TextView { return textView }
         for subview in view.subviews {
             if let found = activeTextView(in: subview) { return found }
         }
         return nil
     }
 
-    private func sequence(_ db: MeetDatabase) throws -> Int64 {
+    private func sequence(_ db: AppDatabase) throws -> Int64 {
         try db.writer.read { try XCTUnwrap(Int64.fetchOne($0, sql: "SELECT value FROM writeCounter")) }
     }
 
-    private func makeModel(_ db: MeetDatabase) -> MeetModel {
-        MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)),
+    private func makeModel(_ db: AppDatabase) -> AppModel {
+        AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)),
                   timeZone: .gmt, now: { self.now })
     }
 
@@ -119,7 +119,7 @@ import XCTest
 
     func testClickInFirstAndSecondLineOfTwoLineTitlePlacesCaretEvenIfPointerMoves() async throws {
         let twoLineTitle = "Планирование квартального релиза команды и обсуждение архитектуры"
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t1", name: twoLineTitle, start: now, duration: 60), transcript: "Body"))
         let model = makeModel(db)
         model.selectedID = note.id
@@ -129,18 +129,18 @@ import XCTest
             let view = NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
                 .frame(width: 460, alignment: .topLeading)
                 .padding(20)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { if let anchor = anchors["note-title"] { titleFrame = proxy[anchor] } }()
                         Color.clear
                     }
                 }
-                .environment(\.meetMeasureToolbarGlyphs, true)
+                .environment(\.dsMeasureToolbarGlyphs, true)
             let (window, host) = mount(view, width: 520, height: 340)
             await settle(host)
-            XCTAssertGreaterThan(titleFrame.height, MeetType.docTitle.lineHeight * 1.5, "Title must wrap to at least 2 lines")
+            XCTAssertGreaterThan(titleFrame.height, DSType.docTitle.lineHeight * 1.5, "Title must wrap to at least 2 lines")
 
-            let localY = titleFrame.minY + (CGFloat(lineIndex) + 0.5) * MeetType.docTitle.lineHeight
+            let localY = titleFrame.minY + (CGFloat(lineIndex) + 0.5) * DSType.docTitle.lineHeight
             let localX = titleFrame.minX + 110
             let windowPoint = NSPoint(x: localX, y: host.bounds.height - localY)
             try sendClick(in: window, at: windowPoint)
@@ -181,8 +181,8 @@ import XCTest
             override var mouseLocationOutsideOfEventStream: NSPoint { fakeMouseInWindow }
         }
         _ = NSApplication.shared
-        MeetTextRendering.configure()
-        let db = try MeetDatabase(url: nil)
+        TextRendering.configure()
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t2", name: "Планирование квартального релиза", start: now, duration: 60), transcript: "Body"))
         let model = makeModel(db)
         model.selectedID = note.id
@@ -190,13 +190,13 @@ import XCTest
         var titleFrame = CGRect.zero
         let view = NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
             .frame(width: 460, alignment: .topLeading).padding(20)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { if let anchor = anchors["note-title"] { titleFrame = proxy[anchor] } }()
                     Color.clear
                 }
-            }.environment(\.meetMeasureToolbarGlyphs, true)
-        let host = NSHostingView(rootView: view.environment(\.meetNativeControls, true))
+            }.environment(\.dsMeasureToolbarGlyphs, true)
+        let host = NSHostingView(rootView: view.environment(\.dsNativeControls, true))
         let window = HoveringWindow(contentRect: NSRect(x: 0, y: 0, width: 520, height: 340), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = host
@@ -225,34 +225,34 @@ import XCTest
 
         for scheme in [ColorScheme.light, .dark] {
             var restFrames: [String: CGRect] = [:]
-            let restingHeader = MeetNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription)
-                .frame(width: 440, alignment: .topLeading).padding(20).background(MeetColor.bgMain.color)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            let restingHeader = DSNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription)
+                .frame(width: 440, alignment: .topLeading).padding(20).background(DSColor.bgMain.color)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { restFrames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
                     }
-                }.environment(\.meetMeasureToolbarGlyphs, true)
+                }.environment(\.dsMeasureToolbarGlyphs, true)
             let (_, restHost) = mount(restingHeader, width: 480, height: 340, scheme: scheme, retina: true)
             await settle(restHost)
             let restTitleFrame = try XCTUnwrap(restFrames["note-title"])
             let restDescFrame = try XCTUnwrap(restFrames["note-description"])
-            XCTAssertGreaterThan(restTitleFrame.height, MeetType.docTitle.lineHeight * 1.5, "Title must be 2+ lines")
-            XCTAssertGreaterThan(restDescFrame.height, MeetType.body.lineHeight * 1.5, "Description must be 2+ lines")
+            XCTAssertGreaterThan(restTitleFrame.height, DSType.docTitle.lineHeight * 1.5, "Title must be 2+ lines")
+            XCTAssertGreaterThan(restDescFrame.height, DSType.body.lineHeight * 1.5, "Description must be 2+ lines")
             let restTitleInk = try inkAndColor(in: restHost, crop: restTitleFrame, scheme: scheme)
             let restDescInk = try inkAndColor(in: restHost, crop: restDescFrame, scheme: scheme)
 
             // Title editing
             var editTitleFrames: [String: CGRect] = [:]
-            let titleHeader = MeetNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription,
+            let titleHeader = DSNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription,
                                              renaming: true, titleDraft: .constant(longTitle))
-                .frame(width: 440, alignment: .topLeading).padding(20).background(MeetColor.bgMain.color)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .frame(width: 440, alignment: .topLeading).padding(20).background(DSColor.bgMain.color)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { editTitleFrames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
                     }
-                }.environment(\.meetMeasureToolbarGlyphs, true)
+                }.environment(\.dsMeasureToolbarGlyphs, true)
             let (_, editTitleHost) = mount(titleHeader, width: 480, height: 340, scheme: scheme, retina: true)
             await settle(editTitleHost)
             let editTitleFrame = try XCTUnwrap(editTitleFrames["note-title"])
@@ -268,15 +268,15 @@ import XCTest
 
             // Description editing
             var editDescFrames: [String: CGRect] = [:]
-            let descHeader = MeetNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription,
+            let descHeader = DSNoteHeader(title: longTitle, date: "Nov 10 · 14:00", description: longDescription,
                                             editingDescription: true, descriptionDraft: .constant(longDescription))
-                .frame(width: 440, alignment: .topLeading).padding(20).background(MeetColor.bgMain.color)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .frame(width: 440, alignment: .topLeading).padding(20).background(DSColor.bgMain.color)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { editDescFrames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
                     }
-                }.environment(\.meetMeasureToolbarGlyphs, true)
+                }.environment(\.dsMeasureToolbarGlyphs, true)
             let (_, editDescHost) = mount(descHeader, width: 480, height: 340, scheme: scheme, retina: true)
             await settle(editDescHost)
             let editDescFrame = try XCTUnwrap(editDescFrames["note-description"])
@@ -297,7 +297,7 @@ import XCTest
     func testEscapeCancelsWithoutWritingForNoteTitleDescriptionAndDocumentTitle() async throws {
         // 1. Note title (ordinary + after failed save)
         for afterFailure in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "esc-title-\(afterFailure)", name: "Initial title", start: now, duration: 60), transcript: "Body"))
             if afterFailure {
                 try await db.writer.write { try $0.execute(sql: "CREATE TRIGGER refuse_esc_title BEFORE INSERT ON noteTitles BEGIN SELECT RAISE(ABORT, 'refused'); END") }
@@ -326,7 +326,7 @@ import XCTest
 
         // 2. Note description (ordinary + after failed save)
         for afterFailure in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "esc-desc-\(afterFailure)", name: "Title", start: now, duration: 60), transcript: "Body"))
             try db.updateCard(note.id, description: "Initial desc")
             if afterFailure {
@@ -356,7 +356,7 @@ import XCTest
 
         // 3. Document title (ordinary + after failed save)
         for afterFailure in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "esc-doc-\(afterFailure)", name: "Meeting", start: now, duration: 60), transcript: "Body"))
             let document = try db.createDocument(meeting: note.id.uuidString, title: "Initial doc")
             if afterFailure {
@@ -392,9 +392,9 @@ import XCTest
             for shift in [false, true] {
                 var draft = "Text"
                 var commits = 0, cancels = 0
-                let editorView = MeetInPlaceTextEditor(
+                let editorView = DSInPlaceTextEditor(
                     text: Binding(get: { draft }, set: { draft = $0 }),
-                    style: multiline ? MeetType.docBody : MeetType.docTitle,
+                    style: multiline ? DSType.docBody : DSType.docTitle,
                     color: .textPrimary,
                     placeholder: "Title",
                     multiline: multiline,
@@ -429,7 +429,7 @@ import XCTest
     func testRefusedSaveThenFixAndReturnInSameFieldSucceeds() async throws {
         // 1. Meeting title via MeetModel + NoteScreen
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t6-note", name: "Original", start: now, duration: 60), transcript: "Body"))
             try await db.writer.write { try $0.execute(sql: "CREATE TRIGGER refuse_t6 BEFORE INSERT ON noteTitles BEGIN SELECT RAISE(ABORT, 'refused'); END") }
             let model = makeModel(db)
@@ -459,7 +459,7 @@ import XCTest
 
         // 2. Company name refusal (duplicate company name), then fix and Return in the same field
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let existing = try db.createCompany(name: "Taken Co")
             let target = try db.createCompany(name: "Target Co")
             _ = existing
@@ -480,12 +480,12 @@ import XCTest
             let (window, host) = mount(
                 Wrapper(companies: companies, id: target.id)
                     .padding(20)
-                    .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                    .overlayPreferenceValue(DSShellBounds.self) { anchors in
                         GeometryReader { proxy in
                             let _ = { if let a = anchors["company-name"] { nameFrame = proxy[a] } }()
                             Color.clear
                         }
-                    }.environment(\.meetMeasureToolbarGlyphs, true),
+                    }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
             await settle(host)
@@ -511,7 +511,7 @@ import XCTest
 
         // 3. Space description conflict: second Return without changing text overwrites agent update
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let space = try db.createSpace(name: "Core", description: "Old desc")
             let people = PeopleModel(store: DatabasePeopleStore(database: db), timeZone: .gmt, now: { self.now })
             let spaces = SpacesModel(store: DatabaseSpacesStore(database: db), people: people, timeZone: .gmt, now: { self.now })
@@ -527,12 +527,12 @@ import XCTest
             var descFrame = CGRect.zero
             let (window, host) = mount(
                 SpaceHost(spaces: spaces, id: space.id).padding(20)
-                    .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                    .overlayPreferenceValue(DSShellBounds.self) { anchors in
                         GeometryReader { proxy in
                             let _ = { if let a = anchors["space-description"] { descFrame = proxy[a] } }()
                             Color.clear
                         }
-                    }.environment(\.meetMeasureToolbarGlyphs, true),
+                    }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
             await settle(host)
@@ -560,7 +560,7 @@ import XCTest
 
         // 4. Document title refused on blur must not be retried when closing the document
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t6-doc-close", name: "Meeting", start: now, duration: 60), transcript: "Body"))
             let document = try db.createDocument(meeting: note.id.uuidString, title: "Original doc")
             try await db.writer.write { try $0.execute(sql: "CREATE TRIGGER refuse_doc_close BEFORE UPDATE OF title ON documents BEGIN SELECT RAISE(ABORT, 'refused'); END") }
@@ -591,14 +591,14 @@ import XCTest
     func testFastTransitionBetweenFieldsAndRecordsWritesEachTextToItsOwnCard() async throws {
         // 7a: Note title -> immediately description on the same note, then Note A -> Note B
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let a = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t7-a", name: "Note A", start: now, duration: 60), transcript: "A"))
             let b = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t7-b", name: "Note B", start: now.addingTimeInterval(3600), duration: 60), transcript: "B"))
             let model = makeModel(db)
             model.selectedID = a.id
 
             struct NoteHost: View {
-                @Bindable var model: MeetModel
+                @Bindable var model: AppModel
                 var body: some View {
                     if let note = model.selectedNote { NoteScreen(model: model, note: note).id(note.id) }
                 }
@@ -638,7 +638,7 @@ import XCTest
 
         // 7b: Person A name -> Person A about -> switch to Person B
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let pa = try db.savePerson(email: "alice@example.test", PersonChanges(name: "Alice")).person
             let pb = try db.savePerson(email: "bob@example.test", PersonChanges(name: "Bob")).person
             let people = PeopleModel(store: DatabasePeopleStore(database: db), timeZone: .gmt, now: { self.now })
@@ -658,12 +658,12 @@ import XCTest
             var frames: [String: CGRect] = [:]
             let (window, host) = mount(
                 PersonHost(people: people).padding(20)
-                    .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                    .overlayPreferenceValue(DSShellBounds.self) { anchors in
                         GeometryReader { proxy in
                             let _ = { frames = anchors.mapValues { proxy[$0] } }()
                             Color.clear
                         }
-                    }.environment(\.meetMeasureToolbarGlyphs, true),
+                    }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
             await settle(host)
@@ -694,7 +694,7 @@ import XCTest
     func testLongImportedTitleOver200CharsDoesNotWriteOrTruncateOnEnterAndLeave() async throws {
         let original = String(repeating: "Long title ", count: 25) // 275 chars
         XCTAssertGreaterThan(original.count, CardTextLimit.maximum)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t8-long", name: original, start: now, duration: 60), transcript: "Body"))
         let model = makeModel(db)
         model.selectedID = note.id

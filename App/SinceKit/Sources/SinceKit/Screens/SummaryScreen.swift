@@ -2,24 +2,24 @@ import SwiftUI
 import MarkdownEngine
 
 struct SummaryScreen: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     let note: NoteFeedItem
     var body: some View {
-        let _ = MeetRenderProbe.hit("SummaryScreen")
+        let _ = RenderProbe.hit("SummaryScreen")
         if let error = model.summaryError {
-            MeetEmptyPlacement {
-                MeetEmptyState(title: "Cannot open summary", detail: error, icon: .statusAlert,
+            DSEmptyPlacement {
+                DSEmptyState(title: "Cannot open summary", detail: error, icon: .statusAlert,
                     button: model.canRetryDatabaseObservation ? "Try again" : nil, action: model.retryDatabaseObservation)
             }
         } else if let prepared = model.preparedSummary {
             SummaryDocument(prepared: prepared, signature: model.summarySignature(prepared.summary))
                 .id(prepared.key)
-                .padding(.top, MeetSpace.docContentTop)
+                .padding(.top, DSSpace.docContentTop)
         } else if let rewrite = model.summaryRewrite(for: note) {
             SummaryRewriteState(reason: rewrite, prompt: model.summaryPrompt(for: note))
-                .padding(.top, MeetSpace.docContentTop)
+                .padding(.top, DSSpace.docContentTop)
         } else {
-            MeetEmptyPlacement { SummaryEmptyState(prompt: model.summaryPrompt(for: note)) }
+            DSEmptyPlacement { SummaryEmptyState(prompt: model.summaryPrompt(for: note)) }
         }
     }
 }
@@ -46,11 +46,11 @@ struct PreparedSummary {
 struct SummaryDocument: View {
     let summary: NoteSummary
     let signature: String
-    private let footer = MeetDocumentGeometry.footer(documentBottom: 0, width: MeetLayout.content)
+    private let footer = DSDocumentGeometry.footer(documentBottom: 0, width: DSLayout.content)
     private let prepared: SummaryDisplayDocument
     let accessibilityText: String
-    @Environment(\.meetReadingWidth) private var readingWidth
-    @Environment(\.meetDocumentLinks) private var documentLinks
+    @Environment(\.dsReadingWidth) private var readingWidth
+    @Environment(\.documentLinks) private var documentLinks
     init(summary: NoteSummary, signature: String) { self.init(prepared: PreparedSummary(summary), signature: signature) }
     init(prepared: PreparedSummary, signature: String) {
         summary = prepared.summary; self.signature = signature
@@ -65,21 +65,21 @@ struct SummaryDocument: View {
     var body: some View {
         VStack(alignment: .leading, spacing: .zero) {
             NativeTextViewWrapper(text: .constant(prepared.markdown), configuration: configuration,
-                fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size,
+                fontName: DSTypography.fontName, fontSize: DSType.docBody.size,
                 documentId: summary.id.uuidString, isEditable: false,
                 textViewAccessibilityLabel: "Summary", textViewAccessibilityValue: accessibilityText)
                 .fixedSize(horizontal: false, vertical: true)
-                .meetShellMeasurement("summary-document")
+                .dsShellMeasurement("summary-document")
             VStack(spacing: footer.labelGap) {
-                Rectangle().fill(MeetColor.borderSubtle.color).frame(height: footer.ruleHeight)
-                HStack(spacing: MeetSpace.s150) {
-                    Text(signature).meetDocumentText(footer.labelType).foregroundStyle(MeetColor.textTertiary.color)
+                Rectangle().fill(DSColor.borderSubtle.color).frame(height: footer.ruleHeight)
+                HStack(spacing: DSSpace.s150) {
+                    Text(signature).dsDocumentText(footer.labelType).foregroundStyle(DSColor.textTertiary.color)
                         .accessibilityIdentifier("meeting-summary-signature")
-                        .meetShellMeasurement("summary-signature")
+                        .dsShellMeasurement("summary-signature")
                     Spacer(minLength: .zero)
                 }
             }.padding(.top, footer.topSpacing)
-                .meetShellMeasurement("summary-footer")
+                .dsShellMeasurement("summary-footer")
         }
         .accessibilityIdentifier("meeting-summary-content")
     }
@@ -90,10 +90,10 @@ struct SummaryEmptyState: View {
     var write: (String) -> Void = TranscriptCopy.writeToPasteboard
     @StateObject private var feedback = SummaryCopyFeedback()
     var body: some View {
-        MeetEmptyState(title: SummaryPresentation.emptyTitle, detail: SummaryPresentation.emptyDetail,
+        DSEmptyState(title: SummaryPresentation.emptyTitle, detail: SummaryPresentation.emptyDetail,
             icon: .objectDocument, button: "Copy prompt", copied: feedback.copied) {
             feedback.perform(prompt, write: write)
-        }.meetShellMeasurement("summary-empty")
+        }.dsShellMeasurement("summary-empty")
             .onDisappear { feedback.cancel() }
     }
 }
@@ -106,18 +106,18 @@ struct SummaryRewriteState: View {
     var write: (String) -> Void = TranscriptCopy.writeToPasteboard
     @StateObject private var feedback = SummaryCopyFeedback()
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s100) {
-            Text(SummaryPresentation.rewriteTitle).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
-            Text(SummaryPresentation.rewriteDetail(reason)).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+        VStack(alignment: .leading, spacing: DSSpace.s100) {
+            Text(SummaryPresentation.rewriteTitle).dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
+            Text(SummaryPresentation.rewriteDetail(reason)).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                 .fixedSize(horizontal: false, vertical: true)
-            MeetButton(title: feedback.copied ? "Copied" : "Copy prompt", variant: .secondary, size: .sm) {
+            DSButton(title: feedback.copied ? "Copied" : "Copy prompt", variant: .secondary, size: .sm) {
                 feedback.perform(prompt, write: write)
-            }.padding(.top, MeetSpace.s100)
+            }.padding(.top, DSSpace.s100)
         }
         .frame(maxWidth: SummaryRewriteMetrics.width, alignment: .leading)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain).accessibilityLabel(SummaryPresentation.rewriteTitle)
-        .meetShellMeasurement("summary-rewrite")
+        .dsShellMeasurement("summary-rewrite")
         .onDisappear { feedback.cancel() }
     }
 }

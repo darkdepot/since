@@ -3,41 +3,41 @@ import SwiftUI
 struct GeneralScreen: View {
     @ObservedObject var model: GeneralSettingsModel
     /// The background sources' status with the last error and Try again.
-    var sync: MeetSyncSources? = nil
+    var sync: DSSyncSources? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "General")
-            MeetSettingsCard {
-                MeetSettingsRow(title: "Open at login", detail: "Since starts with your Mac and syncs in the background.") {
-                    MeetToggle(label: "Open at login", isOn: Binding(get: { model.loginIsOn }, set: { value in
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "General")
+            DSSettingsCard {
+                DSSettingsRow(title: "Open at login", detail: "Since starts with your Mac and syncs in the background.") {
+                    DSToggle(label: "Open at login", isOn: Binding(get: { model.loginIsOn }, set: { value in
                         Task { await model.setLoginEnabled(value) }
                     })).disabled(model.changingLogin)
                 }
                 if let detail = model.loginDetail {
-                    MeetRowDescription(text: detail).padding(.horizontal, MeetSpace.s250).padding(.bottom, MeetSpace.s200)
+                    DSRowDescription(text: detail).padding(.horizontal, DSSpace.s250).padding(.bottom, DSSpace.s200)
                 }
                 if model.iCloudSyncAvailable {
-                    MeetCardDivider()
-                    MeetSettingsRow(title: "Sync with iCloud", detail: model.iCloudSyncDetail) {
-                        MeetToggle(label: "Sync with iCloud", isOn: $model.iCloudSyncEnabled)
+                    DSCardDivider()
+                    DSSettingsRow(title: "Sync with iCloud", detail: model.iCloudSyncDetail) {
+                        DSToggle(label: "Sync with iCloud", isOn: $model.iCloudSyncEnabled)
                     }
                 }
-                MeetCardDivider()
-                MeetSettingsRow(title: "Appearance") { MeetAppearanceControl(selection: $model.appearance) }
-                MeetCardDivider()
-                MeetSettingsRow(title: "Time zone", detail: model.timeZoneDetail) {
-                    MeetSelectValue(selection: $model.timeZoneIdentifier, options: model.timeZoneOptions,
-                                    label: "Time zone", menuWidth: MeetSelectMetrics.timeZoneWidth)
+                DSCardDivider()
+                DSSettingsRow(title: "Appearance") { DSAppearanceControl(selection: $model.appearance) }
+                DSCardDivider()
+                DSSettingsRow(title: "Time zone", detail: model.timeZoneDetail) {
+                    DSSelectValue(selection: $model.timeZoneIdentifier, options: model.timeZoneOptions,
+                                    label: "Time zone", menuWidth: DSSelectMetrics.timeZoneWidth)
                 }
-                MeetCardDivider()
-                MeetSettingsRow(title: "Time format") {
-                    MeetSelectValue(selection: Binding(get: { model.timeFormat.rawValue }, set: {
-                        if let value = MeetTimeFormat(rawValue: $0) { model.timeFormat = value }
-                    }), options: MeetTimeFormat.allCases.map { .init(id: $0.rawValue, title: $0.rawValue) }, label: "Time format")
+                DSCardDivider()
+                DSSettingsRow(title: "Time format") {
+                    DSSelectValue(selection: Binding(get: { model.timeFormat.rawValue }, set: {
+                        if let value = TimeFormat(rawValue: $0) { model.timeFormat = value }
+                    }), options: TimeFormat.allCases.map { .init(id: $0.rawValue, title: $0.rawValue) }, label: "Time format")
                 }
             }
-            if let sync { MeetSyncStatusCard(sources: sync) }
-        }.padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+            if let sync { DSSyncStatusCard(sources: sync) }
+        }.padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
             .onAppear { model.refreshTimeZoneOptions() }
     }
 }
@@ -46,29 +46,29 @@ struct CalendarsScreen: View {
     /// A Space picker on each enabled calendar.
     var spaces: SpacesModel? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Calendars", detail: "Since uses the calendars from the Calendar app on this Mac. To add another Google account, open System Settings › Internet Accounts.")
-            if let spaces { CalendarSpacesNote(spaces: spaces).padding(.top, -MeetSpace.s200) }
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "Calendars", detail: "Since uses the calendars from the Calendar app on this Mac. To add another Google account, open System Settings › Internet Accounts.")
+            if let spaces { CalendarSpacesNote(spaces: spaces).padding(.top, -DSSpace.s200) }
             switch model.homeState {
             case .loading: EmptyView()
             case .connect:
-                MeetSettingsCard {
-                    MeetCalendarSetupRow(access: model.access, busy: model.requesting,
-                        allow: { Task { await model.requestAccess() } }, openSettings: MeetCalendarActions.openSettings)
+                DSSettingsCard {
+                    DSCalendarSetupRow(access: model.access, busy: model.requesting,
+                        allow: { Task { await model.requestAccess() } }, openSettings: DSCalendarActions.openSettings)
                 }
             case .denied:
-                MeetAlertCard(action: MeetCalendarActions.openSettings)
+                DSAlertCard(action: DSCalendarActions.openSettings)
             case .failed(let error):
-                MeetAlertCard(title: "Cannot read calendars", detail: error, button: "Try again") { Task { await model.refresh() } }
+                DSAlertCard(title: "Cannot read calendars", detail: error, button: "Try again") { Task { await model.refresh() } }
             case .upcoming:
                 ForEach(model.accounts) { account in
-                    MeetSettingsCard {
-                        Text(account.title).meetText(.captionStrong).foregroundStyle(MeetColor.textSecondary.color)
-                            .padding(.horizontal, MeetSpace.s250).padding(.top, MeetSettingsMetrics.accountTop).padding(.bottom, MeetSpace.s100)
+                    DSSettingsCard {
+                        Text(account.title).dsText(.captionStrong).foregroundStyle(DSColor.textSecondary.color)
+                            .padding(.horizontal, DSSpace.s250).padding(.top, DSSettingsMetrics.accountTop).padding(.bottom, DSSpace.s100)
                         let calendars = model.calendars.filter { $0.accountID == account.id }
                         ForEach(calendars) { calendar in
-                                MeetCardDivider()
-                                MeetCalendarSettingsRow(calendar: calendar, enabled: Binding(get: { model.isEnabled(calendar.id) }, set: { value in
+                                DSCardDivider()
+                                DSCalendarSettingsRow(calendar: calendar, enabled: Binding(get: { model.isEnabled(calendar.id) }, set: { value in
                                     Task { await model.setEnabled(value, id: calendar.id) }
                                 })) {
                                     if let spaces, model.isEnabled(calendar.id), !calendar.allDayOnly { CalendarSpaceChoice(spaces: spaces, calendar: calendar) }
@@ -78,11 +78,11 @@ struct CalendarsScreen: View {
                     }
                 }
                 if model.calendars.isEmpty {
-                    MeetEmptyState(title: "No calendars found", detail: "Add an account in the Calendar app on this Mac.", icon: .objectCalendar)
+                    DSEmptyState(title: "No calendars found", detail: "Add an account in the Calendar app on this Mac.", icon: .objectCalendar)
                 }
             }
-            if model.access == .notDetermined, let error = model.error { MeetRowDescription(text: error) }
-        }.padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+            if model.access == .notDetermined, let error = model.error { DSRowDescription(text: error) }
+        }.padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
     }
 }
 /// «Give a calendar a space…» under the page detail, once the owner has spaces.
@@ -91,17 +91,17 @@ private struct CalendarSpacesNote: View {
     var body: some View {
         if spaces.hasSpaces {
             Text("Give a calendar a space and its meetings go straight there instead of Inbox.")
-                .meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color).fixedSize(horizontal: false, vertical: true)
+                .dsText(.footnote).foregroundStyle(DSColor.textSecondary.color).fixedSize(horizontal: false, vertical: true)
         }
     }
 }
 /// One calendar's Space picker; reads the Spaces model in its own body.
 private struct CalendarSpaceChoice: View {
     let spaces: SpacesModel
-    let calendar: MeetCalendar
+    let calendar: SourceCalendar
     var body: some View {
         if spaces.hasSpaces {
-            MeetSpaceSelect(spaces: spaces.spaces, selected: spaces.space(forCalendar: calendar.id), calendar: calendar.title) {
+            DSSpaceSelect(spaces: spaces.spaces, selected: spaces.space(forCalendar: calendar.id), calendar: calendar.title) {
                 spaces.setSpace($0, forCalendar: calendar.id)
             }
         }
@@ -110,10 +110,10 @@ private struct CalendarSpaceChoice: View {
 /// Why this calendar's space was not saved, under its row.
 private struct CalendarSpaceError: View {
     let spaces: SpacesModel
-    let calendar: MeetCalendar
+    let calendar: SourceCalendar
     var body: some View {
-        MeetInlineError(message: spaces.error(for: .calendar(calendar.id)), style: .caption)
-            .padding(.horizontal, MeetSpace.s200).padding(.bottom, MeetSpace.s100)
+        DSInlineError(message: spaces.error(for: .calendar(calendar.id)), style: .caption)
+            .padding(.horizontal, DSSpace.s200).padding(.bottom, DSSpace.s100)
     }
 }
 struct CalendarHomeBlock: View {
@@ -125,25 +125,25 @@ struct CalendarHomeBlock: View {
         if model.homeState != .loading { section }
     }
     private var section: some View {
-        MeetUpcomingSection {
+        DSUpcomingSection {
             switch model.homeState {
             case .loading: EmptyView()
             case .connect:
-                MeetCalendarSetupRow(access: model.access, busy: model.requesting,
-                    allow: { Task { await model.requestAccess() } }, openSettings: MeetCalendarActions.openSettings)
+                DSCalendarSetupRow(access: model.access, busy: model.requesting,
+                    allow: { Task { await model.requestAccess() } }, openSettings: DSCalendarActions.openSettings)
                 if let error = model.error {
-                    MeetRowDescription(text: error)
-                        .padding(.horizontal, MeetSpace.s250).padding(.bottom, MeetSpace.s200)
+                    DSRowDescription(text: error)
+                        .padding(.horizontal, DSSpace.s250).padding(.bottom, DSSpace.s200)
                 }
             case .denied:
-                MeetCalendarRecoveryRow(action: MeetCalendarActions.openSettings)
+                DSCalendarRecoveryRow(action: DSCalendarActions.openSettings)
             case .failed(let error):
-                MeetCalendarRecoveryRow(title: "Cannot read calendars", detail: error, button: "Try again") { Task { await model.refresh() } }
+                DSCalendarRecoveryRow(title: "Cannot read calendars", detail: error, button: "Try again") { Task { await model.refresh() } }
             case .upcoming(let days):
                 if days.isEmpty {
-                    MeetUpcomingEmptyRow()
+                    DSUpcomingEmptyRow()
                 } else {
-                    MeetUpcomingDays(days: days, now: model.displayNow, timeZone: model.displayTimeZone, timeFormat: model.timeFormat, open: open, record: record)
+                    DSUpcomingDays(days: days, now: model.displayNow, timeZone: model.displayTimeZone, timeFormat: model.timeFormat, open: open, record: record)
                 }
             }
         }

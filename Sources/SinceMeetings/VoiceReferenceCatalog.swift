@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 package enum ReferenceMeeting: Sendable {
     case latest, number(Int), id(UUID)

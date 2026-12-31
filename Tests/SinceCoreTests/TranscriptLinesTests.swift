@@ -1,5 +1,5 @@
 import Testing
-import WhisprCore
+import SinceCore
 
 private func word(_ text: String, _ startMS: Int, _ endMS: Int) -> TimedWord {
     TimedWord(text: text, span: Span(Int64(startMS) * 1_000, Int64(endMS) * 1_000)!)

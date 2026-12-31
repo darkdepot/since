@@ -4,15 +4,15 @@ import PDFKit
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Shared UI test helpers deduplicated across People, Companies, and dialog keyboard tests.
-@MainActor enum MeetUITestHelpers {
-    static func signedInModel() async throws -> MeetModel {
+@MainActor enum UITestHelpers {
+    static func signedInModel() async throws -> AppModel {
         let source = ImportSource([[]])
-        let model = MeetModel(
+        let model = AppModel(
             source: source,
-            database: try MeetDatabase(url: nil),
+            database: try AppDatabase(url: nil),
             preferences: MemoryFeedPreferences(PeoplePreview.now.addingTimeInterval(-86_400 * 30)),
             timeZone: .gmt,
             now: { PeoplePreview.now }
@@ -26,7 +26,7 @@ import XCTest
     static func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil)
@@ -46,14 +46,14 @@ import XCTest
         renderDirEnv: String,
         defaultDirName: String
     ) throws {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
             let root = view
-                .environment(\.meetNativeControls, false)
+                .environment(\.dsNativeControls, false)
                 .environment(\.colorScheme, scheme)
                 .frame(width: width, height: height)
-                .background(MeetColor.bgSidebar.color)
+                .background(DSColor.bgSidebar.color)
             let host = NSHostingView(rootView: root)
             host.appearance = appearance
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -63,7 +63,7 @@ import XCTest
             XCTAssertEqual(bitmap.pixelsWide, Int(width))
             XCTAssertEqual(bitmap.pixelsHigh, Int(height))
             if checkContent {
-                let background = MeetColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
+                let background = DSColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
                 var content = 0
                 for y in stride(from: 60, to: bitmap.pixelsHigh - 40, by: 3) {
                     for x in stride(from: 400, to: bitmap.pixelsWide - 40, by: 3) {
@@ -89,7 +89,7 @@ import XCTest
 
     static func mount<V: View>(_ view: V, width: CGFloat = 840, height: CGFloat = 80) -> (NSWindow, NSHostingView<AnyView>) {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: AnyView(view.environment(\.meetNativeControls, true)))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.dsNativeControls, true)))
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: width, height: height),
             styleMask: .borderless,

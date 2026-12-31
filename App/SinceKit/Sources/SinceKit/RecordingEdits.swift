@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 import os
-import WhisprMeetings
+import SinceMeetings
 
-extension MeetDatabase {
+extension AppDatabase {
     static let editInProgress = "This recording is being edited. Try again in a moment."
     /// The trim window's boundary was chosen on an earlier version of the recording.
     static let recordingChanged = "The recording changed. Choose the place again."
@@ -71,16 +71,16 @@ extension MeetDatabase {
         try await notesModel.changeCards { db, _ in
             let card = RecordingNote.id(source)
             guard try Self.noteExists(card, db), try !Self.isDeleted(RecordingNote.source(source), in: db)
-            else { throw MeetReadError.notFound }
+            else { throw CardReadError.notFound }
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEditLocks") == nil
-            else { throw MeetReadError.invalid(Self.editInProgress) }
+            else { throw CardReadError.invalid(Self.editInProgress) }
             if let revision, try Self.recordingRevision(source, in: db) != revision {
-                throw MeetReadError.invalid(Self.recordingChanged)
+                throw CardReadError.invalid(Self.recordingChanged)
             }
-            if let second, try Self.noteExists(RecordingNote.id(second), db) { throw MeetReadError.invalid(Self.editInProgress) }
+            if let second, try Self.noteExists(RecordingNote.id(second), db) { throw CardReadError.invalid(Self.editInProgress) }
             // A continuation still being recorded or joined would land on a recording that moved under it.
             do { try Self.checkCanDeleteRecording(card, in: db) }
-            catch MeetingAudioError.recordingInProgress { throw MeetReadError.invalid(MeetingRecording.processingReason) }
+            catch MeetingAudioError.recordingInProgress { throw CardReadError.invalid(MeetingRecording.processingReason) }
             for id in [source, second].compactMap({ $0 }) {
                 try db.execute(sql: "INSERT INTO recordingEditLocks VALUES (?,?,?)",
                                arguments: [RecordingNote.id(id).uuidString, op.uuidString, startUS])
@@ -92,16 +92,16 @@ extension MeetDatabase {
     @MainActor func markRecordingMerge(_ op: UUID, first: UUID, second: UUID, startUS: Int64) async throws {
         try await notesModel.changeCards { db, _ in
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEditLocks") == nil
-            else { throw MeetReadError.invalid(Self.editInProgress) }
+            else { throw CardReadError.invalid(Self.editInProgress) }
             switch try Self.splitUndo(for: first, in: db) {
             case .available(let a, let b, _) where a == first && b == second: break
-            case .unavailable(let reason): throw MeetReadError.invalid(reason)
-            default: throw MeetReadError.notFound
+            case .unavailable(let reason): throw CardReadError.invalid(reason)
+            default: throw CardReadError.notFound
             }
             // A continuation being recorded joins one part on Stop; the undo would delete its target.
             for id in [first, second] {
                 do { try Self.checkCanDeleteRecording(RecordingNote.id(id), in: db) }
-                catch MeetingAudioError.recordingInProgress { throw MeetReadError.invalid(MeetingRecording.processingReason) }
+                catch MeetingAudioError.recordingInProgress { throw CardReadError.invalid(MeetingRecording.processingReason) }
             }
             for id in [first, second] {
                 try db.execute(sql: "INSERT INTO recordingEditLocks VALUES (?,?,?)",
@@ -122,7 +122,7 @@ extension MeetDatabase {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static let undoLaterSplitFirst = "Undo the later split first"
     static let splitPartDeleted = "A part was deleted"
     static let splitPartProcessedAgain = "A part was recorded or processed again after the split"
@@ -192,7 +192,7 @@ extension MeetDatabase {
             let recording = id == source ? position : try await store.recordingEditPosition(id)
             if id == second { secondStartUS = recording.startUS }
             let run = try await store.analysisRun(for: id)
-            guard run.status == .complete else { throw MeetReadError.notFound }
+            guard run.status == .complete else { throw CardReadError.notFound }
             let review = try await store.review(run.key)
             let text = try await RecordingTranscript(review: review, names: names, showVoiceNames: showVoiceNames).text()
             projections.append((id, text, Int(recording.durationUS / 1_000_000)))
@@ -230,10 +230,10 @@ extension MeetDatabase {
                 SELECT notes.start, l.startUS FROM recordingEditLocks l JOIN notes ON notes.id=l.cardID
                 WHERE l.operation=? AND l.cardID=? AND notes.plaudID=?
                 """, arguments: [op, card.uuidString, RecordingNote.source(source)]),
-                  let start = PlaudTime.parseUTC(row["start"]) else { throw MeetReadError.notFound }
+                  let start = PlaudTime.parseUTC(row["start"]) else { throw CardReadError.notFound }
             // Other connections can only see the unlock together with all updated cards.
             try db.execute(sql: "DELETE FROM recordingEditLocks WHERE operation=?", arguments: [op])
-            guard db.changesCount == ids.count + (merged == nil ? 0 : 1) else { throw MeetReadError.notFound }
+            guard db.changesCount == ids.count + (merged == nil ? 0 : 1) else { throw CardReadError.notFound }
             try texts.saveLockedDraft()
             try db.execute(sql: "INSERT INTO recordingEdits VALUES (?,?,?,?,?,?)",
                            arguments: [op, edit.kind.rawValue, id, edit.meetingID.uuidString, edit.cutUS,
@@ -303,10 +303,10 @@ extension MeetDatabase {
                 } else if edit.kind == .restore {
                     try db.execute(sql: "UPDATE recordingPieces SET state='returned' WHERE piece=? AND recordingID=? AND state='hidden'",
                                    arguments: [edit.meetingID.uuidString, id])
-                    guard db.changesCount == 1 else { throw MeetReadError.notFound }
+                    guard db.changesCount == 1 else { throw CardReadError.notFound }
                     try Self.restoreSummary(source, in: db)
                 } else {
-                    guard let piece = pieces.first(where: { $0.id == edit.meetingID }) else { throw MeetReadError.notFound }
+                    guard let piece = pieces.first(where: { $0.id == edit.meetingID }) else { throw CardReadError.notFound }
                     try db.execute(sql: "INSERT INTO recordingPieces VALUES (?,?,?,?,'hidden')",
                                    arguments: [piece.id.uuidString, id, piece.expiresAt.timeIntervalSince1970, piece.hasSpeech])
                     if piece.hasSpeech { try Self.hideSummary(source, operation: op, in: db) }

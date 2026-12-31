@@ -85,17 +85,17 @@ extension PlaudError {
 }
 
 extension UserDefaults {
-    func meetDecoded<Value: Decodable>(_ type: Value.Type, forKey key: String) -> Value? {
+    func defaultsDecoded<Value: Decodable>(_ type: Value.Type, forKey key: String) -> Value? {
         data(forKey: key).flatMap { try? JSONDecoder().decode(type, from: $0) }
     }
-    func meetEncode<Value: Encodable>(_ value: Value?, forKey key: String) {
+    func defaultsEncode<Value: Encodable>(_ value: Value?, forKey key: String) {
         guard let value, let data = try? JSONEncoder().encode(value) else { removeObject(forKey: key); return }
         set(data, forKey: key)
     }
 }
 
 /// Which background source needs the owner, for the quiet sidebar hint.
-enum MeetSyncIssue: Equatable {
+enum SyncIssue: Equatable {
     case agent, calendar, plaud
     var title: String {
         switch self {

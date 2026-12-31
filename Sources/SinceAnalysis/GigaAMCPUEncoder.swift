@@ -1,7 +1,7 @@
 import Accelerate
 import CoreML
 import Darwin
-import WhisprCore
+import SinceCore
 
 /// One CPU execution context for the installed Core ML encoder and all its input lengths.
 final class GigaAMCPUEncoder {

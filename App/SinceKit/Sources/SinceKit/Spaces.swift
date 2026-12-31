@@ -38,7 +38,7 @@ import GRDB
     func retryObservation()
     /// Deletes a space and returns what puts it back with its links (for Undo); nil when
     /// this store cannot.
-    func deleteSpaceRestorably(_ id: UUID) throws -> MeetRestore?
+    func deleteSpaceRestorably(_ id: UUID) throws -> UndoRestore?
     /// Undo of Move to space and Keep in Inbox: the card row and proposal as they were.
     func restoreCard(_ card: UUID, row: CardSpace?, proposal: SpaceProposal?) throws
 }
@@ -46,7 +46,7 @@ import GRDB
 extension SpacesStore {
     public var observationError: String? { nil }
     public func retryObservation() {}
-    public func deleteSpaceRestorably(_ id: UUID) throws -> MeetRestore? { try deleteSpace(id); return nil }
+    public func deleteSpaceRestorably(_ id: UUID) throws -> UndoRestore? { try deleteSpace(id); return nil }
     public func restoreCard(_ card: UUID, row: CardSpace?, proposal: SpaceProposal?) throws { try assign(row?.spaceID, card: card) }
 }
 
@@ -107,7 +107,7 @@ public enum SpacesStoreError: LocalizedError, Equatable {
             if message.contains("color") || message.contains("icon") { return .rejected("Choose an icon from the picker.") }
             return .rejected("Not saved. Check the text and try again.")
         default:
-            if case .notFound? = error as? MeetReadError { return .rejected("This meeting is no longer in Since.") }
+            if case .notFound? = error as? CardReadError { return .rejected("This meeting is no longer in Since.") }
             return .rejected("Not saved. Try again.")
         }
     }
@@ -253,7 +253,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     /// Inbox Accept and Decline use the promise status change of the window's model.
     @ObservationIgnored public var promises: PromisesModel?
     /// The window's undo (⌘Z and the toast); nil records nothing.
-    @ObservationIgnored public var undo: MeetUndo?
+    @ObservationIgnored public var undo: AppUndo?
     /// The Meetings feed (`MeetModel.feedItems`); read inside a body it observes the feed.
     @ObservationIgnored var feed: @MainActor () -> [NoteFeedItem] = { [] }
     /// The card's Summary for the Inbox pane (the app reads the database; nil without one).
@@ -262,7 +262,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     @ObservationIgnored var summarySignature: @MainActor (NoteSummary) -> String = { _ in "Written by your agent via MCP" }
     /// The Summary prompt with the owner's template (Settings › Summary).
     @ObservationIgnored var summaryPrompt: (@MainActor (MeetingCard) -> String)?
-    public var timeFormat: MeetTimeFormat = .twentyFourHour
+    public var timeFormat: TimeFormat = .twentyFourHour
     public var timeZone: TimeZone = .current
     @ObservationIgnored var now: () -> Date = Date.init
     @ObservationIgnored private var storage: any SpacesStore
@@ -285,7 +285,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         model.settings = settings
         return model
     }
-    func attachDatabase(_ database: MeetDatabase?, context: DatabasePeopleStore.Context) {
+    func attachDatabase(_ database: AppDatabase?, context: DatabasePeopleStore.Context) {
         guard followsDatabase, let database else { return }
         if let attached = storage as? DatabaseSpacesStore, attached.database === database { attached.configure(context); return }
         storage.onChange = nil
@@ -451,7 +451,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         self.draft = nil
         keptDraft = nil
         if opensCreatedSpace {
-            MeetOpenDialogs.suppressSheetFocusRestore()
+            DSOpenDialogs.suppressSheetFocusRestore()
             open(id)
         }
         return id
@@ -532,7 +532,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     public func delete(_ id: UUID) {
         let name = space(id)?.name ?? "Space"
         let wasOpen = selectedSpaceID == id
-        var restore: MeetRestore?
+        var restore: UndoRestore?
         run(.space(id)) { restore = try storage.deleteSpaceRestorably(id) }
         guard editError == nil else { return }
         if wasOpen { showInbox() }
@@ -550,18 +550,18 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     /// like any other space). The same place writes nothing. Returns whether it moved.
     @discardableResult public func move(_ id: UUID, to index: Int) -> Bool {
         let ids = spaces.map(\.id)
-        let next = MeetReorder.moved(ids, id, to: index)
+        let next = ListReorder.moved(ids, id, to: index)
         guard next != ids else { return false }
         reorder(next)
         return editError == nil
     }
     /// One step up (-1) or down (+1); nothing at the edge.
     @discardableResult public func move(_ id: UUID, by offset: Int) -> Bool {
-        guard let next = MeetReorder.moved(spaces.map(\.id), id, by: offset), let index = next.firstIndex(of: id) else { return false }
+        guard let next = ListReorder.moved(spaces.map(\.id), id, by: offset), let index = next.firstIndex(of: id) else { return false }
         return move(id, to: index)
     }
     /// Whether Move up (-1) or Move down (+1) applies to this space.
-    public func canMove(_ id: UUID, by offset: Int) -> Bool { MeetReorder.moved(spaces.map(\.id), id, by: offset) != nil }
+    public func canMove(_ id: UUID, by offset: Int) -> Bool { ListReorder.moved(spaces.map(\.id), id, by: offset) != nil }
     /// Feed meetings per space (Settings › Spaces; `list_spaces` meetingsCount counts the same cards).
     public var meetingCounts: [UUID: Int] {
         feed().reduce(into: [:]) { counts, item in if let space = cardSpaces[item.id]?.spaceID { counts[space, default: 0] += 1 } }
@@ -754,13 +754,13 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     }
     func dateTime(_ date: Date) -> String { DisplayDateFormatters.string(date, timeFormat.pattern("EEE, MMM d · HH:mm"), timeZone: timeZone) }
     /// «2 h 6 min», «36 min»: the app's one length format (`MeetDuration`).
-    static func duration(_ seconds: Double) -> String { MeetDuration.text(seconds) }
+    static func duration(_ seconds: Double) -> String { DurationFormat.text(seconds) }
 }
 
 /// The app's Spaces store: the directory and the Inbox promises are observed
 /// always; a space page only while it is open (on GRDB's reader queue).
 @MainActor public final class DatabaseSpacesStore: SpacesStore {
-    let database: MeetDatabase
+    let database: AppDatabase
     private let now: @Sendable () -> Date
     private var context: DatabasePeopleStore.Context
     public private(set) var directory = SpaceDirectory()
@@ -775,7 +775,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     public private(set) var observationError: String?
     public var onChange: (() -> Void)?
 
-    public init(database: MeetDatabase, context: DatabasePeopleStore.Context = .init(), now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(database: AppDatabase, context: DatabasePeopleStore.Context = .init(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.database = database; self.context = context; self.now = now
         startObservations()
     }
@@ -817,7 +817,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     }
     public func updateSpace(_ id: UUID, _ changes: SpaceChanges) throws { try database.updateSpace(id, changes) }
     public func deleteSpace(_ id: UUID) throws { try database.deleteSpace(id) }
-    public func deleteSpaceRestorably(_ id: UUID) throws -> MeetRestore? { try database.deleteSpaceRestorably(id) }
+    public func deleteSpaceRestorably(_ id: UUID) throws -> UndoRestore? { try database.deleteSpaceRestorably(id) }
     public func restoreCard(_ card: UUID, row: CardSpace?, proposal: SpaceProposal?) throws {
         try database.restoreCardSpace(card, row: row, proposal: proposal)
     }
@@ -881,11 +881,11 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     }
     public func focus(_ id: UUID?) {}
     public func createSpace(name: String, description: String, icon: String, color: String?) throws -> UUID {
-        let name = try MeetDatabase.spaceName(name)
+        let name = try AppDatabase.spaceName(name)
         guard !directory.spaces.contains(where: { $0.name.compare(name, options: .caseInsensitive) == .orderedSame }) else { throw SpaceError.nameTaken(name) }
-        let look = try MeetDatabase.spaceLook(icon: icon, color: color, current: nil)
+        let look = try AppDatabase.spaceLook(icon: icon, color: color, current: nil)
         let id = UUID()
-        directory.spaces.append(SpaceRecord(id: id, name: name, description: try MeetDatabase.spaceLine(description, "description", limit: SpaceFieldLimit.description),
+        directory.spaces.append(SpaceRecord(id: id, name: name, description: try AppDatabase.spaceLine(description, "description", limit: SpaceFieldLimit.description),
                                             icon: look.icon, color: look.color, context: "", position: directory.spaces.count, createdAt: "", updatedAt: "", resources: []))
         onChange?()
         return id
@@ -893,16 +893,16 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     public func updateSpace(_ id: UUID, _ changes: SpaceChanges) throws {
         guard let index = directory.spaces.firstIndex(where: { $0.id == id }) else { throw SpaceError.notFound([]) }
         let old = directory.spaces[index]
-        if let name = try changes.name.map(MeetDatabase.spaceName),
+        if let name = try changes.name.map(AppDatabase.spaceName),
            directory.spaces.contains(where: { $0.id != id && $0.name.compare(name, options: .caseInsensitive) == .orderedSame }) { throw SpaceError.nameTaken(name) }
-        let look = changes.icon != nil || changes.color != nil ? try MeetDatabase.spaceLook(icon: changes.icon, color: changes.color, current: old) : (old.icon, old.color)
-        if let base = changes.contextBase, let context = try changes.context.map(MeetDatabase.spaceContext), context != old.context,
+        let look = changes.icon != nil || changes.color != nil ? try AppDatabase.spaceLook(icon: changes.icon, color: changes.color, current: old) : (old.icon, old.color)
+        if let base = changes.contextBase, let context = try changes.context.map(AppDatabase.spaceContext), context != old.context,
            old.context != base.trimmingCharacters(in: .whitespacesAndNewlines) { throw SpaceError.conflict("context") }
         if let base = changes.descriptionBase,
-           let description = try changes.description.map({ try MeetDatabase.spaceLine($0, "description", limit: SpaceFieldLimit.description) }),
+           let description = try changes.description.map({ try AppDatabase.spaceLine($0, "description", limit: SpaceFieldLimit.description) }),
            description != old.description, old.description != base.trimmingCharacters(in: .whitespacesAndNewlines) { throw SpaceError.conflict("description") }
         var resources = old.resources
-        for change in try MeetDatabase.validatedResourceChanges(changes.resources) {
+        for change in try AppDatabase.validatedResourceChanges(changes.resources) {
             switch change {
             case let .add(url, _, title):
                 if let index = resources.firstIndex(where: { $0.url == url }) {
@@ -919,9 +919,9 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
             case .removeKey(let key): resources.removeAll { (try? NormalizedNoteLink.normalize($0.url, savedURL: $0.url).urlKey) == key }
             }
         }
-        directory.spaces[index] = SpaceRecord(id: id, name: try changes.name.map(MeetDatabase.spaceName) ?? old.name,
-                                              description: try changes.description.map { try MeetDatabase.spaceLine($0, "description", limit: SpaceFieldLimit.description) } ?? old.description,
-                                              icon: look.0, color: look.1, context: try changes.context.map(MeetDatabase.spaceContext) ?? old.context,
+        directory.spaces[index] = SpaceRecord(id: id, name: try changes.name.map(AppDatabase.spaceName) ?? old.name,
+                                              description: try changes.description.map { try AppDatabase.spaceLine($0, "description", limit: SpaceFieldLimit.description) } ?? old.description,
+                                              icon: look.0, color: look.1, context: try changes.context.map(AppDatabase.spaceContext) ?? old.context,
                                               position: old.position, createdAt: old.createdAt, updatedAt: old.updatedAt, resources: resources)
         onChange?()
     }
@@ -935,7 +935,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         pages[id] = nil
         onChange?()
     }
-    public func deleteSpaceRestorably(_ id: UUID) throws -> MeetRestore? {
+    public func deleteSpaceRestorably(_ id: UUID) throws -> UndoRestore? {
         let before = directory, page = pages[id]
         try deleteSpace(id)
         return { [weak self] in
@@ -982,7 +982,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// «Keep in Inbox»: removes the agent's proposal; the card stays without a space.
     public func dismissSpaceProposal(_ cardID: UUID) throws {
         try writer.write { try $0.execute(sql: "DELETE FROM cardSpaceProposals WHERE cardID = ?", arguments: [cardID.uuidString]) }

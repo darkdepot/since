@@ -2,22 +2,22 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// The document page model and its interface contracts.
 @MainActor final class DocumentPageTests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
 
-    private func meeting(_ db: MeetDatabase, _ key: String, title: String? = nil, offset: TimeInterval = -7200) throws -> CalendarEvent {
+    private func meeting(_ db: AppDatabase, _ key: String, title: String? = nil, offset: TimeInterval = -7200) throws -> CalendarEvent {
         let event = meetingEvent(key, now.addingTimeInterval(offset), title: title)
         try AgentSummaryTests().seed(db, event: event)
         return event
     }
-    private func recording(_ db: MeetDatabase, _ key: String, at date: Date) throws -> MeetNote {
+    private func recording(_ db: AppDatabase, _ key: String, at date: Date) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: "Recording \(key)", start: date, duration: 60), transcript: "transcript"))
     }
-    private func model(_ db: MeetDatabase) -> MeetModel {
-        MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
+    private func model(_ db: AppDatabase) -> AppModel {
+        AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
                   timeZone: .gmt, now: { self.now })
     }
     /// Mounts the document like DocumentScreen's NotesTabContent does, with a bare editor.
@@ -31,10 +31,10 @@ import GRDB
         editor.isEditable = true
         return (editor, page.document)
     }
-    private func noteBody(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func noteBody(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
-    private func noteBodyCount(_ db: MeetDatabase) throws -> Int {
+    private func noteBodyCount(_ db: AppDatabase) throws -> Int {
         try db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM noteBodies") ?? 0 }
     }
     private func settle(_ condition: @MainActor () -> Bool) async throws {
@@ -44,7 +44,7 @@ import GRDB
     // MARK: Model
 
     func testNewDocumentCreatesUntitledOnTheMeetingAndOpensItWithTheCaretInTheTitle() async throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "new", title: "Встреча Quarry")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "new", title: "Встреча Quarry")
         let model = model(db)
         model.selectedID = event.meetingID
         model.createDocument()
@@ -68,8 +68,8 @@ import GRDB
     }
 
     func testCreatingOnALiveCalendarMeetingStoresItThroughTheLinksPath() throws {
-        let db = try MeetDatabase(url: nil)
-        let live = MeetMeeting(event: meetingEvent("live", now.addingTimeInterval(3600), title: "Live sync"))
+        let db = try AppDatabase(url: nil)
+        let live = CalendarMeeting(event: meetingEvent("live", now.addingTimeInterval(3600), title: "Live sync"))
         XCTAssertThrowsError(try db.createDocument(meeting: live.id.uuidString), "Without the event the meeting is unknown")
         let created = try db.createDocument(meeting: live.id.uuidString, materializing: live, timeZone: .gmt)
         XCTAssertEqual(created.meetings, [live.id])
@@ -79,7 +79,7 @@ import GRDB
     }
 
     func testAutosaveIsUpdateOnlyAndADeletedDocumentIsNeverResurrected() async throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "update")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "update")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Prep")
         let notes = db.notesModel
         let (editor, _) = try mountEditor(notes, document: document.id)
@@ -100,7 +100,7 @@ import GRDB
     }
 
     func testAgentNotesAppendToTheContextMeetingGoesToItsNotesNotTheOpenDocument() async throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "append")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "append")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Prep", body: "Owner text")
         let model = model(db)
         model.selectedID = event.meetingID
@@ -116,7 +116,7 @@ import GRDB
     }
 
     func testAttachingARecordingMovesTheContextWithoutRemountingTheEditor() async throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "attach", title: "Weekly")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "attach", title: "Weekly")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Prep")
         let model = model(db)
         model.selectedID = event.meetingID
@@ -140,7 +140,7 @@ import GRDB
     }
 
     func testLosingTheContextMeetingMovesTheBreadcrumbToTheFirstRemainingMeeting() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try meeting(db, "first", title: "Встреча Quarry"), second = try meeting(db, "second", title: "Меню и напитки с Анной", offset: -3600)
         let document = try db.createDocument(meeting: first.meetingID.uuidString, title: "Prep")
         try db.attachDocument(document.id, toMeeting: second.meetingID.uuidString)
@@ -158,7 +158,7 @@ import GRDB
     }
 
     func testNavigationClosesTheDocumentWithASaveLikeNotes() throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "close")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "close")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Prep")
         let model = model(db)
         model.selectedID = event.meetingID
@@ -172,7 +172,7 @@ import GRDB
     }
 
     func testCopyTakesTheEditorTextIncludingUnsavedEditsAndIsOffWhenEmpty() throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "copy")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "copy")
         let document = try db.createDocument(meeting: event.meetingID.uuidString)
         let model = model(db)
         model.selectedID = event.meetingID
@@ -187,12 +187,12 @@ import GRDB
     }
 
     func testIconPickerChoicesAndResetStoreTheDocumentIcon() throws {
-        let db = try MeetDatabase(url: nil), event = try meeting(db, "icon")
+        let db = try AppDatabase(url: nil), event = try meeting(db, "icon")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Prep")
         let model = model(db)
         model.selectedID = event.meetingID
         model.openDocument(document.id)
-        XCTAssertEqual(MeetDocumentIcon(try XCTUnwrap(model.currentDocument)).pickerValue, "lucide:file-text:gray", "Default: gray document")
+        XCTAssertEqual(DSDocumentIcon(try XCTUnwrap(model.currentDocument)).pickerValue, "lucide:file-text:gray", "Default: gray document")
         XCTAssertTrue(model.setDocumentIcon(.recolorLucide(.green, ownerID: document.id)))
         XCTAssertEqual(try db.document(document.id)?.icon, "lucide:file-text")
         XCTAssertEqual(try db.document(document.id)?.iconColor, "green")
@@ -205,8 +205,8 @@ import GRDB
 
     // MARK: Two initial states prepared by the storage layer
 
-    private func seriesFixture() async throws -> (MeetDatabase, MeetModel, MeetNote, CalendarEvent, MeetDocument) {
-        let db = try MeetDatabase(url: nil)
+    private func seriesFixture() async throws -> (AppDatabase, AppModel, NoteRecord, CalendarEvent, MeetingDocument) {
+        let db = try AppDatabase(url: nil)
         let first = try meeting(db, "series-1", title: "Встреча Quarry"), second = try meeting(db, "series-2", title: "Меню и напитки с Анной", offset: 86400)
         let prep = try db.createDocument(meeting: first.meetingID.uuidString, title: "Prep: Встреча Quarry")
         try db.attachDocument(prep.id, toMeeting: second.meetingID.uuidString)
@@ -221,7 +221,7 @@ import GRDB
     func testRemoveFromTheRecordingKeepsTheChipOnTheSecondMeeting() async throws {
         let (db, model, note, second, prep) = try await seriesFixture()
         XCTAssertEqual(Set(prep.meetings), [second.meetingID, note.id], "Prep is on the recording and the second meeting")
-        XCTAssertEqual(MeetDocumentMenu(document: prep, open: {}, remove: {}, delete: {}).items.map(\.title),
+        XCTAssertEqual(DSDocumentMenu(document: prep, open: {}, remove: {}, delete: {}).items.map(\.title),
                        ["Open", "Remove from meeting", "Delete document…"])
         await model.removeDocumentFromMeeting(prep)
         try await settle { model.selectedDocuments.isEmpty }
@@ -229,7 +229,7 @@ import GRDB
         XCTAssertEqual(try db.document(prep.id)?.meetings, [second.meetingID])
         XCTAssertEqual(try db.documents(forCard: second.meetingID).map(\.id), [prep.id], "…and stays on the second meeting")
         let single = try XCTUnwrap(db.document(prep.id))
-        XCTAssertEqual(MeetDocumentMenu(document: single, open: {}, remove: {}, delete: {}).items.map(\.title),
+        XCTAssertEqual(DSDocumentMenu(document: single, open: {}, remove: {}, delete: {}).items.map(\.title),
                        ["Open", "Delete document…"], "Remove from meeting only for a shared document")
     }
 
@@ -239,7 +239,7 @@ import GRDB
         XCTAssertEqual(model.pendingDocumentDeletion?.id, prep.id)
         let titles = model.documentMeetingTitles(prep)
         XCTAssertEqual(Set(titles), ["Встреча Quarry", "Меню и напитки с Анной"])
-        let message = MeetDocumentDeleteDialog.message(meetings: titles)
+        let message = DSDocumentDeleteDialog.message(meetings: titles)
         XCTAssertTrue(message.hasPrefix("It’s attached to 2 meetings: "), message)
         XCTAssertTrue(message.hasSuffix("It will be removed from both."), message)
         model.cancelDocumentDeletion()
@@ -256,16 +256,16 @@ import GRDB
     // MARK: Interface
 
     func testDeleteMessagesNameEveryMeeting() {
-        XCTAssertEqual(MeetDocumentDeleteDialog.message(meetings: ["Встреча Quarry", "Меню и напитки с Анной"]),
+        XCTAssertEqual(DSDocumentDeleteDialog.message(meetings: ["Встреча Quarry", "Меню и напитки с Анной"]),
                        "It’s attached to 2 meetings: Встреча Quarry and Меню и напитки с Анной. It will be removed from both.")
-        XCTAssertEqual(MeetDocumentDeleteDialog.message(meetings: ["Встреча Quarry"]), "It will be removed from Встреча Quarry. This can’t be undone.")
-        XCTAssertEqual(MeetDocumentDeleteDialog.message(meetings: ["A", "B", "C"]),
+        XCTAssertEqual(DSDocumentDeleteDialog.message(meetings: ["Встреча Quarry"]), "It will be removed from Встреча Quarry. This can’t be undone.")
+        XCTAssertEqual(DSDocumentDeleteDialog.message(meetings: ["A", "B", "C"]),
                        "It’s attached to 3 meetings: A, B and C. It will be removed from all of them.")
     }
 
     func testAddResourceMenuOffersNewDocumentAndAddLinkWithShortcuts() {
         var created = false, linked = false
-        let items = MeetAddResourceButton.menuItems(newDocument: { created = true }, addLink: { linked = true })
+        let items = DSAddResourceButton.menuItems(newDocument: { created = true }, addLink: { linked = true })
         XCTAssertEqual(items.map(\.title), ["New document…", "Add link…"])
         XCTAssertEqual(items.map(\.shortcut), ["⌘D", "⌘L"])
         items.forEach { $0.perform() }
@@ -273,26 +273,26 @@ import GRDB
     }
 
     func testDocumentChipsComeFirstInTheResourcesRowWithTheirTitles() throws {
-        let documents = MeetComponentSamples.documentSamples
+        let documents = DSComponentSamples.documentSamples
         XCTAssertTrue(documents.contains { $0.id == "Documents/row-normal" })
         let helper = NoteLinksUITests()
         let first = UUID(), second = UUID()
-        let prep = MeetDocument(id: first, title: "Prep: Встреча Quarry", body: "", icon: "lucide:file-text", iconColor: "green", revision: 1,
+        let prep = MeetingDocument(id: first, title: "Prep: Встреча Quarry", body: "", icon: "lucide:file-text", iconColor: "green", revision: 1,
                                 createdAt: "", updatedAt: "", meetings: [UUID(), UUID()])
-        let untitled = MeetDocument(id: second, title: "", body: "", icon: nil, iconColor: nil, revision: 1, createdAt: "", updatedAt: "", meetings: [UUID()])
+        let untitled = MeetingDocument(id: second, title: "", body: "", icon: nil, iconColor: nil, revision: 1, createdAt: "", updatedAt: "", meetings: [UUID()])
         for scheme in [ColorScheme.dark, .light] {
-            let row = MeetNoteLinksRow(links: MeetComponentSamples.linkSamples, documents: [prep, untitled])
-                .frame(width: 805).environment(\.meetNativeControls, false)
+            let row = DSNoteLinksRow(links: DSComponentSamples.linkSamples, documents: [prep, untitled])
+                .frame(width: 805).environment(\.dsNativeControls, false)
             let text = try helper.renderedText(row)
             XCTAssertTrue(text.contains("Prep: Встреча Quarry")); XCTAssertTrue(text.contains("Untitled"))
             let frames = try helper.measure(row, scheme: scheme)
             let chip = try XCTUnwrap(frames["note-document-\(first)"])
-            let link = try XCTUnwrap(frames["note-link-\(MeetComponentSamples.linkSamples[0].id)"])
+            let link = try XCTUnwrap(frames["note-link-\(DSComponentSamples.linkSamples[0].id)"])
             XCTAssertLessThan(chip.minX, link.minX); XCTAssertEqual(chip.minY, link.minY)
-            XCTAssertEqual(chip.height, MeetSize.controlSm)
+            XCTAssertEqual(chip.height, DSSize.controlSm)
             XCTAssertLessThan(try XCTUnwrap(frames["note-document-\(second)"]).minX, link.minX)
         }
-        let empty = MeetNoteLinksRow().frame(width: 700).environment(\.meetNativeControls, false)
+        let empty = DSNoteLinksRow().frame(width: 700).environment(\.dsNativeControls, false)
         XCTAssertTrue(try helper.renderedText(empty).contains("Add resource"))
     }
 }

@@ -1,6 +1,6 @@
 import XCTest
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MemoryFeedPreferences: FeedPreferences {
     let firstLaunch: Date
@@ -15,7 +15,7 @@ import Combine
     }
 }
 
-@MainActor final class MeetModelTests: XCTestCase {
+@MainActor final class AppModelTests: XCTestCase {
     func testStartupTimerToggleManualSyncAndEnglishLocalDayGrouping() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -24,8 +24,8 @@ import Combine
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-86_400))
         let source = ImportSource([[record]])
         await source.setTranscript(record.id, [syntheticTranscript()])
-        let store = try MeetDatabase(url: nil)
-        let model = MeetModel(source: source, database: store, preferences: preferences,
+        let store = try AppDatabase(url: nil)
+        let model = AppModel(source: source, database: store, preferences: preferences,
             timeZone: try XCTUnwrap(TimeZone(identifier: "Etc/GMT-8")), now: { now })
         await model.start()
         await model.waitForNotes { $0.count == 1 && $0.first?.transcriptStatus == .ready }
@@ -35,7 +35,7 @@ import Combine
         XCTAssertEqual(model.formatted(try XCTUnwrap(model.notes.first?.date), "HH:mm"), "16:29")
         XCTAssertEqual(preferences.lastSync, now)
         XCTAssertEqual(preferences.lastFullScan, now)
-        XCTAssertEqual(MeetModel.syncInterval, 900)
+        XCTAssertEqual(AppModel.syncInterval, 900)
         model.automaticSync = false
         await model.timerFired()
         var requests = await source.requests
@@ -55,12 +55,12 @@ import Combine
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let record = try syntheticRecord("saved-id", "2026-10-28T08:29:00")
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let note = try XCTUnwrap(store.save(recording: record, transcript: "Saved text"))
         let source = ImportSource([[]])
         let preferences = MemoryFeedPreferences(record.start)
         preferences.hasConnected = true
-        let model = MeetModel(source: source, database: store, preferences: preferences)
+        let model = AppModel(source: source, database: store, preferences: preferences)
         await model.waitForNotes { $0.count == 1 }
         model.selectedID = note.id
         await model.waitForTranscript(.ready("Saved text"))
@@ -82,7 +82,7 @@ import Combine
         let now = Date()
         let source = ImportSource([[]])
         await source.setAuth(.notSignedIn)
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(now))
+        let model = AppModel(source: source, database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(now))
         await model.start()
         let before = await source.requests
         XCTAssertTrue(before.isEmpty)
@@ -105,7 +105,7 @@ import Combine
         await source.setTranscript(healthy.id, [syntheticTranscript()])
         let preferences = MemoryFeedPreferences(healthy.start)
         preferences.hasConnected = true
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil), preferences: preferences)
+        let model = AppModel(source: source, database: try AppDatabase(url: nil), preferences: preferences)
         await model.sync(manual: true)
         await model.waitForNotes { $0.first(where: { $0.plaudID == healthy.id })?.transcriptStatus == .ready }
         XCTAssertEqual(model.notes.first { $0.plaudID == healthy.id }?.transcriptStatus, .ready)
@@ -116,25 +116,25 @@ import Combine
     }
 }
 
-@MainActor extension MeetModel {
+@MainActor extension AppModel {
     /// Waits for observation delivery; never reloads the model or the database.
     func waitForTranscript(_ expected: NoteTranscript, file: StaticString = #filePath, line: UInt = #line) async {
         let delivered = observedExpectation("selected transcript observation delivered") { self.selectedTranscript == expected }
         await XCTestCase().fulfillment(of: [delivered], timeout: 3)
         XCTAssertEqual(selectedTranscript, expected, file: file, line: line)
     }
-    func waitForNotes(_ predicate: @escaping ([MeetNoteSummary]) -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
+    func waitForNotes(_ predicate: @escaping ([NoteRow]) -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         let delivered = observedExpectation("database observation delivered") { predicate(self.notes) }
         await XCTestCase().fulfillment(of: [delivered], timeout: 3)
         XCTAssertTrue(predicate(notes), file: file, line: line)
     }
 }
 
-extension MeetModelTests {
+extension AppModelTests {
     func testObservationUpdatesFeedCountSelectedTitleAndTranscriptThenClearsDeletedSelection() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let source = ImportSource([[]]); await source.setAuth(.notSignedIn)
-        let model = MeetModel(source: source, database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: source, database: database, preferences: MemoryFeedPreferences(Date()))
         await model.start()
         let record = try syntheticRecord("observe", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(database.save(recording: record, transcript: "Original"))
@@ -165,23 +165,23 @@ extension MeetModelTests {
         let preferences = MemoryFeedPreferences(first)
         preferences.lastSync = first; preferences.lastFullScan = first
         let url = root.appendingPathComponent("meet.sqlite")
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: url), preferences: preferences)
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: url), preferences: preferences)
         XCTAssertNil(model.lastSync)
         XCTAssertNil(preferences.lastSync); XCTAssertNil(preferences.lastFullScan)
         XCTAssertEqual(preferences.firstLaunch, first)
         preferences.lastSync = first; preferences.lastFullScan = first
-        let reopened = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: url), preferences: preferences)
+        let reopened = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: url), preferences: preferences)
         XCTAssertEqual(reopened.lastSync, first)
         XCTAssertEqual(preferences.lastFullScan, first)
     }
 }
 
-extension MeetModelTests {
+extension AppModelTests {
     func testMalformedUUIDDoesNotCrashStartupOrHideHealthyLocalNote() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("healthy", "2026-11-03T08:00:00"), transcript: "Healthy text")
         try await database.writer.write { try $0.execute(sql: "INSERT INTO notes (id, plaudID) VALUES ('not-a-uuid', 'broken')") }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         XCTAssertEqual(model.notes.map(\.plaudID), ["healthy"])
         XCTAssertNil(model.databaseError)
         model.selectedID = model.notes.first?.id

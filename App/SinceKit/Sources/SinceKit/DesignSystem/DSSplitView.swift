@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-struct MeetSplitView<Sidebar: View, Content: View>: NSViewControllerRepresentable {
+struct DSSplitView<Sidebar: View, Content: View>: NSViewControllerRepresentable {
     let navigation: SidebarCoordinator
     var appStorage: UserDefaults = .standard
     var faviconStore: FaviconStore = .shared
@@ -9,8 +9,8 @@ struct MeetSplitView<Sidebar: View, Content: View>: NSViewControllerRepresentabl
     @ViewBuilder var content: Content
     @Environment(\.colorScheme) private var colorScheme
 
-    func makeNSViewController(context: Context) -> MeetSplitViewController {
-        let controller = MeetSplitViewController(sidebar: sidebarView, content: AnyView(content), colorScheme: colorScheme,
+    func makeNSViewController(context: Context) -> DSSplitViewController {
+        let controller = DSSplitViewController(sidebar: sidebarView, content: AnyView(content), colorScheme: colorScheme,
                                                  motion: navigation.motion, appStorage: appStorage, faviconStore: faviconStore)
         navigation.attach(controller.sidebarAdapter)
         return controller
@@ -19,23 +19,23 @@ struct MeetSplitView<Sidebar: View, Content: View>: NSViewControllerRepresentabl
     /// The hosts and their root views stay; only the column content is handed over.
     /// Assigning a new root to both NSHostingControllers on every MeetView update
     /// rebuilt their roots (theme, locale, foreground) and re-ran host bookkeeping.
-    func updateNSViewController(_ controller: MeetSplitViewController, context: Context) {
+    func updateNSViewController(_ controller: DSSplitViewController, context: Context) {
         controller.update(sidebar: sidebarView, content: AnyView(content), colorScheme: colorScheme)
     }
 
-    private var sidebarView: AnyView { AnyView(sidebar.background(MeetColor.bgSidebar.color)) }
+    private var sidebarView: AnyView { AnyView(sidebar.background(DSColor.bgSidebar.color)) }
 }
 
 /// One split column's current content, observed by the column's fixed root view.
-@MainActor final class MeetSplitColumn: ObservableObject {
+@MainActor final class DSSplitColumn: ObservableObject {
     @Published var view: AnyView
     init(_ view: AnyView) { self.view = view }
 }
 
-private struct MeetSplitColumnRoot: View {
-    @ObservedObject var column: MeetSplitColumn
+private struct DSSplitColumnRoot: View {
+    @ObservedObject var column: DSSplitColumn
     let colorScheme: ColorScheme
-    let motion: MeetSidebarMotion?
+    let motion: DSSidebarMotion?
     let appStorage: UserDefaults
     let faviconStore: FaviconStore
     /// The sidebar keeps its width while its column narrows, so it slides out.
@@ -50,10 +50,10 @@ private struct MeetSplitColumnRoot: View {
     private var content: some View {
         column.view.environment(\.colorScheme, colorScheme)
             .environment(\.locale, Locale(identifier: "en_US"))
-            .environment(\.meetSidebarMotion, motion)
-            .environment(\.meetFaviconStore, faviconStore)
+            .environment(\.dsSidebarMotion, motion)
+            .environment(\.dsFaviconStore, faviconStore)
             .defaultAppStorage(appStorage)
-            .foregroundStyle(MeetColor.textPrimary.color)
+            .foregroundStyle(DSColor.textPrimary.color)
     }
 }
 
@@ -67,39 +67,39 @@ private struct MeetSplitColumnRoot: View {
     /// Mid-slide the column is pinned to the slide's width; at either end it rests at 216 pt.
     func follow(_ progress: CGFloat) {
         guard progress > 0, progress < 1 else { rest(progress >= 1); return }
-        let width = MeetLayout.sidebar * (1 - progress)
+        let width = DSLayout.sidebar * (1 - progress)
         item.minimumThickness = 0
         item.maximumThickness = width
         item.minimumThickness = width
         if item.isCollapsed { item.isCollapsed = false }
     }
     private func rest(_ collapsed: Bool) {
-        item.maximumThickness = MeetLayout.sidebar
-        item.minimumThickness = MeetLayout.sidebar
+        item.maximumThickness = DSLayout.sidebar
+        item.minimumThickness = DSLayout.sidebar
         if item.isCollapsed != collapsed { item.isCollapsed = collapsed }
     }
 }
 
-final class MeetSplitViewController: NSSplitViewController {
+final class DSSplitViewController: NSSplitViewController {
     let sidebarHost: NSHostingController<AnyView>
     let contentHost: NSHostingController<AnyView>
     let sidebarAdapter: SplitItemSidebar
-    let sidebarColumn: MeetSplitColumn
-    let contentColumn: MeetSplitColumn
+    let sidebarColumn: DSSplitColumn
+    let contentColumn: DSSplitColumn
     private(set) var colorScheme: ColorScheme
-    private let motion: MeetSidebarMotion?
+    private let motion: DSSidebarMotion?
     private let appStorage: UserDefaults
     private let faviconStore: FaviconStore
 
-    init(sidebar: AnyView, content: AnyView, colorScheme: ColorScheme = .light, motion: MeetSidebarMotion? = nil,
+    init(sidebar: AnyView, content: AnyView, colorScheme: ColorScheme = .light, motion: DSSidebarMotion? = nil,
          appStorage: UserDefaults = .standard, faviconStore: FaviconStore = .shared) {
-        sidebarColumn = MeetSplitColumn(sidebar)
-        contentColumn = MeetSplitColumn(content)
+        sidebarColumn = DSSplitColumn(sidebar)
+        contentColumn = DSSplitColumn(content)
         self.colorScheme = colorScheme
         self.motion = motion
         self.appStorage = appStorage
         self.faviconStore = faviconStore
-        sidebarHost = NSHostingController(rootView: Self.root(sidebarColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore, width: MeetLayout.sidebar))
+        sidebarHost = NSHostingController(rootView: Self.root(sidebarColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore, width: DSLayout.sidebar))
         contentHost = NSHostingController(rootView: Self.root(contentColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore))
         let item: NSSplitViewItem
         if #available(macOS 26, *) {
@@ -120,10 +120,10 @@ final class MeetSplitViewController: NSSplitViewController {
         item.canCollapse = true
         item.canCollapseFromWindowResize = false
         item.isSpringLoaded = false
-        item.minimumThickness = MeetLayout.sidebar
-        item.maximumThickness = MeetLayout.sidebar
+        item.minimumThickness = DSLayout.sidebar
+        item.maximumThickness = DSLayout.sidebar
         item.collapseBehavior = .preferResizingSiblingsWithFixedSplitView
-        splitView = MeetColumnSplitView()
+        splitView = DSColumnSplitView()
         splitView.isVertical = true
         addSplitViewItem(item)
         addSplitViewItem(NSSplitViewItem(viewController: contentHost))
@@ -136,12 +136,12 @@ final class MeetSplitViewController: NSSplitViewController {
         contentColumn.view = content
         guard colorScheme != self.colorScheme else { return }
         self.colorScheme = colorScheme
-        sidebarHost.rootView = Self.root(sidebarColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore, width: MeetLayout.sidebar)
+        sidebarHost.rootView = Self.root(sidebarColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore, width: DSLayout.sidebar)
         contentHost.rootView = Self.root(contentColumn, colorScheme, motion, appStorage: appStorage, faviconStore: faviconStore)
     }
-    private static func root(_ column: MeetSplitColumn, _ colorScheme: ColorScheme, _ motion: MeetSidebarMotion?,
+    private static func root(_ column: DSSplitColumn, _ colorScheme: ColorScheme, _ motion: DSSidebarMotion?,
                              appStorage: UserDefaults, faviconStore: FaviconStore, width: CGFloat? = nil) -> AnyView {
-        AnyView(MeetSplitColumnRoot(column: column, colorScheme: colorScheme, motion: motion, appStorage: appStorage,
+        AnyView(DSSplitColumnRoot(column: column, colorScheme: colorScheme, motion: motion, appStorage: appStorage,
                                     faviconStore: faviconStore, width: width))
     }
 
@@ -156,7 +156,7 @@ final class MeetSplitViewController: NSSplitViewController {
     }
 }
 
-private final class MeetColumnSplitView: NSSplitView {
+private final class DSColumnSplitView: NSSplitView {
     override var dividerThickness: CGFloat { .zero }
     /// The default thick divider draws its grip dot even at zero thickness.
     override func drawDivider(in rect: NSRect) {}

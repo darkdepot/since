@@ -1,10 +1,10 @@
 import Foundation
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class SidebarRecordingOriginTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "sidebar-recording-origin-\(UUID().uuidString)")
@@ -17,7 +17,7 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let defaults: UserDefaults
         let suiteName: String
@@ -41,8 +41,8 @@ import WhisprCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         let suite = "sidebar-recording-origin-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -80,7 +80,7 @@ import WhisprCore
         let recordingID = UUID()
         try await rig.db.beginRecording(
             recordingID,
-            for: MeetMeeting(event: event),
+            for: CalendarMeeting(event: event),
             at: startedAt,
             callApp: "Zoom",
             syncEligible: syncEligible,
@@ -117,13 +117,13 @@ import WhisprCore
 
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: durationSeconds, text: transcript)
         return RecordingNote.id(recordingID)
     }
 
-    private func makeModel(for rig: MacRig, plaudEnabled: Bool = true, now: Date) async throws -> (MeetModel, Task<Void, Never>) {
+    private func makeModel(for rig: MacRig, plaudEnabled: Bool = true, now: Date) async throws -> (AppModel, Task<Void, Never>) {
         let recModels = SpeechModels(inspect: { [] }, prepare: { _ in })
         let recPrefs = RecordingPreferences(defaults: rig.defaults)
         let recSettings = RecordingSettings(root: rig.dir, preferences: recPrefs, models: recModels)
@@ -133,7 +133,7 @@ import WhisprCore
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNotNil(controller.store)
-        let model = MeetModel(
+        let model = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(rig.db),
             preferences: StubPreferences(plaudEnabled: plaudEnabled),
@@ -144,13 +144,13 @@ import WhisprCore
         return (model, task)
     }
 
-    private func sidebarText(model: MeetModel, noteID: UUID) async throws -> String {
+    private func sidebarText(model: AppModel, noteID: UUID) async throws -> String {
         model.selectedID = noteID
         for _ in 0..<200 where model.selectedNote?.id != noteID {
             try await Task.sleep(for: .milliseconds(10))
         }
         let note = try XCTUnwrap(model.selectedNote)
-        return try MeetUITestHelpers.renderedText(
+        return try UITestHelpers.renderedText(
             NotePageScreen(model: model, note: note).sidebar
                 .frame(width: 396)
                 .fixedSize(horizontal: false, vertical: true)
@@ -158,46 +158,46 @@ import WhisprCore
     }
 
     func testSidebarRecordingLabelsAndIcons() async throws {
-        let thisWithLen = MeetSidebarRecording(id: UUID(), source: .thisMac, length: "36 min", isCurrent: true)
+        let thisWithLen = DSSidebarRecording(id: UUID(), source: .thisMac, length: "36 min", isCurrent: true)
         XCTAssertEqual(thisWithLen.label, "This Mac · 36 min")
         XCTAssertEqual(thisWithLen.icon, .objectMic)
 
-        let thisNoLen = MeetSidebarRecording(id: UUID(), source: .thisMac, length: nil, isCurrent: true)
+        let thisNoLen = DSSidebarRecording(id: UUID(), source: .thisMac, length: nil, isCurrent: true)
         XCTAssertEqual(thisNoLen.label, "This Mac")
         XCTAssertEqual(thisNoLen.icon, .objectMic)
 
-        let anotherWithLen = MeetSidebarRecording(id: UUID(), source: .anotherMac, length: "36 min", isCurrent: true)
+        let anotherWithLen = DSSidebarRecording(id: UUID(), source: .anotherMac, length: "36 min", isCurrent: true)
         XCTAssertEqual(anotherWithLen.label, "Another Mac · 36 min")
         XCTAssertEqual(anotherWithLen.icon, .objectMic)
 
-        let anotherNoLen = MeetSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true)
+        let anotherNoLen = DSSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true)
         XCTAssertEqual(anotherNoLen.label, "Another Mac")
         XCTAssertEqual(anotherNoLen.icon, .objectMic)
 
-        let anotherPlaudHidden = MeetSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true, showPlaudName: false)
+        let anotherPlaudHidden = DSSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true, showPlaudName: false)
         XCTAssertEqual(anotherPlaudHidden.label, "Another Mac")
         XCTAssertEqual(anotherPlaudHidden.icon, .objectMic)
 
-        let plaudWithLen = MeetSidebarRecording(id: UUID(), source: .plaud, length: "36 min", isCurrent: true)
+        let plaudWithLen = DSSidebarRecording(id: UUID(), source: .plaud, length: "36 min", isCurrent: true)
         XCTAssertEqual(plaudWithLen.label, "Plaud · 36 min")
         XCTAssertEqual(plaudWithLen.icon, .objectWaveform)
 
-        let plaudNoLen = MeetSidebarRecording(id: UUID(), source: .plaud, length: nil, isCurrent: true)
+        let plaudNoLen = DSSidebarRecording(id: UUID(), source: .plaud, length: nil, isCurrent: true)
         XCTAssertEqual(plaudNoLen.label, "Plaud")
         XCTAssertEqual(plaudNoLen.icon, .objectWaveform)
 
-        let plaudHiddenWithLen = MeetSidebarRecording(id: UUID(), source: .plaud, length: "36 min", isCurrent: true, showPlaudName: false)
+        let plaudHiddenWithLen = DSSidebarRecording(id: UUID(), source: .plaud, length: "36 min", isCurrent: true, showPlaudName: false)
         XCTAssertEqual(plaudHiddenWithLen.label, "36 min")
         XCTAssertEqual(plaudHiddenWithLen.icon, .objectWaveform)
 
-        let plaudHiddenNoLen = MeetSidebarRecording(id: UUID(), source: .plaud, length: nil, isCurrent: true, showPlaudName: false)
+        let plaudHiddenNoLen = DSSidebarRecording(id: UUID(), source: .plaud, length: nil, isCurrent: true, showPlaudName: false)
         XCTAssertEqual(plaudHiddenNoLen.label, "Recording")
         XCTAssertEqual(plaudHiddenNoLen.icon, .objectWaveform)
 
-        let noDurationSidebar = try MeetUITestHelpers.renderedText(
-            MeetNoteSidebar(
+        let noDurationSidebar = try UITestHelpers.renderedText(
+            DSNoteSidebar(
                 date: "Nov 10",
-                recordings: [MeetSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true)]
+                recordings: [DSSidebarRecording(id: UUID(), source: .anotherMac, length: nil, isCurrent: true)]
             )
             .frame(width: 396)
             .fixedSize(horizontal: false, vertical: true)
@@ -205,10 +205,10 @@ import WhisprCore
         XCTAssertTrue(noDurationSidebar.contains("Another Mac"), noDurationSidebar)
         XCTAssertFalse(noDurationSidebar.contains("Another Mac ·"), noDurationSidebar)
 
-        let withDurationSidebar = try MeetUITestHelpers.renderedText(
-            MeetNoteSidebar(
+        let withDurationSidebar = try UITestHelpers.renderedText(
+            DSNoteSidebar(
                 date: "Nov 10",
-                recordings: [MeetSidebarRecording(id: UUID(), source: .anotherMac, length: "36 min", isCurrent: true)]
+                recordings: [DSSidebarRecording(id: UUID(), source: .anotherMac, length: "36 min", isCurrent: true)]
             )
             .frame(width: 396)
             .fixedSize(horizontal: false, vertical: true)
@@ -216,9 +216,9 @@ import WhisprCore
         XCTAssertTrue(withDurationSidebar.contains("Another Mac · 36 min"), withDurationSidebar)
 
         // NotePageScreen.sidebar uses MeetNoteSummary.isReceivedSync without duration when still recording.
-        let model = try await MeetUITestHelpers.signedInModel()
+        let model = try await UITestHelpers.signedInModel()
         let receivedWithoutDuration = NoteFeedItem(
-            recording: MeetNoteSummary(
+            recording: NoteRow(
                 id: UUID(),
                 plaudID: RecordingNote.source(UUID()),
                 title: "Remote Meeting",
@@ -231,7 +231,7 @@ import WhisprCore
             ),
             meeting: nil
         )
-        let receivedNoDurationText = try MeetUITestHelpers.renderedText(
+        let receivedNoDurationText = try UITestHelpers.renderedText(
             NotePageScreen(model: model, note: receivedWithoutDuration).sidebar
                 .frame(width: 396)
                 .fixedSize(horizontal: false, vertical: true)

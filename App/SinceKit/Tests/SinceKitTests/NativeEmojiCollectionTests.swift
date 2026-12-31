@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NativeEmojiCollectionTests: XCTestCase {
     func testNativeScrollViewFollowsThePickerColorSchemeInBothThemes() throws {
@@ -182,9 +182,9 @@ import Darwin
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         for tab in NoteIconTab.allCases {
-            let host = NSHostingView(rootView: MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: tab,
-                query: "zzqx", preparation: preparation).environment(\.meetNativeControls, false)
-                .environment(\.meetPopoverMaximumHeight, 420))
+            let host = NSHostingView(rootView: DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: tab,
+                query: "zzqx", preparation: preparation).environment(\.dsNativeControls, false)
+                .environment(\.dsPopoverMaximumHeight, 420))
             XCTAssertEqual(host.fittingSize.height, 420, accuracy: 0.01)
         }
     }
@@ -194,10 +194,10 @@ import Darwin
         let size = NSSize(width: 412, height: 640)
         for trigger in [NSRect(x: 40, y: 760, width: 36, height: 36), NSRect(x: 850, y: 40, width: 36, height: 36),
                         NSRect(x: 500, y: 400, width: 36, height: 36)] {
-            let origin = MeetPopoverPlacement.surfaceOrigin(size: size, trigger: trigger, bounds: bounds)
+            let origin = DSPopoverPlacement.surfaceOrigin(size: size, trigger: trigger, bounds: bounds)
             XCTAssertTrue(bounds.contains(NSRect(origin: origin, size: size)))
         }
-        XCTAssertEqual(MeetPopoverPlacement.surfaceOrigin(size: size, trigger: NSRect(x: 40, y: 40, width: 36, height: 36), bounds: bounds).y, 80)
+        XCTAssertEqual(DSPopoverPlacement.surfaceOrigin(size: size, trigger: NSRect(x: 40, y: 40, width: 36, height: 36), bounds: bounds).y, 80)
     }
 
     func testNativePrepareReuseLoopReportsCPUAndResidentMemoryAndPurgesAllOwnedGlyphs() async throws {
@@ -233,11 +233,11 @@ import Darwin
         defer { defaults.removePersistentDomain(forName: suite) }
         let recents = RecentIcons(defaults: defaults)
         for tab in NoteIconTab.allCases {
-            let host = NSHostingView(rootView: MeetNoteIconPicker(recents: recents, tab: tab, preparation: preparation)
-                .environment(\.meetNativeControls, false))
+            let host = NSHostingView(rootView: DSNoteIconPicker(recents: recents, tab: tab, preparation: preparation)
+                .environment(\.dsNativeControls, false))
             XCTAssertEqual(host.fittingSize.height, 640, accuracy: 0.01, "Both tabs must use the N6 height")
-            let capped = NSHostingView(rootView: MeetNoteIconPicker(recents: recents, tab: tab, preparation: preparation)
-                .environment(\.meetNativeControls, false).environment(\.meetPopoverMaximumHeight, 420))
+            let capped = NSHostingView(rootView: DSNoteIconPicker(recents: recents, tab: tab, preparation: preparation)
+                .environment(\.dsNativeControls, false).environment(\.dsPopoverMaximumHeight, 420))
             XCTAssertEqual(capped.fittingSize.height, 420, accuracy: 0.01)
         }
     }

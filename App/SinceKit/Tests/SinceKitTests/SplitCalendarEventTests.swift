@@ -4,8 +4,8 @@ import GRDB
 import MarkdownEngine
 import SwiftUI
 import XCTest
-@testable import WhisprMeetings
-@testable import MeetKit
+@testable import SinceMeetings
+@testable import SinceKit
 
 extension RecordingEditTests {
     final class SplitKeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
@@ -53,9 +53,9 @@ extension RecordingEditTests {
     }
 
     private func makeModelWithCalendars(for f: Fixture, events: [CalendarEvent],
-                                        calendars: [MeetCalendar] = [MeetCalendar(id: "cal-a", title: "Work", account: "Main")],
+                                        calendars: [SourceCalendar] = [SourceCalendar(id: "cal-a", title: "Work", account: "Main")],
                                         disabledIDs: Set<String> = [],
-                                        access: CalendarAccess = .fullAccess) async -> (MeetModel, CalendarModel) {
+                                        access: CalendarAccess = .fullAccess) async -> (AppModel, CalendarModel) {
         let source = FakeCalendarSource(access: access, calendars: calendars, events: events)
         let suite = UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -63,7 +63,7 @@ extension RecordingEditTests {
         preferences.disabledIDs = disabledIDs
         let clock = FakeCalendarClock(Self.start.addingTimeInterval(7200), timeZone: .gmt)
         let calendarModel = CalendarModel(source: source, preferences: preferences, clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(f.db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(f.db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt,
                               now: { Self.start.addingTimeInterval(7200) }, recordings: f.controller)
         model.configureMeetings(calendarModel)
@@ -248,7 +248,7 @@ extension RecordingEditTests {
             let f = try await fixture()
             let task = try await f.launch()
             let event = splitEvent("intent-occupied", offsetSeconds: 180, title: "Starting Sync")
-            try await f.db.beginRecording(UUID(), for: MeetMeeting(event: event), at: event.start)
+            try await f.db.beginRecording(UUID(), for: CalendarMeeting(event: event), at: event.start)
             let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
             XCTAssertTrue(try f.db.meetingSnapshot().links.isEmpty)
             XCTAssertEqual(try f.db.note(RecordingNote.id(second))?.title, "Call")
@@ -333,8 +333,8 @@ extension RecordingEditTests {
                 try db.execute(sql: """
                     INSERT INTO meetings(id, calendarItemExternalID, calendarID, title, start, end)
                     VALUES (?, '', '', 'Orphan', ?, ?)
-                    """, arguments: [UUID().uuidString, MeetDatabase.timestamp(boundary.addingTimeInterval(60)),
-                                     MeetDatabase.timestamp(boundary.addingTimeInterval(3660))])
+                    """, arguments: [UUID().uuidString, AppDatabase.timestamp(boundary.addingTimeInterval(60)),
+                                     AppDatabase.timestamp(boundary.addingTimeInterval(3660))])
             }
             let second = try await f.controller.editRecording(f.id, .split(at: 500_000))
             XCTAssertTrue(try f.db.meetingSnapshot().links.isEmpty)
@@ -352,8 +352,8 @@ extension RecordingEditTests {
             _ = try f.db.openMeeting(disabled)
             let enabledID = try f.db.openMeeting(enabled)
             let calendars = [
-                MeetCalendar(id: "cal-off", title: "Hidden", account: "Main"),
-                MeetCalendar(id: "cal-on", title: "Visible", account: "Main")
+                SourceCalendar(id: "cal-off", title: "Hidden", account: "Main"),
+                SourceCalendar(id: "cal-on", title: "Visible", account: "Main")
             ]
             let (model, calendarModel) = await makeModelWithCalendars(for: f, events: [disabled, enabled],
                                                           calendars: calendars, disabledIDs: ["cal-off"], access: access)
@@ -453,7 +453,7 @@ extension RecordingEditTests {
         XCTAssertTrue(f.db.notesModel.isDirty)
 
         try await f.db.applyRecordingEdit(edit, in: f.store)
-        try await f.store.finishSplit(op, meetCommitted: true)
+        try await f.store.finishSplit(op, appCommitted: true)
         XCTAssertEqual(try f.db.meetingSnapshot().links,
                        [NoteMeeting(noteID: RecordingNote.id(second), meetingID: meetingID, link: .auto)])
         XCTAssertEqual(editor.string, "Initial + typed during split")

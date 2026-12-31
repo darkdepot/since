@@ -10,7 +10,7 @@ struct RecordingScreen: View {
 
     var body: some View {
         RecordingPane(model: model)
-            .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+            .padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
             .task { await model.models.check() }
             .task(id: phase) { await model.measure() }
             .task(id: phase) {
@@ -31,59 +31,59 @@ struct RecordingPane: View {
     @State private var hoveringProgress = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Recording")
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "Recording")
             section("Meetings and calls") {
                 microphone
-                MeetCardDivider()
+                DSCardDivider()
                 output
-                MeetCardDivider()
+                DSCardDivider()
                 macAudio
             }
             notifications
             section("On this Mac") {
                 speech
-                MeetCardDivider()
+                DSCardDivider()
                 row("Recordings", icon: "folder", detail: StorageUsage.displayPath(model.directory)) {
-                    Text(model.size).meetText(.caption).fixedSize()
+                    Text(model.size).dsText(.caption).fixedSize()
                 }
             }
         }
-        .foregroundStyle(MeetColor.textPrimary.color)
+        .foregroundStyle(DSColor.textPrimary.color)
     }
 
     private func section(_ title: String, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s125) {
-            MeetSettingsGroupHeader(title: title)
-            MeetSettingsCard { content() }
+        VStack(alignment: .leading, spacing: DSSpace.s125) {
+            DSSettingsGroupHeader(title: title)
+            DSSettingsCard { content() }
         }
     }
 
     private func row(_ title: String, icon: String, detail: String? = nil,
                      @ViewBuilder accessory: () -> some View) -> some View {
-        HStack(spacing: MeetSpace.s150) {
-            MeetLucideIcon(name: icon, size: MeetSize.iconSm)
-                .frame(width: MeetSize.controlSm, height: MeetSize.controlSm)
-                .background(MeetColor.bgHover.color, in: RoundedRectangle(cornerRadius: MeetRadius.sm))
-            VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                Text(title).meetText(.footnoteStrong)
+        HStack(spacing: DSSpace.s150) {
+            DSLucideIcon(name: icon, size: DSSize.iconSm)
+                .frame(width: DSSize.controlSm, height: DSSize.controlSm)
+                .background(DSColor.bgHover.color, in: RoundedRectangle(cornerRadius: DSRadius.sm))
+            VStack(alignment: .leading, spacing: DSSpace.s025) {
+                Text(title).dsText(.footnoteStrong)
                 if let detail {
-                    Text(detail).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    Text(detail).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             accessory()
-        }.padding(.horizontal, MeetSpace.s200).padding(.vertical, MeetSpace.s150)
+        }.padding(.horizontal, DSSpace.s200).padding(.vertical, DSSpace.s150)
     }
 
     private func deviceSelect(label: String, devices: [RecordingDevices.Device],
                               selection: Binding<String?>, hasDefault: Bool = false) -> some View {
-        let options = (hasDefault ? [MeetTimeZoneOption(id: "", title: "System default")] : [])
-            + devices.map { MeetTimeZoneOption(id: $0.uid, title: $0.name) }
-        return MeetSelectValue(
+        let options = (hasDefault ? [TimeZoneOption(id: "", title: "System default")] : [])
+            + devices.map { TimeZoneOption(id: $0.uid, title: $0.name) }
+        return DSSelectValue(
             selection: Binding(get: { selection.wrappedValue ?? "" }, set: { selection.wrappedValue = $0.isEmpty ? nil : $0 }),
             options: options, label: label,
-            menuWidth: MeetSelectMetrics.timeZoneWidth, maxWidth: MeetSelectMetrics.timeZoneWidth
+            menuWidth: DSSelectMetrics.timeZoneWidth, maxWidth: DSSelectMetrics.timeZoneWidth
         )
     }
 
@@ -100,7 +100,7 @@ struct RecordingPane: View {
             } else if let devices = model.devices {
                 deviceSelect(label: "Microphone", devices: devices.microphones,
                              selection: Binding(get: { selected?.uid }, set: { prefs.microphoneUID = $0 }))
-            } else { MeetSpinner() }
+            } else { DSSpinner() }
         }
     }
 
@@ -112,7 +112,7 @@ struct RecordingPane: View {
         return row("Output", icon: "volume-2", detail: missing ? "Output unavailable" : "Plays phrases from recordings") {
             if let devices = model.devices {
                 deviceSelect(label: "Output", devices: devices.outputs, selection: $prefs.outputUID, hasDefault: true)
-            } else { MeetSpinner() }
+            } else { DSSpinner() }
         }
     }
 
@@ -122,7 +122,7 @@ struct RecordingPane: View {
             if let devices = model.devices {
                 if devices.macAccess == 0 { badge("Allowed") }
                 else { allow(RecordingScreen.macSettings) }
-            } else { MeetSpinner() }
+            } else { DSSpinner() }
         }
     }
 
@@ -130,21 +130,21 @@ struct RecordingPane: View {
         @Bindable var prefs = model.preferences
         return section("Notifications") {
             row("Meeting reminders", icon: "bell", detail: "1 minute before a meeting starts") {
-                MeetToggle(label: "Meeting reminders", isOn: $prefs.meetingReminders)
+                DSToggle(label: "Meeting reminders", isOn: $prefs.meetingReminders)
             }
-            MeetCardDivider()
+            DSCardDivider()
             row("Call detection", icon: "phone", detail: "Offers to record when a call starts") {
-                MeetToggle(label: "Call detection", isOn: $prefs.callDetection)
+                DSToggle(label: "Call detection", isOn: $prefs.callDetection)
             }
-            MeetCardDivider()
+            DSCardDivider()
             row("Stop automatically", icon: "timer", detail: "When a call ends or after 10 minutes of silence") {
-                MeetToggle(label: "Stop automatically", isOn: $prefs.stopAutomatically)
+                DSToggle(label: "Stop automatically", isOn: $prefs.stopAutomatically)
             }
         }
     }
 
     private func allow(_ url: URL) -> some View {
-        MeetButton(title: "Allow in System Settings", variant: .secondary, size: .sm) {
+        DSButton(title: "Allow in System Settings", variant: .secondary, size: .sm) {
             NSWorkspace.shared.open(url)
         }
     }
@@ -158,27 +158,27 @@ struct RecordingPane: View {
         }
         return row("Speech models", icon: "audio-lines", detail: detail) {
             switch models.state {
-            case .checking: MeetSpinner().accessibilityLabel("Checking models")
+            case .checking: DSSpinner().accessibilityLabel("Checking models")
             case .ready: badge("Ready")
             case .missing(let issues):
-                MeetButton(title: "Prepare", variant: .secondary, size: .sm) { models.prepare() }
+                DSButton(title: "Prepare", variant: .secondary, size: .sm) { models.prepare() }
                     .help(issues.joined(separator: "\n"))
             case .failed:
-                MeetButton(title: "Try again", variant: .secondary, size: .sm) { models.prepare() }
+                DSButton(title: "Try again", variant: .secondary, size: .sm) { models.prepare() }
             case .preparing(let file, let percent):
                 Button(action: models.cancel) {
-                    HStack(spacing: MeetSpace.s125) {
-                        Capsule().fill(MeetColor.bgHover.color)
-                            .frame(width: MeetSettingsMetrics.modelProgressWidth, height: MeetSize.progress)
+                    HStack(spacing: DSSpace.s125) {
+                        Capsule().fill(DSColor.bgHover.color)
+                            .frame(width: DSSettingsMetrics.modelProgressWidth, height: DSSize.progress)
                             .overlay(alignment: .leading) {
-                                Capsule().fill(MeetColor.textPrimary.color)
-                                    .frame(width: MeetSettingsMetrics.modelProgressWidth * CGFloat(percent) / 100)
+                                Capsule().fill(DSColor.textPrimary.color)
+                                    .frame(width: DSSettingsMetrics.modelProgressWidth * CGFloat(percent) / 100)
                             }
                         Text(hoveringProgress ? "Cancel" : "\(percent)%")
-                            .meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
-                            .frame(width: MeetSpace.s600, alignment: .trailing)
-                    }.frame(height: MeetSize.controlSm).contentShape(Rectangle())
-                }.buttonStyle(.plain).meetHover($hoveringProgress)
+                            .dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
+                            .frame(width: DSSpace.s600, alignment: .trailing)
+                    }.frame(height: DSSize.controlSm).contentShape(Rectangle())
+                }.buttonStyle(.plain).dsHover($hoveringProgress)
                     .help("Cancel preparation · \(file)")
                     .accessibilityLabel("Cancel preparation").accessibilityValue("\(file) \(percent)%")
             }
@@ -186,10 +186,10 @@ struct RecordingPane: View {
     }
 
     private func badge(_ title: String) -> some View {
-        HStack(spacing: MeetSpace.s075) {
-            Circle().fill(MeetColor.statusSuccess.color).frame(width: MeetSize.statusDot, height: MeetSize.statusDot)
-            Text(title).meetText(.captionStrong)
-        }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.tile)
-            .background(MeetColor.tagGreenBg.color, in: Capsule())
+        HStack(spacing: DSSpace.s075) {
+            Circle().fill(DSColor.statusSuccess.color).frame(width: DSSize.statusDot, height: DSSize.statusDot)
+            Text(title).dsText(.captionStrong)
+        }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.tile)
+            .background(DSColor.tagGreenBg.color, in: Capsule())
     }
 }

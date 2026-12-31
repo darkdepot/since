@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// Visibility state of a promise, proof or mention quote.
 public enum PromiseQuoteState: Equatable, Hashable, Sendable {
@@ -237,7 +237,7 @@ enum PromiseQuoteLocator {
 
 // MARK: - Schema & Migration
 
-extension MeetDatabase {
+extension AppDatabase {
     static func registerPromiseQuoteSources(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v26-promise-quote-sources") { db in
             try db.execute(sql: """
@@ -527,7 +527,7 @@ extension MeetDatabase {
 
 // MARK: - Edit Transfer Plan & Pre-Commit Verification
 
-extension MeetDatabase {
+extension AppDatabase {
     struct QuoteEditPlan: Sendable {
         struct ActiveUpdate: Sendable {
             let ownerKind: String
@@ -675,7 +675,7 @@ extension MeetDatabase {
                     WHERE c.piece = ? AND c.recordingID = ? AND c.state = 'cut'
                     """, arguments: [edit.meetingID.uuidString, sourceKey]) {
                     guard let channel = Channel(rawValue: row["channel"] as String) else {
-                        throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                        throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                     }
                     restoring.append(CutQuoteRow(
                         ownerKind: row["ownerKind"], ownerID: row["ownerID"], promiseID: row["promiseID"],
@@ -699,7 +699,7 @@ extension MeetDatabase {
 
         guard let preTimeline = try await store.recordingTimeline(source, piece: nil, original: true),
               let postSourceTimeline = try await store.recordingTimeline(source, piece: nil, original: false) else {
-            throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+            throw CardReadError.invalid(MeetingRecording.rejectedEdit)
         }
 
         var activeUpdates: [QuoteEditPlan.ActiveUpdate] = []
@@ -710,19 +710,19 @@ extension MeetDatabase {
         case .split:
             let second = edit.meetingID
             guard let postSecondTimeline = try await store.recordingTimeline(second, piece: nil, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             let secondCard = RecordingNote.id(second)
             for row in activeRows {
                 guard let originUS = preTimeline.localToSource(row.startUS) else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 if let newStart = postSourceTimeline.sourceToLocal(originUS) {
                     guard let verifiedCount = PromiseQuoteLocator.verifyWords(
                         quote: row.quote, expectedWordCount: row.wordCount, channel: row.channel,
                         startUS: newStart, in: postSourceTimeline, continuation: postSecondTimeline
                     ) else {
-                        throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                        throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                     }
                     let newAt = row.cardID == sourceCardKey
                         ? PromiseQuoteLocator.shiftedQuoteAt(oldQuoteAt: row.quoteAt, tracksWord: row.atWord, newStartUS: newStart,
@@ -736,7 +736,7 @@ extension MeetDatabase {
                         quote: row.quote, expectedWordCount: row.wordCount, channel: row.channel,
                         startUS: newStart, in: postSecondTimeline, continuation: nil
                     ) else {
-                        throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                        throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                     }
                     // Unambiguous quote on the split recording moves its card to Part 2;
                     // ambiguous quotes and quotes whose card is another meeting stay on their card.
@@ -749,7 +749,7 @@ extension MeetDatabase {
                                                newRecordingID: second, newStartUS: newStart, newWordCount: verifiedCount,
                                                moveCardTo: moveCard, newQuoteAt: newAt))
                 } else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
             }
 
@@ -757,11 +757,11 @@ extension MeetDatabase {
             let pieceID = edit.meetingID
             guard let piece = pieces.first(where: { $0.id == pieceID }),
                   let pieceTimeline = try await store.recordingTimeline(source, piece: pieceID, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             for row in activeRows {
                 guard let originUS = preTimeline.localToSource(row.startUS) else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 if let newStart = postSourceTimeline.sourceToLocal(originUS) {
                     let continuation: RecordingTimeline? = edit.kind == .after ? pieceTimeline : nil
@@ -769,7 +769,7 @@ extension MeetDatabase {
                         quote: row.quote, expectedWordCount: row.wordCount, channel: row.channel,
                         startUS: newStart, in: postSourceTimeline, continuation: continuation
                     ) else {
-                        throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                        throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                     }
                     let newAt = PromiseQuoteLocator.shiftedQuoteAt(oldQuoteAt: row.quoteAt, tracksWord: row.atWord, newStartUS: newStart,
                                                                    newTimeline: postSourceTimeline, channel: row.channel)
@@ -782,7 +782,7 @@ extension MeetDatabase {
                         quote: row.quote, expectedWordCount: row.wordCount, channel: row.channel,
                         startUS: pieceStart, in: pieceTimeline, continuation: continuation
                     ) else {
-                        throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                        throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                     }
                     let atWord = row.atWord
                     cutInserts.append(.init(
@@ -793,7 +793,7 @@ extension MeetDatabase {
                         restoreUntil: piece.expiresAt.timeIntervalSince1970
                     ))
                 } else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
             }
 
@@ -801,7 +801,7 @@ extension MeetDatabase {
             for row in activeRows {
                 guard let originUS = preTimeline.localToSource(row.startUS),
                       let newStart = postSourceTimeline.sourceToLocal(originUS) else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 let fullCount = PromiseQuoteLocator.normalizedWords(row.quote).count
                 let verifiedCount = PromiseQuoteLocator.verifyWords(
@@ -812,7 +812,7 @@ extension MeetDatabase {
                     startUS: newStart, in: postSourceTimeline
                 )
                 guard let verifiedCount else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 let newAt = PromiseQuoteLocator.shiftedQuoteAt(oldQuoteAt: row.quoteAt, tracksWord: row.atWord, newStartUS: newStart,
                                                                newTimeline: postSourceTimeline, channel: row.channel)
@@ -822,7 +822,7 @@ extension MeetDatabase {
             }
             for row in restoreRows {
                 guard let newStart = postSourceTimeline.sourceToLocal(row.originStartUS) else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 let fullCount = PromiseQuoteLocator.normalizedWords(row.quote).count
                 let fallbackCount = row.wordCount > 0 ? row.wordCount : fullCount
@@ -834,7 +834,7 @@ extension MeetDatabase {
                     startUS: newStart, in: postSourceTimeline
                 )
                 guard let verifiedCount else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 let newAt = PromiseQuoteLocator.shiftedQuoteAt(oldQuoteAt: row.quoteAt, tracksWord: row.atWord,
                                                                newStartUS: newStart, newTimeline: postSourceTimeline,
@@ -852,13 +852,13 @@ extension MeetDatabase {
             // its quotes to the shared source clock; the joined first part maps them back.
             let second = edit.meetingID, secondCardKey = RecordingNote.id(second).uuidString
             guard let preSecondTimeline = try await store.recordingTimeline(second, piece: nil, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             for row in activeRows {
                 let before = row.recordingID == second.uuidString ? preSecondTimeline : preTimeline
                 guard let originUS = before.localToSource(row.startUS),
                       let newStart = postSourceTimeline.sourceToLocal(originUS) else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 let fullCount = PromiseQuoteLocator.normalizedWords(row.quote).count
                 let verifiedCount = PromiseQuoteLocator.verifyWords(
@@ -869,7 +869,7 @@ extension MeetDatabase {
                     startUS: newStart, in: postSourceTimeline
                 )
                 guard let verifiedCount else {
-                    throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                    throw CardReadError.invalid(MeetingRecording.rejectedEdit)
                 }
                 // Promises and events of the second card move with the card; their positions follow the joined text.
                 // A promise moved to another card keeps its time there, while its created event stays on a part.

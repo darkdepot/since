@@ -2,11 +2,11 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-import WhisprCapture
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCapture
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 @MainActor final class PlaudHiddenWhenDisabledTests: XCTestCase {
     private let now = calendarDate("2026-12-29T12:00:00Z")
@@ -17,7 +17,7 @@ import WhisprCore
         let host: NSHostingView<AnyView>
 
         @MainActor func tearDown() {
-            MeetUITestHelpers.tearDownWindow(window)
+            UITestHelpers.tearDownWindow(window)
         }
     }
 
@@ -34,15 +34,15 @@ import WhisprCore
     }
 
     private func makeModel(
-        db: MeetDatabase? = nil,
+        db: AppDatabase? = nil,
         plaudEnabled: Bool = false,
         source: any PlaudSource = ImportSource([[]]),
         recordings: MeetingRecording? = nil
-    ) throws -> MeetModel {
-        let database = try db ?? MeetDatabase(url: nil)
+    ) throws -> AppModel {
+        let database = try db ?? AppDatabase(url: nil)
         let prefs = MemoryFeedPreferences(now.addingTimeInterval(-86_400))
         prefs.plaudEnabled = plaudEnabled
-        return MeetModel(
+        return AppModel(
             source: source,
             databaseResult: .success(database),
             preferences: prefs,
@@ -58,8 +58,8 @@ import WhisprCore
         let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
         appearance.performAsCurrentDrawingAppearance {
             ImageRenderer(content: view
-                .environment(\.meetNativeControls, false)
-                .environment(\.meetPreviewState, .normal)
+                .environment(\.dsNativeControls, false)
+                .environment(\.dsPreviewState, .normal)
                 .environment(\.colorScheme, scheme)
             ).render { size, draw in
                 var bounds = CGRect(origin: .zero, size: size)
@@ -80,8 +80,8 @@ import WhisprCore
         let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
         appearance.performAsCurrentDrawingAppearance {
             let renderer = ImageRenderer(content: view
-                .environment(\.meetNativeControls, false)
-                .environment(\.meetPreviewState, .normal)
+                .environment(\.dsNativeControls, false)
+                .environment(\.dsPreviewState, .normal)
                 .environment(\.colorScheme, scheme))
             renderer.scale = 2
             image = renderer.cgImage
@@ -94,11 +94,11 @@ import WhisprCore
         var frames: [String: CGRect] = [:]
         let measured = view
             .frame(width: width)
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetPreviewState, .normal)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsPreviewState, .normal)
             .environment(\.colorScheme, scheme)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -136,8 +136,8 @@ import WhisprCore
         let root = AnyView(
             view
                 .frame(width: size.width, height: size.height)
-                .environment(\.meetNativeControls, nativeControls)
-                .environment(\.meetPreviewState, .normal)
+                .environment(\.dsNativeControls, nativeControls)
+                .environment(\.dsPreviewState, .normal)
                 .environment(\.colorScheme, scheme)
         )
         let host = NSHostingView(rootView: root)
@@ -160,7 +160,7 @@ import WhisprCore
     private func settle(_ host: NSView) async {
         for _ in 0..<8 {
             host.layoutSubtreeIfNeeded()
-            MeetUITestHelpers.drain(0.01)
+            UITestHelpers.drain(0.01)
             try? await Task.sleep(for: .milliseconds(5))
         }
     }
@@ -344,9 +344,9 @@ import WhisprCore
         XCTAssertTrue(condition(), "Condition not reached in time")
     }
 
-    private func makeRecordingController(db: MeetDatabase) async throws -> (MeetingRecording, MeetingStore, Task<Void, Never>, URL) {
+    private func makeRecordingController(db: AppDatabase) async throws -> (MeetingRecording, MeetingStore, Task<Void, Never>, URL) {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let settings = RecordingSettings(root: root, preferences: .init(defaults: suite()),
                                          models: SpeechModels(inspect: { [] }, prepare: { _ in }))
         let devices = RecordingDevices(microphones: [.init(id: 7, uid: "mic", name: "Fixture Mic")], outputs: [],
@@ -402,13 +402,13 @@ import WhisprCore
 
         // 6. Native MeetSearchField with a Plaud placeholder/accessibility label must be detected and fail.
         let leakySearchMounted = try await mountLive(
-            MeetSearchInput(query: .constant(""), clear: {}, placeholder: "Search Plaud meetings"),
+            DSSearchInput(query: .constant(""), clear: {}, placeholder: "Search Plaud meetings"),
             size: CGSize(width: 500, height: 80),
             nativeControls: true
         )
         defer { leakySearchMounted.tearDown() }
         XCTAssertNotNil(
-            findView(in: leakySearchMounted.host, as: MeetSearchField.FocusField.self),
+            findView(in: leakySearchMounted.host, as: DSSearchField.FocusField.self),
             "Native controls must mount MeetSearchField.FocusField"
         )
         let leakySearchAX = collectAccessibilityStrings(from: leakySearchMounted.host)
@@ -420,7 +420,7 @@ import WhisprCore
     // MARK: AC1, AC2, AC8 — No "Plaud" on any screen or VoiceOver label except the Integrations toggle
 
     func testNoPlaudInVisibleTextOrVoiceOverAcrossAllScreensWhenDisabledInLightAndDark() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let emptyEvent = meetingEvent("Quarterly Roadmap", now.addingTimeInterval(-10_800))
         let linkedEvent = meetingEvent("Design Review", now.addingTimeInterval(-7_200))
         let calSource = MeetingTestSource([emptyEvent, linkedEvent])
@@ -437,7 +437,7 @@ import WhisprCore
         let companies = CompaniesPreview.model(people: people)
         let spaces = SpacesPreview.model(people: people)
         let profile = OwnerProfileModel()
-        let syncSources = MeetSyncSources(model: model, calendars: calendars)
+        let syncSources = DSSyncSources(model: model, calendars: calendars)
         let recSettings = RecordingSettings(root: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString),
                                             preferences: .init(defaults: suite()),
                                             models: SpeechModels(inspect: { [] }, prepare: { _ in }))
@@ -449,7 +449,7 @@ import WhisprCore
         await waitUntil { emptyModel.feedLoaded }
         for scheme in [ColorScheme.light, .dark] {
             let emptyMeetings = VStack(spacing: .zero) {
-                MeetMeetingsToolbar(model: emptyModel)
+                DSMeetingsToolbar(model: emptyModel)
                 HomeScreen(model: emptyModel, calendars: calendars)
             }.frame(width: 900, height: 600)
             let text = try renderText(emptyMeetings, scheme: scheme)
@@ -482,7 +482,7 @@ import WhisprCore
             empty: .notTranscribed
         ))
         let localID = UUID()
-        try await db.beginRecording(localID, for: MeetMeeting(event: linkedEvent), at: linkedEvent.start)
+        try await db.beginRecording(localID, for: CalendarMeeting(event: linkedEvent), at: linkedEvent.start)
         try await db.attachRecording(localID)
         try await db.updateRecording(localID, status: .ready, seconds: 2160, text: "**Owner** · 00:00\nLocal recording transcript.\n")
 
@@ -493,9 +493,9 @@ import WhisprCore
         for scheme in [ColorScheme.light, .dark] {
             // Populated Meetings + Sidebar
             let homeView = HStack(spacing: .zero) {
-                MeetAppSidebar(settings: .constant(false), section: .constant(.general), showsRecording: true, spaces: spaces, syncIssue: syncSources.issue)
+                DSAppSidebar(settings: .constant(false), section: .constant(.general), showsRecording: true, spaces: spaces, syncIssue: syncSources.issue)
                 VStack(spacing: .zero) {
-                    MeetMeetingsToolbar(model: model)
+                    DSMeetingsToolbar(model: model)
                     HomeScreen(model: model, calendars: calendars)
                 }
             }.frame(width: 1100, height: 700)
@@ -518,7 +518,7 @@ import WhisprCore
             assertAccessibility(inboxAX, screen: "Inbox (\(scheme))", expected: ["Inbox"])
 
             // Meeting pages: ready imported, processing imported, unavailable imported, empty calendar meeting, dual recording (local + imported)
-            let emptyMeetingID = MeetMeeting(event: emptyEvent).id
+            let emptyMeetingID = CalendarMeeting(event: emptyEvent).id
             let noteCases: [(UUID, [String])] = [
                 (importedReady.id, ["Properties", "Design Review", "48 min"]),
                 (importedProcessing.id, ["Properties", "Customer Call", "No transcript"]),
@@ -531,7 +531,7 @@ import WhisprCore
                 model.selectedTab = .transcript
                 await waitUntil { !model.transcriptLoading }
                 let item = try XCTUnwrap(model.selectedNote)
-                let noteVisual = HStack(alignment: .top, spacing: MeetSpace.s200) {
+                let noteVisual = HStack(alignment: .top, spacing: DSSpace.s200) {
                     NoteScreen(model: model, note: item).frame(width: 600)
                     NotePageScreen(model: model, note: item).sidebar
                 }.frame(width: 1020, height: 600)
@@ -560,7 +560,7 @@ import WhisprCore
                 let searchMounted = try await mountLive(searchView, size: CGSize(width: 700, height: 500), scheme: scheme, nativeControls: true)
                 defer { searchMounted.tearDown() }
                 XCTAssertNotNil(
-                    findView(in: searchMounted.host, as: MeetSearchField.FocusField.self),
+                    findView(in: searchMounted.host, as: DSSearchField.FocusField.self),
                     "Search (\(query), \(scheme)) must mount the native MeetSearchField"
                 )
                 let searchAX = collectAccessibilityStrings(from: searchMounted.host)
@@ -571,14 +571,14 @@ import WhisprCore
             // Direct MeetSearchField default placeholder check with native controls enabled
             do {
                 let defaultFieldMounted = try await mountLive(
-                    MeetSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}),
+                    DSSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}),
                     size: CGSize(width: 500, height: 60),
                     scheme: scheme,
                     nativeControls: true
                 )
                 defer { defaultFieldMounted.tearDown() }
                 XCTAssertNotNil(
-                    findView(in: defaultFieldMounted.host, as: MeetSearchField.FocusField.self),
+                    findView(in: defaultFieldMounted.host, as: DSSearchField.FocusField.self),
                     "MeetSearchField (\(scheme)) must mount FocusField"
                 )
                 let fieldAX = collectAccessibilityStrings(from: defaultFieldMounted.host)
@@ -586,14 +586,14 @@ import WhisprCore
             }
 
             // Settings sidebar + EVERY Settings section except Integrations
-            let settingsSidebar = MeetAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
+            let settingsSidebar = DSAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
                 .frame(width: 240, height: 700)
             let sidebarText = try renderText(settingsSidebar, scheme: scheme)
             XCTAssertEqual(countCaseInsensitive("plaud", in: sidebarText), 0, "Settings sidebar leaked Plaud in \(scheme): \(sidebarText)")
             let sidebarAX = try await collectAccessibilityStrings(settingsSidebar, size: CGSize(width: 240, height: 700), scheme: scheme)
             assertAccessibility(sidebarAX, screen: "Settings sidebar (\(scheme))", expected: ["General", "Integrations", "Calendars"])
 
-            let nonIntegrationViews: [(MeetSettingsSection, AnyView, [String])] = [
+            let nonIntegrationViews: [(DSSettingsSection, AnyView, [String])] = [
                 (.profile, AnyView(ProfileScreen(profile: profile)), ["Profile"]),
                 (.general, AnyView(GeneralScreen(model: general, sync: syncSources)), ["General", "Calendar"]),
                 (.calendars, AnyView(CalendarsScreen(model: calendars, spaces: spaces)), ["Calendars"]),
@@ -632,7 +632,7 @@ import WhisprCore
     // MARK: AC3 — Meetings toolbar hides refresh button cleanly and keeps remaining controls aligned
 
     func testMeetingsToolbarHidesSyncButtonWhenPlaudDisabledAndKeepsAlignmentInBothThemes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (controller, store, work, root) = try await makeRecordingController(db: db)
         defer {
             work.cancel()
@@ -645,34 +645,34 @@ import WhisprCore
 
         for scheme in [ColorScheme.light, .dark] {
             // With RecordButton, Plaud off: no sync button, New recording flush to trailing gutter, centered.
-            let framesWithRec = try measuredFrames(MeetMeetingsToolbar(model: modelWithRec), width: 640, scheme: scheme)
+            let framesWithRec = try measuredFrames(DSMeetingsToolbar(model: modelWithRec), width: 640, scheme: scheme)
             let toolbar = try XCTUnwrap(framesWithRec["meetings-toolbar"])
             let title = try XCTUnwrap(framesWithRec["meetings-title"])
             let record = try XCTUnwrap(framesWithRec["meeting-record"])
             XCTAssertNil(framesWithRec["meetings-sync"], "Refresh button must be hidden when Plaud is off (\(scheme))")
-            XCTAssertEqual(title.minX - toolbar.minX, MeetSpace.s200, accuracy: 0.5)
-            XCTAssertEqual(toolbar.maxX - record.maxX, MeetSpace.s150, accuracy: 0.5)
+            XCTAssertEqual(title.minX - toolbar.minX, DSSpace.s200, accuracy: 0.5)
+            XCTAssertEqual(toolbar.maxX - record.maxX, DSSpace.s150, accuracy: 0.5)
             XCTAssertEqual(record.midY, toolbar.midY, accuracy: 0.5)
             XCTAssertTrue(toolbar.contains(record))
 
             // Without RecordButton, Plaud off: no sync button, title aligned cleanly.
-            let framesNoRec = try measuredFrames(MeetMeetingsToolbar(model: modelNoRec), width: 640, scheme: scheme)
+            let framesNoRec = try measuredFrames(DSMeetingsToolbar(model: modelNoRec), width: 640, scheme: scheme)
             let toolbar2 = try XCTUnwrap(framesNoRec["meetings-toolbar"])
             let title2 = try XCTUnwrap(framesNoRec["meetings-title"])
             XCTAssertNil(framesNoRec["meetings-sync"])
             XCTAssertNil(framesNoRec["meeting-record"])
-            XCTAssertEqual(title2.minX - toolbar2.minX, MeetSpace.s200, accuracy: 0.5)
+            XCTAssertEqual(title2.minX - toolbar2.minX, DSSpace.s200, accuracy: 0.5)
             XCTAssertEqual(title2.midY, toolbar2.midY, accuracy: 0.5)
         }
 
         // AC6: When Plaud is enabled, refresh button reappears with exact original trailing gutter.
         modelWithRec.plaudEnabled = true
         for scheme in [ColorScheme.light, .dark] {
-            let framesOn = try measuredFrames(MeetMeetingsToolbar(model: modelWithRec), width: 640, scheme: scheme)
+            let framesOn = try measuredFrames(DSMeetingsToolbar(model: modelWithRec), width: 640, scheme: scheme)
             let toolbar = try XCTUnwrap(framesOn["meetings-toolbar"])
             let sync = try XCTUnwrap(framesOn["meetings-sync"], "Refresh button must appear when Plaud is on (\(scheme))")
             let record = try XCTUnwrap(framesOn["meeting-record"])
-            XCTAssertEqual(toolbar.maxX - sync.maxX, MeetSpace.s150, accuracy: 0.5)
+            XCTAssertEqual(toolbar.maxX - sync.maxX, DSSpace.s150, accuracy: 0.5)
             XCTAssertEqual(sync.midY, toolbar.midY, accuracy: 0.5)
             XCTAssertLessThan(record.maxX, sync.minX)
         }
@@ -681,7 +681,7 @@ import WhisprCore
     // MARK: AC4 — Imported recording without transcript (processing & unavailable) shows plain "No transcript" without spinner
 
     func testImportedRecordingWithoutTranscriptShowsPlainNoTranscriptWithoutSpinnerWhenPlaudOff() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let processing = try XCTUnwrap(db.save(
             recording: PlaudRecording(id: "proc-1", name: "Pending Call", start: now.addingTimeInterval(-3600), duration: 1200),
             transcript: nil,
@@ -698,10 +698,10 @@ import WhisprCore
         try await db.updateRecording(localSilent, status: .none, seconds: 300, text: "")
 
         // Verify the MeetEmptyState configuration itself has no spinner and empty detail.
-        XCTAssertEqual(MeetEmptyState.noTranscriptWithoutPlaud.title, "No transcript")
-        XCTAssertEqual(MeetEmptyState.noTranscriptWithoutPlaud.detail, "")
-        XCTAssertFalse(MeetEmptyState.noTranscriptWithoutPlaud.spinning)
-        XCTAssertEqual(MeetEmptyState.noTranscriptWithoutPlaud.icon, .objectWaveform)
+        XCTAssertEqual(DSEmptyState.noTranscriptWithoutPlaud.title, "No transcript")
+        XCTAssertEqual(DSEmptyState.noTranscriptWithoutPlaud.detail, "")
+        XCTAssertFalse(DSEmptyState.noTranscriptWithoutPlaud.spinning)
+        XCTAssertEqual(DSEmptyState.noTranscriptWithoutPlaud.icon, .objectWaveform)
 
         let model = try makeModel(db: db, plaudEnabled: false)
         await waitUntil { model.feedItems.count == 3 }
@@ -751,7 +751,7 @@ import WhisprCore
     // MARK: AC5 — Sidebar Recording property shows only length for imported recordings and keeps dual switching
 
     func testSidebarRecordingShowsLengthOnlyWhenPlaudOffAndKeepsDualSwitching() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Weekly Sync", now.addingTimeInterval(-7200))
         let calendars = CalendarModel(source: MeetingTestSource([event]),
                                       preferences: CalendarPreferences(defaults: suite()),
@@ -766,7 +766,7 @@ import WhisprCore
         ))
         try await db.link(noteID: importedDual.id, to: event, kind: .auto)
         let localID = UUID()
-        try await db.beginRecording(localID, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(localID, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(localID)
         try await db.updateRecording(localID, status: .ready, seconds: 2160, text: "Own recording transcript.")
 
@@ -777,9 +777,9 @@ import WhisprCore
         let noteStorage = suite()
 
         // Fallback label when length is nil never shows "Plaud" when disabled.
-        XCTAssertEqual(MeetSidebarRecording(id: UUID(), recordedHere: false, length: nil, isCurrent: true, showPlaudName: false).label, "Recording")
-        XCTAssertEqual(MeetSidebarRecording(id: UUID(), recordedHere: false, length: "48 min", isCurrent: true, showPlaudName: false).label, "48 min")
-        XCTAssertEqual(MeetSidebarRecording(id: UUID(), recordedHere: false, length: "48 min", isCurrent: true, showPlaudName: true).label, "Plaud · 48 min")
+        XCTAssertEqual(DSSidebarRecording(id: UUID(), recordedHere: false, length: nil, isCurrent: true, showPlaudName: false).label, "Recording")
+        XCTAssertEqual(DSSidebarRecording(id: UUID(), recordedHere: false, length: "48 min", isCurrent: true, showPlaudName: false).label, "48 min")
+        XCTAssertEqual(DSSidebarRecording(id: UUID(), recordedHere: false, length: "48 min", isCurrent: true, showPlaudName: true).label, "Plaud · 48 min")
 
         // Single imported recording: shows only length ("48 min").
         model.selectedID = importedSingle.id
@@ -807,7 +807,7 @@ import WhisprCore
 
         // Switch from own -> imported and back imported -> own via real sidebar button presses on one live screen.
         struct LiveSelectedNotePage: View {
-            @Bindable var model: MeetModel
+            @Bindable var model: AppModel
             var body: some View {
                 if let note = model.selectedNote {
                     NotePageScreen(model: model, note: note)
@@ -855,7 +855,7 @@ import WhisprCore
     // MARK: AC6 & AC7 — Toggling Plaud updates ONE open list, meeting, and settings screen immediately; user content untouched
 
     func testTogglingPlaudUpdatesOpenScreensImmediatelyWithoutRewritingUserContent() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let emptyEvent = meetingEvent("Plaud Vendor Evaluation", now.addingTimeInterval(-10_800))
         let calendars = CalendarModel(source: MeetingTestSource([emptyEvent]),
                                       preferences: CalendarPreferences(defaults: suite()),
@@ -872,7 +872,7 @@ import WhisprCore
         do {
             let mounted = try await mountLive(
                 VStack(spacing: .zero) {
-                    MeetMeetingsToolbar(model: emptyModel)
+                    DSMeetingsToolbar(model: emptyModel)
                     HomeScreen(model: emptyModel)
                 },
                 size: CGSize(width: 800, height: 500)
@@ -912,7 +912,7 @@ import WhisprCore
 
         // 2. Open Settings › General › Sync: ONE mounted GeneralScreen updates OFF -> ON -> OFF.
         do {
-            let sources = MeetSyncSources(model: emptyModel, calendars: calendars)
+            let sources = DSSyncSources(model: emptyModel, calendars: calendars)
             let mounted = try await mountLive(
                 GeneralScreen(model: general, sync: sources),
                 size: CGSize(width: 700, height: 700)
@@ -1020,7 +1020,7 @@ import WhisprCore
         // Empty calendar meeting: ONE mounted NotePageScreen; user title ("Plaud Vendor Evaluation") is untouched.
         do {
             model.plaudEnabled = false
-            model.selectedID = MeetMeeting(event: emptyEvent).id
+            model.selectedID = CalendarMeeting(event: emptyEvent).id
             model.selectedTab = .transcript
             await waitUntil { !model.transcriptLoading }
             let emptyItem = try XCTUnwrap(model.selectedNote)
@@ -1072,8 +1072,8 @@ import WhisprCore
 
     func testCalendarAndAgentErrorsAndEmptyStateSpacingWithoutDetail() async throws {
         // Verify MeetNoRecordingState omits detail line completely when Plaud is off (tighter layout height).
-        let offShot = try XCTUnwrap(ImageRenderer(content: MeetNoRecordingState(time: "09:00", plaudEnabled: false).frame(width: 500)).cgImage)
-        let onShot = try XCTUnwrap(ImageRenderer(content: MeetNoRecordingState(time: "09:00", plaudEnabled: true).frame(width: 500)).cgImage)
+        let offShot = try XCTUnwrap(ImageRenderer(content: DSNoRecordingState(time: "09:00", plaudEnabled: false).frame(width: 500)).cgImage)
+        let onShot = try XCTUnwrap(ImageRenderer(content: DSNoRecordingState(time: "09:00", plaudEnabled: true).frame(width: 500)).cgImage)
         XCTAssertLessThan(offShot.height, onShot.height, "Omitting detail text must not leave a blank phantom line")
 
         // Verify Calendar and Agent rows and errors in Settings › General › Sync and Sidebar are untouched when Plaud is off.
@@ -1081,8 +1081,8 @@ import WhisprCore
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: now.addingTimeInterval(-86_400))
         prefs.plaudEnabled = false
         prefs.plaudFailure = SyncFailure(message: PlaudError.network.localizedDescription, date: now)
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
         XCTAssertFalse(model.plaudEnabled)
 
         let calDefaults = suite()
@@ -1097,9 +1097,9 @@ import WhisprCore
         defer { agent.stop() }
         XCTAssertNotNil(agent.failure)
 
-        let sources = MeetSyncSources(model: model, calendars: calendars, agent: agent)
+        let sources = DSSyncSources(model: model, calendars: calendars, agent: agent)
         XCTAssertEqual(sources.issue, .agent, "Agent error must still surface in sidebar when Plaud is off")
-        let calendarOnlySources = MeetSyncSources(model: model, calendars: calendars, agent: nil)
+        let calendarOnlySources = DSSyncSources(model: model, calendars: calendars, agent: nil)
         XCTAssertEqual(calendarOnlySources.issue, .calendar, "Calendar error must still surface in sidebar when Plaud is off")
 
         for scheme in [ColorScheme.light, .dark] {

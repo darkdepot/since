@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Synthetic transcripts in the shape Plaud MCP 0.3.14 really returns: the official
 /// untrusted-data wrapper, extra `file_id`/`block`/`returned` keys and opaque base64
@@ -35,7 +35,7 @@ final class PlaudTranscriptQuirksTests: XCTestCase {
             reply(total: 3, offset: 2, cursor: nil, segments: [row(2, speaker: nil)])]
         let list = #"{"data":[{"id":"f_0000000000000000000000000000quirk","name":"Synthetic","start_at":"2026-11-16T10:00:36.635000","duration":3597676}],"page":1,"page_size":100}"#
         let transport = StubTransport([try toolResult(list)] + replies)
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
         let start = try XCTUnwrap(PlaudTime.parseUTC("2026-11-16T10:00:36.635"))
         _ = try await importer.sync(policy: SyncPolicy(firstLaunch: start.addingTimeInterval(-86400), lastSync: nil, lastFullScan: nil), now: start.addingTimeInterval(3600))
@@ -116,7 +116,7 @@ final class PlaudTranscriptQuirksTests: XCTestCase {
         let source = ImportSource([records])
         for record in records { await source.failTranscript(record.id, .unreadableTranscript) }
         let now = start.addingTimeInterval(3600)
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil),
+        let model = AppModel(source: source, database: try AppDatabase(url: nil),
             preferences: MemoryFeedPreferences(start.addingTimeInterval(-86400)), timeZone: .gmt, now: { now })
         await model.sync(manual: true)
         await model.sync(manual: true)

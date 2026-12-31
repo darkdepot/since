@@ -4,18 +4,18 @@ import MarkdownEngine
 
 /// Uses the Links row's brand view and favicon store for the TextKit renderer.
 /// A `meet://document/<uuid>` link shows its document's icon.
-struct MeetMarkdownLinkIcons: InlineLinkIconProvider {
+struct DSMarkdownLinkIcons: InlineLinkIconProvider {
     var store: FaviconStore = .shared
-    var documents: MeetDocumentLinks? = nil
+    var documents: DocumentLinks? = nil
 
     @MainActor func image(for url: URL, data: Data?, appearance: NSAppearance, scale: CGFloat) -> NSImage? {
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         // One rendered chip icon per source, theme and scale for every chip and every
         // restyle: each paragraph restyle creates new link occurrences with empty caches.
-        if let id = MeetDocumentLinks.documentID(url), let entry = documents?.entry(id) {
-            let size = MeetSize.iconMd
+        if let id = DocumentLinks.documentID(url), let entry = documents?.entry(id) {
+            let size = DSSize.iconMd
             return Self.rendered("doc|\(entry.icon ?? "")|\(entry.iconColor ?? "")", dark: dark, scale: scale) {
-                let renderer = ImageRenderer(content: MeetDocumentGlyph(icon: MeetDocumentIcon(icon: entry.icon, iconColor: entry.iconColor), size: size)
+                let renderer = ImageRenderer(content: DSDocumentGlyph(icon: DSDocumentIcon(icon: entry.icon, iconColor: entry.iconColor), size: size)
                     .environment(\.colorScheme, dark ? .dark : .light))
                 renderer.scale = scale
                 return renderer.cgImage.map { NSImage(cgImage: $0, size: NSSize(width: size, height: size)) }
@@ -35,7 +35,7 @@ struct MeetMarkdownLinkIcons: InlineLinkIconProvider {
         let brand = BuiltInLinkIcon.match(url)
         let iconURL = brand == nil ? URL(fileURLWithPath: "/") : url
         return Self.rendered("brand|\(brand?.assetName ?? "")", dark: dark, scale: scale) {
-            let renderer = ImageRenderer(content: MeetLinkIconView(url: iconURL)
+            let renderer = ImageRenderer(content: DSLinkIconView(url: iconURL)
                 .environment(\.colorScheme, dark ? .dark : .light))
             renderer.scale = scale
             return renderer.cgImage.map { NSImage(cgImage: $0, size: NSSize(width: 16, height: 16)) }
@@ -56,9 +56,9 @@ struct MeetMarkdownLinkIcons: InlineLinkIconProvider {
     }
 
     func load(for url: URL, update: @escaping @MainActor @Sendable (Data) -> Void) async {
-        if url.scheme?.lowercased() == MeetDocumentLinks.scheme {
+        if url.scheme?.lowercased() == DocumentLinks.scheme {
             // No favicon lookup for in-app links; redraw when the document changes.
-            guard let documents, let id = MeetDocumentLinks.documentID(url) else { return }
+            guard let documents, let id = DocumentLinks.documentID(url) else { return }
             for await _ in await documents.changes(of: id) where !Task.isCancelled { await update(Data()) }
             return
         }

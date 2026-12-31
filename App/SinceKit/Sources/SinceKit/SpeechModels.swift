@@ -1,8 +1,8 @@
 import Foundation
 import Observation
-import WhisprAnalysis
-import WhisprCore
-import WhisprModels
+import SinceAnalysis
+import SinceCore
+import SinceModels
 
 @MainActor @Observable final class SpeechModels {
     enum State: Equatable {

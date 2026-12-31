@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import GRDB
 import os
-import WhisprCore
+import SinceCore
 
 /// One recovery/writer per data root. Readers share its catalog and immutable parts.
 final class MeetingDatabase: Sendable {

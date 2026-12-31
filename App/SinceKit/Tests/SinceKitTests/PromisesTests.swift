@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Meet Promises storage, line address and write layer.
 @MainActor final class PromisesTests: XCTestCase {
@@ -28,7 +28,7 @@ import GRDB
         **Speaker 2** · 5:03
         Кевин уже скинул данные в облако, проверьте.
         """
-    static func recordings(_ db: MeetDatabase) throws -> (first: UUID, second: UUID) {
+    static func recordings(_ db: AppDatabase) throws -> (first: UUID, second: UUID) {
         let first = try XCTUnwrap(db.save(recording: PlaudRecording(id: "bin-1", name: "Ремонт кухни", start: start, duration: 600), transcript: firstTranscript))
         let second = try XCTUnwrap(db.save(recording: PlaudRecording(id: "bin-2", name: "Ремонт кухни: продолжение", start: start.addingTimeInterval(7 * 86_400), duration: 600),
                                            transcript: secondTranscript))
@@ -43,8 +43,8 @@ import GRDB
     // MARK: Storage
 
     func testMigrationCreatesStrictTablesAndDeletionDropsLinksAndEvents() throws {
-        let db = try MeetDatabase(url: nil)
-        XCTAssertEqual(MeetDatabase.latestMigration, expectedLatestMeetMigrationID)
+        let db = try AppDatabase(url: nil)
+        XCTAssertEqual(AppDatabase.latestMigration, expectedLatestAppMigrationID)
         try db.writer.read { database in
             for table in ["promises", "promiseLinks", "promiseEvents"] {
                 XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT strict FROM pragma_table_list WHERE name = ?", arguments: [table]), 1, table)
@@ -62,7 +62,7 @@ import GRDB
     }
 
     func testCardTextTableMovesErasesAndKeepsPromisesOnEraseAll() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try Self.recordings(db)
         let calendar = UUID()
         let promise = try db.createPromise(PromiseDraft(title: "Таблица расходов на ремонт", direction: .owed, personName: "Кевин",
@@ -86,7 +86,7 @@ import GRDB
     }
 
     func testDeletingPersonClearsPersonIDAndKeepsName() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let person = try db.savePerson(email: "kevin@example.com", PersonChanges(name: "Кевин Паркер")).person
         let promise = try db.createPromise(PromiseDraft(title: "Таблица ремонта", direction: .owed, personID: person.id)).promise
         XCTAssertEqual(promise.personName, "Кевин Паркер", "personName is always filled")
@@ -142,7 +142,7 @@ import GRDB
     }
 
     func testMarksPlacePromisesUnderTheirLines() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try Self.recordings(db)
         let a = try db.createPromise(PromiseDraft(title: "Invite", direction: .owed, personName: "Лора", cardID: first, quote: "вышлю приглашение", quoteAt: 70)).promise
         _ = try db.createPromise(PromiseDraft(title: "No quote", direction: .owe, personName: "Лора", cardID: first))
@@ -155,7 +155,7 @@ import GRDB
     // MARK: Write layer
 
     func testOwnerFieldsWriteOneEventEachAndClosedAtFollowsStatus() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try Self.recordings(db)
         var promise = try db.createPromise(PromiseDraft(title: "Выслать Лоре приглашение", status: .todo, direction: .owe, personName: "Лора",
                                                         dueText: "до пятницы", cardID: first)).promise
@@ -180,7 +180,7 @@ import GRDB
     }
 
     func testAgentCreatesOnlyNewAndRepeatsReturnTheSamePromise() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try Self.recordings(db)
         assertCode("invalid_request") { try db.createPromise(PromiseDraft(title: "X", status: .todo, direction: .owe, personName: "Лора"), by: dot) }
         let draft = PromiseDraft(title: "Кевин: таблица расходов на ремонт", direction: .owed, personName: "Кевин", cardID: first,
@@ -206,7 +206,7 @@ import GRDB
     }
 
     func testAgentClosesOnlyWithProofAndOwnerReopenRestores() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try Self.recordings(db)
         let id = try db.createPromise(PromiseDraft(title: "Кевин: данные в облако", direction: .owed, personName: "Кевин", cardID: first), by: dot).promise.id
         _ = try db.setPromiseStatus(id, .inProgress, by: dot)
@@ -243,7 +243,7 @@ import GRDB
     }
 
     func testAgentCancelsOnlyWithReason() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try db.createPromise(PromiseDraft(title: "Сверить бюджет праздника", direction: .owe, personName: "Лора"), by: dot).promise.id
         assertCode("reason_required") { try db.setPromiseStatus(id, .canceled, by: self.dot) }
         assertCode("reason_required") { try db.setPromiseStatus(id, .canceled, reason: "   ", by: self.dot) }
@@ -256,7 +256,7 @@ import GRDB
     }
 
     func testLinksDoNotDuplicateAndWriteHistory() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try db.createPromise(PromiseDraft(title: "Bank data", direction: .owe, personName: "Эмма")).promise.id
         let first = try db.addPromiseLink(id, url: "linear.app/acme/issue/I-5", title: "I-5", by: dot)
         let again = try db.addPromiseLink(id, url: "HTTPS://LINEAR.APP/acme/issue/I-5/")
@@ -270,7 +270,7 @@ import GRDB
     }
 
     func testTabsMeetingAndPersonQueriesAndOrder() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try Self.recordings(db)
         let now = calendarDate("2026-11-20T10:00:00Z")
         func make(_ title: String, _ direction: PromiseDirection, due: String = "", card: UUID? = nil, at offset: TimeInterval) throws -> UUID {
@@ -297,7 +297,7 @@ import GRDB
     }
 
     func testObservationFollowsWrites() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         @MainActor final class Recorder { var lists: [[String]] = []; var details: [PromiseStatus?] = [] }
         let seen = Recorder()
         let id = try db.createPromise(PromiseDraft(title: "Observed", direction: .owe, personName: "Лора")).promise.id

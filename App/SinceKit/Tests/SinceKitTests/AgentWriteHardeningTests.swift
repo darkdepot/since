@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Agent writes are atomic and size-bounded.
 /// Neutral fixtures only.
@@ -8,19 +8,19 @@ import GRDB
     private let now = calendarDate("2026-11-21T12:00:00Z")
 
     private struct Rig {
-        let db: MeetDatabase
+        let db: AppDatabase
         let app: AgentMeetingService
-        let server: MeetMCPServer
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase) throws -> Rig {
+    private func rig(_ db: AppDatabase) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wh-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, app: app, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Tester"),
+        return Rig(db: db, app: app, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Tester"),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -30,28 +30,28 @@ import GRDB
     /// The app side alone, as if a helper skipped its own checks.
     private func respond(_ rig: Rig, _ request: [String: Any]) async throws -> [String: Any] {
         var request = request
-        request["protocol"] = AgentChannel.version; request["migration"] = MeetDatabase.latestMigration
+        request["protocol"] = AgentChannel.version; request["migration"] = AppDatabase.latestMigration
         return try await rig.app.respond(request)
     }
     private func assertCode(_ code: String, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> Any) async {
         do { _ = try await body(); XCTFail("Expected \(code)", file: file, line: line) }
         catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, code, error.localizedDescription, file: file, line: line) }
     }
-    private func recording(_ db: MeetDatabase, _ key: String) throws -> UUID {
+    private func recording(_ db: AppDatabase, _ key: String) throws -> UUID {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: key, start: now.addingTimeInterval(-7200), duration: 600), transcript: "text \(key)")).id
     }
-    private func title(_ db: MeetDatabase, _ id: UUID) throws -> String {
+    private func title(_ db: AppDatabase, _ id: UUID) throws -> String {
         try db.writer.read { try MeetingCardResolver.resolve(id, in: $0).title }
     }
-    private func card(_ db: MeetDatabase, _ id: UUID) throws -> MeetingCard { try db.writer.read { try MeetingCardResolver.resolve(id, in: $0) } }
-    private func summary(_ db: MeetDatabase, _ id: UUID) throws -> NoteSummary? { try db.writer.read { try MeetDatabase.summary(id, in: $0) } }
-    private func notes(_ db: MeetDatabase, _ id: UUID) throws -> String? { try db.writer.read { try MeetDatabase.noteBodies(for: [id], in: $0)[id] } }
-    private func documentCount(_ db: MeetDatabase) throws -> Int { try db.writer.read { try MeetDatabase.allDocuments(in: $0).count } }
+    private func card(_ db: AppDatabase, _ id: UUID) throws -> MeetingCard { try db.writer.read { try MeetingCardResolver.resolve(id, in: $0) } }
+    private func summary(_ db: AppDatabase, _ id: UUID) throws -> NoteSummary? { try db.writer.read { try AppDatabase.summary(id, in: $0) } }
+    private func notes(_ db: AppDatabase, _ id: UUID) throws -> String? { try db.writer.read { try AppDatabase.noteBodies(for: [id], in: $0)[id] } }
+    private func documentCount(_ db: AppDatabase) throws -> Int { try db.writer.read { try AppDatabase.allDocuments(in: $0).count } }
 
     // MARK: update_meeting is all or nothing
 
     func testUpdateMeetingRollsBackFieldsWhenTheOwnersSpaceLocksTheCard() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let owner = try db.createSpace(name: "Owner pick"), other = try db.createSpace(name: "Other")
         let note = try recording(db, "locked")
         let before = try title(db, note)
@@ -82,7 +82,7 @@ import GRDB
     // MARK: A dangling owner row never crashes and locks nothing
 
     func testOrphanOwnerSpaceRowIsHarmless() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let target = try db.createSpace(name: "Target")
         let note = try recording(db, "orphan")
         try await db.writer.write { db in
@@ -102,7 +102,7 @@ import GRDB
     // MARK: The owner's choice keeps a calendar-only card
 
     func testOwnersSpaceKeepsACalendarOnlyMeetingThatStopsBeingAMeeting() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Filed")
         func event(_ id: String) -> CalendarEvent {
             let start = now.addingTimeInterval(-86_400)
@@ -112,7 +112,7 @@ import GRDB
         let context = ReconcileContext(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: [])
         let kept = event("owner-filed"), dropped = event("agent-filed")
         _ = try await MeetingReconciler(source: MeetingTestSource([kept, dropped]), database: db).reconcile(context)
-        let keptID = MeetMeeting(event: kept).id, droppedID = MeetMeeting(event: dropped).id
+        let keptID = CalendarMeeting(event: kept).id, droppedID = CalendarMeeting(event: dropped).id
         try db.assignSpace(space.id, toCard: keptID, by: .owner)
         try db.assignSpace(space.id, toCard: droppedID, by: .agent("Tester"))
         _ = try await MeetingReconciler(source: MeetingTestSource([]), database: db).reconcile(context)
@@ -127,7 +127,7 @@ import GRDB
     // MARK: Targeted resources and guarded context
 
     func testResourceChangesNeverUndoAConcurrentEdit() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Team", resources: [SpaceResourceInput(url: "https://example.test/a", title: "A")])
         let a = try XCTUnwrap(space.resources.first)
         // The agent adds a link while the owner's editor still shows only A.
@@ -156,7 +156,7 @@ import GRDB
     }
 
     func testContextAndDescriptionRefuseALostUpdate() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Team", description: "Start", context: "Owner context")
         _ = try db.updateSpace(space.id, SpaceChanges(context: "Agent context", contextBase: "Owner context"))
         do { _ = try db.updateSpace(space.id, SpaceChanges(context: "Owner rewrite", contextBase: "Owner context")); XCTFail("expected conflict") }
@@ -198,7 +198,7 @@ import GRDB
     // MARK: Input limits
 
     func testSummaryNotesDocumentAndCommentLimits() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try recording(db, "limits")
         let rig = try rig(db); defer { rig.stop() }
         let id = note.uuidString
@@ -240,8 +240,8 @@ import GRDB
         XCTAssertThrowsError(try PromiseCommentValidate.body("ok\u{0}")) { XCTAssertEqual(AgentChannel.failure($0)["code"] as? String, "invalid_request") }
         XCTAssertEqual(try PromiseCommentValidate.body("line\n\tindented"), "line\n\tindented")
         XCTAssertThrowsError(try PromiseValidate.description("a\u{0}b"))
-        XCTAssertThrowsError(try MeetDatabase.spaceContext("a\u{0}b"))
-        XCTAssertThrowsError(try MeetDatabase.spaceLine("a\tb", "name", limit: 60))
+        XCTAssertThrowsError(try AppDatabase.spaceContext("a\u{0}b"))
+        XCTAssertThrowsError(try AppDatabase.spaceLine("a\tb", "name", limit: 60))
     }
 
     func testControlCharacterRules() {
@@ -265,7 +265,7 @@ import GRDB
     // MARK: Too large for the socket is invalid_request, never outcome_unknown
 
     func testOversizedRequestIsRefusedBeforeSending() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db); defer { rig.stop() }
         let client = AgentSocketClient(directory: rig.directory)
         let huge = String(repeating: "z", count: AgentInput.frameBytes + 10)
@@ -284,7 +284,7 @@ import GRDB
     // MARK: A blank meeting reference
 
     func testBlankMeetingReferenceIsInvalidNotMissing() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db); defer { rig.stop() }
         await assertCode("invalid_request") { try await self.call(rig, "get_meeting", ["meeting": "   "]) }
         await assertCode("invalid_request") { try await self.call(rig, "get_transcript", ["meeting": " \t "]) }

@@ -102,7 +102,7 @@ enum PromiseStatusLimit {
     static let palette = ["#95a2b3", "#5e6ad2", "#4ea7fc", "#26b5ce", "#4cb782", "#f0bf00", "#fc7840", "#eb5757", "#bb87fc"]
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static func registerPromiseStatusesMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v17-promise-statuses") { db in
             // Forward only. The seeded rows keep the ids promises already store, so every

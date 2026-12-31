@@ -1,9 +1,9 @@
 import Foundation
 import os
 import Testing
-@testable import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+@testable import SinceCapture
+import SinceCore
+import SinceMeetings
 
 /// Suspend both consumers between reads without occupying a thread of the cooperative pool.
 private actor SleepPolls {

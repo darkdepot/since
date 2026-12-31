@@ -4,7 +4,7 @@ import SwiftUI
 extension NoteTileColor {
     var color: Color { token.color }
     var displayName: String { self == .teal ? "Cyan" : rawValue.capitalized }
-    var token: MeetColor {
+    var token: DSColor {
         switch self {
         case .gray: .textSecondary
         case .slate: .avatarSlateBg
@@ -38,19 +38,19 @@ struct NoteIconAppearance: Equatable {
         }
     }
 }
-struct MeetNoteIcon: View {
+struct DSNoteIcon: View {
     enum Presentation { case header, row }
     let title: String
     var icon: String? = nil
     var tileColor: NoteTileColor = .gray
-    var size = MeetSize.tile
+    var size = DSSize.tile
     var presentation: Presentation = .header
     /// A Plaud recording without a calendar meeting: a row without its own icon shows the waveform.
     var recording = false
     var appearance: NoteIconAppearance { .init(title: title, icon: icon, tileColor: tileColor) }
     private var glyph: NoteIconAppearance.Glyph { presentation == .row ? appearance.rowGlyph : appearance.glyph }
-    private var glyphSize: CGFloat { presentation == .row ? MeetHomeMetrics.icon : MeetSize.iconLg }
-    private var slot: CGFloat { presentation == .row ? MeetHomeMetrics.iconSlot : size }
+    private var glyphSize: CGFloat { presentation == .row ? DSHomeMetrics.icon : DSSize.iconLg }
+    private var slot: CGFloat { presentation == .row ? DSHomeMetrics.iconSlot : size }
     var body: some View {
         Group {
             switch glyph {
@@ -60,17 +60,17 @@ struct MeetNoteIcon: View {
                     .frame(width: glyphSize, height: glyphSize).foregroundStyle(appearance.color.color)
             case .calendar:
                 Image(recording ? "lucide-audio-lines" : "lucide-calendar", bundle: .module).resizable().renderingMode(.template)
-                    .frame(width: glyphSize, height: glyphSize).foregroundStyle(MeetColor.textSecondary.color)
-            case .letter(let value): Text(value).meetText(.bodyStrong).foregroundStyle(appearance.color.color)
+                    .frame(width: glyphSize, height: glyphSize).foregroundStyle(DSColor.textSecondary.color)
+            case .letter(let value): Text(value).dsText(.bodyStrong).foregroundStyle(appearance.color.color)
             }
-        }.meetShellMeasurement("note-icon-glyph")
+        }.dsShellMeasurement("note-icon-glyph")
             .frame(width: slot, height: slot)
             .background {
                 if presentation == .header {
                     switch glyph {
                     case .letter, .lucide:
-                        RoundedRectangle(cornerRadius: size == MeetSize.tile ? MeetRadius.card : MeetRadius.item)
-                            .fill(appearance.color.color.opacity(MeetIconPickerMetrics.tileOpacity))
+                        RoundedRectangle(cornerRadius: size == DSSize.tile ? DSRadius.card : DSRadius.item)
+                            .fill(appearance.color.color.opacity(DSIconPickerMetrics.tileOpacity))
                     case .emoji, .calendar: Color.clear
                     }
                 }

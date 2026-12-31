@@ -1,11 +1,11 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SinceRenameTests: XCTestCase {
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
-    private func meetRoot() -> URL {
+    private func appRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent() // MeetKitTests
             .deletingLastPathComponent() // Tests
@@ -23,17 +23,17 @@ import SwiftUI
     // MARK: 1. Release and Debug keep existing storage folders, bundle IDs, and UserDefaults keys
 
     func testReleaseAndDebugKeepExistingDataDirectoriesAndDisplaySinceNames() throws {
-        let releaseData = MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet")
-        let devData = MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev")
+        let releaseData = AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet")
+        let devData = AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev")
         XCTAssertEqual(releaseData.path, home.appendingPathComponent("Library/Application Support/Meet").path)
         XCTAssertEqual(devData.path, home.appendingPathComponent("Library/Application Support/Meet Dev").path)
 
-        XCTAssertEqual(MeetApplication.displayName(forDataDirectory: releaseData), "Since")
-        XCTAssertEqual(MeetApplication.displayName(forDataDirectory: devData), "Since Dev")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: releaseData), "Since")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: devData), "Since Dev")
 
-        XCTAssertTrue(MeetApplication.voiceNamingEnabled(forBundleIdentifier: "io.darkdepot.meet"))
-        XCTAssertTrue(MeetApplication.voiceNamingEnabled(forBundleIdentifier: "io.darkdepot.meet.dev"))
-        XCTAssertFalse(MeetApplication.voiceNamingEnabled(forBundleIdentifier: nil))
+        XCTAssertTrue(AppIdentity.voiceNamingEnabled(forBundleIdentifier: "io.darkdepot.meet"))
+        XCTAssertTrue(AppIdentity.voiceNamingEnabled(forBundleIdentifier: "io.darkdepot.meet.dev"))
+        XCTAssertFalse(AppIdentity.voiceNamingEnabled(forBundleIdentifier: nil))
 
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
@@ -69,9 +69,9 @@ import SwiftUI
             let plist = try PropertyListSerialization.data(fromPropertyList: ["CFBundleIdentifier": bundleID], format: .xml, options: 0)
             try plist.write(to: app.appendingPathComponent("Contents/Info.plist"))
 
-            let resolved = MeetApplication.dataDirectory(forExecutable: helper)
+            let resolved = AppIdentity.dataDirectory(forExecutable: helper)
             XCTAssertEqual(resolved.path, home.appendingPathComponent("Library/Application Support/\(expectedFolder)").path)
-            XCTAssertEqual(MeetApplication.displayName(forDataDirectory: resolved), expectedDisplay)
+            XCTAssertEqual(AppIdentity.displayName(forDataDirectory: resolved), expectedDisplay)
         }
     }
 
@@ -83,9 +83,9 @@ import SwiftUI
         let lastReconcile = calendarDate("2026-10-02T09:30:00Z")
 
         defaults.set("Custom owner prompt for {title}", forKey: "meetSummaryPrompt")
-        defaults.set(MeetTimeFormat.twelveHour.rawValue, forKey: "meetTimeFormat")
+        defaults.set(TimeFormat.twelveHour.rawValue, forKey: "meetTimeFormat")
         defaults.set("Etc/GMT-8", forKey: "meetTimeZone")
-        defaults.set(MeetAppearance.dark.rawValue, forKey: "meetAppearance")
+        defaults.set(AppAppearance.dark.rawValue, forKey: "meetAppearance")
         defaults.set(["cal-disabled"], forKey: "meetDisabledCalendarIDs")
         defaults.set(lastReconcile, forKey: "meetLastReconcile")
         defaults.set(firstLaunch, forKey: "meetFirstLaunch")
@@ -152,14 +152,14 @@ import SwiftUI
     }
 
     func testNoNewDatabaseMigrationAndRoundTripPreservesMeetings() throws {
-        XCTAssertEqual(MeetDatabase.latestMigration, expectedLatestMeetMigrationID)
+        XCTAssertEqual(AppDatabase.latestMigration, expectedLatestAppMigrationID)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("meet.sqlite")
 
         let existingID: UUID
         do {
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             let existing = try XCTUnwrap(db.save(recording: syntheticRecord("old-1", "2026-12-20T09:00:00"), transcript: "Existing recording"))
             existingID = existing.id
             try db.notesModel.setBody("Old notes", for: existingID)
@@ -167,14 +167,14 @@ import SwiftUI
 
         let newID: UUID
         do {
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             XCTAssertFalse(db.wasCreated)
             XCTAssertEqual(try db.note(existingID)?.transcript, "Existing recording")
             let added = try XCTUnwrap(db.save(recording: syntheticRecord("new-2", "2026-12-27T10:00:00"), transcript: "Created in Since"))
             newID = added.id
         }
 
-        let reopened = try MeetDatabase(readOnlyAt: url)
+        let reopened = try AppDatabase(readOnlyAt: url)
         XCTAssertEqual(try reopened.note(existingID)?.transcript, "Existing recording")
         XCTAssertEqual(try reopened.note(newID)?.transcript, "Created in Since")
     }
@@ -195,15 +195,15 @@ import SwiftUI
         let now = calendarDate("2026-12-27T12:00:00Z")
         for message in legacyMessages {
             XCTAssertTrue(PlaudError.isUnconnectedFailureMessage(message), "Must recognize legacy message: \(message)")
-            XCTAssertEqual(MeetSyncSources.plaudFailureReason(message), PlaudError.toolSyncFailureMessage, "Must normalize legacy message: \(message)")
+            XCTAssertEqual(DSSyncSources.plaudFailureReason(message), PlaudError.toolSyncFailureMessage, "Must normalize legacy message: \(message)")
 
             let defaults = defaultsSuite()
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: now.addingTimeInterval(-86_400))
             prefs.plaudFailure = SyncFailure(message: message, date: now.addingTimeInterval(-3600))
             let source = ImportSource([[]])
             await source.setAuth(.notSignedIn)
-            let db = try MeetDatabase(url: nil)
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { now })
+            let db = try AppDatabase(url: nil)
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { now })
             await model.start()
 
             XCTAssertEqual(model.plaudSyncState, .notConnected, "Stale legacy failure must clear when unconnected: \(message)")
@@ -217,8 +217,8 @@ import SwiftUI
     func testSavedLegacyMeetRateLimitedPlaudErrorDisplaysWithSinceName() throws {
         let now = calendarDate("2026-12-27T12:00:00Z")
         let failure = SyncFailure(message: PlaudError.legacyRateLimitedMessage, date: now.addingTimeInterval(-600))
-        XCTAssertEqual(MeetSyncSources.plaudFailureReason(failure.message), PlaudError.rateLimited.localizedDescription)
-        let rendered = MeetSyncSources.plaudFailureText(failure, now: now)
+        XCTAssertEqual(DSSyncSources.plaudFailureReason(failure.message), PlaudError.rateLimited.localizedDescription)
+        let rendered = DSSyncSources.plaudFailureText(failure, now: now)
         XCTAssertTrue(rendered.contains("Since"), rendered)
         XCTAssertFalse(rendered.contains("Meet"), rendered)
 
@@ -226,11 +226,11 @@ import SwiftUI
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: now.addingTimeInterval(-86_400))
         prefs.hasConnected = true
         prefs.plaudFailure = failure
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: prefs, timeZone: .gmt, now: { now })
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: prefs, timeZone: .gmt, now: { now })
         XCTAssertEqual(model.syncError, PlaudError.rateLimited.localizedDescription)
 
-        let syncButton = MeetMeetingsSyncButton(model: model)
+        let syncButton = DSMeetingsSyncButton(model: model)
         XCTAssertTrue(syncButton.tooltip.contains(PlaudError.rateLimited.localizedDescription), syncButton.tooltip)
         XCTAssertFalse(syncButton.tooltip.contains("Meet"), syncButton.tooltip)
         XCTAssertTrue(syncButton.accessibilityValue.contains(PlaudError.rateLimited.localizedDescription), syncButton.accessibilityValue)
@@ -240,8 +240,8 @@ import SwiftUI
     // MARK: 3. Agent configuration, project settings, Info.plist, and visible string audit
 
     func testAgentServerPluginAndProjectConfigurationUseSinceNameAndPaths() throws {
-        let db = try MeetDatabase(url: nil)
-        let server = MeetMCPServer(database: db)
+        let db = try AppDatabase(url: nil)
+        let server = MCPServer(database: db)
         let wire = try XCTUnwrap(server.handle(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#))
         let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
         let result = try XCTUnwrap(response["result"] as? [String: Any])
@@ -255,13 +255,13 @@ import SwiftUI
         }
         let instructions = try XCTUnwrap(result["instructions"] as? String)
         XCTAssertFalse(hasStandaloneMeet(instructions), "MCP instructions must not contain standalone Meet")
-        for tool in MeetMCPServer.tools {
+        for tool in MCPServer.tools {
             let name = try XCTUnwrap(tool["name"] as? String)
             let description = try XCTUnwrap(tool["description"] as? String)
             XCTAssertFalse(hasStandaloneMeet(description), "MCP tool \(name) description must not contain standalone Meet")
         }
 
-        let root = meetRoot()
+        let root = appRoot()
         let plistData = try Data(contentsOf: root.appendingPathComponent("Meet/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
         XCTAssertEqual(plist["CFBundleDisplayName"] as? String, "$(PRODUCT_NAME)")
@@ -293,7 +293,7 @@ import SwiftUI
     }
 
     func testInternalAgentPluginConfigurationUsesSinceNameAndPaths() throws {
-        let root = meetRoot()
+        let root = appRoot()
         let agentRoot = root.appendingPathComponent("agent")
         try XCTSkipIf(
             !FileManager.default.fileExists(atPath: agentRoot.path),
@@ -317,7 +317,7 @@ import SwiftUI
     }
 
     func testNoUserVisibleMeetStringsRemainInAppSources() throws {
-        let root = meetRoot()
+        let root = appRoot()
         let allowedFilesAndSubstrings: [String: [String]] = [
             "MeetApplication.swift": ["\"Meet\"", "\"Meet Dev\""],
             "MeetRecordingProbe.swift": ["\"Meet Dev\""],

@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SidebarCoordinatorTests: XCTestCase {
     func testOpeningNoteAndReturningHomePreservesManuallyHiddenSidebar() {
@@ -68,7 +68,7 @@ import AppKit
 
     func testEveryRoutePreservesHomeChoiceAndOnlyManualToggleRequestsMotion() {
         for collapsed in [false, true] {
-            for destination in [MeetRoute.note("first"), .settings] {
+            for destination in [AppRoute.note("first"), .settings] {
                 let sidebar = RecordingSidebar()
                 let navigation = SidebarCoordinator { false }
                 navigation.attach(sidebar)
@@ -117,12 +117,12 @@ import AppKit
     }
 
     func testSplitViewMetricsAndHostingConfiguration() {
-        XCTAssertEqual(MeetLayout.sidebar, 216)
-        XCTAssertEqual(MeetWindowDimensions.minimumWidth, 960)
-        XCTAssertEqual(MeetWindowDimensions.minimumHeight, 640)
-        XCTAssertEqual(MeetWindowDimensions.width, 1280)
-        XCTAssertEqual(MeetWindowDimensions.height, 820)
-        let controller = MeetSplitViewController(sidebar: AnyView(EmptyView()), content: AnyView(EmptyView()))
+        XCTAssertEqual(DSLayout.sidebar, 216)
+        XCTAssertEqual(DSWindowDimensions.minimumWidth, 960)
+        XCTAssertEqual(DSWindowDimensions.minimumHeight, 640)
+        XCTAssertEqual(DSWindowDimensions.width, 1280)
+        XCTAssertEqual(DSWindowDimensions.height, 820)
+        let controller = DSSplitViewController(sidebar: AnyView(EmptyView()), content: AnyView(EmptyView()))
         let item = controller.sidebarAdapter.item
         XCTAssertEqual(item.minimumThickness, 216)
         XCTAssertEqual(item.maximumThickness, 216)
@@ -142,8 +142,8 @@ import AppKit
         for name in [NSAppearance.Name.aqua, .darkAqua] {
             let appearance = try XCTUnwrap(NSAppearance(named: name))
             appearance.performAsCurrentDrawingAppearance {
-                let actual = NSColor(MeetColor.noteScrollEdge).usingColorSpace(.sRGB)
-                let expected = MeetColor.nsColor(hex: name == .darkAqua ? "#121213" : "#f9f9fa")
+                let actual = NSColor(DSColor.noteScrollEdge).usingColorSpace(.sRGB)
+                let expected = DSColor.nsColor(hex: name == .darkAqua ? "#121213" : "#f9f9fa")
                 XCTAssertEqual(actual?.redComponent ?? -1, expected.redComponent, accuracy: 0.001)
                 XCTAssertEqual(actual?.greenComponent ?? -1, expected.greenComponent, accuracy: 0.001)
                 XCTAssertEqual(actual?.blueComponent ?? -1, expected.blueComponent, accuracy: 0.001)
@@ -214,7 +214,7 @@ extension SidebarCoordinatorTests {
     /// back from where the slide is, and the column gets every frame.
     func testSidebarSlideEasesInFromTheFirstFrameAndTurnsBackFromWhereItIs() {
         var time = 0.0
-        let motion = MeetSidebarMotion(collapsed: false) { time }
+        let motion = DSSidebarMotion(collapsed: false) { time }
         var frames: [CGFloat] = []
         motion.onFrame = { frames.append($0) }
         motion.move(collapsed: true, animated: true)
@@ -223,7 +223,7 @@ extension SidebarCoordinatorTests {
         XCTAssertEqual(motion.progress, 0, "Nothing moves before the first frame")
         time += 1.0 / 60; motion.tick()
         XCTAssertGreaterThan(motion.progress, 0)
-        XCTAssertLessThan(motion.progress * MeetLayout.sidebar, 4, "One 60 Hz frame moves a few points, not a jump")
+        XCTAssertLessThan(motion.progress * DSLayout.sidebar, 4, "One 60 Hz frame moves a few points, not a jump")
         time = 0.08 + 0.125; motion.tick()
         XCTAssertEqual(motion.progress, 0.5, accuracy: 0.001, "Half way at half time: ease in-out")
         let turn = motion.progress
@@ -237,7 +237,7 @@ extension SidebarCoordinatorTests {
         XCTAssertEqual(frames.last, 0)
         time += 0.1; motion.tick()
         XCTAssertEqual(frames.filter { $0 == 0 }.count, 1, "Lands once")
-        XCTAssertEqual(MeetMotion.sidebarDuration, 0.25)
+        XCTAssertEqual(DSMotion.sidebarDuration, 0.25)
     }
 
     func testNavigationAndReduceMotionLandTheSlideWithoutMiddleFrames() {
@@ -260,7 +260,7 @@ extension SidebarCoordinatorTests {
     }
 
     func testSplitColumnFollowsTheSlideAndRestsAtItsWidth() {
-        let controller = MeetSplitViewController(sidebar: AnyView(EmptyView()), content: AnyView(EmptyView()))
+        let controller = DSSplitViewController(sidebar: AnyView(EmptyView()), content: AnyView(EmptyView()))
         let sidebar = controller.sidebarAdapter
         sidebar.setCollapsed(true, animated: true)
         XCTAssertFalse(sidebar.item.isCollapsed, "An animated change waits for the slide's frames")
@@ -270,46 +270,46 @@ extension SidebarCoordinatorTests {
         XCTAssertEqual(sidebar.item.maximumThickness, 162)
         sidebar.follow(1)
         XCTAssertTrue(sidebar.item.isCollapsed)
-        XCTAssertEqual(sidebar.item.minimumThickness, MeetLayout.sidebar)
-        XCTAssertEqual(sidebar.item.maximumThickness, MeetLayout.sidebar)
+        XCTAssertEqual(sidebar.item.minimumThickness, DSLayout.sidebar)
+        XCTAssertEqual(sidebar.item.maximumThickness, DSLayout.sidebar)
         sidebar.follow(0.5)
         XCTAssertFalse(sidebar.item.isCollapsed, "Showing starts from the hidden end")
         sidebar.follow(0)
         XCTAssertFalse(sidebar.item.isCollapsed)
-        XCTAssertEqual(sidebar.item.minimumThickness, MeetLayout.sidebar)
+        XCTAssertEqual(sidebar.item.minimumThickness, DSLayout.sidebar)
     }
 
     /// The buttons' travel ends at the places WonderAlignmentTests pins, in a window and full screen.
     func testToolbarGlyphTravelEndsAtThePinnedPlaces() {
-        XCTAssertEqual(MeetToolbarControls.glyphX(.search, collapsed: false, fullScreen: false), 168)
-        XCTAssertEqual(MeetToolbarControls.glyphX(.sidebar, collapsed: false, fullScreen: false), 188)
-        XCTAssertEqual(MeetToolbarControls.glyphX(.sidebar, collapsed: true, fullScreen: false), 90)
-        XCTAssertEqual(MeetToolbarControls.glyphX(.search, collapsed: true, fullScreen: false), 120)
-        XCTAssertEqual(MeetToolbarControls.glyphX(.sidebar, collapsed: true, fullScreen: true), MeetSpace.s200 + 4)
-        XCTAssertEqual(MeetToolbarControls.glyphX(.search, collapsed: true, fullScreen: true), MeetSpace.s200 + 34)
+        XCTAssertEqual(DSToolbarControls.glyphX(.search, collapsed: false, fullScreen: false), 168)
+        XCTAssertEqual(DSToolbarControls.glyphX(.sidebar, collapsed: false, fullScreen: false), 188)
+        XCTAssertEqual(DSToolbarControls.glyphX(.sidebar, collapsed: true, fullScreen: false), 90)
+        XCTAssertEqual(DSToolbarControls.glyphX(.search, collapsed: true, fullScreen: false), 120)
+        XCTAssertEqual(DSToolbarControls.glyphX(.sidebar, collapsed: true, fullScreen: true), DSSpace.s200 + 4)
+        XCTAssertEqual(DSToolbarControls.glyphX(.search, collapsed: true, fullScreen: true), DSSpace.s200 + 34)
     }
 
     /// Inbox's right pane bar sits away from the sidebar: it keeps 16 pt while the sidebar is
     /// hidden; a bar beside it follows. Every page bar says which one it is.
     func testOnlyBarsBesideTheSidebarFollowItsSlide() throws {
-        let hidden = MeetSidebarMotion(collapsed: true)
+        let hidden = DSSidebarMotion(collapsed: true)
         func leadingX(besideSidebar: Bool) throws -> CGFloat {
             var x: CGFloat?
-            let bar = MeetPageBar(id: "probe-bar", besideSidebar: besideSidebar) { Text("Card") } trailing: { EmptyView() }
+            let bar = DSPageBar(id: "probe-bar", besideSidebar: besideSidebar) { Text("Card") } trailing: { EmptyView() }
                 .frame(width: 600)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { x = anchors["probe-bar-leading"].map { proxy[$0].minX } }()
                         Color.clear
                     }
                 }
-                .environment(\.meetSidebarMotion, hidden).environment(\.meetMeasureToolbarGlyphs, true)
+                .environment(\.dsSidebarMotion, hidden).environment(\.dsMeasureToolbarGlyphs, true)
             let renderer = ImageRenderer(content: bar); renderer.scale = 1
             _ = try XCTUnwrap(renderer.cgImage)
             return try XCTUnwrap(x)
         }
-        XCTAssertEqual(try leadingX(besideSidebar: false), MeetSpace.s200)
-        XCTAssertEqual(try leadingX(besideSidebar: true), MeetPageBar<Text, EmptyView>.leadingInset(collapsed: true, fullScreen: false))
+        XCTAssertEqual(try leadingX(besideSidebar: false), DSSpace.s200)
+        XCTAssertEqual(try leadingX(besideSidebar: true), DSPageBar<Text, EmptyView>.leadingInset(collapsed: true, fullScreen: false))
 
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
@@ -326,9 +326,9 @@ extension SidebarCoordinatorTests {
     }
 
     func testPromiseRowSpokenLabelHasNoStraySpaces() {
-        XCTAssertEqual(MeetPromiseRow.spokenLabel(title: "Send the deck ", status: "Todo", due: nil, meeting: "  ", counterpart: "Ann Lee"),
+        XCTAssertEqual(DSPromiseRow.spokenLabel(title: "Send the deck ", status: "Todo", due: nil, meeting: "  ", counterpart: "Ann Lee"),
                        "Send the deck, Todo, Ann Lee")
-        XCTAssertEqual(MeetPromiseRow.spokenLabel(title: "Call", status: "Backlog", due: "Fri", meeting: "Sync", counterpart: ""),
+        XCTAssertEqual(DSPromiseRow.spokenLabel(title: "Call", status: "Backlog", due: "Fri", meeting: "Sync", counterpart: ""),
                        "Call, Backlog, due Fri, Sync")
     }
 }

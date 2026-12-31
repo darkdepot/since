@@ -1,29 +1,29 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class HeaderEditingTests: XCTestCase {
     private let now = calendarDate("2026-11-14T08:00:00Z")
-    private func fixture() throws -> (MeetDatabase, MeetModel, MeetNote) {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+    private func fixture() throws -> (AppDatabase, AppModel, NoteRecord) {
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "header", name: "Plaud original", start: now.addingTimeInterval(-7200), duration: 60), transcript: "Text"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { self.now })
         model.selectedID = note.id
         return (db, model, note)
     }
-    private func card(_ db: MeetDatabase, _ id: UUID) throws -> NoteFeedItem {
+    private func card(_ db: AppDatabase, _ id: UUID) throws -> NoteFeedItem {
         try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(id.uuidString)
     }
-    private func sequence(_ db: MeetDatabase) throws -> Int64 {
+    private func sequence(_ db: AppDatabase) throws -> Int64 {
         try db.writer.read { try XCTUnwrap(Int64.fetchOne($0, sql: "SELECT value FROM writeCounter")) }
     }
-    private func dirtyBodyFixture() throws -> (MeetDatabase, MeetModel, MeetNote, NotesModel, NSTextView) {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+    private func dirtyBodyFixture() throws -> (AppDatabase, AppModel, NoteRecord, NotesModel, NSTextView) {
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let notes = NotesModel(database: db, now: { self.now }, schedule: { _, _ in {} })
         db.notesModel = notes
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "flush-regression", name: "Plaud original", start: now.addingTimeInterval(-7200), duration: 60), transcript: "Text"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { self.now })
         model.selectedID = note.id
         let editor = NSTextView()
         try notes.mountTestEditor(editor, to: note.id)
@@ -31,7 +31,7 @@ import GRDB
         XCTAssertTrue(notes.isDirty)
         return (db, model, note, notes, editor)
     }
-    private func storedBody(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func storedBody(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
     func testFailedDescriptionSaveDoesNotOpenTitleEditor() async throws {
@@ -144,18 +144,18 @@ import GRDB
         XCTAssertEqual(try card(db, note.id).title, "Plaud original")
     }
     func testEnteringAndLeavingLongImportedTitleDoesNotTruncateOrWrite() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let original = String(repeating: "Long title ", count: 25)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "long-imported", name: original, start: now, duration: 60), transcript: "Text"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { self.now })
         model.selectedID = note.id; model.beginRenaming()
         XCTAssertEqual(model.titleDraft, original)
         let before = try sequence(db)
         model.finishTitleEditing()
         XCTAssertEqual(try sequence(db), before)
         XCTAssertEqual(try card(db, note.id).title, original)
-        XCTAssertEqual(MeetInPlaceTextView.Coordinator.singleLine(String(repeating: "😀", count: 201)).count, 201, "Normalization must never silently truncate input")
-        XCTAssertEqual(MeetInPlaceTextView.Coordinator.singleLine("First\nsecond"), "First second")
+        XCTAssertEqual(DSInPlaceTextView.Coordinator.singleLine(String(repeating: "😀", count: 201)).count, 201, "Normalization must never silently truncate input")
+        XCTAssertEqual(DSInPlaceTextView.Coordinator.singleLine("First\nsecond"), "First second")
     }
     func testFocusedTitleSurvivesAgentAndUntouchedExitNeverWritesBack() async throws {
         let (db, model, note) = try fixture()
@@ -189,7 +189,7 @@ import GRDB
     func testStartingLocalRecordingKeepsDraftOnMeetingOpenedBeforeNextFeedRefresh() async throws {
         let (db, model, other) = try fixture()
         let event = meetingEvent("harbor", other.date)
-        let meeting = MeetMeeting(event: event)
+        let meeting = CalendarMeeting(event: event)
         try db.updateCard(meeting.id, description: "Earlier", materializing: meeting)
         model.selectedID = meeting.id
         for _ in 0..<100 where model.selectedNote == nil { try await Task.sleep(for: .milliseconds(5)) }
@@ -212,7 +212,7 @@ import GRDB
     func testDescriptionFlushesBeforeLinkAndContinuesEditingOnRecording() async throws {
         let (db, model, note) = try fixture()
         let event = meetingEvent("header-link", note.date)
-        try db.updateCard(event.meetingID, description: "Earlier", materializing: MeetMeeting(event: event))
+        try db.updateCard(event.meetingID, description: "Earlier", materializing: CalendarMeeting(event: event))
         // Force the observation to include the empty meeting card before selecting it.
         for _ in 0..<50 where !model.feedItems.contains(where: { $0.id == event.meetingID }) { await Task.yield() }
         model.selectedID = event.meetingID
@@ -244,7 +244,7 @@ import GRDB
     func testTitleFlushFollowsIdentityAndClearRestoresCalendarOrPlaud() async throws {
         let (db, model, note) = try fixture()
         let event = meetingEvent("header-title", note.date)
-        try db.updateCard(event.meetingID, title: "Calendar custom", materializing: MeetMeeting(event: event))
+        try db.updateCard(event.meetingID, title: "Calendar custom", materializing: CalendarMeeting(event: event))
         for _ in 0..<100 where !model.feedItems.contains(where: { $0.id == event.meetingID }) { await Task.yield() }
         model.selectedID = event.meetingID; model.beginRenaming(); model.titleDraft = "Owner before link"
         try await db.attach(noteID: note.id, to: event.meetingID)

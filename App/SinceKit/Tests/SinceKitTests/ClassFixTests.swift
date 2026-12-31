@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 final class ClassFixTests: XCTestCase {
     func testBadTranscriptDoesNotStarveHealthyRecordInSyncOrPeriodAndRetriesNextSync() async throws {
@@ -10,7 +10,7 @@ final class ClassFixTests: XCTestCase {
             let source = ImportSource([[bad, good]])
             await source.setTranscript(bad.id, [.init(total: 1, offset: 0, limit: 500, nextCursor: nil, segments: [])])
             await source.setTranscript(good.id, [syntheticTranscript()])
-            let store = try MeetDatabase(url: nil)
+            let store = try AppDatabase(url: nil)
             let importer = PlaudImporter(source: source, database: store)
             let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T00:00:00"))
             let policy = SyncPolicy(firstLaunch: now.addingTimeInterval(-86_400), lastSync: now, lastFullScan: now)
@@ -37,7 +37,7 @@ final class ClassFixTests: XCTestCase {
 
     func testStorageWriteFailureDoesNotStarveOthersAndRetriesWithoutListEntry() async throws {
         for range in [false, true] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let bad = try syntheticRecord("bad", "2026-11-03T09:00:00"), good = try syntheticRecord("good", "2026-11-03T08:00:00")
             try await database.writer.write { db in
                 try db.execute(sql: "CREATE TRIGGER fail_bad BEFORE INSERT ON notes WHEN NEW.plaudID = 'bad' BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END")
@@ -64,7 +64,7 @@ final class ClassFixTests: XCTestCase {
         let source = ImportSource([Array(repeating: record, count: 100)])
         await source.failPage(2, .network)
         await source.setTranscript(record.id, [syntheticTranscript()])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let consumer = PlaudImporter(source: source, database: store)
         do { _ = try await consumer.sync(policy: SyncPolicy(firstLaunch: record.start, lastSync: nil, lastFullScan: nil), now: record.start); XCTFail("Expected page failure") }
         catch { XCTAssertEqual(error as? PlaudError, .network) }
@@ -82,7 +82,7 @@ final class ClassFixTests: XCTestCase {
         let late = try syntheticRecord("nextpage", "2026-11-03T08:00:00")
         let source = ImportSource([[], [late]])
         await source.overridePage(1, decoded)
-        let store = try MeetDatabase(url: nil), now = late.start.addingTimeInterval(86_400)
+        let store = try AppDatabase(url: nil), now = late.start.addingTimeInterval(86_400)
         let importer = PlaudImporter(source: source, database: store)
         do { _ = try await importer.sync(policy: SyncPolicy(firstLaunch: late.start.addingTimeInterval(-86_400), lastSync: now, lastFullScan: now), now: now); XCTFail("Invalid row must be reported") }
         catch { XCTAssertEqual(error as? PlaudError, .invalidResponse) }
@@ -97,7 +97,7 @@ final class ClassFixTests: XCTestCase {
         let bad = try syntheticRecord("cancel", "2026-11-03T09:00:00"), good = try syntheticRecord("healthy", "2026-11-03T08:00:00")
         let source = ImportSource([[bad, good]])
         await source.failTranscript(bad.id, .cancelled)
-        let store = try MeetDatabase(url: nil), now = bad.start
+        let store = try AppDatabase(url: nil), now = bad.start
         let importer = PlaudImporter(source: source, database: store)
         do { _ = try await importer.sync(policy: SyncPolicy(firstLaunch: good.start, lastSync: nil, lastFullScan: nil), now: now); XCTFail("Expected cancellation") }
         catch { XCTAssertEqual(error as? PlaudError, .cancelled) }
@@ -114,7 +114,7 @@ extension ClassFixTests {
             let good = try syntheticRecord("healthy", "2026-11-03T08:00:00")
             // The Plaud display formatter accepts this many minutes, but seconds exceed Int64.
             let oversized = try PlaudRecording(id: "oversized", name: "Synthetic", start: good.start.addingTimeInterval(60), duration: 1e19)
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let source = ImportSource([[oversized, good]])
             await source.setTranscript(good.id, [syntheticTranscript()])
             let importer = PlaudImporter(source: source, database: database)
@@ -131,7 +131,7 @@ extension ClassFixTests {
         }
     }
     func testDuplicatePlaudIDsPermittedBySchemaDoNotTrapSync() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         try await database.writer.write { db in
             for id in [UUID().uuidString, UUID().uuidString] {
                 try db.execute(sql: "INSERT INTO notes (id, plaudID, transcriptStatus) VALUES (?, 'duplicate', 'ready')", arguments: [id])
@@ -148,17 +148,17 @@ extension ClassFixTests {
     @MainActor
     func testEmptyPlaudIDRowIsHiddenAndDoesNotFailFullOrIncrementalSync() async throws {
         for fullScan in [false, true] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let record = try syntheticRecord("healthy-plaud-id", "2026-11-03T08:00:00")
             let emptyRowID = UUID().uuidString
             try await database.writer.write { db in
                 // Omitted plaudID and status use the schema's empty/processing defaults.
                 try db.execute(sql: "INSERT INTO notes (id, title, start) VALUES (?, 'No Plaud recording', ?)",
-                    arguments: [emptyRowID, MeetDatabase.timestamp(record.start)])
+                    arguments: [emptyRowID, AppDatabase.timestamp(record.start)])
             }
             let source = ImportSource([[record]])
             await source.setTranscript(record.id, [syntheticTranscript()])
-            let model = MeetModel(source: source, database: database, preferences: MemoryFeedPreferences(record.start))
+            let model = AppModel(source: source, database: database, preferences: MemoryFeedPreferences(record.start))
             XCTAssertTrue(model.notes.isEmpty)
             XCTAssertTrue(model.days.isEmpty)
             XCTAssertEqual(model.noteCount, 0)

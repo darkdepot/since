@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Agent-facing text is English with one set of snake_case codes, and the
 /// MCP contract edge cases.
@@ -8,23 +8,23 @@ import GRDB
     private let now = calendarDate("2026-11-21T12:00:00Z")
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, events: [CalendarEvent] = []) throws -> Rig {
+    private func rig(_ db: AppDatabase, events: [CalendarEvent] = []) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("en-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
         return Rig(db: db, server: server(db, directory), socket: socket, directory: directory)
     }
-    private func server(_ db: MeetDatabase, _ directory: URL) -> MeetMCPServer {
-        MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot")
+    private func server(_ db: AppDatabase, _ directory: URL) -> MCPServer {
+        MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot")
     }
-    private func call(_ server: MeetMCPServer, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
+    private func call(_ server: MCPServer, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
         try await Task.detached { try server.call(name, args) }.value
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -61,8 +61,8 @@ import GRDB
             checked += 1
         }
         XCTAssertGreaterThan(checked, 25)
-        assertEnglish(MeetMCPServer.instructions)
-        for tool in MeetMCPServer.tools {
+        assertEnglish(MCPServer.instructions)
+        for tool in MCPServer.tools {
             assertEnglish(String(describing: tool))
         }
     }
@@ -70,8 +70,8 @@ import GRDB
     /// One code set; every code is snake_case, the card field error included.
     func testEveryErrorCodeIsSnakeCase() throws {
         let errors: [Error] = [
-            CardUpdateError.invalidField("description"), MeetReadError.notFound, MeetReadError.invalid("x"), MeetReadError.ambiguous([]),
-            MeetReadError.openMeet, MeetReadError.updateDatabase, MeetReadError.updateHelper,
+            CardUpdateError.invalidField("description"), CardReadError.notFound, CardReadError.invalid("x"), CardReadError.ambiguous([]),
+            CardReadError.openApp, CardReadError.updateDatabase, CardReadError.updateHelper,
             DocumentError.notFound, DocumentError.iconColorWithoutLucide, DocumentEditError.conflict, DocumentEditError.stale,
             DocumentEditError.anchorNotFound(0), DocumentEditError.lastMeeting, DocumentEditError.editing,
             PersonError.notFound, PersonError.hasMeetings(1), PersonError.photo("x"), PromiseError.notFound, PromiseError.proofReused,
@@ -91,14 +91,14 @@ import GRDB
             assertEnglish(result["message"] as? String ?? "")
         }
         XCTAssertEqual(AgentChannel.failure(CardUpdateError.invalidField("title"))["code"] as? String, "invalid_request")
-        XCTAssertEqual(AgentChannel.failure(MeetReadError.updateHelper)["code"] as? String, "version_mismatch")
+        XCTAssertEqual(AgentChannel.failure(CardReadError.updateHelper)["code"] as? String, "version_mismatch")
     }
 
     // MARK: Protocol edges
 
     func testProtocolEdges() throws {
-        let db = try MeetDatabase(url: nil)
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let db = try AppDatabase(url: nil)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         func json(_ line: String) throws -> [String: Any] {
             try XCTUnwrap(JSONSerialization.jsonObject(with: Data(XCTUnwrap(server.handle(line)).utf8)) as? [String: Any])
         }
@@ -121,7 +121,7 @@ import GRDB
     // MARK: save_company
 
     func testSaveCompanyNamesAreUniqueAndARepeatedCreateIsSafe() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db); defer { rig.stop() }
         let first = try await call(rig, "save_company", ["name": "QA Conc Co"])
         let id = try XCTUnwrap(first["id"] as? String)
@@ -146,7 +146,7 @@ import GRDB
     // MARK: Proposals only in the Inbox; no UUID-shaped names
 
     func testProposeSpaceOnAPlacedMeetingIsRefused() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let a = try db.createSpace(name: "QA Space A"), b = try db.createSpace(name: "QA Space B")
         let rig = try rig(db); defer { rig.stop() }
@@ -173,7 +173,7 @@ import GRDB
     // MARK: Live events resolve in every meeting read
 
     func testLiveEventResolvesInTranscriptDocumentsAndPromises() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db, events: [peopleEvent("live-1", now.addingTimeInterval(2 * 86_400), title: "QA Live Sync", participants: [])])
         defer { rig.stop() }
         let upcoming = try await call(rig, "list_meetings", ["when": "upcoming"])
@@ -197,7 +197,7 @@ import GRDB
     // MARK: save_link
 
     func testSaveLinkNamesTheFieldAndReturnsTheExistingLink() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let rig = try rig(db); defer { rig.stop() }
         let long = await failure {
@@ -225,7 +225,7 @@ import GRDB
     // MARK: Upcoming cursors work in any helper process
 
     func testUpcomingCursorWorksInAnotherHelperProcess() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = (1...5).map { peopleEvent("u\($0)", now.addingTimeInterval(Double($0) * 3600), title: "Upcoming \($0)", participants: []) }
         let rig = try rig(db, events: events); defer { rig.stop() }
         let page = try await call(rig, "list_meetings", ["when": "upcoming", "limit": 2])
@@ -247,7 +247,7 @@ import GRDB
     // MARK: iconColor
 
     func testIconColorIsCheckedFirstAndRecolorsALucideIconAlone() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let rig = try rig(db); defer { rig.stop() }
         let pink = await failure { try await self.call(rig, "update_meeting", ["meeting": first.uuidString, "iconColor": "pink"]) }
@@ -265,7 +265,7 @@ import GRDB
     // MARK: Hints that can work
 
     func testAmbiguousAndDateMessagesNameWhatToPass() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let day = calendarDate("2026-11-20T09:00:00Z")
         _ = try XCTUnwrap(db.save(recording: PlaudRecording(id: "twin-1", name: "Weekly", start: day, duration: 60), transcript: "a"))
         _ = try XCTUnwrap(db.save(recording: PlaudRecording(id: "twin-2", name: "Weekly", start: day.addingTimeInterval(600), duration: 60), transcript: "b"))
@@ -289,7 +289,7 @@ import GRDB
     // MARK: save_promise
 
     func testPromiseQuoteIsCheckedOnCreateAndPersonIsOneOfTwo() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let rig = try rig(db); defer { rig.stop() }
         let base: [String: Any] = ["title": "Send table", "direction": "owed", "personName": "Kevin", "meeting": first.uuidString]
@@ -314,7 +314,7 @@ import GRDB
     // MARK: save_document revision
 
     func testFutureRevisionIsAWrongValueNotAConflict() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let document = try db.createDocument(meeting: first.uuidString, title: "Brief", body: "text")
         let rig = try rig(db); defer { rig.stop() }
@@ -332,11 +332,11 @@ import GRDB
     // MARK: save_notes and live events match the description
 
     func testSaveNotesDescriptionMatchesItsLiveEventBehaviour() {
-        let tool = MeetMCPServer.tools.first { $0["name"] as? String == "save_notes" }
+        let tool = MCPServer.tools.first { $0["name"] as? String == "save_notes" }
         let description = tool?["description"] as? String ?? ""
         XCTAssertFalse(description.contains("does not create meetings"))
         XCTAssertTrue(description.contains("live calendar event"))
-        XCTAssertTrue(MeetMCPServer.instructions.contains("update_meeting, save_notes, save_document and save_promise store a live event"))
+        XCTAssertTrue(MCPServer.instructions.contains("update_meeting, save_notes, save_document and save_promise store a live event"))
     }
 
     // MARK: The owner never reads agent wording
@@ -347,7 +347,7 @@ import GRDB
             (SpaceError.invalid("Pass every space exactly once."), "The spaces changed in the meantime. Try again."),
             (SpaceError.invalid("A space has at most \(SpaceFieldLimit.resources) resources."), "A space holds at most \(SpaceFieldLimit.resources) resources."),
             (SpaceError.invalid("Something new from the data layer."), "Not saved. Check the text and try again."),
-            (MeetReadError.notFound, "This meeting is no longer in Since.")
+            (CardReadError.notFound, "This meeting is no longer in Since.")
         ]
         for (error, expected) in cases {
             XCTAssertEqual(SpacesStoreError.owner(error), .rejected(expected))
@@ -360,6 +360,6 @@ import GRDB
     }
 }
 
-private extension MeetDatabase {
+private extension AppDatabase {
     func allPromisesCount() throws -> Int { try writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM promises") ?? 0 } }
 }

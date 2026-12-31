@@ -1,5 +1,5 @@
 import Testing
-@testable import WhisprCore
+@testable import SinceCore
 
 struct GigaAMRulesTests {
     @Test func blankAdvancesOnlyTimeAndTenEmissionsAdvanceOneFrame() throws {

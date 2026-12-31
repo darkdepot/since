@@ -4,9 +4,9 @@ import Foundation
 import GRDB
 import os
 import Testing
-import WhisprCore
-@testable import WhisprCapture
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceCapture
+@testable import SinceMeetings
 
 /// A test drives one capture consumer at a time on a synthetic presentation clock.
 private final class RoutedSource: RecordingSource, @unchecked Sendable {
@@ -107,7 +107,7 @@ func recordingPersistsPhysicalDevicesAcrossRebuildsAndSurvivesMetadataFailure(re
     let recording = try await store.createRecording()
     _ = try await recording.waitForClose(endUS: 0)
     try await store.close()
-    let reopened = try await MeetingStore.open(in: LocalCallsDirectory(root: root), deadlineClock: TestRecordingClock())
+    let reopened = try await MeetingStore.open(in: EngineDirectory(root: root), deadlineClock: TestRecordingClock())
     try await reopened.close()
     #expect(clock.earliestElapsedDeadline == nil)
 }

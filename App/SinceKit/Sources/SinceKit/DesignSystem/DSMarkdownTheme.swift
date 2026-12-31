@@ -3,108 +3,108 @@ import MarkdownEngine
 
 /// Shared by Summary and the Notes editor. Editability belongs to the wrapper,
 /// not this configuration; both screens use the same document styles.
-enum MeetMarkdownTheme {
+enum DSMarkdownTheme {
     static func configuration() -> MarkdownEditorConfiguration {
-        _ = MeetTypography.registered
+        _ = DSTypography.registered
         return shared
     }
     private static let shared: MarkdownEditorConfiguration = {
         var c = MarkdownEditorConfiguration()
-        c.theme = .init(bodyText: NSColor(MeetColor.textBody.color), mutedText: NSColor(MeetColor.textSecondary.color),
-            disabledText: NSColor(MeetColor.textTertiary.color), headingMarker: NSColor(MeetColor.textSecondary.color),
-            link: NSColor(MeetColor.textAccent.color), incompleteLink: NSColor(MeetColor.textAccent.color),
-            strikethroughColor: NSColor(MeetColor.textTertiary.color))
-        let headings: [(MeetDocumentType, CGFloat)] = [(MeetType.docH1, MeetSpace.docH1Top), (MeetType.docH2, MeetSpace.docH2Top)]
+        c.theme = .init(bodyText: NSColor(DSColor.textBody.color), mutedText: NSColor(DSColor.textSecondary.color),
+            disabledText: NSColor(DSColor.textTertiary.color), headingMarker: NSColor(DSColor.textSecondary.color),
+            link: NSColor(DSColor.textAccent.color), incompleteLink: NSColor(DSColor.textAccent.color),
+            strikethroughColor: NSColor(DSColor.textTertiary.color))
+        let headings: [(DSDocumentType, CGFloat)] = [(DSType.docH1, DSSpace.docH1Top), (DSType.docH2, DSSpace.docH2Top)]
         // Levels 3–6 intentionally share the same type/doc/h3 token.
-        c.headings.typography = (headings + Array(repeating: (MeetType.docH3, MeetSpace.docH3Top), count: 4)).enumerated().map { index, pair in
+        c.headings.typography = (headings + Array(repeating: (DSType.docH3, DSSpace.docH3Top), count: 4)).enumerated().map { index, pair in
             let (type, top) = pair
             return HeadingTypography(fontSize: type.size, fontWeight: .semibold, lineHeight: type.lineHeight,
-                tracking: type.tracking, topSpacing: top, bottomSpacing: MeetSpace.docHeadingBottom,
-                foregroundColor: NSColor((index == 5 ? MeetColor.textSecondary : MeetColor.textPrimary).color))
+                tracking: type.tracking, topSpacing: top, bottomSpacing: DSSpace.docHeadingBottom,
+                foregroundColor: NSColor((index == 5 ? DSColor.textSecondary : DSColor.textPrimary).color))
         }
         c.headings.omitTopSpacingForFirstBlock = true
-        c.paragraph = .init(spacing: MeetSpace.docParagraph, lineHeight: MeetType.docBody.lineHeight, tracking: MeetType.docBody.tracking, collapseBlankLines: true)
-        c.table = .init(bodyFill: NSColor(MeetColor.bgSurface.color), borderColor: NSColor(MeetColor.borderStrong.color),
-            borderWidth: MeetBorder.hairline, cornerRadius: MeetRadius.card, headerFill: NSColor(MeetColor.bgHover.color),
-            headerTextColor: NSColor(MeetColor.textSecondary.color), headerFontWeight: .medium,
-            headerRuleColor: NSColor(MeetColor.borderStrong.color), rowRuleColor: NSColor(MeetColor.borderSubtle.color),
-            columnRuleColor: NSColor(MeetColor.borderSubtle.color), tabularDigitsInRightAlignedColumns: true,
-            inlineCodeFontSizeScale: MeetType.docCode.size / MeetType.docBody.size)
+        c.paragraph = .init(spacing: DSSpace.docParagraph, lineHeight: DSType.docBody.lineHeight, tracking: DSType.docBody.tracking, collapseBlankLines: true)
+        c.table = .init(bodyFill: NSColor(DSColor.bgSurface.color), borderColor: NSColor(DSColor.borderStrong.color),
+            borderWidth: DSBorder.hairline, cornerRadius: DSRadius.card, headerFill: NSColor(DSColor.bgHover.color),
+            headerTextColor: NSColor(DSColor.textSecondary.color), headerFontWeight: .medium,
+            headerRuleColor: NSColor(DSColor.borderStrong.color), rowRuleColor: NSColor(DSColor.borderSubtle.color),
+            columnRuleColor: NSColor(DSColor.borderSubtle.color), tabularDigitsInRightAlignedColumns: true,
+            inlineCodeFontSizeScale: DSType.docCode.size / DSType.docBody.size)
         c.table.fillsAvailableWidth = true
         c.table.nonWrappingCharacterLimit = 16
-        c.table.cellHorizontalPadding = MeetSpace.docTableHorizontal
-        c.table.cellVerticalPadding = MeetSpace.docTableVertical
-        c.table.tracking = MeetType.docCode.tracking
-        c.table.spacingBefore = MeetSpace.docTableBefore
-        c.table.spacingAfter = MeetSpace.docTableAfter
-        c.table.strongWeight = MeetType.docH3.weight
-        c.table.strongTextColor = NSColor(MeetColor.textPrimary.color)
-        c.table.codeFont = MeetTypography.monoFont(size: MeetType.docCode.size)
-        c.blockquote.indentPerLevel = MeetSpace.docQuoteIndent
-        c.blockquote.textInset = MeetSpace.docQuoteInset
-        c.blockquote.barLeading = MeetSpace.docMarkerLeading
-        c.blockquote.barWidth = MeetBorder.thick
-        c.blockquote.barColor = NSColor(MeetColor.borderTertiary.color)
-        c.thematicBreak.color = NSColor(MeetColor.borderStrong.color)
-        c.thematicBreak.thickness = MeetBorder.thin
-        c.thematicBreak.spacing = MeetSpace.docRuleGap
-        c.taskCheckbox.checkedFillColor = NSColor(MeetColor.accentDefault.color)
-        c.taskCheckbox.checkedMarkColor = NSColor(MeetColor.textPrimary.color)
+        c.table.cellHorizontalPadding = DSSpace.docTableHorizontal
+        c.table.cellVerticalPadding = DSSpace.docTableVertical
+        c.table.tracking = DSType.docCode.tracking
+        c.table.spacingBefore = DSSpace.docTableBefore
+        c.table.spacingAfter = DSSpace.docTableAfter
+        c.table.strongWeight = DSType.docH3.weight
+        c.table.strongTextColor = NSColor(DSColor.textPrimary.color)
+        c.table.codeFont = DSTypography.monoFont(size: DSType.docCode.size)
+        c.blockquote.indentPerLevel = DSSpace.docQuoteIndent
+        c.blockquote.textInset = DSSpace.docQuoteInset
+        c.blockquote.barLeading = DSSpace.docMarkerLeading
+        c.blockquote.barWidth = DSBorder.thick
+        c.blockquote.barColor = NSColor(DSColor.borderTertiary.color)
+        c.thematicBreak.color = NSColor(DSColor.borderStrong.color)
+        c.thematicBreak.thickness = DSBorder.thin
+        c.thematicBreak.spacing = DSSpace.docRuleGap
+        c.taskCheckbox.checkedFillColor = NSColor(DSColor.accentDefault.color)
+        c.taskCheckbox.checkedMarkColor = NSColor(DSColor.textPrimary.color)
         c.codeBlock.languageLabel = .init(
-            font: MeetTypography.font(size: MeetType.docCodeLabel.size, weight: MeetType.docCodeLabel.weight) as NSFont,
-            foregroundColor: NSColor(MeetColor.textTertiary.color))
-        c.strongWeight = MeetType.docH3.weight
-        c.strongTextColor = NSColor(MeetColor.textPrimary.color)
+            font: DSTypography.font(size: DSType.docCodeLabel.size, weight: DSType.docCodeLabel.weight) as NSFont,
+            foregroundColor: NSColor(DSColor.textTertiary.color))
+        c.strongWeight = DSType.docH3.weight
+        c.strongTextColor = NSColor(DSColor.textPrimary.color)
         c.italicObliqueness = 0.2 // Font-matrix synthesis for Inter in both TextKit 2 consumers.
         c.lists.autoClosePairsEnabled = false
-        c.codeBlock.fontSizeScale = MeetType.docCode.size / MeetType.docBody.size
+        c.codeBlock.fontSizeScale = DSType.docCode.size / DSType.docBody.size
         c.table.italicObliqueness = c.italicObliqueness
-        c.codeBlock.horizontalIndent = MeetSpace.docCodeHorizontal
-        c.codeBlock.languageLabel?.lineHeight = MeetType.docCodeLabel.lineHeight
-        c.codeBlock.card = .init(cornerRadius: MeetRadius.card, borderWidth: MeetBorder.hairline,
-            borderColor: NSColor(MeetColor.borderSubtle.color), horizontalPadding: MeetSpace.docCodeHorizontal,
-            labelTop: MeetSpace.docCodeLabelTop, labelGap: MeetSpace.docCodeLabelGap,
-            plainTop: MeetSpace.docCodePlainTop, bottom: MeetSpace.docCodeBottom,
-            lineHeight: MeetSize.docCodeLine, spacingAfter: MeetSpace.docCodeAfter)
+        c.codeBlock.horizontalIndent = DSSpace.docCodeHorizontal
+        c.codeBlock.languageLabel?.lineHeight = DSType.docCodeLabel.lineHeight
+        c.codeBlock.card = .init(cornerRadius: DSRadius.card, borderWidth: DSBorder.hairline,
+            borderColor: NSColor(DSColor.borderSubtle.color), horizontalPadding: DSSpace.docCodeHorizontal,
+            labelTop: DSSpace.docCodeLabelTop, labelGap: DSSpace.docCodeLabelGap,
+            plainTop: DSSpace.docCodePlainTop, bottom: DSSpace.docCodeBottom,
+            lineHeight: DSSize.docCodeLine, spacingAfter: DSSpace.docCodeAfter)
         c.inlineCode.fontSizeScale = c.codeBlock.fontSizeScale
-        c.lists.indentPerLevel = MeetSpace.docListIndent
+        c.lists.indentPerLevel = DSSpace.docListIndent
         c.lists.extraLineHeight = 0
-        c.lists.itemSpacing = MeetSpace.docListItem
-        c.lists.bulletColumnWidth = MeetSpace.docBulletColumn
-        c.lists.bulletDiameter = MeetSize.docBullet
-        c.lists.bulletLeading = MeetSpace.docBulletLeading
-        c.lists.bulletRingWidth = MeetBorder.thin
-        c.lists.markerColor = NSColor(MeetColor.textSecondary.color)
-        c.lists.orderedColumnWidth = MeetSpace.docOrderedColumn
-        c.lists.orderedGap = MeetSpace.docMarkerGap
-        c.taskCheckbox.columnWidth = MeetSpace.docTaskColumn
-        c.taskCheckbox.size = MeetSize.docCheckbox
-        c.taskCheckbox.leading = MeetSpace.docMarkerLeading
-        c.taskCheckbox.checkedBorderWidth = MeetBorder.docChecked
-        c.taskCheckbox.checkmarkSize = MeetSize.docCheckmark
-        c.taskCheckbox.checkmarkLineWidth = MeetBorder.docCheckmark
-        c.taskCheckbox.cornerRadius = MeetRadius.xs
-        c.taskCheckbox.borderWidth = MeetBorder.thin
-        c.taskCheckbox.borderColor = NSColor(MeetColor.toggleOff.color) // Matches the off control colour for >= 3:1 contrast on page and card.
-        c.taskCheckbox.checkedTextColor = NSColor(MeetColor.textTertiary.color)
+        c.lists.itemSpacing = DSSpace.docListItem
+        c.lists.bulletColumnWidth = DSSpace.docBulletColumn
+        c.lists.bulletDiameter = DSSize.docBullet
+        c.lists.bulletLeading = DSSpace.docBulletLeading
+        c.lists.bulletRingWidth = DSBorder.thin
+        c.lists.markerColor = NSColor(DSColor.textSecondary.color)
+        c.lists.orderedColumnWidth = DSSpace.docOrderedColumn
+        c.lists.orderedGap = DSSpace.docMarkerGap
+        c.taskCheckbox.columnWidth = DSSpace.docTaskColumn
+        c.taskCheckbox.size = DSSize.docCheckbox
+        c.taskCheckbox.leading = DSSpace.docMarkerLeading
+        c.taskCheckbox.checkedBorderWidth = DSBorder.docChecked
+        c.taskCheckbox.checkmarkSize = DSSize.docCheckmark
+        c.taskCheckbox.checkmarkLineWidth = DSBorder.docCheckmark
+        c.taskCheckbox.cornerRadius = DSRadius.xs
+        c.taskCheckbox.borderWidth = DSBorder.thin
+        c.taskCheckbox.borderColor = NSColor(DSColor.toggleOff.color) // Matches the off control colour for >= 3:1 contrast on page and card.
+        c.taskCheckbox.checkedTextColor = NSColor(DSColor.textTertiary.color)
         // Linear-style inline code and mention chips.
-        c.inlineCode.chip = .init(fillColor: NSColor(MeetColor.codeBg.color), borderColor: .clear,
-            borderWidth: 0, cornerRadius: MeetRadius.code,
-            horizontalPadding: MeetSpace.docChipHorizontal, verticalPadding: MeetSpace.docChipVertical,
-            foregroundColor: NSColor(MeetColor.textBody.color))
-        c.link.chip = .init(fillColor: NSColor(MeetColor.chipBg.color), borderColor: NSColor(MeetColor.borderStrong.color),
-            borderWidth: MeetBorder.hairline, cornerRadius: MeetRadius.xs,
-            horizontalPadding: MeetSpace.docLinkLeading, height: MeetSize.docLinkChip,
-            foregroundColor: NSColor(MeetColor.textBody.color))
-        c.link.chip?.trailingPadding = MeetSpace.docLinkTrailing
-        c.link.chip?.iconSize = MeetSize.iconMd
-        c.link.chip?.iconGap = MeetSpace.docLinkIconGap
-        c.link.chip?.hoverFillColor = NSColor(MeetColor.chipHover.color)
-        c.services.linkIcons = MeetMarkdownLinkIcons()
-        c.services.syntaxHighlighter = MeetMarkdownCodeStyle()
+        c.inlineCode.chip = .init(fillColor: NSColor(DSColor.codeBg.color), borderColor: .clear,
+            borderWidth: 0, cornerRadius: DSRadius.code,
+            horizontalPadding: DSSpace.docChipHorizontal, verticalPadding: DSSpace.docChipVertical,
+            foregroundColor: NSColor(DSColor.textBody.color))
+        c.link.chip = .init(fillColor: NSColor(DSColor.chipBg.color), borderColor: NSColor(DSColor.borderStrong.color),
+            borderWidth: DSBorder.hairline, cornerRadius: DSRadius.xs,
+            horizontalPadding: DSSpace.docLinkLeading, height: DSSize.docLinkChip,
+            foregroundColor: NSColor(DSColor.textBody.color))
+        c.link.chip?.trailingPadding = DSSpace.docLinkTrailing
+        c.link.chip?.iconSize = DSSize.iconMd
+        c.link.chip?.iconGap = DSSpace.docLinkIconGap
+        c.link.chip?.hoverFillColor = NSColor(DSColor.chipHover.color)
+        c.services.linkIcons = DSMarkdownLinkIcons()
+        c.services.syntaxHighlighter = DSMarkdownCodeStyle()
         c.extensions = [StrikethroughExtension()]
-        c.theme.strikethroughTextColor = NSColor(MeetColor.textTertiary.color)
-        c.readingWidth = MeetLayout.content
+        c.theme.strikethroughTextColor = NSColor(DSColor.textTertiary.color)
+        c.readingWidth = DSLayout.content
         c.heightBehavior = .fitsContent
         c.overscroll = .init(percent: 0, maxPoints: 0, minPoints: 0)
         c.spellChecking = .init(continuousSpellChecking: false, grammarChecking: false,
@@ -112,9 +112,9 @@ enum MeetMarkdownTheme {
         return c
     }()
 }
-private struct MeetMarkdownCodeStyle: SyntaxHighlighter {
-    func codeFont(size: CGFloat) -> NSFont { MeetTypography.monoFont(size: size) }
-    func backgroundColor() -> NSColor { NSColor(MeetColor.bgSurface.color) }
+private struct DSMarkdownCodeStyle: SyntaxHighlighter {
+    func codeFont(size: CGFloat) -> NSFont { DSTypography.monoFont(size: size) }
+    func backgroundColor() -> NSColor { NSColor(DSColor.bgSurface.color) }
     func highlight(code: String, language: String?) -> NSAttributedString? { nil }
     var appearanceDidChangeNotification: Notification.Name? { nil }
 }

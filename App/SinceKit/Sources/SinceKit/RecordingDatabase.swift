@@ -8,7 +8,7 @@ enum RecordingNote {
     }
     static let prefix = "whispr:"
     static func source(_ id: UUID) -> String { prefix + id.uuidString }
-    static func id(_ recording: UUID) -> UUID { MeetDatabase.noteID(for: source(recording)) }
+    static func id(_ recording: UUID) -> UUID { AppDatabase.noteID(for: source(recording)) }
     static func recordingID(_ source: String) -> UUID? {
         guard source.hasPrefix(prefix),
               let id = UUID(uuidString: String(source.dropFirst(prefix.count))),
@@ -17,11 +17,11 @@ enum RecordingNote {
     }
 }
 
-extension MeetNoteSummary {
+extension NoteRow {
     var recordingID: UUID? { RecordingNote.recordingID(plaudID) }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static let markerMigration = "v21-database-markers"
 
     static func registerRecordingMigration(_ migrator: inout DatabaseMigrator) {
@@ -71,7 +71,7 @@ extension MeetDatabase {
 
     static func backUpBeforeMigration(_ writer: any DatabaseWriter, at url: URL, migrator: DatabaseMigrator) throws {
         let applied = try writer.read { try migrator.appliedIdentifiers($0) }
-        guard applied.subtracting([markerMigration]).isSubset(of: migrator.migrations) else { throw MeetReadError.updateHelper }
+        guard applied.subtracting([markerMigration]).isSubset(of: migrator.migrations) else { throw CardReadError.updateHelper }
         guard applied != Set(migrator.migrations) else { return }
 
         // Include committed WAL frames. Publish a standalone file only after close.
@@ -90,7 +90,7 @@ extension MeetDatabase {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static func clearPlaudAccount(in db: Database, texts: CardTextTransaction) throws {
         // Recheck inside the card transaction. A start may have committed
         // between flushing the editor and acquiring the database writer.
@@ -131,7 +131,7 @@ extension MeetDatabase {
         }
     }
 
-    func beginRecording(_ id: UUID, for meeting: MeetMeeting?, at start: Date, callApp: String? = nil,
+    func beginRecording(_ id: UUID, for meeting: CalendarMeeting?, at start: Date, callApp: String? = nil,
                         continuation: RecordingContinuation? = nil,
                         syncEligible: Bool = false,
                         syncAccountHash: String? = nil) async throws {
@@ -147,10 +147,10 @@ extension MeetDatabase {
                 """, arguments: [id.uuidString, meeting?.id.uuidString, startTimestamp, title, name])
             if let link = continuation {
                 guard id == link.id, id != link.original, try !Self.isDeleted(RecordingNote.source(link.original), in: db)
-                else { throw MeetReadError.notFound }
+                else { throw CardReadError.notFound }
                 // A split or its undo may delete or replace the original before Stop.
                 guard try !Self.editLocked(RecordingNote.id(link.original), in: db)
-                else { throw MeetReadError.invalid(Self.editInProgress) }
+                else { throw CardReadError.invalid(Self.editInProgress) }
                 try db.execute(sql: """
                     INSERT INTO recordingContinuations(recordingID,noteID,offsetUS,gapUS) VALUES (?,?,?,?)
                     """, arguments: [id.uuidString, RecordingNote.id(link.original).uuidString, link.offsetUS, link.gapUS])

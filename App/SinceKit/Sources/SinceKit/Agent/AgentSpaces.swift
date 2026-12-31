@@ -52,13 +52,13 @@ struct SpaceSave {
                                resources: removeResources.map(SpaceResourceChange.removeURL) + addResources.map(SpaceResourceChange.add),
                                contextBase: try string("contextBase"), descriptionBase: try string("descriptionBase"))
         // Validate every field the app would refuse, so the helper rejects first.
-        if let name = changes.name { _ = try MeetDatabase.spaceName(name) }
-        if let description = changes.description { _ = try MeetDatabase.spaceLine(description, "description", limit: SpaceFieldLimit.description) }
-        if let context = changes.context { _ = try MeetDatabase.spaceContext(context) }
-        _ = try MeetDatabase.validatedResourceChanges(changes.resources)
+        if let name = changes.name { _ = try AppDatabase.spaceName(name) }
+        if let description = changes.description { _ = try AppDatabase.spaceLine(description, "description", limit: SpaceFieldLimit.description) }
+        if let context = changes.context { _ = try AppDatabase.spaceContext(context) }
+        _ = try AppDatabase.validatedResourceChanges(changes.resources)
         if changes.contextBase != nil, changes.context == nil { throw SpaceError.invalid("Pass contextBase only together with context.") }
         if changes.descriptionBase != nil, changes.description == nil { throw SpaceError.invalid("Pass descriptionBase only together with description.") }
-        if changes.icon != nil { _ = try MeetDatabase.spaceLook(icon: changes.icon, color: changes.color, current: nil) }
+        if changes.icon != nil { _ = try AppDatabase.spaceLook(icon: changes.icon, color: changes.color, current: nil) }
         if id == nil {
             guard changes.name != nil else { throw SpaceError.invalid("Without id a space is created: pass name.") }
             guard removeResources.isEmpty, changes.contextBase == nil, changes.descriptionBase == nil else {
@@ -111,7 +111,7 @@ extension MeetingJSON {
     }
 }
 
-extension MeetMCPServer {
+extension MCPServer {
     static let spaceTools: [[String: Any]] = [
         tool("list_spaces", "List the owner's spaces (like Linear teams: work teams, personal projects, friends), in sidebar order. Rows: id, name, description, icon, iconColor, meetingsCount (feed meetings in the space), peopleCount (people whose space it is: set explicitly, or derived from their latest placed meetings), hasContext, resourcesCount. Every meeting is in one space or in none: none is the Inbox (list it with list_meetings space none). How to work with spaces: read a meeting's space with get_meeting (space: context and resources; null means Inbox) before writing its Summary or promises, and use that context. When you process a recording that is in the Inbox, place it with update_meeting space only when the transcript makes the space clear; when unsure or no space fits, leave it in the Inbox and pass proposeSpace with a short proposeReason instead. A space the owner chose (source owner) is final: update_meeting returns space_locked and you leave it. You may change spaces you or Since's rules set (source agent or rule). Placing a meeting also counts toward the derived space of its participants without an explicit one. Create a space with save_space only when the owner asks. Reads stored data and works even when Since is closed.", [:], required: []),
         tool("get_space", "Read one space by id or exact case-insensitive name: the list fields plus context (free text from the owner for you: who, what, conventions), resources (url, title: Linear, Figma, Notion, GitHub and others the team owns), people (id, name, email, meetingsCount in this space; most meetings first), meetings (up to 20 latest: id, title, date) and openPromisesCount. Works even when Since is closed. Unknown spaces return space_not_found with the names.", [
@@ -153,11 +153,11 @@ extension MeetMCPServer {
         if name == "list_spaces" {
             let rows = try db.writer.read { db -> [[String: Any]] in
                 let directory = try SpaceDirectory.load(in: db)
-                let cards = MeetDatabase.feedCards(MeetingCardResolver(snapshot: try MeetDatabase.fetchMeetingSnapshot(db)).cards,
+                let cards = AppDatabase.feedCards(MeetingCardResolver(snapshot: try AppDatabase.fetchMeetingSnapshot(db)).cards,
                                                    feed: settings, now: clock, timeZone: zone)
                 var meetings: [UUID: Int] = [:], people: [UUID: Int] = [:]
                 for card in cards { if let space = directory.cardSpaces[card.id]?.spaceID { meetings[space, default: 0] += 1 } }
-                for space in try MeetDatabase.personSpaceMap(in: db).values { people[space, default: 0] += 1 }
+                for space in try AppDatabase.personSpaceMap(in: db).values { people[space, default: 0] += 1 }
                 return directory.spaces.map { space in
                     var row = MeetingJSON.spaceFields(space)
                     row["meetingsCount"] = meetings[space.id] ?? 0
@@ -173,9 +173,9 @@ extension MeetMCPServer {
             throw SpaceError.invalid("Pass space: an id or exact name from list_spaces.")
         }
         let page = try db.writer.read { db -> SpacePageData in
-            let space = try MeetDatabase.resolveSpace(reference, in: db)
-            guard let page = try MeetDatabase.spacePage(space.id, in: db, feed: settings, now: clock, timeZone: zone) else {
-                throw SpaceError.notFound(try MeetDatabase.allSpaces(in: db).map(\.name))
+            let space = try AppDatabase.resolveSpace(reference, in: db)
+            guard let page = try AppDatabase.spacePage(space.id, in: db, feed: settings, now: clock, timeZone: zone) else {
+                throw SpaceError.notFound(try AppDatabase.allSpaces(in: db).map(\.name))
             }
             return page
         }

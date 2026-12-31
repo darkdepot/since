@@ -1,8 +1,8 @@
 import Foundation
 import os
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 /// Runs test tasks whose synchronous hooks wait on semaphores on a dedicated queue
 /// so they never occupy a thread of Swift's cooperative pool.

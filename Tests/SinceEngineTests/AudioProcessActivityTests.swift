@@ -1,7 +1,7 @@
 import CoreAudio
 import Darwin
 import Testing
-@testable import WhisprCapture
+@testable import SinceCapture
 
 @Test func parentLookupAlsoWorksForProcessesOutsideTheAudioList() {
     #expect(AudioProcessActivity.parentPID(of: getpid()) == getppid())

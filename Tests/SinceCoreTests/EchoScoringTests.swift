@@ -1,5 +1,5 @@
 import Testing
-import WhisprCore
+import SinceCore
 
 @Test func echoAfterAgaIsLeakageAtZeroDelay() {
     let events = [EchoEvent(.owner, .overlap, "ага", 74_138_000, 74_512_000),

@@ -1,10 +1,10 @@
 import XCTest
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 actor FakeCalendarSource: CalendarSource {
     var access: CalendarAccess
-    var available: [MeetCalendar]
+    var available: [SourceCalendar]
     var items: [CalendarEvent]
     var failure: Bool = false
     var requests = 0
@@ -13,13 +13,13 @@ actor FakeCalendarSource: CalendarSource {
     var requestedInterval: DateInterval?
     let stream: AsyncStream<Void>
     let continuation: AsyncStream<Void>.Continuation
-    init(access: CalendarAccess = .fullAccess, calendars: [MeetCalendar] = [.init(id: "a", title: "Work", account: "Account")], events: [CalendarEvent] = []) {
+    init(access: CalendarAccess = .fullAccess, calendars: [SourceCalendar] = [.init(id: "a", title: "Work", account: "Account")], events: [CalendarEvent] = []) {
         self.access = access; available = calendars; items = events
         (stream, continuation) = AsyncStream.makeStream()
     }
     func accessStatus() -> CalendarAccess { access }
     func requestAccess() throws { requests += 1; if failure { throw CalendarTestError.failed }; access = .fullAccess }
-    func calendars() throws -> [MeetCalendar] { if failure { throw CalendarTestError.failed }; return available }
+    func calendars() throws -> [SourceCalendar] { if failure { throw CalendarTestError.failed }; return available }
     func events(in interval: DateInterval, calendarIDs: Set<String>) throws -> [CalendarEvent] {
         reads += 1; requestedIDs = calendarIDs; requestedInterval = interval
         if failure { throw CalendarTestError.failed }; return items
@@ -36,7 +36,7 @@ enum CalendarTestError: LocalizedError {
 }
 actor SuspendedAccessCalendarSource: CalendarSource {
     let access: CalendarAccess
-    var available: [MeetCalendar]
+    var available: [SourceCalendar]
     var items: [CalendarEvent]
     var failure: Bool
     private(set) var requestStarted = false
@@ -50,7 +50,7 @@ actor SuspendedAccessCalendarSource: CalendarSource {
     private var holdNextEvents = false
     private let stream: AsyncStream<Void>
     private let continuation: AsyncStream<Void>.Continuation
-    init(access: CalendarAccess, calendars: [MeetCalendar] = [], events: [CalendarEvent] = [],
+    init(access: CalendarAccess, calendars: [SourceCalendar] = [], events: [CalendarEvent] = [],
          holdAccess: Bool = false, holdEvents: Bool = false, failure: Bool = false) {
         self.access = access; self.available = calendars; self.items = events; self.failure = failure
         self.holdNextRefresh = holdAccess; self.holdNextEvents = holdEvents
@@ -68,7 +68,7 @@ actor SuspendedAccessCalendarSource: CalendarSource {
         await withCheckedContinuation { requestGate = $0; requestStarted = true }
         throw CalendarTestError.failed
     }
-    func calendars() throws -> [MeetCalendar] { if failure { throw CalendarTestError.failed }; return available }
+    func calendars() throws -> [SourceCalendar] { if failure { throw CalendarTestError.failed }; return available }
     func events(in interval: DateInterval, calendarIDs: Set<String>) async throws -> [CalendarEvent] {
         if holdNextEvents {
             holdNextEvents = false

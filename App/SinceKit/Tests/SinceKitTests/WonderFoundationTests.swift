@@ -3,13 +3,13 @@ import SwiftUI
 import AppKit
 import CoreText
 import CryptoKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class WonderFoundationTests: XCTestCase {
     func testEveryRoleAndAppearanceMatchesApprovedTokensIncludingMissingPairs() throws {
-        XCTAssertEqual(MeetColor.allCases.count, 58)
-        XCTAssertEqual(Set(MeetColor.allCases.map(\.rawValue)), Set(WonderReference.colors.keys))
-        for role in MeetColor.allCases {
+        XCTAssertEqual(DSColor.allCases.count, 58)
+        XCTAssertEqual(Set(DSColor.allCases.map(\.rawValue)), Set(WonderReference.colors.keys))
+        for role in DSColor.allCases {
             let source = try XCTUnwrap(WonderReference.colors[role.rawValue])
             XCTAssertEqual(role.pair.light, source["light"], role.rawValue)
             XCTAssertEqual(role.pair.dark, source["dark"], role.rawValue)
@@ -50,7 +50,7 @@ import CryptoKit
             }
         }
         let range = NSRange(source.startIndex..., in: source)
-        let unused = try MeetColor.allCases.filter { role in
+        let unused = try DSColor.allCases.filter { role in
             try NSRegularExpression(pattern: "\\b\(role)\\b").firstMatch(in: source, range: range) == nil
         }
         XCTAssertEqual(unused, [])
@@ -71,20 +71,20 @@ import CryptoKit
         }
     }
     func testInterScaleUsesExactVariableWeightsAndTabularTimecodes() throws {
-        let expected: [(MeetType, CGFloat, CGFloat, CGFloat, CGFloat)] = [
+        let expected: [(DSType, CGFloat, CGFloat, CGFloat, CGFloat)] = [
             (.title1, 28, 36, 600, -0.588), (.title2, 22, 28, 600, -0.396), (.title3, 18, 28, 600, -0.252),
             (.bodyLarge, 18, 28, 450, -0.252), (.body, 16, 24, 450, -0.176), (.bodyStrong, 16, 24, 500, -0.176),
             (.footnote, 14, 20, 450, -0.08), (.footnoteStrong, 14, 20, 500, -0.08), (.caption, 13, 18, 450, -0.04),
             (.captionStrong, 13, 18, 500, -0.04), (.captionTabular, 13, 18, 450, -0.04), (.micro, 11, 14, 500, 0),
             (.numeral, 28, 36, 300, -0.588), (.initials, 9, 12, 600, 0), (.initialsSm, 8, 10, 600, 0)
         ]
-        XCTAssertEqual(expected.count, MeetType.allCases.count)
-        XCTAssertTrue(MeetTypography.registered)
+        XCTAssertEqual(expected.count, DSType.allCases.count)
+        XCTAssertTrue(DSTypography.registered)
         for (style, size, line, weight, tracking) in expected {
             XCTAssertEqual(style.size, size, style.rawValue); XCTAssertEqual(style.lineHeight, line, style.rawValue)
             XCTAssertEqual(style.weight, weight, style.rawValue)
             XCTAssertEqual(style.tracking, tracking, accuracy: 0.0001, style.rawValue)
-            let font = MeetTypography.font(size: style.size, weight: style.weight)
+            let font = DSTypography.font(size: style.size, weight: style.weight)
             XCTAssertTrue((CTFontCopyFamilyName(font) as String).contains("Inter"))
             let axes = try XCTUnwrap(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
             // CoreText omits unchanged default axes from CTFontCopyVariation.
@@ -93,31 +93,31 @@ import CryptoKit
             let defaultWeight = try XCTUnwrap(weightDescriptor[kCTFontVariationAxisDefaultValueKey] as? NSNumber)
             let resolved = axes[NSNumber(value: 0x77676874)] ?? defaultWeight
             XCTAssertEqual(resolved.doubleValue, Double(weight), accuracy: 0.001)
-            XCTAssertLessThanOrEqual(MeetTypography.naturalLineHeight(size: size, weight: weight), line + 0.01)
+            XCTAssertLessThanOrEqual(DSTypography.naturalLineHeight(size: size, weight: weight), line + 0.01)
         }
-        XCTAssertEqual(MeetType.title3.rawValue, "Title 3 · H3")
-        XCTAssertEqual(MeetType.bodyStrong.rawValue, "Body Strong")
-        XCTAssertTrue(MeetType.captionTabular.tabularDigits)
-        XCTAssertFalse(MeetType.caption.tabularDigits)
-        let license = try String(contentsOf: XCTUnwrap(MeetTypography.bundle.url(forResource: "Inter-OFL", withExtension: "txt")))
+        XCTAssertEqual(DSType.title3.rawValue, "Title 3 · H3")
+        XCTAssertEqual(DSType.bodyStrong.rawValue, "Body Strong")
+        XCTAssertTrue(DSType.captionTabular.tabularDigits)
+        XCTAssertFalse(DSType.caption.tabularDigits)
+        let license = try String(contentsOf: XCTUnwrap(DSTypography.bundle.url(forResource: "Inter-OFL", withExtension: "txt")))
         XCTAssertTrue(license.contains("SIL OPEN FONT LICENSE"))
     }
     func testEveryApprovedVectorMatchesSourceChecksumAndRendersAsTintedTemplate() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let catalog = root.appendingPathComponent("Sources/MeetKit/Resources/Icons.xcassets")
-        XCTAssertEqual(Set(MeetIcon.allCases.map(\.rawValue)), Set(WonderReference.icons.keys))
-        let expectedAssets = Set(MeetIcon.allCases.map { "\($0.rawValue).imageset" })
+        XCTAssertEqual(Set(DSIcon.allCases.map(\.rawValue)), Set(WonderReference.icons.keys))
+        let expectedAssets = Set(DSIcon.allCases.map { "\($0.rawValue).imageset" })
             .union(WonderReference.linkIcons.keys.map { "\($0).imageset" })
             .union(IconCatalog.shared.icons.map { "\($0.assetName).imageset" })
-            .union(MeetLucideIcon.interfaceGlyphs.map { "lucide-\($0).imageset" })
+            .union(DSLucideIcon.interfaceGlyphs.map { "lucide-\($0).imageset" })
         XCTAssertEqual(Set(try FileManager.default.contentsOfDirectory(atPath: catalog.path).filter { $0.hasSuffix(".imageset") }), expectedAssets)
-        for icon in MeetIcon.allCases {
+        for icon in DSIcon.allCases {
             let path = catalog.appendingPathComponent("\(icon.rawValue).imageset/\(icon.rawValue).svg")
             let hash = SHA256.hash(data: try Data(contentsOf: path)).map { String(format: "%02x", $0) }.joined()
             XCTAssertEqual(hash, WonderReference.icons[icon.rawValue], icon.rawValue)
-            let asset = try XCTUnwrap(MeetIcon.bundle.image(forResource: NSImage.Name(icon.rawValue)), icon.rawValue)
+            let asset = try XCTUnwrap(DSIcon.bundle.image(forResource: NSImage.Name(icon.rawValue)), icon.rawValue)
             XCTAssertTrue(asset.isTemplate, icon.rawValue)
-            let renderer = ImageRenderer(content: MeetIconView(icon: icon).foregroundStyle(.red))
+            let renderer = ImageRenderer(content: DSIconView(icon: icon).foregroundStyle(.red))
             renderer.scale = 1
             let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage, icon.rawValue))
             XCTAssertEqual(bitmap.pixelsWide, 16); XCTAssertEqual(bitmap.pixelsHigh, 16)
@@ -130,7 +130,7 @@ import CryptoKit
             } }
             XCTAssertGreaterThan(colored, 0, icon.rawValue)
         }
-        let license = try String(contentsOf: XCTUnwrap(MeetIcon.bundle.url(forResource: "Lucide-LICENSE", withExtension: "txt")))
+        let license = try String(contentsOf: XCTUnwrap(DSIcon.bundle.url(forResource: "Lucide-LICENSE", withExtension: "txt")))
         for text in ["ISC License", "Cole Bemis", "MIT License"] { XCTAssertTrue(license.contains(text)) }
     }
     func testScreensCannotIntroduceStyleLiteralsOrSystemIcons() throws {

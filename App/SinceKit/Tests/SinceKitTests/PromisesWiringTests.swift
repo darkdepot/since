@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Meet Promises wiring: the database store behind the screens, the meeting tab,
 /// the line under a transcript line, «Said at the meeting», and promises on live
@@ -16,7 +16,7 @@ import GRDB
     // MARK: Database store
 
     func testDatabaseStoreFollowsAgentWritesAndOwnerEdits() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let store = DatabasePromisesStore(database: db, now: { self.now })
         let promises = PromisesModel(store: store, ownerName: "Робин Монтгомери", timeZone: .gmt, now: { self.now })
@@ -78,9 +78,9 @@ import GRDB
     }
 
     func testOwnerCreatesPromiseOnALiveCalendarMeetingAndItIsStored() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("live-promise", now.addingTimeInterval(-600), title: "Planning live")
-        let live = NoteFeedItem(recording: nil, meeting: MeetMeeting(event: event))
+        let live = NoteFeedItem(recording: nil, meeting: CalendarMeeting(event: event))
         let store = DatabasePromisesStore(database: db, feed: { [live] }, now: { self.now })
         let promises = PromisesModel(store: store, timeZone: .gmt, now: { self.now })
         XCTAssertEqual(promises.recentMeetings.map(\.title), ["Planning live"], "Picker lists started feed meetings")
@@ -96,17 +96,17 @@ import GRDB
 
         // Moving an existing promise to another live meeting stores that one too.
         let other = meetingEvent("live-other", now.addingTimeInterval(-7200), title: "Other live")
-        let store2 = DatabasePromisesStore(database: db, feed: { [NoteFeedItem(recording: nil, meeting: MeetMeeting(event: other))] }, now: { self.now })
+        let store2 = DatabasePromisesStore(database: db, feed: { [NoteFeedItem(recording: nil, meeting: CalendarMeeting(event: other))] }, now: { self.now })
         try store2.apply(.meeting(other.meetingID), to: created.id)
         XCTAssertEqual(try db.promise(created.id)?.promise.cardID, other.meetingID)
     }
 
     func testAgentCreatesPromiseOnALiveCalendarMeeting() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let live = meetingEvent("live-agent", now.addingTimeInterval(3600), title: "Planning live")
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([live]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
-        let request: [String: Any] = ["operation": "save_promise", "protocol": AgentChannel.version, "migration": MeetDatabase.latestMigration,
+        let request: [String: Any] = ["operation": "save_promise", "protocol": AgentChannel.version, "migration": AppDatabase.latestMigration,
                                       "agent": "Dot", "title": "Выслать Лоре план", "direction": "owe", "personName": "Лора",
                                       "meeting": "Planning live"]
         let created = try await app.respond(request)
@@ -116,7 +116,7 @@ import GRDB
         let repeated = try await app.respond(request.merging(["meeting": live.meetingID.uuidString]) { $1 })
         XCTAssertEqual(repeated["created"] as? Bool, false, "The stored meeting resolves the second time")
         do { _ = try await app.respond(request.merging(["meeting": "No such meeting"]) { $1 }); XCTFail("Unknown meeting accepted") }
-        catch { XCTAssertTrue(error is MeetReadError, "\(error)") }
+        catch { XCTAssertTrue(error is CardReadError, "\(error)") }
     }
 
     // MARK: Meeting tab, transcript line, «Said at the meeting»
@@ -174,7 +174,7 @@ import GRDB
         XCTAssertEqual(NoteLinkEditor.message(for: PromisesStoreError.duplicateLink), "This link is already on the promise.")
 
         // A link title typed in the Linear card is stored.
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let store = DatabasePromisesStore(database: db, now: { self.now })
         let model = PromisesModel(store: store, timeZone: .gmt, now: { self.now })
         let row = try db.createPromise(PromiseDraft(title: "X", direction: .owe, personName: "Лора")).promise

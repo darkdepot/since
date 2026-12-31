@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class ProbeTests: XCTestCase {
     private func fixture(_ name: String) throws -> String {

@@ -114,7 +114,7 @@ public struct CompanyPersonRow: Identifiable, Equatable {
     public internal(set) var labelRenameErrorID: UUID?
     /// Delete label confirmation for this label; nil when closed.
     public var pendingLabelDeletion: UUID?
-    public var timeFormat: MeetTimeFormat = .twentyFourHour
+    public var timeFormat: TimeFormat = .twentyFourHour
     @ObservationIgnored private let now: () -> Date
     public var timeZone: TimeZone
 
@@ -129,7 +129,7 @@ public struct CompanyPersonRow: Identifiable, Equatable {
     static func app(people: PeopleModel) -> CompaniesModel {
         CompaniesModel(store: InMemoryCompaniesStore(), people: people, timeZone: .current, now: Date.init, followsDatabase: true)
     }
-    func attachDatabase(_ database: MeetDatabase?) {
+    func attachDatabase(_ database: AppDatabase?) {
         guard followsDatabase, let database, !(storage is DatabaseCompaniesStore) else { return }
         storage.onChange = nil
         let attached = DatabaseCompaniesStore(database: database, context: context)
@@ -331,13 +331,13 @@ public struct CompanyPersonRow: Identifiable, Equatable {
     private var calendar: Calendar { var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone; return calendar }
     func dayLabel(_ date: Date) -> String { calendar.isDate(date, inSameDayAs: now()) ? "Today" : DisplayDateFormatters.string(date, "EEE, MMM d", timeZone: timeZone) }
     func time(_ date: Date) -> String { DisplayDateFormatters.string(date, timeFormat.pattern("HH:mm"), timeZone: timeZone) }
-    func relative(_ date: Date) -> String { MeetRelativeDate.short(date, now: now(), calendar: calendar) }
+    func relative(_ date: Date) -> String { RelativeDate.short(date, now: now(), calendar: calendar) }
     func exactDate(_ date: Date) -> String { DisplayDateFormatters.string(date, "EEE, MMM d, yyyy", timeZone: timeZone) }
 }
 
 /// «Today», «Yesterday», «2d ago» … «13d ago», «2w ago» … «4w ago», then months and
 /// years (People and Companies «Last met»; the exact date is on hover).
-enum MeetRelativeDate {
+enum RelativeDate {
     static func short(_ date: Date, now: Date, calendar: Calendar) -> String {
         let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? 0
         switch days {
@@ -376,7 +376,7 @@ enum MeetRelativeDate {
                               meetingsCount: summary.meetingsCount, lastMeetingAt: summary.lastMeetingAt)
     }
     public func createCompany(name: String) throws -> UUID {
-        let name = try MeetDatabase.text(name, "name", limit: CompanyFieldLimit.name)
+        let name = try AppDatabase.text(name, "name", limit: CompanyFieldLimit.name)
         let id = UUID()
         directory.companies[id] = CompanyRecord(id: id, name: name, description: "", auto: false, domains: [], createdAt: "", updatedAt: "")
         onChange?()
@@ -389,12 +389,12 @@ enum MeetRelativeDate {
             if let owner = directory.domainCompany[domain], owner != id { throw CompanyError.domainTaken(domain: domain, company: owner) }
             if !domains.contains(domain) { domains.append(domain) }
         }
-        let name = try changes.name.map { try MeetDatabase.text($0, "name", limit: CompanyFieldLimit.name) } ?? old.name
+        let name = try changes.name.map { try AppDatabase.text($0, "name", limit: CompanyFieldLimit.name) } ?? old.name
         guard !name.isEmpty || !domains.isEmpty else { throw CompanyError.invalid("A company without domains needs a name.") }
         for domain in old.domains { directory.domainCompany[domain] = nil }
         for domain in domains { directory.domainCompany[domain] = id }
         directory.companies[id] = CompanyRecord(id: id, name: name,
-            description: try changes.description.map { try MeetDatabase.text($0, "description", limit: CompanyFieldLimit.description) } ?? old.description,
+            description: try changes.description.map { try AppDatabase.text($0, "description", limit: CompanyFieldLimit.description) } ?? old.description,
             auto: false, domains: domains, createdAt: old.createdAt, updatedAt: old.updatedAt,
             logo: changes.logo.map { change -> Data? in if case .set(let data) = change { return data } else { return nil } } ?? old.logo)
         onChange?()
@@ -434,7 +434,7 @@ enum MeetRelativeDate {
 /// list is open, and the open company's page only while it is open. Counting runs
 /// on GRDB's reader queue (`.async`): it resolves every feed card.
 @MainActor public final class DatabaseCompaniesStore: CompaniesStore {
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private let now: @Sendable () -> Date
     private var context: DatabasePeopleStore.Context
     public private(set) var directory = PeopleDirectory()
@@ -447,7 +447,7 @@ enum MeetRelativeDate {
     public private(set) var observationError: String?
     public var onChange: (() -> Void)?
 
-    public init(database: MeetDatabase, context: DatabasePeopleStore.Context = .init(), now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(database: AppDatabase, context: DatabasePeopleStore.Context = .init(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.database = database; self.context = context; self.now = now
         observeDirectory()
     }
@@ -473,7 +473,7 @@ enum MeetRelativeDate {
         let database = database, context = context, now = now
         Task { [weak self] in
             let list = try? await database.writer.read { db in
-                try MeetDatabase.companySummaries(in: db, now: now(), disabledIDs: context.disabledIDs, firstLaunch: context.firstLaunch,
+                try AppDatabase.companySummaries(in: db, now: now(), disabledIDs: context.disabledIDs, firstLaunch: context.firstLaunch,
                                                   timeZone: context.timeZone)
             }
             guard let self, let list, !self.summariesLoaded, self.context == context else { return }

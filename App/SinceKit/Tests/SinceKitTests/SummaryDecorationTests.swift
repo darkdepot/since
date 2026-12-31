@@ -4,7 +4,7 @@ import AppKit
 import CoreText
 import ObjectiveC
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryDecorationTests: XCTestCase {
     func testSummaryUsesPrivateMarkupInsteadOfUnicodeAndOrdinaryLists() {
@@ -36,8 +36,8 @@ import ObjectiveC
         let number = (prepared as NSString).range(of: ":1:").location + 1
         let font = try XCTUnwrap(storage.attribute(.font, at: number, effectiveRange: nil) as? NSFont)
         XCTAssertEqual(font.pointSize, 11)
-        XCTAssertEqual((CTFontCopyVariation(font) as? [NSNumber: NSNumber])?[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue, 500)
-        XCTAssertEqual(storage.attribute(.foregroundColor, at: number, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textSecondary.color))
+        XCTAssertEqual((CTFontCopyVariation(font) as? [NSNumber: NSNumber])?[NSNumber(value: DSTypography.weightAxis)]?.doubleValue, 500)
+        XCTAssertEqual(storage.attribute(.foregroundColor, at: number, effectiveRange: nil) as? NSColor, NSColor(DSColor.textSecondary.color))
         XCTAssertEqual(storage.attribute(.baselineOffset, at: number, effectiveRange: nil) as? CGFloat, 8)
         let body = try XCTUnwrap(try fragments(editor).first)
         XCTAssertEqual(try XCTUnwrap(body.textLineFragments.first).typographicBounds.height, 24, accuracy: 0.1)
@@ -55,22 +55,22 @@ import ObjectiveC
         let storage = try XCTUnwrap(editor.textStorage), fs = try fragments(editor)
         let decorations = fs.flatMap { $0.extensionDecorations(at: $0.layoutFragmentFrame.origin) }
         let rule = try XCTUnwrap(decorations.first { $0.rule != nil })
-        XCTAssertEqual(rule.rect.width, MeetLayout.content, accuracy: 0.1); XCTAssertEqual(rule.rect.height, 0.5)
-        XCTAssertEqual(rule.rule?.color, NSColor(MeetColor.borderSubtle.color))
+        XCTAssertEqual(rule.rect.width, DSLayout.content, accuracy: 0.1); XCTAssertEqual(rule.rect.height, 0.5)
+        XCTAssertEqual(rule.rule?.color, NSColor(DSColor.borderSubtle.color))
         XCTAssertEqual(rule.rule?.spacingBefore, 16); XCTAssertEqual(rule.rule?.spacingAfter, 12)
         let labels = decorations.filter { $0.label != nil }
         XCTAssertEqual(labels.count, 2)
         XCTAssertEqual(labels.map { $0.label!.text }, ["1", "2"])
         let label = try XCTUnwrap(labels.first?.label)
         XCTAssertEqual(label.font.pointSize, 13); XCTAssertEqual(label.lineHeight, 18)
-        XCTAssertEqual(label.columnWidth, 20); XCTAssertEqual(label.color, NSColor(MeetColor.textTertiary.color))
+        XCTAssertEqual(label.columnWidth, 20); XCTAssertEqual(label.color, NSColor(DSColor.textTertiary.color))
         XCTAssertEqual(labels.first?.rect.width, 20)
         for word in ["First", "Second"] {
             let index = (prepared as NSString).range(of: word).location
             let attrs = storage.attributes(at: index, effectiveRange: nil)
             XCTAssertEqual((attrs[.font] as? NSFont)?.pointSize, 14)
             XCTAssertEqual(attrs[.kern] as? CGFloat, -0.13)
-            XCTAssertEqual(attrs[.foregroundColor] as? NSColor, NSColor(MeetColor.textSecondary.color))
+            XCTAssertEqual(attrs[.foregroundColor] as? NSColor, NSColor(DSColor.textSecondary.color))
             let paragraph = try XCTUnwrap(attrs[.paragraphStyle] as? NSParagraphStyle)
             XCTAssertEqual(paragraph.minimumLineHeight, 20); XCTAssertEqual(paragraph.maximumLineHeight, 20)
             XCTAssertEqual(paragraph.headIndent, 20)
@@ -100,10 +100,10 @@ import ObjectiveC
             let decorations = try fragments(editor).flatMap { $0.extensionDecorations(at: $0.layoutFragmentFrame.origin) }
             let frame = try XCTUnwrap(decorations.first { $0.placeholder != nil })
             let style = try XCTUnwrap(frame.placeholder), storage = try XCTUnwrap(editor.textStorage)
-            XCTAssertEqual(frame.rect.size, CGSize(width: MeetLayout.content, height: 240))
-            XCTAssertEqual(style.fillColor, NSColor(MeetColor.bgSurface.color)); XCTAssertEqual(style.borderColor, NSColor(MeetColor.borderSubtle.color))
+            XCTAssertEqual(frame.rect.size, CGSize(width: DSLayout.content, height: 240))
+            XCTAssertEqual(style.fillColor, NSColor(DSColor.bgSurface.color)); XCTAssertEqual(style.borderColor, NSColor(DSColor.borderSubtle.color))
             XCTAssertEqual(style.borderWidth, 0.5); XCTAssertEqual(style.cornerRadius, 7)
-            XCTAssertEqual(style.iconSize, 24); XCTAssertNotNil(style.icon); XCTAssertEqual(style.iconColor, NSColor(MeetColor.textTertiary.color))
+            XCTAssertEqual(style.iconSize, 24); XCTAssertNotNil(style.icon); XCTAssertEqual(style.iconColor, NSColor(DSColor.textTertiary.color))
             XCTAssertEqual(style.captionGap, 8)
             XCTAssertEqual(storage.attribute(.link, at: frame.characterIndex, effectiveRange: nil) as? URL, URL(string: "https://example.com/a.png"))
             XCTAssertEqual(MarkdownExtensionGeometry.icon(in: frame.rect, size: style.iconSize),
@@ -124,7 +124,7 @@ import ObjectiveC
                 let index = (prepared as NSString).range(of: caption).location
                 XCTAssertEqual((storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?.pointSize, 14)
                 XCTAssertEqual(storage.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat, -0.13)
-                XCTAssertEqual(storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textTertiary.color))
+                XCTAssertEqual(storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor, NSColor(DSColor.textTertiary.color))
                 XCTAssertEqual(afterFragment.layoutFragmentFrame.minY - frame.rect.maxY, 8 + 20 + 12, accuracy: 0.5)
             } else {
                 XCTAssertEqual(afterFragment.layoutFragmentFrame.minY - frame.rect.maxY, 12, accuracy: 0.5)
@@ -248,10 +248,10 @@ import ObjectiveC
         XCTAssertTrue(visible.contains(SummaryMarkup.refOpen + "9" + SummaryMarkup.refClose))
         XCTAssertTrue(visible.contains(SummaryMarkup.imageFence))
         let source = "Text[^n] ![inline](url)\n\n![Caption](url)\n\n[^n]: Note"
-        let (notesWindow, notesEditor) = try await mount(source, configuration: MeetMarkdownTheme.configuration(), editable: true)
+        let (notesWindow, notesEditor) = try await mount(source, configuration: DSMarkdownTheme.configuration(), editable: true)
         defer { notesWindow.close() }
         XCTAssertEqual(notesEditor.string, source)
-        XCTAssertEqual(MeetMarkdownTheme.configuration().extensions.count, 1)
+        XCTAssertEqual(DSMarkdownTheme.configuration().extensions.count, 1)
         XCTAssertEqual(SummaryMarkdownTheme.configuration().extensions.count, 4)
         XCTAssertTrue(try fragments(notesEditor).flatMap { $0.extensionDecorations(at: $0.layoutFragmentFrame.origin) }.isEmpty)
         let noteStorage = try XCTUnwrap(notesEditor.textStorage)
@@ -296,7 +296,7 @@ import ObjectiveC
 
     func testStorageAndCopyKeepAgentMarkdownWhileSummaryUsesDisplayMarkup() async throws {
         let raw = "Read[^a]\n\n![Caption](https://example.com/a.png)\n\n[^a]: Explanation"
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("summary-display-copy", "2026-11-10T08:00:00")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
         let summary = try await db.setSummary(id: note.id, markdown: raw)
@@ -389,7 +389,7 @@ import ObjectiveC
 
     func testSourceStructureDoesNotReplaceTheEditorsParseMemo() {
         let editorSource = "# Editor\n\nTyping **here**"
-        _ = BlockParser.parse(editorSource, registry: MeetMarkdownTheme.configuration().extensionRegistry)
+        _ = BlockParser.parse(editorSource, registry: DSMarkdownTheme.configuration().extensionRegistry)
         XCTAssertEqual(BlockParser.cachedSourceForDiagnostics, editorSource)
         _ = MarkdownSourceStructure.topLevelParagraphs(in: "![Other](url)")
         XCTAssertEqual(BlockParser.cachedSourceForDiagnostics, editorSource)
@@ -434,7 +434,7 @@ import ObjectiveC
                        editable: Bool = false) async throws -> (NSWindow, NativeTextView) {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(source), configuration: configuration,
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size, isEditable: editable)
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size, isEditable: editable)
             .frame(width: 805, height: 1000, alignment: .top).environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 805, height: 1000), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .darkAqua); window.contentView = host

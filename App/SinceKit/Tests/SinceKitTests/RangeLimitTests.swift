@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class RangeLimitTests: XCTestCase {
     @MainActor
@@ -7,8 +7,8 @@ final class RangeLimitTests: XCTestCase {
         let transport = RangeTransport(try [page("first", count: 100), page("second", count: 100),
             toolResult("bad page 3"), toolResult("bad page 4"), toolResult("bad page 5"), page("must-not-fetch", count: 1)])
         let date = try XCTUnwrap(PlaudTime.parseUTC("2026-11-03T08:00:00"))
-        let database = try MeetDatabase(url: nil)
-        let model = MeetModel(source: MCPPlaudSource(transport: transport), database: database, preferences: MemoryFeedPreferences(date))
+        let database = try AppDatabase(url: nil)
+        let model = AppModel(source: MCPPlaudSource(transport: transport), database: database, preferences: MemoryFeedPreferences(date))
         await model.performImport(from: date, through: date)
         await model.waitForNotes { $0.count == 2 && $0.allSatisfy { $0.transcriptStatus == .ready } }
         XCTAssertEqual(Set(model.notes.map(\.plaudID)), ["first", "second"])
@@ -75,9 +75,9 @@ final class RangeLimitTests: XCTestCase {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
             let url = root.appendingPathComponent("meet.sqlite")
-            let database = try MeetDatabase(url: url)
+            let database = try AppDatabase(url: url)
             do {
-                let model = MeetModel(source: MCPPlaudSource(transport: transport), database: database, preferences: preferences)
+                let model = AppModel(source: MCPPlaudSource(transport: transport), database: database, preferences: preferences)
                 await model.performImport(from: date, through: date)
                 await model.waitForNotes { $0.count == 2 && $0.allSatisfy { $0.transcriptStatus == .ready } }
                 XCTAssertEqual(Set(model.notes.map(\.plaudID)), ["first", "second"])
@@ -88,7 +88,7 @@ final class RangeLimitTests: XCTestCase {
             }
             try database.writer.close()
             // A fresh pool must read committed rows and text after the failed import.
-            let reopened = try MeetDatabase(url: url)
+            let reopened = try AppDatabase(url: url)
             XCTAssertFalse(reopened.wasCreated)
             let reloaded = try reopened.notes()
             XCTAssertEqual(Set(reloaded.map(\.plaudID)), ["first", "second"])

@@ -3,7 +3,7 @@ import CoreML
 import CryptoKit
 @preconcurrency import FluidAudio
 import Foundation
-import WhisprCore
+import SinceCore
 
 public enum VoiceModelError: Error, Equatable {
     /// The folder lacks `wespeaker_v2.mlmodelc` or its weights differ from the measured model.

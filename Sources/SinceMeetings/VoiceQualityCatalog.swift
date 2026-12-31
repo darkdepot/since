@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 package struct ReferenceCall: Sendable {
     package let id: UUID

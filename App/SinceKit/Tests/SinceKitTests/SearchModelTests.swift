@@ -1,14 +1,14 @@
 import XCTest
 import Combine
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchModelTests: XCTestCase {
     func testTypingClearNavigationOpenAndEscapeLeaveFeedSelectionCorrect() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let first = try XCTUnwrap(database.save(recording: syntheticRecord("first", "2026-11-05T08:00:00", title: "Card fees"), transcript: "card fees"))
         _ = try database.save(recording: syntheticRecord("second", "2026-11-03T08:00:00", title: "Card"), transcript: "fees")
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
         model.openSearch()
         XCTAssertTrue(model.searchPresented)
         XCTAssertTrue(model.searchResults.isEmpty)
@@ -46,8 +46,8 @@ import GRDB
         XCTAssertEqual(model.selectedID, first.id)
     }
     func testUnchangedQueryObservesInsertTranscriptOnlyUpdateTombstoneAndReset() async throws {
-        let database = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let database = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "встреч"
         XCTAssertTrue(model.searchResults.isEmpty)
         let first = try XCTUnwrap(database.save(recording: syntheticRecord("live", "2026-11-03T08:00:00", title: "Remote"), transcript: "Встреча"))
@@ -69,11 +69,11 @@ import GRDB
         XCTAssertEqual(model.searchQuery, "встреч")
     }
     func testHoverChangesHighlightWithoutIssuingScrollRequest() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         for id in ["hover-a", "hover-b"] {
             _ = try database.save(recording: syntheticRecord(id, "2026-11-05T08:00:00", title: "Card fees"), transcript: "fees")
         }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "card"
         await wait(model) { $0.count == 2 }
         let hoveredID = try XCTUnwrap(model.searchResults.last?.id)
@@ -85,11 +85,11 @@ import GRDB
         XCTAssertTrue(scrollRequests.values.compactMap { $0?.noteID }.isEmpty, "Pointer highlight must never request scrolling")
     }
     func testKeyboardRequestsScrollOnEveryNavigationEvenAtTheSameBoundaryRow() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         for id in ["keyboard-a", "keyboard-b"] {
             _ = try database.save(recording: syntheticRecord(id, "2026-11-05T08:00:00", title: "Card fees"), transcript: "fees")
         }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch()
         model.moveSearchHighlight(1)
         XCTAssertNil(model.searchScrollRequest)
@@ -127,7 +127,7 @@ import GRDB
         XCTAssertNil(model.searchScrollRequest)
     }
     func testObservationStartsAsynchronouslyAndDeliversOnMainActor() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let first = try XCTUnwrap(database.save(recording: syntheticRecord("async-first", "2026-11-05T08:00:00"), transcript: "needle"))
         let initial = XCTestExpectation(description: "initial Search delivery")
         let updated = XCTestExpectation(description: "live Search delivery")
@@ -155,10 +155,10 @@ import GRDB
         observation.cancel()
     }
     func testSupersededQueryNeverOverwritesNewerResults() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("old-query", "2026-11-05T08:00:00"), transcript: "obsolete")
         let latest = try XCTUnwrap(database.save(recording: syntheticRecord("new-query", "2026-11-05T08:00:00"), transcript: "current"))
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch()
         let delivered = ObservedValues { model.searchResults } willChange: { _ in MainActor.assertIsolated() }
         // Both edits happen before the main actor can deliver either initial value.
@@ -177,9 +177,9 @@ import GRDB
         XCTAssertEqual(model.searchQuery, "current")
     }
     func testNextCharacterKeepsPreviousResultsUntilDelivery() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("pending", "2026-11-05T08:00:00", title: "Card fees"), transcript: "fees")
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "car"
         await wait(model) { $0.count == 1 }
         let previous = model.searchResults
@@ -202,9 +202,9 @@ import GRDB
         withExtendedLifetime(publications) {}
     }
     func testConfirmedNoMatchesAndClearCloseResetPendingResults() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("clear-pending", "2026-11-05T08:00:00", title: "Card fees"), transcript: "fees")
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "card"
         await waitForDelivery(model)
         XCTAssertEqual(model.searchResults.count, 1)
@@ -236,20 +236,20 @@ import GRDB
         XCTAssertNotNil(model.selectedID)
     }
     func testDatesUseEnglishLocalDayAnd24HourTime() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-05T08:00:00Z"))
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
         XCTAssertEqual(model.searchDay(now), "Today")
         let previous = try XCTUnwrap(PlaudTime.parseUTC("2026-10-27T17:29:00Z"))
         XCTAssertEqual(model.searchDay(previous), "Tue, Oct 27")
         XCTAssertEqual(model.formatted(previous, "HH:mm"), "17:29")
     }
-    private func waitForDelivery(_ model: MeetModel) async {
+    private func waitForDelivery(_ model: AppModel) async {
         let delivered = expectation(description: "current Search query completed") { !model.searchPending }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertFalse(model.searchPending)
     }
-    private func wait(_ model: MeetModel, predicate: @escaping ([NoteSearchResult]) -> Bool) async {
+    private func wait(_ model: AppModel, predicate: @escaping ([NoteSearchResult]) -> Bool) async {
         let delivered = expectation(description: "search observation delivered") { predicate(model.searchResults) }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertTrue(predicate(model.searchResults))

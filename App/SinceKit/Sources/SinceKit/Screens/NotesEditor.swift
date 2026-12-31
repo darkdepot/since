@@ -19,7 +19,7 @@ struct NotesTabContent: View {
     }
     private var noun: String { kind == .document ? "document" : "notes" }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NotesTabContent")
+        let _ = RenderProbe.hit("NotesTabContent")
         VStack(alignment: .leading, spacing: .zero) {
             if let page = model.page, page.owner == owner {
                 if let text = page.editorText {
@@ -27,13 +27,13 @@ struct NotesTabContent: View {
                                 isActive: isActive)
                         .id(page.document)
                 } else if case .failed(let error) = page.state {
-                    MeetErrorBanner(title: "Cannot open \(noun)", detail: error) { model.retryPage(owner: owner) }
+                    DSErrorBanner(title: "Cannot open \(noun)", detail: error) { model.retryPage(owner: owner) }
                 } else if kind == .document, case .deleted = page.state {
-                    Text("This document was deleted.").meetText(.body).foregroundStyle(MeetColor.textTertiary.color)
+                    Text("This document was deleted.").dsText(.body).foregroundStyle(DSColor.textTertiary.color)
                         .accessibilityIdentifier("document-deleted")
                 }
             } else if let mountError {
-                MeetErrorBanner(title: "Cannot open \(noun)", detail: mountError, retry: mount)
+                DSErrorBanner(title: "Cannot open \(noun)", detail: mountError, retry: mount)
             }
         }
         .onAppear(perform: mount)
@@ -60,8 +60,8 @@ struct NotesEditor: View {
     @State private var connection: NotesEditorConnection = .waiting
     @State private var connectionGeneration = 0
     private let baseConfiguration: MarkdownEditorConfiguration
-    @Environment(\.meetReadingWidth) private var readingWidth
-    @Environment(\.meetDocumentLinks) private var documentLinks
+    @Environment(\.dsReadingWidth) private var readingWidth
+    @Environment(\.documentLinks) private var documentLinks
     private var configuration: MarkdownEditorConfiguration {
         var configuration = baseConfiguration.withDocumentLinks(documentLinks)
         configuration.readingWidth = readingWidth
@@ -70,29 +70,29 @@ struct NotesEditor: View {
     init(model: NotesModel, owner: UUID, id: UUID, document: UUID, text: String, kind: NotesTextKind = .notes, isActive: Bool = true) {
         self.model = model; self.owner = owner; self.id = id; self.document = document; self.kind = kind; self.isActive = isActive
         _engineText = State(initialValue: text)
-        var configuration = MeetMarkdownTheme.configuration()
+        var configuration = DSMarkdownTheme.configuration()
         configuration.services.bus = model.formatBus.engine
         configuration.insertionPointColor = NotesEditorStyle.color(.accentDefault)
         configuration.insertionPointSize = NotesEditorStyle.insertionPointSize
         baseConfiguration = configuration
     }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NotesEditor")
-        VStack(alignment: .leading, spacing: MeetSpace.s200) {
+        let _ = RenderProbe.hit("NotesEditor")
+        VStack(alignment: .leading, spacing: DSSpace.s200) {
             NativeTextViewWrapper(text: $engineText, configuration: configuration,
-                fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size,
+                fontName: DSTypography.fontName, fontSize: DSType.docBody.size,
                 documentId: id.uuidString, isEditable: connection == .ready && model.canAttach(owner: owner, id: id, document: document), isFocused: $focused,
                 placeholder: kind == .document ? NotesEditorStyle.documentPlaceholder : NotesEditorStyle.placeholder)
                 .focusedValue(\.notesEditor, focused ? model : nil)
             if case .failed(let error) = connection {
-                MeetErrorBanner(title: kind == .document ? "Cannot open document" : "Cannot open notes", detail: error) {
+                DSErrorBanner(title: kind == .document ? "Cannot open document" : "Cannot open notes", detail: error) {
                     connection = .waiting; connectionGeneration += 1
                 }
             }
             if connection == .ready, let error = model.error {
-                MeetErrorBanner(title: kind == .document ? "Cannot save document" : "Cannot save notes", detail: error, retry: model.saveReportingError)
+                DSErrorBanner(title: kind == .document ? "Cannot save document" : "Cannot save notes", detail: error, retry: model.saveReportingError)
             }
-            Spacer(minLength: MeetLayout.pageBottom)
+            Spacer(minLength: DSLayout.pageBottom)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(NotesEditorAttachment(model: model, owner: owner, id: id, document: document,

@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesPageOwnershipTests: XCTestCase {
     private func host(_ model: NotesModel, owner: UUID, id: UUID) -> (NSWindow, NSHostingView<AnyView>) {
@@ -22,7 +22,7 @@ import GRDB
     }
     func testRollbackWithANewerMountedPageNeverRestoresTheOldOwnerOrLosesEitherBody() async throws {
         for reset in [false, true] {
-            let db = try MeetDatabase(url: nil), model = db.notesModel
+            let db = try AppDatabase(url: nil), model = db.notesModel
             let a = try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "A"))
             let b = try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T09:00:00"), transcript: "B"))
             try model.setBody("A", for: a.id); try model.setBody("B", for: b.id)
@@ -68,7 +68,7 @@ import GRDB
         }
     }
     func testCardMoveBeforeAttachmentReloadsModelIDAndTextAndRejectsTheSourceContext() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let from = UUID(), to = UUID(), owner = UUID()
         try model.setBody("source", for: from); try model.setBody("target", for: to)
         try model.mountPage(owner: owner, id: from)
@@ -102,7 +102,7 @@ import GRDB
         XCTAssertEqual(try model.body(for: to), "target\n\nsource after")
     }
     func testDeleteWhileAttachmentIsPendingCannotAttachOrRecreateTheDeletedBody() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, owner = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, owner = UUID()
         let note = try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "A"))
         try model.setBody("source", for: note.id)
         try model.mountPage(owner: owner, id: note.id)
@@ -133,7 +133,7 @@ import GRDB
         XCTAssertNil(stored)
     }
     func testAttachmentRereadsBodyInsteadOfTrustingTheEarlierPageSnapshot() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID(), owner = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID(), owner = UUID()
         try model.setBody("initial", for: id)
         try model.mountPage(owner: owner, id: id)
         let snapshot = try XCTUnwrap(model.page)

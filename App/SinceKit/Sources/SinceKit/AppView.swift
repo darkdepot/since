@@ -1,8 +1,8 @@
 import SwiftUI
 import AppKit
 
-public struct MeetView: View {
-    @State private var model: MeetModel
+public struct AppView: View {
+    @State private var model: AppModel
     @State private var calendars: CalendarModel
     @StateObject private var general: GeneralSettingsModel
     @StateObject private var navigation: SidebarCoordinator
@@ -13,16 +13,16 @@ public struct MeetView: View {
     @State private var profile: OwnerProfileModel
     /// The app's agent channel (nil in previews and tests without a session).
     @State private var agent: AgentConnection?
-    private var syncSources: MeetSyncSources { MeetSyncSources(model: model, calendars: calendars, agent: agent) }
+    private var syncSources: DSSyncSources { DSSyncSources(model: model, calendars: calendars, agent: agent) }
     private var searchAction: (() -> Void)? = nil
     @State private var fullScreen = false
     private var recording: RecordingSettings? { model.recordingSettings }
-    @State private var section: MeetSettingsSection = .general
-    @Environment(\.meetNativeControls) private var nativeControls
+    @State private var section: DSSettingsSection = .general
+    @Environment(\.dsNativeControls) private var nativeControls
     @Environment(\.undoManager) private var undoManager
     public init() {
-        _ = MeetTypography.registered
-        let model = MeetModel()
+        _ = DSTypography.registered
+        let model = AppModel()
         _model = State(initialValue: model)
         _calendars = State(initialValue: CalendarModel.live())
         _general = StateObject(wrappedValue: GeneralSettingsModel.live())
@@ -40,10 +40,10 @@ public struct MeetView: View {
         _profile = State(initialValue: profile)
         _navigation = StateObject(wrappedValue: SidebarCoordinator(route: .home) { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
-    public init(model: MeetModel, calendars: CalendarModel? = nil, general: GeneralSettingsModel? = nil, people: PeopleModel? = nil,
+    public init(model: AppModel, calendars: CalendarModel? = nil, general: GeneralSettingsModel? = nil, people: PeopleModel? = nil,
                 promises: PromisesModel? = nil, companies: CompaniesModel? = nil, profile: OwnerProfileModel? = nil, spaces: SpacesModel? = nil,
                 agent: AgentConnection? = nil) {
-        _ = MeetTypography.registered
+        _ = DSTypography.registered
         _agent = State(initialValue: agent)
         _model = State(initialValue: model)
         _calendars = State(initialValue: calendars ?? CalendarModel.preview(timeZone: model.timeZone))
@@ -64,19 +64,19 @@ public struct MeetView: View {
         let profile = profile ?? OwnerProfileModel()
         if promises.profile == nil { promises.profile = profile }
         _profile = State(initialValue: profile)
-        let route: MeetRoute = model.selectedNote.map { .note($0.id.uuidString) }
+        let route: AppRoute = model.selectedNote.map { .note($0.id.uuidString) }
             ?? (spaces.isActive ? spaces.selectedSpaceID.map { .space($0.uuidString) } ?? .inbox
                 : promises.isActive ? promises.selectedPromiseID.map { .promise($0.uuidString) } ?? .promises
                 : companies.isActive ? companies.selectedCompanyID.map { .company($0.uuidString) } ?? .companies
                 : people.isActive ? people.selectedPersonID.map { .person($0.uuidString) } ?? .people : .home)
         _navigation = StateObject(wrappedValue: SidebarCoordinator(route: route) { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
-    init(model: MeetModel, calendars: CalendarModel? = nil, navigation: SidebarCoordinator, searchAction: (() -> Void)? = nil) {
+    init(model: AppModel, calendars: CalendarModel? = nil, navigation: SidebarCoordinator, searchAction: (() -> Void)? = nil) {
         self.init(model: model, calendars: calendars)
         _navigation = StateObject(wrappedValue: navigation)
         self.searchAction = searchAction
     }
-    init(model: MeetModel, initialSettings: MeetSettingsSection, general: GeneralSettingsModel? = nil,
+    init(model: AppModel, initialSettings: DSSettingsSection, general: GeneralSettingsModel? = nil,
          promises: PromisesModel? = nil, companies: CompaniesModel? = nil, spaces: SpacesModel? = nil) {
         self.init(model: model, general: general, promises: promises, companies: companies, spaces: spaces)
         model.openSettings()
@@ -84,10 +84,10 @@ public struct MeetView: View {
         _navigation = StateObject(wrappedValue: SidebarCoordinator(route: .settings) { NSWorkspace.shared.accessibilityDisplayShouldReduceMotion })
     }
     /// One undo for the window: each section model records its actions into it.
-    private static func shareUndo(_ undo: MeetUndo, spaces: SpacesModel, people: PeopleModel, promises: PromisesModel) {
+    private static func shareUndo(_ undo: AppUndo, spaces: SpacesModel, people: PeopleModel, promises: PromisesModel) {
         spaces.undo = undo; people.undo = undo; promises.undo = undo
     }
-    private var route: MeetRoute {
+    private var route: AppRoute {
         if model.settingsPresented { return .settings }
         if let note = model.selectedNote { return .note(note.id.uuidString) }
         if spaces.isActive { return spaces.selectedSpaceID.map { .space($0.uuidString) } ?? .inbox }
@@ -96,15 +96,15 @@ public struct MeetView: View {
         guard people.isActive else { return .home }
         return people.selectedPerson.map { .person($0.id.uuidString) } ?? .people
     }
-    private var windowLayout: MeetWindowLayout {
+    private var windowLayout: DSWindowLayout {
         route.isNote ? .note : .home
     }
     public var body: some View {
-        let _ = MeetRenderProbe.hit("MeetView")
-        MeetRoot(searchPresented: model.searchPresented, layoutKind: windowLayout) {
+        let _ = RenderProbe.hit("MeetView")
+        DSRoot(searchPresented: model.searchPresented, layoutKind: windowLayout) {
             Group {
                 if nativeControls {
-                    MeetSplitView(navigation: navigation, appStorage: model.defaults, faviconStore: model.faviconStore) { sidebar } content: { mainPanel }
+                    DSSplitView(navigation: navigation, appStorage: model.defaults, faviconStore: model.faviconStore) { sidebar } content: { mainPanel }
                 } else {
                     // Render the same columns without an AppKit controller in image tests.
                     HStack(spacing: .zero) {
@@ -115,58 +115,58 @@ public struct MeetView: View {
             }
             .overlay(alignment: .topLeading) {
                 if !fullScreen {
-                    MeetTrafficLights()
-                        .meetShellMeasurement("traffic-lights")
+                    DSTrafficLights()
+                        .dsShellMeasurement("traffic-lights")
                         .padding(.leading, windowLayout.trafficLightsOrigin.x)
                         .padding(.top, windowLayout.trafficLightsOrigin.y).allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topLeading) {
                 if route.isMainSection {
-                    MeetToolbarControls(toggleSidebar: navigation.toggleOnHome, searchAction: searchAction ?? model.openSearch, collapsed: navigation.isCollapsed)
-                        .padding(.leading, navigation.isCollapsed ? (fullScreen ? MeetSpace.s200 : MeetWindowChromeMetrics.collapsedToolbarLeading) : MeetWindowChromeMetrics.toolbarLeading)
-                        .padding(.top, MeetSize.rowGap)
+                    DSToolbarControls(toggleSidebar: navigation.toggleOnHome, searchAction: searchAction ?? model.openSearch, collapsed: navigation.isCollapsed)
+                        .padding(.leading, navigation.isCollapsed ? (fullScreen ? DSSpace.s200 : DSWindowChromeMetrics.collapsedToolbarLeading) : DSWindowChromeMetrics.toolbarLeading)
+                        .padding(.top, DSSize.rowGap)
                 }
             }
         }
         // Every window over a scrim comes and goes through MeetModal.
         .overlay {
-            MeetModal(model.settingsPresented ? nil : promises.modalPromise) { PromiseModalScreen(promises: promises, promise: $0) }
+            DSModal(model.settingsPresented ? nil : promises.modalPromise) { PromiseModalScreen(promises: promises, promise: $0) }
         }
-        .overlay { MeetModal(model.settingsPresented ? nil : promises.draft) { NewPromiseSheet(promises: promises, last: $0) } }
+        .overlay { DSModal(model.settingsPresented ? nil : promises.draft) { NewPromiseSheet(promises: promises, last: $0) } }
         // Also over Settings: Settings › Spaces opens New space and Delete space.
         .overlay { SpacesOverlays(spaces: spaces) }
         // The Undo toast sits under the dialogs and search.
         .overlay(alignment: .bottom) {
-            VStack(spacing: MeetSpace.s100) {
-                MeetUndoToast(undo: model.undo)
+            VStack(spacing: DSSpace.s100) {
+                DSUndoToast(undo: model.undo)
                 if let controller = model.recordings {
                     RecordingControls(controller: controller, showInWindow: model.recordingPanel.showInWindow)
                 }
             }
         }
-        .overlay { MeetSearchPresentation(isPresented: model.searchPresented) { SearchScreen(model: model) } }
+        .overlay { DSSearchPresentation(isPresented: model.searchPresented) { SearchScreen(model: model) } }
         .overlay {
-            MeetModal(model.pendingRecordingDeletion) { request in
+            DSModal(model.pendingRecordingDeletion) { request in
                 RecordingDeletionDialog(request: request, cancel: { model.pendingRecordingDeletion = nil },
                                         confirm: { Task { await model.confirmRecordingDeletion() } })
             }
         }
         .overlay {
-            MeetModal(model.pendingDocumentDeletion.map { (document: $0, meetings: model.documentMeetingTitles($0)) }) { shown in
-                MeetDocumentDeleteOverlay(title: shown.document.displayTitle, meetings: shown.meetings,
+            DSModal(model.pendingDocumentDeletion.map { (document: $0, meetings: model.documentMeetingTitles($0)) }) { shown in
+                DSDocumentDeleteOverlay(title: shown.document.displayTitle, meetings: shown.meetings,
                     cancel: model.cancelDocumentDeletion, delete: { Task { await model.confirmDocumentDeletion() } })
             }
         }
         .overlay { SettingsDeleteOverlays(companies: companies, promises: promises) }
         // Over a promise too: «Restore until …» opens the source meeting's list (screen 12).
         .overlay {
-            MeetModal(model.settingsPresented ? nil : model.restoreTrimmed) { RestoreTrimmedSheet(list: $0, done: model.closeRestoreTrimmed) }
+            DSModal(model.settingsPresented ? nil : model.restoreTrimmed) { RestoreTrimmedSheet(list: $0, done: model.closeRestoreTrimmed) }
         }
         // «Trim or split» (screens 02–07) over the open meeting.
-        .overlay { MeetModal(model.settingsPresented ? nil : model.trimEditor) { TrimEditorSheet(editor: $0) } }
+        .overlay { DSModal(model.settingsPresented ? nil : model.trimEditor) { TrimEditorSheet(editor: $0) } }
         .overlay {
-            MeetModal(model.recordingPanel.showInWindow ? model.recordings.flatMap { c in c.problem.map { (c, $0, c.canRetryFailed) } } : nil) { error in
+            DSModal(model.recordingPanel.showInWindow ? model.recordings.flatMap { c in c.problem.map { (c, $0, c.canRetryFailed) } } : nil) { error in
                 RecordingErrorDialog(controller: error.0, message: error.1, canRetry: error.2) {
                     if model.openSettings() { section = .recording }
                 }
@@ -174,24 +174,24 @@ public struct MeetView: View {
         }
         .background {
             if nativeControls {
-                MeetWindowStateReader(fullScreen: $fullScreen, recordingPanel: model.recordingPanel)
+                DSWindowStateReader(fullScreen: $fullScreen, recordingPanel: model.recordingPanel)
                     .allowsHitTesting(false)
             }
         }
         .onAppear { model.undo.manager = undoManager }
         .onChange(of: undoManager) { _, manager in model.undo.manager = manager }
-        .environment(\.meetFullScreen, fullScreen)
+        .environment(\.dsFullScreen, fullScreen)
         // Image renders (no AppKit columns) draw the resting places.
-        .environment(\.meetSidebarMotion, nativeControls ? navigation.motion : nil)
-        .environment(\.meetDocumentLinks, model.documentLinks)
-        .environment(\.meetPromises, promises)
-        .environment(\.meetSpaces, spaces)
-        .environment(\.meetOwner, profile)
-        .environment(\.meetLinkDrafts, model.linkDrafts)
-        .environment(\.meetFaviconStore, model.faviconStore)
+        .environment(\.dsSidebarMotion, nativeControls ? navigation.motion : nil)
+        .environment(\.documentLinks, model.documentLinks)
+        .environment(\.appPromises, promises)
+        .environment(\.dsSpaces, spaces)
+        .environment(\.ownerContext, profile)
+        .environment(\.dsLinkDrafts, model.linkDrafts)
+        .environment(\.dsFaviconStore, model.faviconStore)
         .defaultAppStorage(model.defaults)
         // People changes (any card write) reach the participant chips, not this body.
-        .modifier(MeetParticipantScope(people: people, link: { participantLink(revision: $0) }))
+        .modifier(ParticipantScope(people: people, link: { participantLink(revision: $0) }))
         .onChange(of: model.days, initial: true) { _, _ in
             // SwiftUI may build MeetView more than once and keep only one set of @State models:
             // wire the kept ones, so Inbox Accept and Decline write through the database store
@@ -266,11 +266,11 @@ public struct MeetView: View {
         case .space: name = "Space"
         case .settings: name = "Settings/" + section.rawValue
         }
-        MeetWindowProbe.markRoute(name + (model.searchPresented ? "/Search" : ""))
+        DSWindowProbe.markRoute(name + (model.searchPresented ? "/Search" : ""))
     }
     private var sidebar: some View {
-        MeetAppSidebar(settings: Binding(get: { model.settingsPresented }, set: model.setSettingsPresented), section: $section,
-                       showsRecording: recording != nil, main: spaces.isActive ? spaces.selectedSpaceID.map(MeetMainSection.space) ?? .inbox
+        DSAppSidebar(settings: Binding(get: { model.settingsPresented }, set: model.setSettingsPresented), section: $section,
+                       showsRecording: recording != nil, main: spaces.isActive ? spaces.selectedSpaceID.map(DSMainSection.space) ?? .inbox
                         : promises.isActive ? .promises : companies.isActive ? .companies : people.isActive ? .people : .meetings,
                        spaces: spaces, syncIssue: syncSources.issue) { main in
             model.selectedID = nil
@@ -285,16 +285,16 @@ public struct MeetView: View {
         }
     }
     /// Participants on a meeting page open the person page.
-    private func participantLink(revision: Int) -> MeetParticipantLink {
-        MeetParticipantLink(participants: { [people] in people.participants(forCard: $0) }, directory: people.store, revision: revision) { [model, people, promises, companies, spaces] person in
+    private func participantLink(revision: Int) -> DSParticipantLink {
+        DSParticipantLink(participants: { [people] in people.participants(forCard: $0) }, directory: people.store, revision: revision) { [model, people, promises, companies, spaces] person in
             model.selectedID = nil
-            MeetOpenDialogs.suppressSheetFocusRestore()
+            DSOpenDialogs.suppressSheetFocusRestore()
             promises.leave(); promises.dismissModal(); companies.leave(); spaces.leave()
             people.open(person.id)
         }
     }
     private var mainPanel: some View {
-        MeetMainPanel(insetLeading: route.isNote || navigation.isCollapsed) {
+        DSMainPanel(insetLeading: route.isNote || navigation.isCollapsed) {
             ZStack {
                 // Keep the native Notes document mounted during Settings so undo,
                 // caret and the responder survive the round trip.
@@ -318,7 +318,7 @@ public struct MeetView: View {
                                 .id(promise.id)
                         } else {
                             VStack(spacing: .zero) {
-                                MeetPromisesToolbar(collapsed: navigation.isCollapsed, fullScreen: fullScreen,
+                                DSPromisesToolbar(collapsed: navigation.isCollapsed, fullScreen: fullScreen,
                                                     shortcutEnabled: !model.settingsPresented && !model.searchPresented) { promises.startNew() }
                                 PromisesListScreen(promises: promises)
                             }
@@ -330,8 +330,8 @@ public struct MeetView: View {
                                               openPerson: { id in companies.leave(); people.open(id) }).id(company.id)
                         } else {
                             VStack(spacing: .zero) {
-                                MeetSectionToolbar(title: "Companies", collapsed: navigation.isCollapsed, fullScreen: fullScreen)
-                                MeetPage(kind: .home) { CompaniesListScreen(companies: companies) }
+                                DSSectionToolbar(title: "Companies", collapsed: navigation.isCollapsed, fullScreen: fullScreen)
+                                DSPage(kind: .home) { CompaniesListScreen(companies: companies) }
                             }
                         }
                     } else if !model.settingsPresented, people.isActive {
@@ -341,14 +341,14 @@ public struct MeetView: View {
                             }.id(person.id)
                         } else {
                             VStack(spacing: .zero) {
-                                MeetSectionToolbar(title: "People", collapsed: navigation.isCollapsed, fullScreen: fullScreen)
-                                MeetPage(kind: .home) { PeopleListScreen(people: people) }
+                                DSSectionToolbar(title: "People", collapsed: navigation.isCollapsed, fullScreen: fullScreen)
+                                DSPage(kind: .home) { PeopleListScreen(people: people) }
                             }
                         }
                     } else if !model.settingsPresented {
                         VStack(spacing: .zero) {
-                            MeetMeetingsToolbar(model: model, collapsed: navigation.isCollapsed, fullScreen: fullScreen)
-                            MeetPage(kind: .home) { HomeScreen(model: model, calendars: calendars) }
+                            DSMeetingsToolbar(model: model, collapsed: navigation.isCollapsed, fullScreen: fullScreen)
+                            DSPage(kind: .home) { HomeScreen(model: model, calendars: calendars) }
                         }
                     }
                 }
@@ -356,7 +356,7 @@ public struct MeetView: View {
                 .allowsHitTesting(!model.settingsPresented)
                 .accessibilityHidden(model.settingsPresented)
                 if model.settingsPresented {
-                    MeetPage(kind: .settings) {
+                    DSPage(kind: .settings) {
                         switch section {
                         case .profile: ProfileScreen(profile: profile)
                         case .general: GeneralScreen(model: general, sync: syncSources)
@@ -378,8 +378,8 @@ public struct MeetView: View {
                         }
                     }
                     .background {
-                        MeetDialogHost(kind: .settings, dismiss: dismissSettings, escapeDismisses: true) { window in
-                            MeetOpenDialogs.topLayer(searchPresented: model.searchPresented,
+                        DSDialogHost(kind: .settings, dismiss: dismissSettings, escapeDismisses: true) { window in
+                            DSOpenDialogs.topLayer(searchPresented: model.searchPresented,
                                                      settingsPresented: model.settingsPresented, in: window) == .settings
                         }.allowsHitTesting(false)
                     }
@@ -405,16 +405,16 @@ private struct SettingsDeleteOverlays: View {
     let promises: PromisesModel
     var body: some View {
         // Counts are read into the item, so a leaving window keeps its text.
-        MeetModal(companies.pendingLabelDeletion.flatMap { id in companies.label(id).map { (id, $0.name, companies.labelCounts[id] ?? 0) } }) { label in
-            MeetLabelDeleteOverlay(name: label.1, people: label.2,
+        DSModal(companies.pendingLabelDeletion.flatMap { id in companies.label(id).map { (id, $0.name, companies.labelCounts[id] ?? 0) } }) { label in
+            DSLabelDeleteOverlay(name: label.1, people: label.2,
                                    cancel: { companies.pendingLabelDeletion = nil }) {
                 companies.pendingLabelDeletion = nil
                 companies.deleteLabel(label.0)
             }
         }
-        MeetModal(promises.pendingStatusDeletion.flatMap { id in promises.statuses.first { $0.id == id }.map { ($0, promises.statusCounts[id] ?? 0) } }) { shown in
+        DSModal(promises.pendingStatusDeletion.flatMap { id in promises.statuses.first { $0.id == id }.map { ($0, promises.statusCounts[id] ?? 0) } }) { shown in
             let status = shown.0
-            MeetPromiseStatusDeleteOverlay(status: status, count: shown.1, others: promises.statuses.filter { $0.id != status.id },
+            DSPromiseStatusDeleteOverlay(status: status, count: shown.1, others: promises.statuses.filter { $0.id != status.id },
                                            cancel: { promises.pendingStatusDeletion = nil }) { replacement in
                 promises.pendingStatusDeletion = nil
                 promises.deleteStatus(status.id, movingTo: replacement.id)
@@ -425,10 +425,10 @@ private struct SettingsDeleteOverlays: View {
 
 /// Reads `people.revision` in its own body, so a People store change re-renders this
 /// modifier and the views reading `meetParticipantLink`, not the whole window.
-private struct MeetParticipantScope: ViewModifier {
+private struct ParticipantScope: ViewModifier {
     let people: PeopleModel
-    let link: (Int) -> MeetParticipantLink
+    let link: (Int) -> DSParticipantLink
     func body(content: Content) -> some View {
-        content.environment(\.meetParticipantLink, link(people.revision))
+        content.environment(\.dsParticipantLink, link(people.revision))
     }
 }

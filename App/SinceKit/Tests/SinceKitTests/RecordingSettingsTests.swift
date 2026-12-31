@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class RecordingSettingsTests: XCTestCase {
     private let suite = "RecordingSettingsTests-" + UUID().uuidString
@@ -80,7 +80,7 @@ import XCTest
 
     func testOnlyMeetDevCanUseItsOwnRecordingDirectory() throws {
         let dev = "io.darkdepot.meet.dev"
-        let data = MeetApplication.dataDirectory(forBundleIdentifier: dev)
+        let data = AppIdentity.dataDirectory(forBundleIdentifier: dev)
         let root = try XCTUnwrap(RecordingSettings.root(bundleID: dev, data: data))
         XCTAssertEqual(root.path, data.appending(path: "Whispr").path)
         XCTAssertEqual(RecordingSettings.live(bundleID: dev, data: data)?.voiceNamingEnabled, true)

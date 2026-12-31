@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class CloudSyncVoiceSyncTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "cloud-voice-sync-\(UUID().uuidString)")
@@ -18,7 +18,7 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
 
         func close() async throws {
@@ -29,8 +29,8 @@ import WhisprCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         return MacRig(dir: dir, db: db, store: store)
     }
 
@@ -131,7 +131,7 @@ import WhisprCore
     private func refreshTranscript(in rig: MacRig, recordingID: UUID) async throws {
         let run = try await rig.store.analysisRun(for: recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         let seconds = Int((review.meeting.turns.map(\.span.endUS).max() ?? 0) / sec)
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: max(1, seconds), text: transcript)
@@ -1056,7 +1056,7 @@ import WhisprCore
 
         // Seed the same email person on Mac B with an older calendar name, and on Mac A with the owner's updated name.
         let email = "aglaya.team@example.test"
-        let sharedID = MeetDatabase.personID(for: email)
+        let sharedID = AppDatabase.personID(for: email)
         try await macB.db.writer.write { db in
             try db.execute(sql: """
                 INSERT INTO people(id, email, name, createdAt, updatedAt)

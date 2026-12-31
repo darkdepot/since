@@ -4,16 +4,16 @@ import MarkdownEngine
 /// Summary is the only consumer that registers private display constructs.
 enum SummaryMarkdownTheme {
     static func configuration(copySource: (any MarkdownSelectionCopySource)? = nil) -> MarkdownEditorConfiguration {
-        var configuration = MeetMarkdownTheme.configuration()
+        var configuration = DSMarkdownTheme.configuration()
         configuration.selectionCopySource = copySource
         configuration.extensions += [SummaryFootnoteReference(), SummaryFootnotes(), SummaryImage()]
         return configuration
     }
-    static func font(_ type: MeetDocumentType) -> NSFont {
-        MeetTypography.font(size: type.size, weight: type.weight) as NSFont
+    static func font(_ type: DSDocumentType) -> NSFont {
+        DSTypography.font(size: type.size, weight: type.weight) as NSFont
     }
-    static func icon(_ icon: MeetIcon, size: CGFloat, color: NSColor) -> NSImage? {
-        guard let source = MeetIcon.bundle.image(forResource: icon.rawValue) else { return nil }
+    static func icon(_ icon: DSIcon, size: CGFloat, color: NSColor) -> NSImage? {
+        guard let source = DSIcon.bundle.image(forResource: icon.rawValue) else { return nil }
         let image = NSImage(size: CGSize(width: size, height: size), flipped: true) { rect in
             source.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             color.setFill(); rect.fill(using: .sourceIn)
@@ -34,8 +34,8 @@ enum SummaryDecorationGeometry {
         let paragraphLineHeight: CGFloat
     }
     static func reference() -> Reference {
-        .init(fontSize: MeetType.micro.size, lineHeight: MeetType.micro.lineHeight, weight: MeetType.micro.weight,
-              baselineOffset: MeetSpace.docFootnoteBaseline, paragraphLineHeight: MeetType.docBody.lineHeight)
+        .init(fontSize: DSType.micro.size, lineHeight: DSType.micro.lineHeight, weight: DSType.micro.weight,
+              baselineOffset: DSSpace.docFootnoteBaseline, paragraphLineHeight: DSType.docBody.lineHeight)
     }
 }
 
@@ -44,8 +44,8 @@ private struct SummaryFootnoteReference: MarkdownExtension {
     var inline: InlineSyntax? { .init(open: SummaryMarkup.refOpen, close: SummaryMarkup.refClose, parsesContent: false, rejectsOpenerRun: false) }
     func contentAttributes(theme: MarkdownEditorTheme) -> [NSAttributedString.Key: Any] {
         let metrics = SummaryDecorationGeometry.reference()
-        return [.font: MeetTypography.font(size: metrics.fontSize, weight: metrics.weight) as NSFont,
-                .foregroundColor: NSColor(MeetColor.textSecondary.color), .baselineOffset: metrics.baselineOffset, .kern: MeetType.micro.tracking]
+        return [.font: DSTypography.font(size: metrics.fontSize, weight: metrics.weight) as NSFont,
+                .foregroundColor: NSColor(DSColor.textSecondary.color), .baselineOffset: metrics.baselineOffset, .kern: DSType.micro.tracking]
     }
     func html(childrenHTML: String) -> String { "<sup>\(childrenHTML)</sup>" }
 }
@@ -59,15 +59,15 @@ private struct SummaryFootnotes: MarkdownExtension {
     func blockPresentation(info: String) -> MarkdownBlockPresentation? {
         let parts = info.split(separator: " ")
         guard let first = parts.first, let number = Int(first), number > 0 else { return nil }
-        let secondary = NSColor(MeetColor.textSecondary.color)
-        return .init(font: SummaryMarkdownTheme.font(MeetType.docLabel), foregroundColor: secondary,
-            lineHeight: MeetType.docLabel.lineHeight, tracking: MeetType.docLabel.tracking,
-            spacingAfter: parts.contains("last") ? 0 : MeetSpace.docFootnoteGap,
-            label: .init(text: String(number), font: MeetTypography.font(size: MeetType.caption.size, weight: MeetType.caption.weight) as NSFont,
-                color: NSColor(MeetColor.textTertiary.color), lineHeight: MeetType.caption.lineHeight, columnWidth: MeetSpace.docFootnoteColumn, tracking: MeetType.caption.tracking),
-            rule: parts.contains("first") ? .init(color: NSColor(MeetColor.borderSubtle.color), thickness: MeetBorder.hairline,
-                spacingBefore: MeetSpace.docFootnoteTop, spacingAfter: MeetSpace.docFootnoteRuleGap) : nil,
-            trailingImage: SummaryMarkdownTheme.icon(.actionEnter, size: MeetSize.iconSm, color: secondary), trailingImageSize: MeetSize.iconSm)
+        let secondary = NSColor(DSColor.textSecondary.color)
+        return .init(font: SummaryMarkdownTheme.font(DSType.docLabel), foregroundColor: secondary,
+            lineHeight: DSType.docLabel.lineHeight, tracking: DSType.docLabel.tracking,
+            spacingAfter: parts.contains("last") ? 0 : DSSpace.docFootnoteGap,
+            label: .init(text: String(number), font: DSTypography.font(size: DSType.caption.size, weight: DSType.caption.weight) as NSFont,
+                color: NSColor(DSColor.textTertiary.color), lineHeight: DSType.caption.lineHeight, columnWidth: DSSpace.docFootnoteColumn, tracking: DSType.caption.tracking),
+            rule: parts.contains("first") ? .init(color: NSColor(DSColor.borderSubtle.color), thickness: DSBorder.hairline,
+                spacingBefore: DSSpace.docFootnoteTop, spacingAfter: DSSpace.docFootnoteRuleGap) : nil,
+            trailingImage: SummaryMarkdownTheme.icon(.actionEnter, size: DSSize.iconSm, color: secondary), trailingImageSize: DSSize.iconSm)
     }
 }
 
@@ -80,12 +80,12 @@ private struct SummaryImage: MarkdownExtension {
     func blockPresentation(info: String) -> MarkdownBlockPresentation? {
         guard let data = Data(base64Encoded: info), let address = String(data: data, encoding: .utf8),
               !address.isEmpty else { return nil }
-        let tertiary = NSColor(MeetColor.textTertiary.color)
-        return .init(font: SummaryMarkdownTheme.font(MeetType.docLabel), foregroundColor: tertiary,
-            lineHeight: MeetType.docLabel.lineHeight, tracking: MeetType.docLabel.tracking, spacingAfter: MeetSpace.docImageAfter,
-            placeholder: .init(height: MeetSize.docImageHeight, fillColor: NSColor(MeetColor.bgSurface.color),
-                borderColor: NSColor(MeetColor.borderSubtle.color), borderWidth: MeetBorder.hairline, cornerRadius: MeetRadius.card,
-                icon: MeetIcon.bundle.image(forResource: MeetIcon.objectImage.rawValue), iconSize: MeetSize.iconXl,
-                iconColor: tertiary, captionGap: MeetSpace.docImageCaption, link: address))
+        let tertiary = NSColor(DSColor.textTertiary.color)
+        return .init(font: SummaryMarkdownTheme.font(DSType.docLabel), foregroundColor: tertiary,
+            lineHeight: DSType.docLabel.lineHeight, tracking: DSType.docLabel.tracking, spacingAfter: DSSpace.docImageAfter,
+            placeholder: .init(height: DSSize.docImageHeight, fillColor: NSColor(DSColor.bgSurface.color),
+                borderColor: NSColor(DSColor.borderSubtle.color), borderWidth: DSBorder.hairline, cornerRadius: DSRadius.card,
+                icon: DSIcon.bundle.image(forResource: DSIcon.objectImage.rawValue), iconSize: DSSize.iconXl,
+                iconColor: tertiary, captionGap: DSSpace.docImageCaption, link: address))
     }
 }

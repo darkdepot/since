@@ -1,18 +1,18 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class DocumentStorageTests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
-    private func recording(_ db: MeetDatabase, _ key: String, at date: Date? = nil) throws -> MeetNote {
+    private func recording(_ db: AppDatabase, _ key: String, at date: Date? = nil) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: "Recording \(key)", start: date ?? now.addingTimeInterval(-3600), duration: 60), transcript: "transcript"))
     }
-    private func meeting(_ db: MeetDatabase, _ key: String) throws -> CalendarEvent {
+    private func meeting(_ db: AppDatabase, _ key: String) throws -> CalendarEvent {
         let event = meetingEvent(key, now.addingTimeInterval(-7200))
         try AgentSummaryTests().seed(db, event: event)
         return event
     }
-    private func count(_ db: MeetDatabase, _ table: String) throws -> Int {
+    private func count(_ db: AppDatabase, _ table: String) throws -> Int {
         try db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM \(table)") ?? 0 }
     }
     private func context() -> ReconcileContext {
@@ -20,8 +20,8 @@ import GRDB
     }
 
     func testMigrationCreatesThreeStrictTablesWithUniqueCardLink() throws {
-        let db = try MeetDatabase(url: nil)
-        XCTAssertTrue(MeetDatabase.migrator.migrations.contains("v10-documents"))
+        let db = try AppDatabase(url: nil)
+        XCTAssertTrue(AppDatabase.migrator.migrations.contains("v10-documents"))
         try db.writer.read { database in
             for table in ["documents", "documentMeetings", "documentVersions"] {
                 XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT strict FROM pragma_table_list WHERE name = ?", arguments: [table]), 1, table)
@@ -42,7 +42,7 @@ import GRDB
     }
 
     func testCreateReadBodyRevisionAndMetadataWithoutRevision() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = try meeting(db, "create")
         let created = try db.createDocument(meeting: event.meetingID.uuidString, title: "  Prep  ", body: "# Agenda",
                                             icon: .lucide("file-text", color: .indigo), at: now)
@@ -51,7 +51,7 @@ import GRDB
         XCTAssertEqual(created.revision, 1)
         XCTAssertEqual(created.meetings, [event.meetingID])
         XCTAssertEqual(created.icon, "lucide:file-text"); XCTAssertEqual(created.iconColor, "indigo")
-        XCTAssertEqual(created.createdAt, MeetDatabase.timestamp(now)); XCTAssertEqual(created.updatedAt, created.createdAt)
+        XCTAssertEqual(created.createdAt, AppDatabase.timestamp(now)); XCTAssertEqual(created.updatedAt, created.createdAt)
         XCTAssertEqual(try db.document(created.id), created)
 
         let same = try db.saveDocumentBody(created.id, body: "# Agenda", at: now.addingTimeInterval(10))
@@ -60,7 +60,7 @@ import GRDB
 
         let saved = try db.saveDocumentBody(created.id, body: "# Agenda\n- item", at: now.addingTimeInterval(20))
         XCTAssertEqual(saved.revision, 2)
-        XCTAssertEqual(saved.updatedAt, MeetDatabase.timestamp(now.addingTimeInterval(20)))
+        XCTAssertEqual(saved.updatedAt, AppDatabase.timestamp(now.addingTimeInterval(20)))
         XCTAssertEqual(try db.documentVersion(created.id, revision: 1), "# Agenda")
 
         let renamed = try db.updateDocument(created.id, title: "Prep v2", icon: .emoji("📄"), at: now.addingTimeInterval(30))
@@ -79,7 +79,7 @@ import GRDB
     }
 
     func testVersionsExpireSixtyMinutesAfterReplacement() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = try meeting(db, "versions")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, body: "one", at: now)
         try db.saveDocumentBody(document.id, body: "two", at: now)                              // rev 1 superseded at +0
@@ -95,7 +95,7 @@ import GRDB
     }
 
     func testDeletedDocumentIsNeverResurrectedByLaterWrites() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = try meeting(db, "deleted")
         let document = try db.createDocument(meeting: event.meetingID.uuidString, body: "text", at: now)
         try db.saveDocumentBody(document.id, body: "text 2", at: now)
@@ -109,7 +109,7 @@ import GRDB
     }
 
     func testAttachingRecordingMovesLinksWithoutDuplicatesAfterItsOwnDocumentsInOrder() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = try meeting(db, "move")
         let note = try recording(db, "move", at: event.start)
         let a = try db.createDocument(meeting: event.meetingID.uuidString, title: "A", at: now)
@@ -136,7 +136,7 @@ import GRDB
     }
 
     func testTwoRecordingsOfOneEventAreTwoCards() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = try meeting(db, "two")
         let first = try recording(db, "two-1", at: event.start), second = try recording(db, "two-2", at: event.start.addingTimeInterval(60))
         let document = try db.createDocument(meeting: event.meetingID.uuidString, title: "Shared prep", at: now)
@@ -147,12 +147,12 @@ import GRDB
         let own = try db.createDocument(meeting: second.id.uuidString, title: "Second only", at: now)
         XCTAssertEqual(try db.document(own.id)?.meetings, [second.id])
         XCTAssertThrowsError(try db.createDocument(meeting: event.meetingID.uuidString)) {
-            guard case MeetReadError.ambiguous = $0 else { return XCTFail("Expected ambiguous, got \($0)") }
+            guard case CardReadError.ambiguous = $0 else { return XCTFail("Expected ambiguous, got \($0)") }
         }
     }
 
     func testErasingLastLinkDeletesDocumentInTheSameTransactionAndReportsIt() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try recording(db, "erase-1"), second = try recording(db, "erase-2")
         let only = try db.createDocument(meeting: first.id.uuidString, title: "Only first", at: now)
         try db.saveDocumentBody(only.id, body: "versioned", at: now)
@@ -173,7 +173,7 @@ import GRDB
     }
 
     func testDetachingLastMeetingDeletesTheDocument() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try recording(db, "detach-1"), second = try recording(db, "detach-2")
         let document = try db.createDocument(meeting: first.id.uuidString, title: "Doc", at: now)
         try db.attachDocument(document.id, toMeeting: second.id.uuidString)
@@ -184,7 +184,7 @@ import GRDB
     }
 
     func testAccountResetClearsAllThreeTables() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try recording(db, "reset")
         let document = try db.createDocument(meeting: note.id.uuidString, body: "one", at: now)
         try db.saveDocumentBody(document.id, body: "two", at: now)
@@ -193,7 +193,7 @@ import GRDB
     }
 
     func testReconcileKeepsDeletedCalendarMeetingThatOnlyHasADocument() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let withDocument = try meeting(db, "Doc"), empty = try meeting(db, "Empty")
         let document = try db.createDocument(meeting: withDocument.meetingID.uuidString, title: "Keep", at: now)
         _ = try await MeetingReconciler(source: MeetingTestSource(), database: db).reconcile(context())

@@ -2,9 +2,9 @@ import SwiftUI
 import AppKit
 
 /// Places native window buttons in the coordinates used by the approved shell.
-struct MeetWindowChrome: NSViewRepresentable {
+struct DSWindowChrome: NSViewRepresentable {
     var searchPresented = false
-    var layoutKind: MeetWindowLayout? = nil
+    var layoutKind: DSWindowLayout? = nil
     func makeNSView(context: Context) -> ChromeView {
         let view = ChromeView(searchPresented: searchPresented)
         view.layoutKind = layoutKind
@@ -16,17 +16,17 @@ struct MeetWindowChrome: NSViewRepresentable {
         view.searchPresented = searchPresented; view.layoutKind = layoutKind; view.needsLayout = true
     }
 
-    static func trafficLightFrame(index: Int, size: CGSize, layout: MeetWindowLayout? = nil) -> CGRect {
+    static func trafficLightFrame(index: Int, size: CGSize, layout: DSWindowLayout? = nil) -> CGRect {
         let origin = (layout ?? .home).trafficLightsOrigin
-        let center = CGPoint(x: origin.x + MeetSize.iconXs / 2 + CGFloat(index) * (MeetSize.iconXs + MeetSpace.s100),
-                             y: origin.y + MeetSize.iconXs / 2)
+        let center = CGPoint(x: origin.x + DSSize.iconXs / 2 + CGFloat(index) * (DSSize.iconXs + DSSpace.s100),
+                             y: origin.y + DSSize.iconXs / 2)
         return CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2, width: size.width, height: size.height)
     }
 
     final class ChromeView: NSView {
         var searchPresented: Bool
-        var layoutKind: MeetWindowLayout?
-        private var probe: MeetWindowProbe?
+        var layoutKind: DSWindowLayout?
+        private var probe: DSWindowProbe?
         private struct ButtonObservation {
             weak var button: NSButton?
             weak var parent: NSView?
@@ -39,7 +39,7 @@ struct MeetWindowChrome: NSViewRepresentable {
         private var observationGeneration = 0
         init(searchPresented: Bool = false) {
             self.searchPresented = searchPresented; super.init(frame: .zero)
-            probe = MeetWindowProbe(view: self)
+            probe = DSWindowProbe(view: self)
         }
         required init?(coder: NSCoder) { return nil }
         override var isFlipped: Bool { true }
@@ -77,7 +77,7 @@ struct MeetWindowChrome: NSViewRepresentable {
             for (index, type) in buttons.enumerated() {
                 guard let button = window.standardWindowButton(type), let parent = button.superview else { continue }
                 // Modal Search draws inert replicas below its full-window scrim.
-                let frame = MeetWindowChrome.trafficLightFrame(index: index, size: button.frame.size, layout: layoutKind)
+                let frame = DSWindowChrome.trafficLightFrame(index: index, size: button.frame.size, layout: layoutKind)
                 let converted = convert(frame, to: parent)
                 if button.frame != converted { button.frame = converted }
             }

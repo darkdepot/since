@@ -2,10 +2,10 @@ import Foundation
 import GRDB
 import Observation
 import OSLog
-import WhisprAnalysis
-import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+import SinceAnalysis
+import SinceCapture
+import SinceCore
+import SinceMeetings
 
 struct RecordingMeter: Equatable, Sendable {
     var elapsedUS: Int64 = 0
@@ -40,7 +40,7 @@ extension CallRecording: MeetingCapture {
 /// end a capture or interrupt a queued meeting.
 @MainActor @Observable final class MeetingRecording {
     let settings: RecordingSettings
-    let database: MeetDatabase
+    let database: AppDatabase
     let receivedMeetingEditsEnabled: Bool
     private let request: () async -> RecordingDevices
     private let capture: (UInt32, MeetingStore, UUID) async throws -> any MeetingCapture
@@ -59,7 +59,7 @@ extension CallRecording: MeetingCapture {
     struct StoppedCall {
         let id: UUID
         let original: UUID
-        let meeting: MeetMeeting?
+        let meeting: CalendarMeeting?
         let title: String
         let application: MicrophoneApplication?
     }
@@ -70,11 +70,11 @@ extension CallRecording: MeetingCapture {
     private(set) var skippedRecordings = Set<UUID>()
     private(set) var scheduler: ProcessingScheduler?
     private(set) var activeID: UUID?
-    private(set) var activeMeeting: MeetMeeting?
+    private(set) var activeMeeting: CalendarMeeting?
     var activeMeetingID: UUID? { activeMeeting?.id }
     private(set) var initialTitle: String?
-    @ObservationIgnored var onMeetingStarted: ((MeetMeeting) -> Void)?
-    @ObservationIgnored var calendarContext: (@MainActor (Date) async -> MeetDatabase.SplitCalendarContext)?
+    @ObservationIgnored var onMeetingStarted: ((CalendarMeeting) -> Void)?
+    @ObservationIgnored var calendarContext: (@MainActor (Date) async -> AppDatabase.SplitCalendarContext)?
     @ObservationIgnored var isSyncEnabled: () -> Bool = { false }
     @ObservationIgnored var syncAccountHash: () -> String? = { nil }
     @ObservationIgnored var onRecordingReady: ((UUID) -> Void)?
@@ -127,7 +127,7 @@ extension CallRecording: MeetingCapture {
     var canStart: Bool { idle && store != nil && scheduler != nil }
     var canRequestRecording: Bool { canStart || (idle && libraryUnavailable) }
 
-    init(database: MeetDatabase, settings: RecordingSettings,
+    init(database: AppDatabase, settings: RecordingSettings,
          receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
          now: @escaping () -> SuspendingClock.Instant = { .now },
          microphoneUpdates: (() async -> AsyncStream<MicrophoneSample>)? = nil,
@@ -183,12 +183,12 @@ extension CallRecording: MeetingCapture {
         if callHints != hintTracker.hints { callHints = hintTracker.hints }
     }
 
-    func start(_ meeting: MeetMeeting) async -> UUID? {
+    func start(_ meeting: CalendarMeeting) async -> UUID? {
         await start(at: Date(), callApp: nil) { meeting }
     }
 
     func start(at date: Date, callApp: String?, application: MicrophoneApplication? = nil, continuing original: UUID? = nil,
-               resolveMeeting: () async -> MeetMeeting?) async -> UUID? {
+               resolveMeeting: () async -> CalendarMeeting?) async -> UUID? {
         guard canStart, let store, let scheduler else { return nil }
         busy = true
         defer {
@@ -298,7 +298,7 @@ extension CallRecording: MeetingCapture {
         return id
     }
 
-    private func continuation(_ id: UUID, for meeting: MeetMeeting?, explicit: UUID?, at date: Date,
+    private func continuation(_ id: UUID, for meeting: CalendarMeeting?, explicit: UUID?, at date: Date,
                               store: MeetingStore) async throws -> RecordingContinuation? {
         let original: UUID
         guard explicit != nil || meeting != nil else { return nil }
@@ -790,7 +790,7 @@ extension CallRecording: MeetingCapture {
         guard !resetting, deleting.insert(id).inserted else { throw ProcessingError.busy }
         defer { deleting.remove(id) }
         guard let note = try database.note(RecordingNote.id(id)), note.plaudID == RecordingNote.source(id) else {
-            throw MeetReadError.notFound
+            throw CardReadError.notFound
         }
         guard try await store.recording(id).outcome != .recording else { throw MeetingAudioError.recordingInProgress }
         try await database.commitNoteDeletion(note, at: date)
@@ -853,19 +853,19 @@ extension CallRecording: MeetingCapture {
     func reconcile(_ id: UUID, in store: MeetingStore) async throws {
         let cardID = RecordingNote.id(id)
         let state = try await database.writer.read { db -> (revision: Int64?, retiredSplit: Bool) in
-            guard try !MeetDatabase.editLocked(cardID, in: db) else { return (nil, false) }
+            guard try !AppDatabase.editLocked(cardID, in: db) else { return (nil, false) }
             // An undone split's second part lives on in the first; the engine erases it at cleanup.
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEdits WHERE kind='merge' AND target=?",
                                    arguments: [id.uuidString]) == nil else { return (nil, false) }
             // P1 #6: If a crash happened right after `meet.sqlite` retired a split second part and before
             // `localcalls.sqlite` deleted the recording, finish deleting it instead of resurrecting the card.
-            if let sync = try MeetDatabase.syncMeeting(cardID, in: db),
+            if let sync = try AppDatabase.syncMeeting(cardID, in: db),
                let deletedAt = sync.deletedAt, !deletedAt.isEmpty,
                sync.minReader >= SyncMeetingFormat.receivedEditMinReader,
                try Int.fetchOne(db, sql: "SELECT 1 FROM notes WHERE id=?", arguments: [cardID.uuidString]) == nil {
                 return (nil, true)
             }
-            return (try MeetDatabase.recordingRevision(id, in: db), false)
+            return (try AppDatabase.recordingRevision(id, in: db), false)
         }
         if state.retiredSplit {
             if (try? await store.isSplitChild(id)) == true {
@@ -884,7 +884,7 @@ extension CallRecording: MeetingCapture {
         let durationUS = recording.durationUS
         if try !database.containsNote(for: RecordingNote.source(id)) {
             let retiredWhileInFlight = try await database.writer.read { db -> Bool in
-                guard let sync = try MeetDatabase.syncMeeting(cardID, in: db),
+                guard let sync = try AppDatabase.syncMeeting(cardID, in: db),
                       let deletedAt = sync.deletedAt, !deletedAt.isEmpty,
                       sync.minReader >= SyncMeetingFormat.receivedEditMinReader else {
                     return false
@@ -934,7 +934,7 @@ extension CallRecording: MeetingCapture {
         }.min() ?? .distantPast
     }
 
-    @ObservationIgnored private var directory = MeetDatabase.RecordingPeople()
+    @ObservationIgnored private var directory = AppDatabase.RecordingPeople()
     @ObservationIgnored private var linkedPeople = [UUID: Set<UUID>]()
     private(set) var transcriptVersions = [UUID: Int]()
     func bumpTranscriptVersion(for recordingID: UUID) {
@@ -965,7 +965,7 @@ extension CallRecording: MeetingCapture {
     @ObservationIgnored var expiryRetryDelay: Duration = .seconds(30)
     private(set) var forgetFailed = false
 
-    private func peopleChanged(_ next: MeetDatabase.RecordingPeople) {
+    private func peopleChanged(_ next: AppDatabase.RecordingPeople) {
         let affected = linkedPeople.compactMap { meeting, people in
             people.contains { directory.names[$0] != next.names[$0] } ? meeting : nil
         }
@@ -999,28 +999,28 @@ extension CallRecording: MeetingCapture {
     }
 
     private static func affects(_ edit: PendingSplit?, meeting id: UUID, includeCommitted: Bool = true) -> Bool {
-        guard let edit, includeCommitted || !edit.meetCommitted else { return false }
+        guard let edit, includeCommitted || !edit.appCommitted else { return false }
         return edit.source == id || ([.split, .merge].contains(edit.kind) && edit.meetingID == id)
     }
 
     func transcript(for id: UUID) async throws -> RecordingTranscript {
         guard let store else { throw MeetingAudioError.unavailable }
         let before = try await database.writer.read { db -> Int64? in
-            guard try !MeetDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
-            return try MeetDatabase.recordingRevision(id, in: db)
+            guard try !AppDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
+            return try AppDatabase.recordingRevision(id, in: db)
         }
         guard let before, !Self.affects(try await store.pendingSplit(), meeting: id, includeCommitted: false) else {
-            throw MeetReadError.invalid(MeetDatabase.editInProgress)
+            throw CardReadError.invalid(AppDatabase.editInProgress)
         }
         let run = try await store.analysisRun(for: id)
         guard run.status == .complete else { throw MeetingAudioError.unavailable }
         let review = try await store.review(run.key)
         let after = try await database.writer.read { db -> Int64? in
-            guard try !MeetDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
-            return try MeetDatabase.recordingRevision(id, in: db)
+            guard try !AppDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
+            return try AppDatabase.recordingRevision(id, in: db)
         }
         guard after == before, !Self.affects(try await store.pendingSplit(), meeting: id, includeCommitted: false) else {
-            throw MeetReadError.invalid(MeetDatabase.editInProgress)
+            throw CardReadError.invalid(AppDatabase.editInProgress)
         }
         // A gap at 0:00 is already in the card's start: a split or a cut at a continuation put it there.
         let gaps = try await database.recordingContinuations(completedFor: id).filter { $0.offsetUS > 0 }
@@ -1046,14 +1046,14 @@ extension CallRecording: MeetingCapture {
         }
         let key = transcript.key
         let revision = try await database.writer.read { db -> Int64? in
-            guard try !MeetDatabase.editLocked(RecordingNote.id(key.meetingID), in: db) else { return nil }
-            return try MeetDatabase.recordingRevision(key.meetingID, in: db)
+            guard try !AppDatabase.editLocked(RecordingNote.id(key.meetingID), in: db) else { return nil }
+            return try AppDatabase.recordingRevision(key.meetingID, in: db)
         }
-        if let pending = try await store.pendingSplit(), pending.meetCommitted {
-            try? await store.finishSplit(pending.operation, meetCommitted: true)
+        if let pending = try await store.pendingSplit(), pending.appCommitted {
+            try? await store.finishSplit(pending.operation, appCommitted: true)
         }
         guard let revision, !Self.affects(try await store.pendingSplit(), meeting: key.meetingID) else {
-            throw MeetReadError.invalid(MeetDatabase.editInProgress)
+            throw CardReadError.invalid(AppDatabase.editInProgress)
         }
         guard revision == transcript.revision else { throw MeetingAudioError.invalidAssignment }
         let run = try await store.analysisRun(for: key.meetingID)
@@ -1118,11 +1118,11 @@ extension MeetingRecording {
         guard let store else { throw MeetingAudioError.unavailable }
         if !receivedMeetingEditsEnabled {
             guard try await !database.isReceivedSyncMeeting(RecordingNote.id(id)) else {
-                throw MeetReadError.invalid(TrimRules.foreignReason)
+                throw CardReadError.invalid(TrimRules.foreignReason)
             }
         }
         guard !resetting, !deleting.contains(id), !editingSpeaker, !editingRecording else {
-            throw MeetReadError.invalid(MeetDatabase.editInProgress)
+            throw CardReadError.invalid(AppDatabase.editInProgress)
         }
         editingRecording = true
         defer {
@@ -1131,14 +1131,14 @@ extension MeetingRecording {
             schedulePieceExpiry(in: store)
         }
         if let basis {
-            let revision = try await database.writer.read { try MeetDatabase.recordingRevision(id, in: $0) }
+            let revision = try await database.writer.read { try AppDatabase.recordingRevision(id, in: $0) }
             guard revision == basis.revision, try await store.analysisRun(for: id).key == basis.key else {
-                throw MeetReadError.invalid(MeetDatabase.recordingChanged)
+                throw CardReadError.invalid(AppDatabase.recordingChanged)
             }
             if let expectedParts = basis.partsSignature, !expectedParts.isEmpty {
                 let currentParts = try await store.partsSignature(for: id)
                 guard currentParts == expectedParts else {
-                    throw MeetReadError.invalid(MeetDatabase.recordingChanged)
+                    throw CardReadError.invalid(AppDatabase.recordingChanged)
                 }
             }
         }
@@ -1148,25 +1148,25 @@ extension MeetingRecording {
             case .available(let first, let second, let people): undo = (first, second, people)
             case .unavailable(let reason):
                 problem = reason
-                throw MeetReadError.invalid(reason)
-            case .notSplit: throw MeetReadError.notFound
+                throw CardReadError.invalid(reason)
+            case .notSplit: throw CardReadError.notFound
             }
         }
         let source = undo?.first ?? id
         let parts = [source] + (undo.map { [$0.second] } ?? [])
-        guard !parts.contains(where: deleting.contains) else { throw MeetReadError.invalid(MeetDatabase.editInProgress) }
+        guard !parts.contains(where: deleting.contains) else { throw CardReadError.invalid(AppDatabase.editInProgress) }
         let position = try await store.recordingEditPosition(source)
         for part in parts {
             let processing = part == source ? position.processing : try await store.recordingEditPosition(part).processing
             guard !processing, try await store.analysisRun(for: part).status == .complete else {
                 problem = Self.processingReason
-                throw MeetReadError.invalid(Self.processingReason)
+                throw CardReadError.invalid(Self.processingReason)
             }
             try await database.migratePromiseQuoteSources(using: store, recordingID: part)
         }
         if let undo, try await store.partProcessedAgainSinceSplit(undo.first, undo.second) {
-            problem = MeetDatabase.splitPartProcessedAgain
-            throw MeetReadError.invalid(MeetDatabase.splitPartProcessedAgain)
+            problem = AppDatabase.splitPartProcessedAgain
+            throw CardReadError.invalid(AppDatabase.splitPartProcessedAgain)
         }
         let operation = UUID(), target = UUID()
         let second: UUID?
@@ -1191,7 +1191,7 @@ extension MeetingRecording {
                 edit = try await store.restorePiece(piece, to: id, operation: operation, now: now,
                                                     editedAt: editedAt, writer: writer)
             case .undoSplit:
-                guard let undo else { throw MeetReadError.notFound }
+                guard let undo else { throw CardReadError.notFound }
                 edit = try await store.mergeRecording(undo.first, undo.second, people: undo.people, operation: operation,
                                                       now: now, editedAt: editedAt, writer: writer)
             }
@@ -1200,7 +1200,7 @@ extension MeetingRecording {
             problem = Self.rejectedEdit
             throw error
         }
-        guard try await completeRecordingEdit(edit, in: store) else { throw MeetReadError.invalid(Self.rejectedEdit) }
+        guard try await completeRecordingEdit(edit, in: store) else { throw CardReadError.invalid(Self.rejectedEdit) }
         let updated = [source] + (second.map { [$0] } ?? [])
         for recording in updated { transcriptVersions[recording, default: 0] += 1 }
         scheduleUpdate(updated)
@@ -1216,13 +1216,13 @@ extension MeetingRecording {
     }
 
     private func completeRecordingEdit(_ edit: PendingSplit, in store: MeetingStore) async throws -> Bool {
-        if edit.meetCommitted {
-            do { try await store.finishSplit(edit.operation, meetCommitted: true) }
+        if edit.appCommitted {
+            do { try await store.finishSplit(edit.operation, appCommitted: true) }
             catch { problem = "The edit was saved. Reopen Since to finish cleaning up the recording." }
             return true
         }
         do {
-            guard !edit.meetRejected else { throw MeetReadError.notFound }
+            guard !edit.appRejected else { throw CardReadError.notFound }
             try await database.applyRecordingEdit(edit, in: store, calendar: calendarContext,
                                                   showVoiceNames: settings.voiceNamingEnabled,
                                                   receivedMeetingEditsEnabled: receivedMeetingEditsEnabled)
@@ -1235,12 +1235,12 @@ extension MeetingRecording {
                 problem = Self.editFinishesLater
                 throw EditFinishesLater()
             }
-            try await store.finishSplit(edit.operation, meetCommitted: false)
+            try await store.finishSplit(edit.operation, appCommitted: false)
             try await database.clearRecordingEdit(edit.operation)
             problem = Self.rejectedEdit
             return false
         }
-        do { try await store.finishSplit(edit.operation, meetCommitted: true) }
+        do { try await store.finishSplit(edit.operation, appCommitted: true) }
         catch { problem = "The edit was saved. Reopen Since to finish cleaning up the recording." }
         return true
     }
@@ -1287,7 +1287,7 @@ extension MeetingRecording {
                 var slept = false
                 do {
                     let pending = try await store.pendingExpiredPieces()
-                    let pendingCleanup = try await store.pendingSplit()?.meetCommitted == true
+                    let pendingCleanup = try await store.pendingSplit()?.appCommitted == true
                     let hasPendingDeletes = try await !(self?.pendingEngineDeletions(in: store).isEmpty ?? true)
                     let now = Date().timeIntervalSince1970
                     let (deadline, hasPendingErasures) = try await database.writer.read { db -> (Double?, Bool) in

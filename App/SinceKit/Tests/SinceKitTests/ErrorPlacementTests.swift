@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Every owner write reports its error where it was made, limits show before
 /// submit, refused edits keep the draft, and stopped observations say so.
@@ -231,7 +231,7 @@ import XCTest
     }
 
     func testComposerSavesTheDescriptionInTheDatabase() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let promises = PromisesModel(store: DatabasePromisesStore(database: db), timeZone: .gmt, now: { SpacesPreview.now })
         promises.startNew()
         promises.editDraft { $0.title = "Send the deck"; $0.personName = "Robin"; $0.description = "Line one\n**bold**" }
@@ -266,12 +266,12 @@ import XCTest
     // MARK: Limits before submit
 
     func testLimitCaptionShowsNearTheLimit() {
-        XCTAssertNil(MeetLimitCaption.text(count: 53, limit: 60))
-        XCTAssertEqual(MeetLimitCaption.text(count: 54, limit: 60), "54/60")
-        XCTAssertEqual(MeetLimitCaption.text(count: 60, limit: 60), "60 characters max")
-        XCTAssertEqual(MeetLimitCaption.text(count: 4000, limit: 4000), "4000 characters max")
-        XCTAssertEqual(MeetLimitCaption.text(count: 76, limit: 60), "76/60", "over the limit in a sheet field")
-        XCTAssertEqual("abcdef".meetCapped(3), "abc")
+        XCTAssertNil(DSLimitCaption.text(count: 53, limit: 60))
+        XCTAssertEqual(DSLimitCaption.text(count: 54, limit: 60), "54/60")
+        XCTAssertEqual(DSLimitCaption.text(count: 60, limit: 60), "60 characters max")
+        XCTAssertEqual(DSLimitCaption.text(count: 4000, limit: 4000), "4000 characters max")
+        XCTAssertEqual(DSLimitCaption.text(count: 76, limit: 60), "76/60", "over the limit in a sheet field")
+        XCTAssertEqual("abcdef".dsCapped(3), "abc")
     }
 
     // MARK: Observation errors

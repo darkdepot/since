@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 private func token(_ text: String, _ start: Int64, _ duration: Int64) -> TimedWord {
     TimedWord(text: text, span: Span(start, start + duration)!)

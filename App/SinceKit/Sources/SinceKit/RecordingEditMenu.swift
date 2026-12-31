@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprMeetings
+import SinceMeetings
 
 /// What a recording card's «…» menu and Summary tab show about its split and trims.
 struct RecordingEditState: Equatable, Sendable {
@@ -22,23 +22,23 @@ struct RecordingEditState: Equatable, Sendable {
     static let none = RecordingEditState()
 
     /// «Undo split» only on a part, «Restore trimmed…» only with stored pieces.
-    @MainActor func menuItems(undoSplit: @escaping () -> Void, restoreTrimmed: @escaping () -> Void) -> [MeetGlassMenuItem] {
-        var items: [MeetGlassMenuItem] = []
+    @MainActor func menuItems(undoSplit: @escaping () -> Void, restoreTrimmed: @escaping () -> Void) -> [DSGlassMenuItem] {
+        var items: [DSGlassMenuItem] = []
         if let undo {
-            var item = MeetGlassMenuItem(id: "recording-undo-split", title: "Undo split", icon: .copy, lucide: "undo-2",
+            var item = DSGlassMenuItem(id: "recording-undo-split", title: "Undo split", icon: .copy, lucide: "undo-2",
                                          action: undoSplit)
             if case .unavailable(let reason) = undo { item.enabled = false; item.reason = reason }
             items.append(item)
         }
         if hasPieces {
-            items.append(MeetGlassMenuItem(id: "recording-restore-trimmed", title: "Restore trimmed…", icon: .copy,
+            items.append(DSGlassMenuItem(id: "recording-restore-trimmed", title: "Restore trimmed…", icon: .copy,
                                            lucide: "rotate-ccw", action: restoreTrimmed))
         }
         return items
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static func recordingEditState(recording: UUID, now: Date, in db: Database) throws -> RecordingEditState {
         guard try db.tableExists("recordingEdits") else { return .none }
         var state = RecordingEditState(recordingID: recording)
@@ -120,7 +120,7 @@ struct TrimmedPieceRow: Equatable, Identifiable, Sendable {
         case .after: "End of recording"
         case nil: "Part of recording"
         }
-        let length = MeetDuration.text(microseconds: durationUS) + (hasSpeech ? "" : ", no speech")
+        let length = DurationFormat.text(microseconds: durationUS) + (hasSpeech ? "" : ", no speech")
         let cut = expiresAt.addingTimeInterval(-CutPiece.retention)
         return TrimmedPieceRow(id: id, title: place + " · " + length,
                                detail: "Cut " + date(cut) + " · Deleted on " + date(expiresAt))
@@ -140,10 +140,10 @@ struct TrimmedPieceRow: Equatable, Identifiable, Sendable {
     /// The last piece came back: the sheet has nothing left to show.
     @ObservationIgnored var onEmpty: () -> Void = {}
     @ObservationIgnored private let controller: MeetingRecording
-    @ObservationIgnored private let database: MeetDatabase
+    @ObservationIgnored private let database: AppDatabase
     @ObservationIgnored private let date: (Date) -> String
 
-    init(recordingID: UUID, controller: MeetingRecording, database: MeetDatabase, date: @escaping (Date) -> String) {
+    init(recordingID: UUID, controller: MeetingRecording, database: AppDatabase, date: @escaping (Date) -> String) {
         self.recordingID = recordingID; self.controller = controller; self.database = database; self.date = date
     }
 
@@ -180,7 +180,7 @@ struct TrimmedPieceRow: Equatable, Identifiable, Sendable {
         } catch {
             // A refused edit already explains itself in the recording error dialog.
             if controller.problem == nil {
-                if case MeetReadError.invalid(let text) = error { self.error = text } else { self.error = Self.failed }
+                if case CardReadError.invalid(let text) = error { self.error = text } else { self.error = Self.failed }
             }
         }
         restoring = nil
@@ -191,9 +191,9 @@ struct TrimmedPieceRow: Equatable, Identifiable, Sendable {
     }
 }
 
-extension MeetModel {
+extension AppModel {
     /// «Undo split» and «Restore trimmed…» for the open card; empty for other cards.
-    func recordingEditActions(for note: NoteFeedItem) -> [MeetGlassMenuItem] {
+    func recordingEditActions(for note: NoteFeedItem) -> [DSGlassMenuItem] {
         let editsEnabled = recordings?.receivedMeetingEditsEnabled ?? ItemSync.enabled
         guard editsEnabled || note.recording?.isReceivedSync != true else { return [] }
         let state = selectedRecordingEdits
@@ -230,7 +230,7 @@ extension MeetModel {
                 }
             } catch {
                 guard controller.problem == nil else { return }
-                if case MeetReadError.invalid(let text) = error { controller.problem = text }
+                if case CardReadError.invalid(let text) = error { controller.problem = text }
                 else { controller.problem = MeetingRecording.rejectedEdit }
             }
         }

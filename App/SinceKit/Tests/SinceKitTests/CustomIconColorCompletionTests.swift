@@ -1,6 +1,6 @@
 import AppKit
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class CustomIconColorCompletionTests: XCTestCase {
     func testOpenOnCalendarThenPickStarThenCompleteColorKeepsStar() async throws {
@@ -28,7 +28,7 @@ import XCTest
             try await session.model.respondToAgent($0, calendars: calendars)
         }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: session.database, now: { session.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: session.database, now: { session.now }, timeZone: .gmt, socketDirectory: directory)
         let id = session.id.uuidString
         let saved = try await Task.detached {
             try server.call("update_meeting", ["meeting": id, "icon": "star", "iconColor": "teal"])
@@ -52,12 +52,12 @@ import XCTest
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]),
             preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
         await calendars.refresh()
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
         model.configureMeetings(calendars)
         model.selectedID = event.meetingID
         XCTAssertNotNil(model.selectedNote)
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), select: model.setCardIcon)
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), select: model.setCardIcon)
         let before = try db.meetingSnapshot()
         picker.setColor(.red)
         XCTAssertEqual(try db.meetingSnapshot(), before, "Choosing a pending color must not create an otherwise undecorated live card")
@@ -80,10 +80,10 @@ import XCTest
 /// The picker stays at its initial Calendar value throughout each session.
 @MainActor private final class ColorCompletionSession {
     let now = calendarDate("2026-11-11T12:00:00Z")
-    let database: MeetDatabase
+    let database: AppDatabase
     let id: UUID
-    let model: MeetModel
-    let picker: MeetNoteIconPicker
+    let model: AppModel
+    let picker: DSNoteIconPicker
     let controller = NoteIconColorPanel()
     let window: NSWindow
     let panel: NSColorPanel
@@ -91,16 +91,16 @@ import XCTest
     private let suite = "test-icon-color-completion-" + UUID().uuidString
 
     init() async throws {
-        database = try MeetDatabase(url: nil, profileColor: { .teal })
+        database = try AppDatabase(url: nil, profileColor: { .teal })
         id = try XCTUnwrap(database.save(recording: syntheticRecord("completion", "2026-11-11T10:00:00"), transcript: "Text")).id
         try database.updateCard(id, icon: .lucide("calendar", color: .teal))
         let date = now
-        model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now), now: { date })
+        model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(now), now: { date })
         let noteID = id
         await model.waitForNotes { $0.contains { $0.id == noteID } }
         model.selectedID = id
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), currentIcon: "lucide:calendar:teal",
+        picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), currentIcon: "lucide:calendar:teal",
                                    tileColor: .teal, select: model.setCardIcon)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 412, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false

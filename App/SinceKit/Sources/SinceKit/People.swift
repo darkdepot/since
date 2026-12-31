@@ -38,7 +38,7 @@ public struct Person: Identifiable, Equatable, Sendable {
     public var displayName: String { name ?? contactEmail ?? "Unnamed person" }
     public var hasName: Bool { name != nil }
     /// One rule for every avatar (`MeetInitials`).
-    public var initials: String { MeetInitials.of(displayName) }
+    public var initials: String { NameInitials.of(displayName) }
     /// Stable key for the avatar color: the same person keeps it across screens and launches.
     public var colorKey: String { email.isEmpty ? id.uuidString : email }
     public func matches(email address: String) -> Bool { email == PersonEmail.normalize(address) }
@@ -50,7 +50,7 @@ public struct Person: Identifiable, Equatable, Sendable {
 
 /// Avatar initials, one rule everywhere: Linear-style first letters of the first and
 /// last word («Nora Quill» → NQ, «Speaker 2» → S2), one letter for a single word or an email.
-public enum MeetInitials {
+public enum NameInitials {
     public static func of(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.contains(where: \.isWhitespace), let at = trimmed.firstIndex(of: "@") {
@@ -295,10 +295,10 @@ public enum PersonPageTab: String, CaseIterable, Sendable { case meetings = "Mee
     public var sort: PeopleListSort = .lastMet
     public private(set) var editError: String?
     /// The window's undo (⌘Z and the toast); nil records nothing.
-    @ObservationIgnored public var undo: MeetUndo?
+    @ObservationIgnored public var undo: AppUndo?
     /// Counts store changes (people, links, photos): screens that read people through closures key on it.
     public private(set) var revision = 0
-    public var timeFormat: MeetTimeFormat = .twentyFourHour
+    public var timeFormat: TimeFormat = .twentyFourHour
     private let now: () -> Date
     public var timeZone: TimeZone
 
@@ -311,7 +311,7 @@ public enum PersonPageTab: String, CaseIterable, Sendable { case meetings = "Mee
     }
     /// The window's model; `attachDatabase` replaces the empty store with `DatabasePeopleStore`.
     static func app() -> PeopleModel { PeopleModel(store: InMemoryPeopleStore(), timeZone: .current, now: Date.init, followsDatabase: true) }
-    func attachDatabase(_ database: MeetDatabase?) {
+    func attachDatabase(_ database: AppDatabase?) {
         guard followsDatabase, let database, !(store is DatabasePeopleStore) else { return }
         store.onChange = nil
         let attached = DatabasePeopleStore(database: database, context: context)
@@ -473,10 +473,10 @@ public enum PersonPageTab: String, CaseIterable, Sendable { case meetings = "Mee
     }
     func time(_ date: Date) -> String { format(date, timeFormat.pattern("HH:mm")) }
     /// List «Last met»: «Today», «Yesterday», «3d ago», «2w ago» (exact date on hover).
-    func relative(_ date: Date) -> String { MeetRelativeDate.short(date, now: now(), calendar: calendar) }
+    func relative(_ date: Date) -> String { RelativeDate.short(date, now: now(), calendar: calendar) }
     /// «12 meetings · 9 h», «1 meeting», «3 meetings · 45 min».
     static func totalLine(_ stats: PersonMeetingStats) -> String {
-        let count = MeetCount.meetings(stats.total)
+        let count = CountFormat.meetings(stats.total)
         guard stats.total > 1, stats.duration >= 60 else { return count }
         let minutes = Int((stats.duration / 60).rounded())
         return count + " · " + (minutes >= 60 ? "\(Int((Double(minutes) / 60).rounded())) h" : "\(minutes) min")
@@ -484,7 +484,7 @@ public enum PersonPageTab: String, CaseIterable, Sendable { case meetings = "Mee
 }
 
 /// English counts for labels and VoiceOver: «1 meeting», «3 meetings», «1 person», «2 people».
-enum MeetCount {
+enum CountFormat {
     static func phrase(_ count: Int, _ singular: String, _ plural: String? = nil) -> String {
         "\(count) " + (count == 1 ? singular : plural ?? singular + "s")
     }

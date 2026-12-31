@@ -3,15 +3,15 @@ import Foundation
 import GRDB
 import os
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 @MainActor final class RecordingEditTests: XCTestCase {
-    var retainedDatabases: [MeetDatabase] = []
+    var retainedDatabases: [AppDatabase] = []
     func testMarkerKeepsTheOldCardReadableAndRejectsOwnerAndAgentWrites() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let source = UUID(), target = UUID(), op = UUID()
         let card = RecordingNote.id(source)
         try await db.beginRecording(source, for: nil, at: Date())
@@ -48,7 +48,7 @@ extension RecordingEditTests {
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
         let directory = root.appending(path: "Whispr")
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: directory))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: directory))
         let recorder = try await store.createRecording()
         let id = recorder.id
         for ch in [Channel.mic, .remote] {
@@ -70,7 +70,7 @@ extension RecordingEditTests {
             }
         }
         try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         try await db.beginRecording(id, for: nil, at: start)
         try await db.attachRecording(id)
         let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()
@@ -88,27 +88,27 @@ extension RecordingEditTests {
     struct Fixture {
         let root: URL
         let id: UUID
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let controller: MeetingRecording
-        let agent: MeetMCPServer
+        let agent: MCPServer
         var card: UUID { RecordingNote.id(id) }
 
         @MainActor init(root: URL, id: UUID, failAt: WritePoint? = nil, probe: WriteProbe? = nil) async throws {
             self.root = root
             self.id = id
             let file = root.appending(path: "meet.sqlite")
-            db = try MeetDatabase(url: file)
+            db = try AppDatabase(url: file)
             let effectiveProbe: WriteProbe = probe ?? { _, event in
                 if event == failAt { throw MeetingAudioError.unavailable }
             }
-            store = try await MeetingStore.open(in: LocalCallsDirectory(root: root.appending(path: "Whispr")),
+            store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Whispr")),
                                                  outputs: PlaybackOutputs(), probe: effectiveProbe)
             let settings = RecordingSettings(root: root.appending(path: "Whispr"),
                                              preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
                                              models: SpeechModels(inspect: { [] }, prepare: { _ in }))
             controller = MeetingRecording(database: db, settings: settings)
-            agent = MeetMCPServer(url: file, socketDirectory: root)
+            agent = MCPServer(url: file, socketDirectory: root)
         }
 
         @MainActor func launch(queue: ProcessingQueue? = nil) async throws -> Task<Void, Never> {
@@ -150,7 +150,7 @@ extension RecordingEditTests {
     static func wait(_ condition: () throws -> Bool) async throws {
         let deadline = ContinuousClock.now + .seconds(10)
         while try !condition() {
-            guard ContinuousClock.now < deadline else { throw MeetReadError.invalid("Timeout waiting for state") }
+            guard ContinuousClock.now < deadline else { throw CardReadError.invalid("Timeout waiting for state") }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
@@ -256,7 +256,7 @@ extension RecordingEditTests {
     }
 
     func testAgentHasNoAudioOrEditTool() {
-        let names = MeetMCPServer.tools.compactMap { $0["name"] as? String }
+        let names = MCPServer.tools.compactMap { $0["name"] as? String }
         XCTAssertTrue(names.contains("get_transcript"))
         XCTAssertFalse(names.contains { name in ["split", "trim", "restore", "audio", "piece"].contains { name.contains($0) } })
     }
@@ -287,7 +287,7 @@ extension RecordingEditTests {
                                             transcript: "Other meeting"))
         let next = UUID()
         try await f.db.markRecordingEdit(UUID(), source: f.id, second: next)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(f.db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(f.db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: f.controller)
         XCTAssertFalse(model.feedLoaded)
         // The fixture already holds the catalog lease, so the first attempt fails.
@@ -357,14 +357,14 @@ extension RecordingEditTests {
             }
             if stage == 2 {
                 do {
-                    try await f.store.finishSplit(op, meetCommitted: true)
+                    try await f.store.finishSplit(op, appCommitted: true)
                     XCTFail("Expected interrupted cleanup")
                 } catch { XCTAssertEqual(error as? MeetingAudioError, .unavailable) }
                 XCTAssertTrue(try f.read(2).contains("AmberPine"))
             }
             try await f.close()
             let fresh = try await Fixture(root: f.root, id: f.id)
-            let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(fresh.db),
+            let model = AppModel(source: ImportSource([[]]), databaseResult: .success(fresh.db),
                                   preferences: MemoryFeedPreferences(.distantPast), recordings: fresh.controller)
             let task = try await fresh.launch()
             try await Self.wait { model.feedLoaded }
@@ -615,7 +615,7 @@ extension RecordingEditTests {
             XCTFail("Uncommitted engine review should not be returned while Meet lock is held")
         } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
         try await f.db.applyRecordingEdit(edit, in: f.store)
-        try await f.store.finishSplit(op, meetCommitted: true)
+        try await f.store.finishSplit(op, appCommitted: true)
         let loaded = try await f.controller.transcript(for: f.id)
         let text = loaded.lines.map(\.turn.text).joined(separator: " ")
         XCTAssertFalse(text.contains("AmberPine"))
@@ -823,7 +823,7 @@ extension RecordingEditTests {
         try assertErased(["TealForest", "RubyShore", Self.marker, "NewCoveSummary"],
                          in: [before, after, trimmed, XCTUnwrap(f.db.fileURL)])
         XCTAssertTrue(try f.read(1).contains("AmberPine"))
-        let copy = try MeetDatabase(readOnlyAt: before)
+        let copy = try AppDatabase(readOnlyAt: before)
         XCTAssertTrue(try XCTUnwrap(copy.note(f.card)).transcript.contains("AmberPine"))
         let ids = try await f.store.closedMeetingIDs()
         XCTAssertEqual(ids, [f.id])
@@ -875,7 +875,7 @@ extension RecordingEditTests {
                 try turn.execute(arguments: [run, "remote-\(n)", time, time + 500_000, text])
             }
         }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(f.db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(f.db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: f.controller)
         let task = try await f.launch()
         defer { task.cancel() }
@@ -900,13 +900,13 @@ extension RecordingEditTests {
         let f = try await fixture()
         let legacy = f.root.appending(path: "meet.sqlite.before-v25-recording-edits-" + UUID().uuidString)
         let copy = try DatabaseQueue(path: legacy.path)
-        try MeetDatabase.migrator.migrate(copy, upTo: "v24-recording-continuations")
+        try AppDatabase.migrator.migrate(copy, upTo: "v24-recording-continuations")
         let original = try XCTUnwrap(f.db.note(f.card))
         let oldSummary = try XCTUnwrap(f.db.summary(f.card))
         try await copy.write { db in
             try db.execute(sql: "INSERT INTO notes(id,plaudID,title,start,transcript) VALUES (?,?,?,?,?)",
                            arguments: [original.id.uuidString, original.plaudID, original.title, original.start, original.transcript])
-            try MeetDatabase.store(oldSummary, in: db)
+            try AppDatabase.store(oldSummary, in: db)
         }
         try copy.close()
         let task = try await f.launch()
@@ -1022,13 +1022,13 @@ extension RecordingEditTests {
         probeState.withLock { $0.holdPieceA = false }
         try await Self.wait {
             let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
-            let meetDone = try f.db.writer.read { db in
+            let appDone = try f.db.writer.read { db in
                 let pieceState = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                      arguments: [pieceA.uuidString])
                 let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
                 return pieceState == "erased" && erasures == 0
             }
-            return engineEmpty && meetDone
+            return engineEmpty && appDone
         }
         let finalProbe = probeState.withLock { ($0.pieceBDone, $0.extraFailsAfterRelease) }
         XCTAssertTrue(finalProbe.0)
@@ -1260,13 +1260,13 @@ extension RecordingEditTests {
         probeState.withLock { $0.holdPieceA = false }
         try await Self.wait {
             let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
-            let meetDone = try f.db.writer.read { db in
+            let appDone = try f.db.writer.read { db in
                 let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                  arguments: [pieceA.uuidString])
                 let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
                 return stateA == "erased" && erasures == 0
             }
-            return engineEmpty && meetDone
+            return engineEmpty && appDone
         }
 
         let probeSummary = probeState.withLock { ($0.pieceAFailed, $0.pieceBDone, $0.pieceCDone) }
@@ -1317,7 +1317,7 @@ extension RecordingEditTests {
         let pending = try await f.store.pendingSplit()
         XCTAssertEqual(pending?.source, f.id)
         XCTAssertEqual(pending?.meetingID, second)
-        XCTAssertEqual(pending?.meetCommitted, true)
+        XCTAssertEqual(pending?.appCommitted, true)
         let firstTranscript = try await f.controller.transcript(for: f.id)
         let secondTranscript = try await f.controller.transcript(for: second)
         XCTAssertTrue(firstTranscript.lines.map(\.turn.text).joined(separator: " ").contains("AmberPine"))
@@ -1335,7 +1335,7 @@ extension RecordingEditTests {
         shouldFail.withLock { $0 = true }
         let secondChild = try await f.controller.editRecording(second, .split(at: 200_000))
         let pendingSecond = try await f.store.pendingSplit()
-        XCTAssertEqual(pendingSecond?.meetCommitted, true)
+        XCTAssertEqual(pendingSecond?.appCommitted, true)
 
         shouldFail.withLock { $0 = false }
         let firstChild = try await f.controller.editRecording(f.id, .split(at: 200_000))
@@ -1439,7 +1439,7 @@ extension RecordingEditTests {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         addTeardownBlock { try? fm.removeItem(at: root) }
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root.appending(path: "Whispr")))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Whispr")))
         let recorder = try await store.createRecording()
         let id = recorder.id
         for ch in [Channel.mic, .remote] {
@@ -1475,7 +1475,7 @@ extension RecordingEditTests {
             try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-5','remote',2600000,2680000,7,'IvoryPeak',0,1)", arguments: [run])
         }
         try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         try await db.beginRecording(id, for: nil, at: Self.start)
         try await db.attachRecording(id)
         let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()
@@ -1615,14 +1615,14 @@ extension RecordingEditTests {
         // Wait for at least two failed attempts on A so the first pass's finishRecordingErasures has definitely completed.
         try await Self.wait {
             let probeHit = probeState.withLock { $0.pieceAFails >= 2 && $0.pieceBDone }
-            let meetState = try f.db.writer.read { db -> Bool in
+            let appState = try f.db.writer.read { db -> Bool in
                 let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                  arguments: [pieceB.uuidString])
                 let stateD = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                  arguments: [pieceD.uuidString])
                 return stateB == "erased" && stateD == "hidden"
             }
-            return probeHit && meetState
+            return probeHit && appState
         }
 
         // Real audio deletion failure on A must still surface cleanupWarning even while B waits for transcript.
@@ -1674,13 +1674,13 @@ extension RecordingEditTests {
         probeState.withLock { $0.holdPieceA = false }
         try await Self.wait {
             let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
-            let meetDone = try f.db.writer.read { db in
+            let appDone = try f.db.writer.read { db in
                 let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                  arguments: [pieceA.uuidString])
                 let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
                 return stateA == "erased" && erasures == 0
             }
-            return engineEmpty && meetDone
+            return engineEmpty && appDone
         }
         try assertErased(["AmberPine", "RubyShore", Self.marker], in: [afterA, XCTUnwrap(f.db.fileURL)])
         let copyFinal = try DatabaseQueue(path: afterA.path)
@@ -1810,13 +1810,13 @@ extension RecordingEditTests {
         failDeletion.withLock { $0 = false }
         try await Self.wait {
             let engineEmpty = try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }
-            let meetDone = try f.db.writer.read { db in
+            let appDone = try f.db.writer.read { db in
                 let stateA = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
                                                  arguments: [pieceA.uuidString])
                 let erasures = try Int.fetchOne(db, sql: "SELECT count(*) FROM recordingErasures")
                 return stateA == "erased" && erasures == 0
             }
-            return engineEmpty && meetDone
+            return engineEmpty && appDone
         }
         try assertErased(["AmberPine", Self.marker], in: [before, XCTUnwrap(f.db.fileURL)])
         task.cancel()

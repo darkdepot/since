@@ -3,7 +3,7 @@ import ImageIO
 import UniformTypeIdentifiers
 import CryptoKit
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 actor FaviconStub: FaviconTransport {
     var requests: [URL] = []

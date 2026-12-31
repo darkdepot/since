@@ -1,10 +1,10 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class CardWriteConcurrencyTests: XCTestCase {
     func testMainActorRemainsResponsiveWhileLargeReconcileTransactionIsPending() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = calendarDate("2026-11-11T12:00:00Z")
         let events = (0..<3000).map { meetingEvent("large-\($0)", now.addingTimeInterval(-3600), title: "Meeting \($0)") }
         let entered = expectation(description: "reconcile transaction entered")
@@ -13,7 +13,7 @@ import GRDB
         try await db.writer.write { database in
             let insert = try database.makeStatement(sql: "INSERT INTO meetings(id,calendarItemExternalID,calendarID,title,start,end) VALUES (?,?,?,?,?,?)")
             for event in events {
-                let meeting = MeetMeeting(event: event)
+                let meeting = CalendarMeeting(event: event)
                 try insert.execute(arguments: [meeting.id.uuidString, event.calendarItemExternalID, event.calendarID, event.title, meeting.start, meeting.end])
             }
             database.add(function: DatabaseFunction("hold_reconcile", argumentCount: 0) { _ in gate.hold(); return 0 })
@@ -39,7 +39,7 @@ import GRDB
     }
 
     func testQueuedCardChangesNotifyOnMainActorAfterCommitInOrderAndCancellationReleasesQueue() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = calendarDate("2026-11-11T12:00:00Z")
         let a = try XCTUnwrap(db.save(recording: PlaudRecording(id: "ordered-a", name: "a", start: now, duration: 60), transcript: "a"))
         let b = try XCTUnwrap(db.save(recording: PlaudRecording(id: "ordered-b", name: "b", start: now, duration: 60), transcript: "b"))

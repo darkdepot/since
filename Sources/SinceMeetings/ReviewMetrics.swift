@@ -1,13 +1,13 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// Local owner commands use a separate SQLite connection. They do not acquire the
 /// recording lease, run recovery or inspect transcript, people or audio content.
 public struct ReviewMetrics: Sendable {
     private let catalog: URL
 
-    public init(in directory: LocalCallsDirectory) {
+    public init(in directory: EngineDirectory) {
         catalog = directory.root.appending(path: "localcalls.sqlite")
     }
 

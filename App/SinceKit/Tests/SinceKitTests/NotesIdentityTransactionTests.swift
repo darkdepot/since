@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesIdentityTransactionTests: XCTestCase {
     func testTypingIsBlockedDuringIdentityCommitAndReloadedUnderTheNewCardWithoutDuplication() async throws {
@@ -12,7 +12,7 @@ import GRDB
         try await exerciseIdentityChange(rollback: true)
     }
     private func exerciseIdentityChange(rollback: Bool) async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let from = UUID(), to = UUID()
         try model.setBody("source", for: from)
         try model.setBody("target", for: to)

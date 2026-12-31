@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// A Russian query word finds its other case and number forms.
 @MainActor final class WordFormSearch358Tests: XCTestCase {
@@ -12,7 +12,7 @@ import XCTest
 
     func testEveryFormIsFoundInTitleTranscriptNotesDescriptionAndByClaude() throws {
         for (query, form) in pairs {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let title = try XCTUnwrap(db.save(recording: syntheticRecord("title", "2026-11-01T08:00:00", title: "Остров Кян: \(form)"), transcript: "тишина"))
             let transcript = try XCTUnwrap(db.save(recording: syntheticRecord("transcript", "2026-11-02T08:00:00"), transcript: "говорили про \(form) вчера"))
             let notes = try XCTUnwrap(db.save(recording: syntheticRecord("notes", "2026-11-03T08:00:00"), transcript: "тишина"))
@@ -43,7 +43,7 @@ import XCTest
     }
 
     func testOldQueriesStillMatchAndUnrelatedWordsStayOut() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let plan = try XCTUnwrap(db.save(recording: syntheticRecord("plan", "2026-11-01T08:00:00", title: "Планы на 2026"), transcript: "Lighthouse plans"))
         let payment = try XCTUnwrap(db.save(recording: syntheticRecord("payment", "2026-11-02T08:00:00", title: "Платёж"), transcript: "договор подписан"))
         let road = try XCTUnwrap(db.save(recording: syntheticRecord("road", "2026-11-03T08:00:00", title: "Дорогу ремонтируют"), transcript: "тишина"))
@@ -59,7 +59,7 @@ import XCTest
     }
 
     func testWholeFoundFormIsHighlightedAndTheExactFormRanksFirst() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let island = try XCTUnwrap(db.save(recording: syntheticRecord("island", "2026-11-01T08:00:00",
             title: "Остров Кян: обсерватория, волонтёры и правила связи"), transcript: "Волонтёрам нужна обсерватория"))
         let exact = try XCTUnwrap(db.save(recording: syntheticRecord("exact", "2026-11-02T08:00:00", title: "Сводка"),
@@ -82,7 +82,7 @@ import XCTest
     }
 
     /// The Claude (MCP) search_meetings read, as MeetMCPServer calls it.
-    private func claude(_ db: MeetDatabase, _ query: String) throws -> [NoteSearchResult] {
+    private func claude(_ db: AppDatabase, _ query: String) throws -> [NoteSearchResult] {
         try db.search(query, from: nil, to: nil, after: nil, limit: 100,
                       includeSummaries: true, includeNotes: true, includeDocuments: true).results
     }

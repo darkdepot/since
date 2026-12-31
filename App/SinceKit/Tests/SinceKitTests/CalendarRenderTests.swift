@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class CalendarRenderTests: XCTestCase {
     func model(_ access: CalendarAccess, events: [CalendarEvent] = []) async -> CalendarModel {
@@ -22,7 +22,7 @@ import PDFKit
         }
     }
     func testHomeAccessStatesAndFirstLaunchRenderActualActionsInBothThemes() async throws {
-        let feed = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
+        let feed = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
         for scheme in [ColorScheme.light, .dark] {
             for access in CalendarAccess.allCases {
                 let calendar = await model(access)
@@ -48,8 +48,8 @@ import PDFKit
         for scheme in [ColorScheme.light, .dark] {
             let text = try render(CalendarHomeBlock(model: calendar).frame(width: 668).environment(\.colorScheme, scheme), "coming-up-\(scheme)")
             XCTAssertTrue(text.contains("Coming up")); XCTAssertTrue(text.contains("Tue")); XCTAssertFalse(text.contains("tomorrow")); XCTAssertTrue(text.contains("November")); XCTAssertTrue(text.contains("10"))
-            XCTAssertEqual(MeetUpcomingMeetingRow(event: calendar.days[0].events[0], timeZone: .gmt).timeRange, "09:05 – 10:30")
-            XCTAssertEqual(MeetUpcomingMeetingRow(event: calendar.days[0].events[0], timeZone: TimeZone(identifier: "Etc/GMT-8")!).timeRange, "17:05 – 18:30")
+            XCTAssertEqual(DSUpcomingMeetingRow(event: calendar.days[0].events[0], timeZone: .gmt).timeRange, "09:05 – 10:30")
+            XCTAssertEqual(DSUpcomingMeetingRow(event: calendar.days[0].events[0], timeZone: TimeZone(identifier: "Etc/GMT-8")!).timeRange, "17:05 – 18:30")
             XCTAssertTrue(text.contains("Quarterly marketing planning"), text); XCTAssertFalse(text.contains("No upcoming meetings"))
         }
     }
@@ -178,19 +178,19 @@ import PDFKit
         }
     }
     func testComingUpUsesWonderTokensAndAllSixGalleryStates() throws {
-        XCTAssertEqual(MeetType.title2.size, 22); XCTAssertEqual(MeetType.title2.weight, 600)
-        XCTAssertEqual(MeetType.title2.tracking, -0.396); XCTAssertEqual(MeetType.title2.lineHeight, 28)
-        XCTAssertEqual(MeetType.numeral.size, 28); XCTAssertEqual(MeetType.numeral.weight, 300)
-        XCTAssertEqual(MeetType.footnoteStrong.size, 14); XCTAssertEqual(MeetType.footnoteStrong.weight, 500)
-        XCTAssertEqual(MeetType.caption.size, 13)
-        XCTAssertEqual(MeetRadius.popover, 14); XCTAssertEqual(MeetBorder.hairline, 0.5)
-        XCTAssertEqual(MeetColor.bgSurface.hex(dark: true), "#1a1a1b")
-        XCTAssertEqual(MeetColor.borderSubtle.hex(dark: true), "#ffffff15")
-        XCTAssertEqual(MeetColor.textTertiary.hex(dark: true), "#818283")
-        XCTAssertEqual(MeetColor.textSecondary.hex(dark: true), "#959597")
-        XCTAssertEqual(MeetColor.bgHover.hex(dark: true), "#232325")
-        XCTAssertEqual(MeetColor.textBody.hex(dark: true), "#e3e4e6")
-        let samples = MeetComponentSamples.calendarSamples.filter { $0.family == "Coming Up" }
+        XCTAssertEqual(DSType.title2.size, 22); XCTAssertEqual(DSType.title2.weight, 600)
+        XCTAssertEqual(DSType.title2.tracking, -0.396); XCTAssertEqual(DSType.title2.lineHeight, 28)
+        XCTAssertEqual(DSType.numeral.size, 28); XCTAssertEqual(DSType.numeral.weight, 300)
+        XCTAssertEqual(DSType.footnoteStrong.size, 14); XCTAssertEqual(DSType.footnoteStrong.weight, 500)
+        XCTAssertEqual(DSType.caption.size, 13)
+        XCTAssertEqual(DSRadius.popover, 14); XCTAssertEqual(DSBorder.hairline, 0.5)
+        XCTAssertEqual(DSColor.bgSurface.hex(dark: true), "#1a1a1b")
+        XCTAssertEqual(DSColor.borderSubtle.hex(dark: true), "#ffffff15")
+        XCTAssertEqual(DSColor.textTertiary.hex(dark: true), "#818283")
+        XCTAssertEqual(DSColor.textSecondary.hex(dark: true), "#959597")
+        XCTAssertEqual(DSColor.bgHover.hex(dark: true), "#232325")
+        XCTAssertEqual(DSColor.textBody.hex(dark: true), "#e3e4e6")
+        let samples = DSComponentSamples.calendarSamples.filter { $0.family == "Coming Up" }
         XCTAssertEqual(Set(samples.map(\.id)), Set(["one-day", "today-and-tomorrow", "empty", "connect", "denied", "failed"].map { "Coming Up/" + $0 }))
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let paths = ["DesignSystem/Calendars.swift", "Screens/CalendarScreens.swift", "DesignSystem/Previews/ComponentGallery.swift"]
@@ -208,9 +208,9 @@ import PDFKit
     private func frame(_ id: String, _ frames: [String: CGRect]) throws -> CGRect { try XCTUnwrap(frames[id], id) }
     private func measured<V: View>(_ view: V, _ scheme: ColorScheme) throws -> (frames: [String: CGRect], bitmap: NSBitmapImageRep, text: String) {
         var frames: [String: CGRect] = [:]
-        let measured = view.environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true)
+        let measured = view.environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true)
             .environment(\.colorScheme, scheme).frame(width: 700).fixedSize(horizontal: false, vertical: true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -234,12 +234,12 @@ import PDFKit
     private func pixel(_ bitmap: NSBitmapImageRep, at point: CGPoint) throws -> NSColor {
         try XCTUnwrap(bitmap.colorAt(x: Int(point.x * 2), y: Int(point.y * 2))?.usingColorSpace(.sRGB))
     }
-    private func assertColor(_ bitmap: NSBitmapImageRep, at point: CGPoint, role: MeetColor, over background: MeetColor? = nil, scheme: ColorScheme, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func assertColor(_ bitmap: NSBitmapImageRep, at point: CGPoint, role: DSColor, over background: DSColor? = nil, scheme: ColorScheme, file: StaticString = #filePath, line: UInt = #line) throws {
         let actual = try pixel(bitmap, at: point)
         // A reference swatch goes through the same color-managed renderer as the consumer.
         // Comparing raw sRGB channel values with ImageRenderer's display-space bitmap is invalid.
-        let fill = Color(nsColor: MeetColor.nsColor(hex: try XCTUnwrap(role.hex(dark: scheme == .dark))))
-        let base = background.map { Color(nsColor: MeetColor.nsColor(hex: $0.hex(dark: scheme == .dark)!)) } ?? .clear
+        let fill = Color(nsColor: DSColor.nsColor(hex: try XCTUnwrap(role.hex(dark: scheme == .dark))))
+        let base = background.map { Color(nsColor: DSColor.nsColor(hex: $0.hex(dark: scheme == .dark)!)) } ?? .clear
         let swatch = ImageRenderer(content: Rectangle().fill(fill).background(base).frame(width: 4, height: 4))
         swatch.scale = 2
         let reference = NSBitmapImageRep(cgImage: try XCTUnwrap(swatch.cgImage))
@@ -283,7 +283,7 @@ import PDFKit
         XCTAssertFalse((info["NSCalendarsFullAccessUsageDescription"] as? String ?? "").isEmpty)
         let entitlements = try plist(root.appendingPathComponent("Meet/Meet.entitlements"))
         XCTAssertEqual(entitlements["com.apple.security.personal-information.calendars"] as? Bool, true)
-        XCTAssertEqual(MeetCalendarActions.settingsURL.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
+        XCTAssertEqual(DSCalendarActions.settingsURL.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
         let view = try String(contentsOf: sources.appendingPathComponent("MeetKit/MeetView.swift"))
         XCTAssertTrue(view.contains("MeetSettingsSection = .general"))
     }
@@ -324,8 +324,8 @@ extension CalendarRenderTests {
             let pill = RecordingPill(progress: .init(elapsedUS: 724_000_000, paused: true), pause: {}, stop: {})
             XCTAssertEqual(pill.time, "12:04")
             let controls = VStack {
-                MeetWindowTopBar(record: {})
-                MeetNoteSidebar(date: "Nov 9", recordingLength: "42 min", recordedHere: true)
+                DSWindowTopBar(record: {})
+                DSNoteSidebar(date: "Nov 9", recordingLength: "42 min", recordedHere: true)
                 pill
                 ForEach([TranscriptStatus.recording, .processing, .failed], id: \.rawValue) { status in
                     RecordingTranscriptState(status: status, reason: "Speech models are not ready", retry: {})
@@ -351,9 +351,9 @@ extension CalendarRenderTests {
 
     func testHomeHidesComingUpUntilFirstRefreshCompletesAndKeepsItOnLaterRefreshes() async throws {
         let now = calendarDate("2026-11-09T10:00:00Z"), meeting = calendarEvent("Standup", "2026-11-09T11:00:00Z", "2026-11-09T11:30:00Z")
-        let feed = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(now))
-        let cal = [MeetCalendar(id: "a", title: "Work", account: "Google")]
-        func homeText(_ c: CalendarModel) throws -> String { try MeetUITestHelpers.renderedText(HomeScreen(model: feed, calendars: c).frame(width: 700, height: 400)) }
+        let feed = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(now))
+        let cal = [SourceCalendar(id: "a", title: "Work", account: "Google")]
+        func homeText(_ c: CalendarModel) throws -> String { try UITestHelpers.renderedText(HomeScreen(model: feed, calendars: c).frame(width: 700, height: 400)) }
         func assertHidden(_ c: CalendarModel, _ label: String) throws {
             XCTAssertEqual(c.homeState, .loading, label)
             let text = try homeText(c)

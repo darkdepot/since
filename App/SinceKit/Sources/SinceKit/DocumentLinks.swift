@@ -5,7 +5,7 @@ import MarkdownEngine
 /// `[Title](meet://document/<uuid>)` in a document, Notes or Summary. The
 /// markdown stays as written; Meet draws the link chip with the document's
 /// icon and opens the document itself. No system URL scheme is registered.
-@MainActor public final class MeetDocumentLinks: InlineLinkActivationHandler {
+@MainActor public final class DocumentLinks: InlineLinkActivationHandler {
     nonisolated static let scheme = "meet"
     nonisolated static let host = "document"
 
@@ -64,20 +64,20 @@ import MarkdownEngine
     }
 }
 
-private struct MeetDocumentLinksKey: EnvironmentKey { static let defaultValue: MeetDocumentLinks? = nil }
+private struct DocumentLinksKey: EnvironmentKey { static let defaultValue: DocumentLinks? = nil }
 extension EnvironmentValues {
     /// The app model's document directory and opener for Markdown editors.
-    var meetDocumentLinks: MeetDocumentLinks? {
-        get { self[MeetDocumentLinksKey.self] }
-        set { self[MeetDocumentLinksKey.self] = newValue }
+    var documentLinks: DocumentLinks? {
+        get { self[DocumentLinksKey.self] }
+        set { self[DocumentLinksKey.self] = newValue }
     }
 }
 
 extension MarkdownEditorConfiguration {
     /// Document chips and in-app opening for Notes, Summary and documents.
-    func withDocumentLinks(_ links: MeetDocumentLinks?) -> MarkdownEditorConfiguration {
+    func withDocumentLinks(_ links: DocumentLinks?) -> MarkdownEditorConfiguration {
         var configuration = self
-        configuration.services.linkIcons = MeetMarkdownLinkIcons(documents: links)
+        configuration.services.linkIcons = DSMarkdownLinkIcons(documents: links)
         configuration.services.linkActivation = links
         return configuration
     }

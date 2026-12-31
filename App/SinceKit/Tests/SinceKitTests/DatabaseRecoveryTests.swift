@@ -1,14 +1,14 @@
 import XCTest
 import Combine
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class DatabaseRecoveryTests: XCTestCase {
     func testAgentChannelFailureLeavesWorkingDatabaseAndLocalEditingAvailable() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("agent-failure", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(database.save(recording: record, transcript: "Readable before channel failure"))
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
         model.selectedID = note.id
         XCTAssertNil(model.databaseError)
         XCTAssertFalse(model.canRetryDatabaseObservation)
@@ -27,11 +27,11 @@ import GRDB
     }
 
     func testTranscriptObservationErrorCanRetryWhileFeedRemainsAvailable() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("recover-text", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(database.save(recording: record, transcript: "Saved text"))
         try await database.writer.write { try $0.execute(sql: "ALTER TABLE notes RENAME COLUMN transcript TO unavailableTranscript") }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
         XCTAssertEqual(model.noteCount, 1)
         XCTAssertNil(model.databaseError)
         model.selectedID = note.id
@@ -50,12 +50,12 @@ import GRDB
 
     func testObservationRecoversAfterReadErrorEvenWhenPlaudIsOffline() async throws {
         for recovery in ["sync", "period", "explicit"] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let record = try syntheticRecord("recover-observation", "2026-11-03T08:00:00")
             let note = try XCTUnwrap(database.save(recording: record, transcript: "Before read error"))
             let source = ImportSource([[]])
             await source.setFailure(.network)
-            let model = MeetModel(source: source, database: database, preferences: MemoryFeedPreferences(record.start))
+            let model = AppModel(source: source, database: database, preferences: MemoryFeedPreferences(record.start))
             model.selectedID = note.id
             let failed = observedExpectation("GRDB observation failed") { model.databaseError != nil }
             // Invalidate the observed SELECT in the real GRDB database, not a fake callback.
@@ -103,13 +103,13 @@ extension DatabaseRecoveryTests {
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let url = root.appendingPathComponent("meet.sqlite")
         try Data("Synthetic corrupt database".utf8).write(to: url)
-        let opening = Result { try MeetDatabase(url: url) }
+        let opening = Result { try AppDatabase(url: url) }
         guard case .failure(let error) = opening else { return XCTFail("Expected a corrupt-file error") }
         XCTAssertTrue(error.localizedDescription.contains("file is not a database"))
         let source = ImportSource([[]])
         let preferences = MemoryFeedPreferences(Date(timeIntervalSince1970: 1_700_000_000))
         preferences.lastSync = preferences.firstLaunch
-        let model = MeetModel(source: source, databaseResult: opening, preferences: preferences)
+        let model = AppModel(source: source, databaseResult: opening, preferences: preferences)
         XCTAssertEqual(model.databaseError, error.localizedDescription)
         XCTAssertFalse(model.canRetryDatabaseObservation)
         await model.sync(manual: true)
@@ -135,7 +135,7 @@ extension DatabaseRecoveryTests {
         try Data("A file blocks the database directory".utf8).write(to: parent)
         let url = parent.appendingPathComponent("meet.sqlite")
         var opens = 0
-        let open = { opens += 1; return try MeetDatabase(url: url) }
+        let open = { opens += 1; return try AppDatabase(url: url) }
         let initial = Result(catching: open)
         guard case .failure = initial else { return XCTFail("Expected real open failure") }
         let record = try syntheticRecord("retry-open", "2026-11-05T12:00:00", title: "Recovered planning")
@@ -143,7 +143,7 @@ extension DatabaseRecoveryTests {
         await source.setTranscript(record.id, [syntheticTranscript()])
         let preferences = MemoryFeedPreferences(record.start.addingTimeInterval(-86400))
         preferences.lastSync = record.start; preferences.lastFullScan = record.start
-        let model = MeetModel(source: source, databaseResult: initial, preferences: preferences,
+        let model = AppModel(source: source, databaseResult: initial, preferences: preferences,
             timeZone: .gmt, now: { record.start }, databaseOpener: open)
         XCTAssertTrue(model.canRetryDatabaseObservation)
         model.retryDatabaseObservation()
@@ -179,11 +179,11 @@ extension DatabaseRecoveryTests {
         let parent = root.appendingPathComponent("blocked")
         try Data("Blocks initial database opening".utf8).write(to: parent)
         let url = parent.appendingPathComponent("meet.sqlite")
-        let open = { try MeetDatabase(url: url) }
+        let open = { try AppDatabase(url: url) }
         let record = try syntheticRecord("scheduled-recovery", "2026-11-05T12:00:00", title: "Scheduled recovery")
         let source = ImportSource([[record]])
         await source.setTranscript(record.id, [syntheticTranscript()])
-        let model = MeetModel(source: source, databaseResult: Result(catching: open),
+        let model = AppModel(source: source, databaseResult: Result(catching: open),
             preferences: MemoryFeedPreferences(record.start.addingTimeInterval(-86400)), timeZone: .gmt,
             now: { record.start }, databaseOpener: open)
         let lifetime = Task { await model.run() }

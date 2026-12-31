@@ -4,7 +4,7 @@ import AppKit
 import ObjectiveC.runtime
 import CoreText
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryInlineLinkTableTests: XCTestCase {
     // Linear-style mention chip: filled, 0.5 border, radius 4.
@@ -12,10 +12,10 @@ import CoreText
         for name in [NSAppearance.Name.aqua, .darkAqua] {
             let appearance = try XCTUnwrap(NSAppearance(named: name))
             appearance.performAsCurrentDrawingAppearance {
-                let chip = MeetMarkdownTheme.configuration().link.chip!
-                XCTAssertEqual(chip.fillColor, NSColor(MeetColor.chipBg.color))
-                XCTAssertEqual(chip.hoverFillColor, NSColor(MeetColor.chipHover.color))
-                XCTAssertEqual(chip.borderColor, NSColor(MeetColor.borderStrong.color))
+                let chip = DSMarkdownTheme.configuration().link.chip!
+                XCTAssertEqual(chip.fillColor, NSColor(DSColor.chipBg.color))
+                XCTAssertEqual(chip.hoverFillColor, NSColor(DSColor.chipHover.color))
+                XCTAssertEqual(chip.borderColor, NSColor(DSColor.borderStrong.color))
                 XCTAssertEqual(chip.borderWidth, 0.5)
                 XCTAssertEqual(chip.height, 23)
                 XCTAssertEqual(chip.horizontalPadding, 3)
@@ -23,21 +23,21 @@ import CoreText
                 XCTAssertEqual(chip.iconSize, 16); XCTAssertEqual(chip.iconGap, 4)
                 XCTAssertNil(chip.fontWeight, "Chip label keeps the body weight; the fill sets it apart")
                 XCTAssertEqual(chip.cornerRadius, 4)
-                XCTAssertEqual(SummaryMarkdownTheme.configuration().link, MeetMarkdownTheme.configuration().link)
+                XCTAssertEqual(SummaryMarkdownTheme.configuration().link, DSMarkdownTheme.configuration().link)
             }
         }
     }
 
     func testShortValuesKeepTheirFullWidthBesideLongTextWithoutHorizontalOverflow() throws {
         _ = NSApplication.shared
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         let source = "| Description | Current | Plan | Change |\n| --- | ---: | --- | ---: |\n" +
             "| A deliberately long description that must wrap and leave room for the short values | 12 400 | Q4 план | +9 п.п. |\n" +
             "| Another long description with several words for wrapping in the text column | 18 000 | Q4 план | +9 п.п. |"
         let table = try XCTUnwrap(MarkdownStyler.parseTableSource(source))
         for width: CGFloat in [480, 700] {
             let image = try XCTUnwrap(MarkdownStyler.renderTable(table,
-                baseFont: MeetTypography.font(size: 16, weight: 400) as NSFont, theme: c.theme,
+                baseFont: DSTypography.font(size: 16, weight: 400) as NSFont, theme: c.theme,
                 codeBackgroundColor: .clear, latex: NoOpLatexRenderer(),
                 appearance: NSAppearance(named: .darkAqua)!, availableWidth: width,
                 extensions: c.extensions, style: c.table, paragraph: c.paragraph) as? RenderedTableImage)
@@ -55,7 +55,7 @@ import CoreText
         let source = "Read [Linear I-264](https://linear.app/acme/issue/I-264) and https://github.com/acme/Meet\n\nTail"
         for dark in [false, true] {
             for editable in [false, true] {
-                let configuration = editable ? MeetMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
+                let configuration = editable ? DSMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
                 let (window, editor) = try await mount(source, configuration: configuration, editable: editable, dark: dark)
                 defer { window.close() }
                 let links = try decorations(editor).filter { $0.kind == "link" }
@@ -64,17 +64,17 @@ import CoreText
                 XCTAssertEqual(named.iconRect?.size, CGSize(width: 16, height: 16))
                 XCTAssertEqual(named.iconRect!.minX - named.rect.minX, 3, accuracy: 0.1)
                 XCTAssertEqual(named.rect.height, 23)
-                XCTAssertEqual(named.style.fillColor, NSColor(MeetColor.chipBg.color)); XCTAssertEqual(named.style.borderWidth, 0.5)
+                XCTAssertEqual(named.style.fillColor, NSColor(DSColor.chipBg.color)); XCTAssertEqual(named.style.borderWidth, 0.5)
                 XCTAssertEqual(named.style.iconGap, 4)
                 XCTAssertEqual(bare.content?.label?.string, "github.com")
                 XCTAssertEqual(bare.content?.label?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor,
-                               NSColor(MeetColor.textBody.color))
+                               NSColor(DSColor.textBody.color))
                 XCTAssertEqual(editor.string, source, "Rendering must not replace agent Markdown or Notes storage")
                 let storage = try XCTUnwrap(editor.textStorage)
                 let label = (source as NSString).range(of: "Linear I-264")
                 XCTAssertEqual((storage.attribute(.font, at: label.location, effectiveRange: nil) as? NSFont)?.pointSize, 16)
                 XCTAssertEqual(storage.attribute(.foregroundColor, at: label.location, effectiveRange: nil) as? NSColor,
-                               NSColor(MeetColor.textBody.color))
+                               NSColor(DSColor.textBody.color))
                 XCTAssertEqual(storage.attribute(.underlineStyle, at: label.location, effectiveRange: nil) as? Int, 0)
                 XCTAssertEqual((editor.linkTextAttributes?[.cursor] as? NSCursor), NSCursor.pointingHand)
                 for link in links {
@@ -120,7 +120,7 @@ import CoreText
 
     func testBareURLAndUntitledMarkdownLinkBothShowDomainAndCaretRestoresSource() async throws {
         let source = "https://github.com/acme/Meet [https://linear.app/path](https://linear.app/path) [](https://localhost:8443/path)\n\nTail"
-        let (window, editor) = try await mount(source, configuration: MeetMarkdownTheme.configuration(), editable: true, dark: true)
+        let (window, editor) = try await mount(source, configuration: DSMarkdownTheme.configuration(), editable: true, dark: true)
         defer { window.close() }
         XCTAssertEqual(try decorations(editor).compactMap { $0.content?.label?.string }, ["github.com", "linear.app", "localhost:8443"])
         let index = (source as NSString).range(of: "github.com").location
@@ -133,7 +133,7 @@ import CoreText
 
     func testSixteenDisplayedCharactersAreKeptTogetherAndLongCellWraps() throws {
         _ = NSApplication.shared
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         let short = "1234 5678 90 abc" // exactly 16 Characters, spaces included
         XCTAssertEqual(short.count, 16)
         let source = "| Long description | Value |\n| --- | --- |\n| " + String(repeating: "words ", count: 30) + " | **\(short)** |"
@@ -154,8 +154,8 @@ import CoreText
         let png = try fixtures.png()
         let transport = FaviconStub([fixtures.page(), fixtures.image(png)], gated: true)
         defer { Task { await transport.release() } }
-        let provider = MeetMarkdownLinkIcons(store: FaviconStore(transport: transport, directory: directory))
-        var c = MeetMarkdownTheme.configuration(); c.services.linkIcons = provider
+        let provider = DSMarkdownLinkIcons(store: FaviconStore(transport: transport, directory: directory))
+        var c = DSMarkdownTheme.configuration(); c.services.linkIcons = provider
         let source = "[External](https://example.com/docs)\n\nTail"
         let (window, editor) = try await mount(source, configuration: c, editable: false, dark: false)
         defer { window.close() }
@@ -191,7 +191,7 @@ import CoreText
         window.isReleasedWhenClosed = false
         defer { window.close() }
         let editor = NSTextView(frame: window.contentView!.bounds); window.contentView = editor
-        let provider = MeetMarkdownLinkIcons()
+        let provider = DSMarkdownLinkIcons()
         for url in [URL(string: "https://linear.app/path")!, URL(string: "https://localhost/path")!] {
             let content = InlineLinkContent(url: url)
             window.forcedScale = 2
@@ -239,7 +239,7 @@ import CoreText
     func testTwoBareURLsBothKeepDomainChipsAndOriginalTargets() async throws {
         let source = "https://a.example and https://b.example\n\nTail"
         for editable in [false, true] {
-            var configuration = editable ? MeetMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
+            var configuration = editable ? DSMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
             configuration.services.linkIcons = NilInlineIconProvider()
             let (window, editor) = try await mount(source, configuration: configuration, editable: editable, dark: true)
             defer { window.close() }
@@ -270,10 +270,10 @@ import CoreText
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("test-summary-hostless-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let transport = FaviconStub([])
-        let provider = MeetMarkdownLinkIcons(store: FaviconStore(transport: transport, directory: directory))
+        let provider = DSMarkdownLinkIcons(store: FaviconStore(transport: transport, directory: directory))
         for dark in [false, true] {
             for editable in [false, true] {
-                var configuration = editable ? MeetMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
+                var configuration = editable ? DSMarkdownTheme.configuration() : SummaryMarkdownTheme.configuration()
                 configuration.services.linkIcons = provider
                 let (window, editor) = try await mount(source, configuration: configuration, editable: editable, dark: dark)
                 defer { window.close() }
@@ -306,7 +306,7 @@ import CoreText
 
     func testHoverRequiresPointerEventsAndClearsOnExitAndExclusion() async throws {
         let (window, editor) = try await mount("[Linear](https://linear.app/path)\n\nTail",
-            configuration: MeetMarkdownTheme.configuration(), editable: false, dark: false)
+            configuration: DSMarkdownTheme.configuration(), editable: false, dark: false)
         defer { window.close() }
         let chip = try XCTUnwrap(try decorations(editor).first)
         let point = CGPoint(x: chip.rect.midX + editor.textContainerOrigin.x,
@@ -334,7 +334,7 @@ import CoreText
 
     func testHoverInvalidatesOnlyChangedLinkRectsAndNoOpInvalidatesNothing() async throws {
         let (window, editor) = try await mount("[Linear](https://linear.app/path)\n\nTail",
-            configuration: MeetMarkdownTheme.configuration(), editable: false, dark: true)
+            configuration: DSMarkdownTheme.configuration(), editable: false, dark: true)
         defer { window.close() }
         let chip = try XCTUnwrap(try decorations(editor).first)
         let point = CGPoint(x: chip.rect.midX + editor.textContainerOrigin.x,
@@ -353,13 +353,13 @@ import CoreText
     func testUnicodeBareURLsReserveTheWholeDisplayedDomainWidth() async throws {
         for source in ["https://example.com/👩‍👩‍👧‍👦", "https://example.com/cafe\u{301}",
                        "https://example.com/لا", "https://example.com/क्ष", "https://example.com/🇺🇳"] {
-            let out = MarkdownThemeTests().styled(source, configuration: MeetMarkdownTheme.configuration())
+            let out = MarkdownThemeTests().styled(source, configuration: DSMarkdownTheme.configuration())
             let content = try XCTUnwrap(out.attribute(.markdownInlineChip, at: 0, effectiveRange: nil) as? InlineLinkContent)
             let label = try XCTUnwrap(content.label)
             let width = CTLineGetTypographicBounds(CTLineCreateWithAttributedString(out), nil, nil, nil)
             XCTAssertEqual(width, 3 + 16 + 4 + label.size().width + 4.5, accuracy: 0.3, source)
             XCTAssertEqual(out.string, source)
-            let (window, editor) = try await mount(source + "\n\nTail", configuration: MeetMarkdownTheme.configuration(),
+            let (window, editor) = try await mount(source + "\n\nTail", configuration: DSMarkdownTheme.configuration(),
                 editable: false, dark: true)
             defer { window.close() }
             let chip = try XCTUnwrap(try decorations(editor).first)
@@ -387,7 +387,7 @@ import CoreText
         bitmap.bitmapData?.initialize(repeating: 0, count: bitmap.bytesPerRow * bitmap.pixelsHigh)
         editor.cacheDisplay(in: editor.bounds, to: bitmap)
         var target: NSColor!
-        editor.effectiveAppearance.performAsCurrentDrawingAppearance { target = NSColor(MeetColor.chipHover.color).usingColorSpace(.sRGB) }
+        editor.effectiveAppearance.performAsCurrentDrawingAppearance { target = NSColor(DSColor.chipHover.color).usingColorSpace(.sRGB) }
         var result = 0
         for y in 0..<bitmap.pixelsHigh { for x in 0..<bitmap.pixelsWide {
             guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.alphaComponent > 0.95 else { continue }
@@ -454,7 +454,7 @@ import CoreText
 
     func testLongTableTokensWrapWithoutClippingShortValuesOrHorizontalOverflow() throws {
         _ = NSApplication.shared
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         for token in [String(repeating: "Identifier", count: 8),
                       "https://example.com/" + String(repeating: "segment/", count: 12)] {
             let source = "| Description | Current | Plan |\n| --- | ---: | --- |\n| \(token) | 12 400 | Q4 план |"
@@ -463,7 +463,7 @@ import CoreText
             // Keep a feasible width while squeezing the much longer tokens.
             for width: CGFloat in [320, 480] {
                 let image = try XCTUnwrap(MarkdownStyler.renderTable(table,
-                    baseFont: MeetTypography.font(size: 16, weight: 400) as NSFont, theme: c.theme,
+                    baseFont: DSTypography.font(size: 16, weight: 400) as NSFont, theme: c.theme,
                     codeBackgroundColor: .clear, latex: NoOpLatexRenderer(), appearance: NSAppearance(named: .darkAqua)!,
                     availableWidth: width, extensions: c.extensions, style: c.table, paragraph: c.paragraph) as? RenderedTableImage)
                 XCTAssertEqual(image.size.width, width, accuracy: 0.01)
@@ -518,7 +518,7 @@ import CoreText
     private func mount(_ source: String, configuration: MarkdownEditorConfiguration, editable: Bool, dark: Bool, width: CGFloat = 700) async throws -> (NSWindow, NativeTextView) {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(source), configuration: configuration,
-            fontName: MeetTypography.fontName, fontSize: 16, isEditable: editable)
+            fontName: DSTypography.fontName, fontSize: 16, isEditable: editable)
             .frame(width: width, height: 300).environment(\.colorScheme, dark ? .dark : .light))
         let window = InlineLinkProbeWindow(contentRect: CGRect(x: 0, y: 0, width: width, height: 300), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -599,7 +599,7 @@ import CoreText
 
 extension SummaryInlineLinkTableTests {
     func testRestyleRefreshesChangedURLAndDomainPresentation() throws {
-        var configuration = MeetMarkdownTheme.configuration()
+        var configuration = DSMarkdownTheme.configuration()
         let storage = NSMutableAttributedString(attributedString:
             MarkdownThemeTests().styled("https://a.example", configuration: configuration))
         let original = try XCTUnwrap(storage.attribute(.markdownInlineChip, at: 0, effectiveRange: nil) as? InlineLinkContent)
@@ -643,8 +643,8 @@ extension SummaryInlineLinkTableTests {
         XCTAssertFalse(try XCTUnwrap(warmedData).isEmpty)
         let warmRequests = await transport.requests.count
         XCTAssertEqual(warmRequests, 2)
-        let provider = WarmRestyleIconProvider(base: MeetMarkdownLinkIcons(store: store))
-        var configuration = MeetMarkdownTheme.configuration()
+        let provider = WarmRestyleIconProvider(base: DSMarkdownLinkIcons(store: store))
+        var configuration = DSMarkdownTheme.configuration()
         configuration.services.linkIcons = provider
         let source = "Read \(linkSource) after this word.\n\nTail"
         let edit = (source as NSString).range(of: "word").location + 4
@@ -696,10 +696,10 @@ extension SummaryInlineLinkTableTests {
 
 @MainActor private final class WarmRestyleIconProvider: InlineLinkIconProvider {
     struct Event { let hasData: Bool }
-    let base: MeetMarkdownLinkIcons
+    let base: DSMarkdownLinkIcons
     var events: [Event] = []
     var completedLoads = 0
-    init(base: MeetMarkdownLinkIcons) { self.base = base }
+    init(base: DSMarkdownLinkIcons) { self.base = base }
     func image(for url: URL, data: Data?, appearance: NSAppearance, scale: CGFloat) -> NSImage? {
         events.append(Event(hasData: data != nil))
         // Both branches of the real provider construct ImageRenderer; this

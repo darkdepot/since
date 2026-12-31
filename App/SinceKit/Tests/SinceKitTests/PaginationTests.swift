@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class PaginationTests: XCTestCase {
     func testIncrementalDailyAndManualScansSaveKnownRecordsAtPage200() async throws {
@@ -7,7 +7,7 @@ final class PaginationTests: XCTestCase {
         let records = try (1...201).map { try PlaudRecording(id: String(format: "r-%06d", $0), name: "Synthetic", start: date, duration: 60) }
         let pages = records.enumerated().map { index, record in Array(repeating: record, count: index == 200 ? 1 : 100) }
         for mode in ["incremental", "daily", "manual"] {
-            let store = try MeetDatabase(url: nil)
+            let store = try AppDatabase(url: nil)
             let cached = try XCTUnwrap(store.save(recording: records[0], transcript: "Keep cached bytes"))
             let source = ImportSource(pages)
             let importer = PlaudImporter(source: source, database: store)
@@ -28,7 +28,7 @@ final class PaginationTests: XCTestCase {
         let record = try syntheticRecord("healthy", "2026-11-03T09:00:00")
         let source = ImportSource([Array(repeating: record, count: 100), [], [], [], [record]])
         for page in 2...4 { await source.failPage(page, .invalidResponse) }
-        let store = try MeetDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
+        let store = try AppDatabase(url: nil), importer = PlaudImporter(source: source, database: store)
         do { _ = try await importer.sync(policy: SyncPolicy(firstLaunch: record.start, lastSync: record.start, lastFullScan: record.start), now: record.start); XCTFail("Expected incomplete sync") }
         catch { XCTAssertEqual(error as? PlaudError, .incompleteSync) }
         let requests = await source.requests, notes = try store.notes()
@@ -50,7 +50,7 @@ final class PaginationTests: XCTestCase {
         if undecodable { await source.failTranscript(bad.id, .unreadableTranscript) }
         else { await source.setTranscript(bad.id, cursorPages()) }
         await source.setTranscript(good.id, [syntheticTranscript()])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let cached = try XCTUnwrap(store.save(recording: bad, transcript: "Keep complete cache"))
         let importer = PlaudImporter(source: source, database: store)
         // A transcript that never ends fails only its recording; the sync completes.

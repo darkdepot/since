@@ -1,11 +1,11 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesAppendFailureTests: XCTestCase {
-    private func fixture(_ editor: NSTextView) throws -> (MeetDatabase, NotesModel, UUID, AppendTestClock) {
-        let db = try MeetDatabase(url: nil), clock = AppendTestClock()
+    private func fixture(_ editor: NSTextView) throws -> (AppDatabase, NotesModel, UUID, AppendTestClock) {
+        let db = try AppDatabase(url: nil), clock = AppendTestClock()
         let model = NotesModel(database: db, now: Date.init, schedule: clock.schedule)
         db.notesModel = model
         let note = try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "Transcript"))
@@ -14,7 +14,7 @@ import GRDB
         try model.mountTestEditor(editor, to: note.id)
         return (db, model, note.id, clock)
     }
-    private func storedBody(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func storedBody(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
 
@@ -33,7 +33,7 @@ import GRDB
             do {
                 _ = try await model.appendNotes(id, text: "Agent")
                 XCTFail("Every refused call must attempt insertion, never report alreadyAdded")
-            } catch MeetReadError.invalid {}
+            } catch CardReadError.invalid {}
             XCTAssertEqual(try model.body(for: id), "Owner edit")
             XCTAssertEqual(model.copyText(for: id), "Owner edit")
             XCTAssertEqual(try storedBody(db, id), "Owner")
@@ -78,7 +78,7 @@ import GRDB
         do {
             _ = try await model.appendNotes(id, text: "Rejected")
             XCTFail("New block was refused before insertion")
-        } catch MeetReadError.invalid {}
+        } catch CardReadError.invalid {}
         XCTAssertEqual(editor.string, owner)
         XCTAssertEqual(try model.body(for: id), expected)
         XCTAssertEqual(model.copyText(for: id), expected)

@@ -1,10 +1,10 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesAppendResolutionTests: XCTestCase {
-    private func history(_ db: MeetDatabase) throws -> UUID {
+    private func history(_ db: AppDatabase) throws -> UUID {
         try db.writer.write { database in
             let note = try database.makeStatement(sql: "INSERT INTO notes(id, plaudID, title, start) VALUES (?, ?, ?, ?)")
             let meeting = try database.makeStatement(sql: "INSERT INTO meetings(id, title, start, end) VALUES (?, ?, ?, ?)")
@@ -19,7 +19,7 @@ import GRDB
     }
 
     func testClosedTenKilobyteAppendDoesNotLoadThreeThousandUnrelatedCards() async throws {
-        let db = try MeetDatabase(url: nil), id = try history(db), model = db.notesModel
+        let db = try AppDatabase(url: nil), id = try history(db), model = db.notesModel
         let block = String(repeating: "Notes and decisions.\n", count: 500).trimmingCharacters(in: .whitespacesAndNewlines)
         let start = CFAbsoluteTimeGetCurrent()
         let result = try await model.appendNotes(id, text: block)
@@ -31,7 +31,7 @@ import GRDB
     }
 
     func testMountedDuplicateDoesNotWaitForAnUnrelatedWriter() async throws {
-        let db = try MeetDatabase(url: nil), id = try history(db), model = db.notesModel
+        let db = try AppDatabase(url: nil), id = try history(db), model = db.notesModel
         try model.setBody("Owner\n\nAgent", for: id)
         let editor = NSTextView()
         try model.mountTestEditor(editor, to: id)
@@ -54,7 +54,7 @@ import GRDB
     }
 
     func testTargetedAppendKeepsRecordingPriorityAliasesAmbiguityAndDeletedRecordingRules() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let a = try XCTUnwrap(db.save(recording: syntheticRecord("target-a", "2026-11-03T08:00:00"), transcript: "a"))
         let b = try XCTUnwrap(db.save(recording: syntheticRecord("target-b", "2026-11-03T08:00:00"), transcript: "b"))
         let shared = meetingEvent("shared-target", a.date)
@@ -63,7 +63,7 @@ import GRDB
         do {
             _ = try await model.appendNotes(shared.meetingID, text: "Ambiguous")
             XCTFail("A shared calendar id must not choose a recording")
-        } catch MeetReadError.ambiguous(let cards) {
+        } catch CardReadError.ambiguous(let cards) {
             XCTAssertEqual(Set(cards.map(\.id)), [a.id, b.id])
         }
         XCTAssertEqual(try model.body(for: a.id), "")
@@ -93,7 +93,7 @@ import GRDB
     }
 
     func testMountedMissingCardCannotUseTheEditorShortcutToCreateOrphanNotes() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, missing = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, missing = UUID()
         try model.mountTestEditor(NSTextView(), to: missing)
         let result = try await model.appendNotes(missing, text: "Agent")
         XCTAssertEqual(result, .noSuchMeeting)
@@ -104,7 +104,7 @@ import GRDB
     }
 
     func testIdentityTransactionInvalidatesTheMountedShortcutWhenTheCalendarCardDisappears() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let event = meetingEvent("removed-open", calendarDate("2026-11-03T08:00:00Z"))
         try AgentSummaryTests().seed(db, event: event)
         try model.mountTestEditor(NSTextView(), to: event.meetingID)

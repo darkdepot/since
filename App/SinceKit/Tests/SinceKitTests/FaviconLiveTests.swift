@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class FaviconLiveTests: XCTestCase {
     /// Live network diagnostic; skipped unless explicitly enabled.

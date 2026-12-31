@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SettingsPopoverTests: XCTestCase {
     func testPeriodAndOtherPopoverSurfacesStayInsideWindowAndVisibleScreen() {
@@ -15,7 +15,7 @@ import SwiftUI
                            CGRect(x: 1100, y: 250, width: 80, height: 36),
                            CGRect(x: 220, y: 760, width: 32, height: 32)] {
                 for alignment in [HorizontalAlignment.leading, .trailing] {
-                    let origin = MeetPopoverPresenter.origin(anchor: anchor,
+                    let origin = DSPopoverPresenter.origin(anchor: anchor,
                         panelSize: CGSize(width: size.width + 2 * inset, height: size.height + 2 * inset),
                         visible: screen, alignment: alignment, gap: 4, inset: inset, parentFrame: parent)
                     let surface = CGRect(x: origin.x + inset, y: origin.y + inset, width: size.width, height: size.height)
@@ -25,15 +25,15 @@ import SwiftUI
             }
         }
         let clippedParent = CGRect(x: -60, y: -100, width: 1024, height: 640)
-        let origin = MeetPopoverPresenter.origin(anchor: CGRect(x: 20, y: 80, width: 120, height: 36), panelSize: CGSize(width: 768, height: 432), visible: screen, alignment: .leading, gap: 4, inset: inset, parentFrame: clippedParent)
+        let origin = DSPopoverPresenter.origin(anchor: CGRect(x: 20, y: 80, width: 120, height: 36), panelSize: CGSize(width: 768, height: 432), visible: screen, alignment: .leading, gap: 4, inset: inset, parentFrame: clippedParent)
         XCTAssertTrue(screen.intersection(clippedParent).contains(CGRect(x: origin.x + inset, y: origin.y + inset, width: 656, height: 320)))
     }
 
     func testRangeCapsIncludeMonthEndsWeekEdgesAndSingleDay() {
-        let calendar = MeetRangeCalendar.make(timeZone: .gmt)
-        let range = MeetDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-11-05T00:00:00Z"), calendar: calendar)
+        let calendar = DSRangeCalendar.make(timeZone: .gmt)
+        let range = DSDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-11-05T00:00:00Z"), calendar: calendar)
         func ends(_ date: String, _ column: Int) -> (left: Bool, right: Bool) {
-            MeetRangeBand.ends(date: calendarDate(date), range: range, calendar: calendar, column: column)
+            DSRangeBand.ends(date: calendarDate(date), range: range, calendar: calendar, column: column)
         }
         XCTAssertTrue(ends("2026-10-31T00:00:00Z", 5).right, "Saturday month end needs a rounded cap")
         XCTAssertTrue(ends("2026-10-01T00:00:00Z", 3).left)
@@ -42,7 +42,7 @@ import SwiftUI
         XCTAssertFalse(ends("2026-10-27T00:00:00Z", 1).left)
         XCTAssertFalse(ends("2026-10-27T00:00:00Z", 1).right)
         let day = calendarDate("2026-10-19T00:00:00Z")
-        let single = MeetRangeBand.ends(date: day, range: MeetDateRange(from: day, through: day, calendar: calendar), calendar: calendar, column: 0)
+        let single = DSRangeBand.ends(date: day, range: DSDateRange(from: day, through: day, calendar: calendar), calendar: calendar, column: 0)
         XCTAssertTrue(single.left && single.right)
     }
 }

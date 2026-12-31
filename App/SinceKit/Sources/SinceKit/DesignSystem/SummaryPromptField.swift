@@ -35,26 +35,26 @@ struct SummaryPromptField: NSViewRepresentable {
     func updateNSView(_ view: TextView, context: Context) {
         context.coordinator.parent = self
         if view.string != text { view.string = text }
-        let style = MeetType.footnote
+        let style = DSType.footnote
         let paragraph = NSMutableParagraphStyle()
         paragraph.minimumLineHeight = style.lineHeight
         paragraph.maximumLineHeight = style.lineHeight
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: MeetTypography.font(size: style.size, weight: style.weight) as NSFont,
-            .foregroundColor: NSColor(MeetColor.textPrimary.color),
+            .font: DSTypography.font(size: style.size, weight: style.weight) as NSFont,
+            .foregroundColor: NSColor(DSColor.textPrimary.color),
             .kern: style.tracking, .paragraphStyle: paragraph
         ]
         view.textStorage?.setAttributes(attributes, range: NSRange(location: 0, length: view.textStorage?.length ?? 0))
         view.typingAttributes = attributes
-        view.insertionPointColor = NSColor(MeetColor.accentDefault.color)
+        view.insertionPointColor = NSColor(DSColor.accentDefault.color)
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: TextView, context: Context) -> CGSize? {
         guard let container = nsView.textContainer, let layout = nsView.layoutManager else { return nil }
-        let width = proposal.width ?? MeetLayout.content
+        let width = proposal.width ?? DSLayout.content
         container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
         layout.ensureLayout(for: container)
         let height = max(layout.usedRect(for: container).maxY, layout.extraLineFragmentRect.maxY)
-        return CGSize(width: width, height: max(MeetType.footnote.lineHeight, ceil(height)))
+        return CGSize(width: width, height: max(DSType.footnote.lineHeight, ceil(height)))
     }
     final class TextView: NSTextView {
         var focusChanged: (Bool) -> Void = { _ in }

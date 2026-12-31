@@ -1,6 +1,6 @@
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 package enum MacRebuildReason: String, Codable {
     case defaultInput, defaultOutput, sampleRate, accessAllowed, noPackets, forcedTrial

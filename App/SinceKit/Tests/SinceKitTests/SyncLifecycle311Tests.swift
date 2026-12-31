@@ -2,7 +2,7 @@ import XCTest
 import Darwin
 import PDFKit
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 /// Sync lives with the app, not the window; the agent channel answers
 /// "starting" while Meet launches and a failed channel is reported as such;
@@ -20,7 +20,7 @@ import SwiftUI
     // MARK: App-scoped timers
 
     func testBackgroundWorkSyncsAndReconcilesWithoutAnyWindow() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let clock = FakeCalendarClock(now)
         let event = meetingEvent("Window closed", now.addingTimeInterval(-7200))
         let calendarSource = MeetingTestSource([event])
@@ -28,7 +28,7 @@ import SwiftUI
         let record = try syntheticRecord("closed-window", "2026-11-10T09:00:00")
         let plaud = ImportSource([[record]])
         await plaud.setTranscript(record.id, [syntheticTranscript()])
-        let model = MeetModel(source: plaud, database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
+        let model = AppModel(source: plaud, database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
                               timeZone: .gmt, now: { self.now })
         XCTAssertFalse(model.runsInBackground)
         // No MeetView exists: the app session alone starts the work.
@@ -48,20 +48,20 @@ import SwiftUI
     // MARK: Calendar failure persistence
 
     func testReconcileFailureIsShownKeptAcrossRelaunchAndClearedByTryAgain() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let source = MeetingTestSource([meetingEvent("Standup", now.addingTimeInterval(-3600))])
         await source.setFailure(true)
         let clock = FakeCalendarClock(now)
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: defaults), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
                               timeZone: .gmt, now: { self.now })
         model.configureMeetings(calendars)
         await model.reconcileMeetings(startup: true)
         let failure = try XCTUnwrap(calendars.reconcileFailure)
         XCTAssertEqual(failure.date, now)
         XCTAssertFalse(failure.message.isEmpty)
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: calendars).issue, .calendar)
+        XCTAssertEqual(DSSyncSources(model: model, calendars: calendars).issue, .calendar)
 
         // Relaunch: a new CalendarModel on the same defaults still knows the failure.
         let relaunched = CalendarModel(source: source, preferences: CalendarPreferences(defaults: defaults), clock: clock)
@@ -71,11 +71,11 @@ import SwiftUI
         await calendars.retryReconcile?()
         XCTAssertNil(calendars.reconcileFailure)
         XCTAssertNil(CalendarPreferences(defaults: defaults).reconcileFailure)
-        XCTAssertNil(MeetSyncSources(model: model, calendars: calendars).issue)
+        XCTAssertNil(DSSyncSources(model: model, calendars: calendars).issue)
     }
 
     func testCancellingImportDuringReconcileDoesNotRecordOrEraseCalendarFailure() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = now.addingTimeInterval(-30 * 86_400)
         var currentNow = now
@@ -85,7 +85,7 @@ import SwiftUI
         let plaud = ImportSource([[]])
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.hasConnected = true
-        let model = MeetModel(source: plaud, database: db, preferences: prefs, timeZone: .gmt, now: { currentNow })
+        let model = AppModel(source: plaud, database: db, preferences: prefs, timeZone: .gmt, now: { currentNow })
         model.configureMeetings(calendars)
 
         // 1) No prior calendar failure: cancelling import while reconcile is in flight leaves no calendar failure.
@@ -98,7 +98,7 @@ import SwiftUI
         XCTAssertNil(calendars.reconcileFailure, "Cancelled reconcile must not record a calendar failure")
         XCTAssertNil(CalendarPreferences(defaults: defaults).reconcileFailure)
         XCTAssertNil(calendars.preferences.lastReconcile)
-        XCTAssertNil(MeetSyncSources(model: model, calendars: calendars).issue)
+        XCTAssertNil(DSSyncSources(model: model, calendars: calendars).issue)
 
         // 2) Record a real prior success date and a real prior failure.
         let lastGood = now.addingTimeInterval(60)
@@ -147,11 +147,11 @@ import SwiftUI
 
     func testSecondCallerWaitingOnCancelledReconcileDoesNotRecordFailure() async throws {
         for failOnResume in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let defaults = suite()
             let calendarSource = MeetingTestSource([meetingEvent("Standup", now.addingTimeInterval(-3600))])
             let calendars = CalendarModel(source: calendarSource, preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
-            let model = MeetModel(source: ImportSource([[]]), database: db,
+            let model = AppModel(source: ImportSource([[]]), database: db,
                                   preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
                                   timeZone: .gmt, now: { self.now })
             model.configureMeetings(calendars)
@@ -179,7 +179,7 @@ import SwiftUI
     // MARK: Plaud failure persistence
 
     func testPlaudFailureAndUnreadableRecordingsSurviveRelaunchUntilASuccess() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = calendarDate("2026-11-01T00:00:00Z")
         let good = try syntheticRecord("plaud-good", "2026-11-09T09:00:00")
@@ -189,7 +189,7 @@ import SwiftUI
         await source.failTranscript(bad.id, .unreadableTranscript)
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.plaudEnabled = true
-        let model = MeetModel(source: source, database: db, preferences: prefs,
+        let model = AppModel(source: source, database: db, preferences: prefs,
                               timeZone: .gmt, now: { self.now })
         await model.sync(manual: true)
         XCTAssertEqual(model.unreadableRecordings.map(\.id), [bad.id])
@@ -198,10 +198,10 @@ import SwiftUI
         await model.sync(manual: true)
         let failure = try XCTUnwrap(model.plaudFailure)
         XCTAssertEqual(failure.message, PlaudError.network.localizedDescription)
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: CalendarModel.preview()).issue, .plaud)
+        XCTAssertEqual(DSSyncSources(model: model, calendars: CalendarModel.preview()).issue, .plaud)
 
         // Relaunch on the same defaults: the failure and the unreadable recording are still listed.
-        let relaunched = MeetModel(source: source, database: db, preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
+        let relaunched = AppModel(source: source, database: db, preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                    timeZone: .gmt, now: { self.now })
         XCTAssertEqual(relaunched.plaudFailure, failure)
         XCTAssertEqual(relaunched.syncError, failure.message)
@@ -234,28 +234,28 @@ import SwiftUI
     // MARK: Settings and sidebar
 
     func testSettingsAndSidebarShowABrokenSourceQuietly() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let source = MeetingTestSource([])
         await source.setFailure(true)
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: suite()), clock: FakeCalendarClock(now))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
-        let sources = MeetSyncSources(model: model, calendars: calendars)
-        let healthy = try renderedText(MeetAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue).frame(height: 700))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
+        let sources = DSSyncSources(model: model, calendars: calendars)
+        let healthy = try renderedText(DSAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue).frame(height: 700))
         XCTAssertFalse(healthy.contains("error") || healthy.contains("offline"), healthy)
         model.configureMeetings(calendars)
         await model.reconcileMeetings()
-        let sidebar = try renderedText(MeetAppSidebar(settings: .constant(false), section: .constant(.general),
-                                                      syncIssue: MeetSyncSources(model: model, calendars: calendars).issue).frame(height: 700))
+        let sidebar = try renderedText(DSAppSidebar(settings: .constant(false), section: .constant(.general),
+                                                      syncIssue: DSSyncSources(model: model, calendars: calendars).issue).frame(height: 700))
         XCTAssertTrue(sidebar.contains("Calendar error"), sidebar)
         let general = try renderedText(GeneralScreen(model: GeneralSettingsModel.preview(),
-                                                     sync: MeetSyncSources(model: model, calendars: calendars)).frame(width: 700))
+                                                     sync: DSSyncSources(model: model, calendars: calendars)).frame(width: 700))
         for text in ["Sync", "Calendar", "Failed ", "Try again", "Plaud"] { XCTAssertTrue(general.contains(text), text + " in " + general) }
     }
 
     private func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false).environment(\.dsPreviewState, .normal)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()
@@ -339,9 +339,9 @@ import SwiftUI
         XCTAssertEqual(error?.code, "agent_unavailable")
 
         // Settings › General shows it, with Try again; once the path is free the retry serves.
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: CalendarModel.preview(), agent: connection).issue, .agent)
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        XCTAssertEqual(DSSyncSources(model: model, calendars: CalendarModel.preview(), agent: connection).issue, .agent)
         try FileManager.default.removeItem(at: blocker)
         connection.serve { _ in AgentChannel.pingResponse }
         XCTAssertNotNil(connection.failure, "serve never hides a failed start")
@@ -349,7 +349,7 @@ import SwiftUI
         XCTAssertEqual(connection.state, .ready)
         let ok = await code(dir)
         XCTAssertEqual(ok, "ok")
-        XCTAssertNil(MeetSyncSources(model: model, calendars: CalendarModel.preview(), agent: connection).issue)
+        XCTAssertNil(DSSyncSources(model: model, calendars: CalendarModel.preview(), agent: connection).issue)
     }
 
     func testPathTooLongFailsWithAgentUnavailable() async throws {

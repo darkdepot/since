@@ -1,5 +1,5 @@
 import Testing
-@testable import WhisprCore
+@testable import SinceCore
 
 private let second: Int64 = 1_000_000
 

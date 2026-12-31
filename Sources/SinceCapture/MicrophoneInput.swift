@@ -1,5 +1,5 @@
 import CoreAudio
-import WhisprMeetings
+import SinceMeetings
 
 extension DeviceConnection {
     init(transport: UInt32) {

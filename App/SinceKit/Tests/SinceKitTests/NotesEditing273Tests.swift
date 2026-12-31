@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 extension NotesEditorTests {
     private func type273(_ text: String, in editor: NSTextView) async throws {
@@ -13,7 +13,7 @@ extension NotesEditorTests {
     }
 
     func test273WordsAndEnterUndoSeparatelyAndRedoAfterAutosave() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
         let (window, editor) = try await mount(model, id: id)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -42,7 +42,7 @@ extension NotesEditorTests {
     }
 
     func test273TypingPauseCreatesUndoBoundary() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (window, editor) = try await mount(model, id: UUID())
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -59,7 +59,7 @@ extension NotesEditorTests {
 
     func test273BareTaskShortcutsBecomeCanonicalMarkdownAndCheckboxes() async throws {
         for (shortcut, canonical) in [("[ ] ", "- [ ] "), ("[x] ", "- [x] "), ("[X] ", "- [X] "), ("- [ ] ", "- [ ] ")] {
-            let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+            let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
             let (window, editor) = try await mount(model, id: id)
             defer { window.close() }
             window.makeFirstResponder(editor)
@@ -89,7 +89,7 @@ extension NotesEditorTests {
 
 extension NotesEditorTests {
     func test273FormatAndPasteAreSeparateUndoSteps() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (window, editor) = try await mount(model, id: UUID())
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -116,7 +116,7 @@ extension NotesEditorTests {
 
     func test273BareBoxesInProseAndCodeAreNotTaskShortcuts() async throws {
         for (prefix, suffix) in [("prose ", ""), ("```\n", "\n```"), ("    ", "")] {
-            let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+            let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
             let (window, editor) = try await mount(model, id: id, text: prefix + suffix)
             defer { window.close() }
             window.makeFirstResponder(editor)
@@ -130,7 +130,7 @@ extension NotesEditorTests {
 
 extension NoteCopyTests {
     func test273EmptyAndWhitespaceNotesCopyNeverWriteOrShowFeedback() throws {
-        let db = try MeetDatabase(url: nil), notes = db.notesModel, id = UUID(), editor = NSTextView()
+        let db = try AppDatabase(url: nil), notes = db.notesModel, id = UUID(), editor = NSTextView()
         try notes.mountTestEditor(editor, to: id)
         let copy = NoteCopy(noteID: id, tab: .notes, notes: notes), feedback = SummaryCopyFeedback()
         var clipboard = "Existing clipboard"
@@ -151,15 +151,15 @@ extension NoteCopyTests {
 @MainActor final class NotesHints273Tests: XCTestCase {
     func testHintsRemainAtViewportBottomWithFifteenRowsAndScrolling() async throws {
         for height in [CGFloat(640), 832] {
-            let db = try MeetDatabase(url: nil), id = UUID()
+            let db = try AppDatabase(url: nil), id = UUID()
             var frames: [String: CGRect] = [:]
-            let page = MeetNotePage(back: {}, fillsViewport: true, showsNotesHints: true) {
+            let page = DSNotePage(back: {}, fillsViewport: true, showsNotesHints: true) {
                 VStack(spacing: 0) {
                     ForEach(0..<15) { index in Text("Link \(index)").frame(height: 56) }
                     NotesTabContent(model: db.notesModel, id: id)
                 }
-            }.environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            }.environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -196,16 +196,16 @@ extension NoteCopyTests {
 extension NotesHints273Tests {
     func testPageObservesEmptyEditorAcrossTypingUndoAndTabChangesInBothThemes() async throws {
         for scheme in [ColorScheme.light, .dark] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let record = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00", title: "Notes")
             let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
             model.selectedID = note.id; model.selectedTab = .notes
             let item = try XCTUnwrap(model.selectedNote)
             var frames: [String: CGRect] = [:]
             let page = NotePageScreen(model: model, note: item)
-                .environment(\.colorScheme, scheme).environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .environment(\.colorScheme, scheme).environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -252,9 +252,9 @@ extension NotesHints273Tests {
         }
         for isDocument in [false, true] {
             for height in [CGFloat(640), 900] {
-                let db = try MeetDatabase(url: nil), record = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00", title: "Short")
+                let db = try AppDatabase(url: nil), record = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00", title: "Short")
                 let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
-                let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+                let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
                 model.selectedID = note.id; model.selectedTab = .notes
                 let item = try XCTUnwrap(model.selectedNote)
                 let root: AnyView
@@ -266,24 +266,24 @@ extension NotesHints273Tests {
                     try db.notesModel.setBody(initial, for: note.id)
                     root = AnyView(NotePageScreen(model: model, note: item))
                 }
-                let (window, host) = MeetUITestHelpers.makeWindow(rootView: root.frame(width: 1280, height: height), width: 1280, height: height)
-                defer { MeetUITestHelpers.tearDownWindow(window) }
+                let (window, host) = UITestHelpers.makeWindow(rootView: root.frame(width: 1280, height: height), width: 1280, height: height)
+                defer { UITestHelpers.tearDownWindow(window) }
                 for _ in 0..<20 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
                 let editor = try XCTUnwrap(NotesEditorTests().findEditor(host))
                 let frame = editor.convert(editor.bounds, to: nil)
-                try click(window, at: NSPoint(x: frame.minX + 18, y: frame.maxY - 12)); MeetUITestHelpers.drain(0.03)
+                try click(window, at: NSPoint(x: frame.minX + 18, y: frame.maxY - 12)); UITestHelpers.drain(0.03)
                 XCTAssertTrue(window.firstResponder === editor); XCTAssertLessThan(editor.selectedRange().location, (initial as NSString).length)
-                window.makeFirstResponder(nil); MeetUITestHelpers.drain(0.02)
-                try click(window, at: NSPoint(x: frame.midX, y: 12)); MeetUITestHelpers.drain(0.03)
+                window.makeFirstResponder(nil); UITestHelpers.drain(0.02)
+                try click(window, at: NSPoint(x: frame.midX, y: 12)); UITestHelpers.drain(0.03)
                 XCTAssertTrue(window.firstResponder === editor, "doc=\(isDocument) h=\(height)")
                 XCTAssertEqual(editor.selectedRange(), NSRange(location: (initial as NSString).length, length: 0))
                 XCTAssertEqual(editor.string, initial)
                 window.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil, characters: "!", charactersIgnoringModifiers: "!", isARepeat: false, keyCode: 18)))
-                MeetUITestHelpers.drain(0.03); XCTAssertEqual(editor.string, initial + "!")
+                UITestHelpers.drain(0.03); XCTAssertEqual(editor.string, initial + "!")
                 if !isDocument {
                     model.selectedTab = .transcript
                     for _ in 0..<12 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
-                    window.makeFirstResponder(nil); try click(window, at: NSPoint(x: frame.midX, y: 12)); MeetUITestHelpers.drain(0.03)
+                    window.makeFirstResponder(nil); try click(window, at: NSPoint(x: frame.midX, y: 12)); UITestHelpers.drain(0.03)
                     XCTAssertFalse(window.firstResponder === editor)
                 }
                 try db.notesModel.closeEditor()

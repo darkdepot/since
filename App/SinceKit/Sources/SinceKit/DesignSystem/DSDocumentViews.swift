@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 
 /// Document chip, row, and page geometry.
-enum MeetDocumentMetrics {
+enum DSDocumentMetrics {
     static let addMenuWidth: CGFloat = 256
     static let chipMenuWidth: CGFloat = 232
     static let dialogWidth: CGFloat = 360
@@ -12,7 +12,7 @@ enum MeetDocumentMetrics {
 
 /// The stored document icon: `lucide:<name>` with its own color, or
 /// `emoji:<cluster>`. No icon is the gray document glyph.
-struct MeetDocumentIcon: Equatable {
+struct DSDocumentIcon: Equatable {
     static let defaultGlyph = "file-text"
     enum Glyph: Equatable { case lucide(String), emoji(String) }
     let glyph: Glyph
@@ -28,7 +28,7 @@ struct MeetDocumentIcon: Equatable {
             glyph = .lucide(Self.defaultGlyph); color = .gray
         }
     }
-    init(_ document: MeetDocument) { self.init(icon: document.icon, iconColor: document.iconColor) }
+    init(_ document: MeetingDocument) { self.init(icon: document.icon, iconColor: document.iconColor) }
     /// Gray keeps the neutral tile of the default icon; other colors tint it like a meeting tile.
     var isNeutral: Bool { color == .gray }
     /// The picker reads the meeting header form `lucide:<name>:<color>`.
@@ -40,16 +40,16 @@ struct MeetDocumentIcon: Equatable {
     }
 }
 
-struct MeetDocumentGlyph: View {
-    let icon: MeetDocumentIcon
-    var size = MeetSize.iconMd
+struct DSDocumentGlyph: View {
+    let icon: DSDocumentIcon
+    var size = DSSize.iconMd
     var body: some View {
         Group {
             switch icon.glyph {
             case .lucide(let name):
                 Image("lucide-" + name, bundle: .module).resizable().renderingMode(.template)
                     .frame(width: size, height: size)
-                    .foregroundStyle(icon.isNeutral ? MeetColor.textSecondary.color : icon.color.color)
+                    .foregroundStyle(icon.isNeutral ? DSColor.textSecondary.color : icon.color.color)
             case .emoji(let value):
                 Text(value).font(.system(size: size)).frame(width: size, height: size)
             }
@@ -58,42 +58,42 @@ struct MeetDocumentGlyph: View {
 }
 
 /// The 36 pt document tile above the title; the button opens the meeting icon picker.
-struct MeetDocumentTile: View {
-    let icon: MeetDocumentIcon
+struct DSDocumentTile: View {
+    let icon: DSDocumentIcon
     var body: some View {
-        MeetDocumentGlyph(icon: icon, size: MeetDocumentMetrics.tileGlyph)
-            .frame(width: MeetSize.controlMd, height: MeetSize.controlMd)
-            .background(icon.isNeutral || icon.glyph.isEmoji ? MeetColor.bgHover.color
-                        : icon.color.color.opacity(MeetIconPickerMetrics.tileOpacity),
-                        in: RoundedRectangle(cornerRadius: MeetRadius.item))
-            .meetShellMeasurement("document-icon")
+        DSDocumentGlyph(icon: icon, size: DSDocumentMetrics.tileGlyph)
+            .frame(width: DSSize.controlMd, height: DSSize.controlMd)
+            .background(icon.isNeutral || icon.glyph.isEmoji ? DSColor.bgHover.color
+                        : icon.color.color.opacity(DSIconPickerMetrics.tileOpacity),
+                        in: RoundedRectangle(cornerRadius: DSRadius.item))
+            .dsShellMeasurement("document-icon")
     }
 }
-private extension MeetDocumentIcon.Glyph {
+private extension DSDocumentIcon.Glyph {
     var isEmoji: Bool { if case .emoji = self { true } else { false } }
 }
 
-extension MeetDocument {
+extension MeetingDocument {
     /// A document without a title stays Untitled, like Linear.
     var displayTitle: String { title.isEmpty ? "Untitled" : title }
 }
 
 /// Chip menu: Remove from meeting only when the document is on several meetings.
-struct MeetDocumentMenu {
-    let items: [MeetGlassMenuItem]
-    init(document: MeetDocument, open: @escaping () -> Void, remove: @escaping () -> Void, delete: @escaping () -> Void) {
-        var items = [MeetGlassMenuItem(id: "open-document", title: "Open", icon: .arrowUpRight, action: open)]
+struct DSDocumentMenu {
+    let items: [DSGlassMenuItem]
+    init(document: MeetingDocument, open: @escaping () -> Void, remove: @escaping () -> Void, delete: @escaping () -> Void) {
+        var items = [DSGlassMenuItem(id: "open-document", title: "Open", icon: .arrowUpRight, action: open)]
         if document.meetings.count > 1 {
-            items.append(MeetGlassMenuItem(id: "remove-document", title: "Remove from meeting", icon: .unlink, action: remove))
+            items.append(DSGlassMenuItem(id: "remove-document", title: "Remove from meeting", icon: .unlink, action: remove))
         }
-        items.append(MeetGlassMenuItem(id: "delete-document", title: "Delete document…", icon: .trash2, action: delete))
+        items.append(DSGlassMenuItem(id: "delete-document", title: "Delete document…", icon: .trash2, action: delete))
         self.items = items
     }
 }
 
 /// Resources chip of a document: icon 16 and title like a link, the menu on hover.
-struct MeetDocumentChip: View {
-    let document: MeetDocument
+struct DSDocumentChip: View {
+    let document: MeetingDocument
     var open: () -> Void = {}
     var remove: () -> Void = {}
     var delete: () -> Void = {}
@@ -101,29 +101,29 @@ struct MeetDocumentChip: View {
     @State private var menuOpen = false
     @State private var menuFocused = false
     @FocusState private var focused: Bool
-    @Environment(\.meetPreviewState) private var preview
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsPreviewState) private var preview
+    @Environment(\.dsNativeControls) private var nativeControls
     var body: some View {
-        let revealed = MeetLinkRevealState(hover: hover, linkFocus: focused, menuFocus: menuFocused, menuOpen: menuOpen, preview: preview).revealed
+        let revealed = DSLinkRevealState(hover: hover, linkFocus: focused, menuFocus: menuFocused, menuOpen: menuOpen, preview: preview).revealed
         Button(action: open) {
-            HStack(spacing: MeetSpace.s100) {
-                MeetDocumentGlyph(icon: MeetDocumentIcon(document))
-                Text(document.displayTitle).meetText(.footnoteStrong)
-                    .foregroundStyle((revealed ? MeetColor.textPrimary : .textBody).color)
+            HStack(spacing: DSSpace.s100) {
+                DSDocumentGlyph(icon: DSDocumentIcon(document))
+                Text(document.displayTitle).dsText(.footnoteStrong)
+                    .foregroundStyle((revealed ? DSColor.textPrimary : .textBody).color)
                     .lineLimit(1).truncationMode(.tail)
-                    .frame(maxWidth: MeetNoteLinkMetrics.titleWidth, alignment: .leading)
-                    .meetShellMeasurement("document-chip-title-\(document.id)")
-            }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
+                    .frame(maxWidth: DSNoteLinkMetrics.titleWidth, alignment: .leading)
+                    .dsShellMeasurement("document-chip-title-\(document.id)")
+            }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain).focused($focused).focusEffectDisabled()
             .accessibilityLabel(document.displayTitle).accessibilityHint("Opens the document")
             .accessibilityIdentifier("document-chip-\(document.id)")
-        .background(revealed ? MeetColor.bgHover.color : .clear, in: Capsule())
+        .background(revealed ? DSColor.bgHover.color : .clear, in: Capsule())
         .overlay(alignment: .trailing) {
             Button { menuOpen.toggle() } label: {
-                MeetIconView(icon: .actionMore, size: MeetSize.iconSm).rotationEffect(.degrees(90))
-                    .foregroundStyle(MeetColor.textSecondary.color)
-                    .frame(width: MeetNoteLinkMetrics.actionSize, height: MeetNoteLinkMetrics.actionSize)
+                DSIconView(icon: .actionMore, size: DSSize.iconSm).rotationEffect(.degrees(90))
+                    .foregroundStyle(DSColor.textSecondary.color)
+                    .frame(width: DSNoteLinkMetrics.actionSize, height: DSNoteLinkMetrics.actionSize)
                     .contentShape(Rectangle())
             }.buttonStyle(.plain).focusEffectDisabled()
                 .onHover { menuFocused = $0 }
@@ -131,24 +131,24 @@ struct MeetDocumentChip: View {
                 .accessibilityIdentifier("document-actions-\(document.id)")
                 .background {
                     if nativeControls {
-                        Color.clear.meetGlassMenu(isPresented: $menuOpen, width: MeetDocumentMetrics.chipMenuWidth,
-                            items: MeetDocumentMenu(document: document, open: open, remove: remove, delete: delete).items,
+                        Color.clear.dsGlassMenu(isPresented: $menuOpen, width: DSDocumentMetrics.chipMenuWidth,
+                            items: DSDocumentMenu(document: document, open: open, remove: remove, delete: delete).items,
                             label: "Document actions", alignment: .leading)
                     }
                 }
-                .meetShellMeasurement("document-actions-\(document.id)")
-                .padding(.horizontal, MeetSpace.s050).frame(height: MeetSize.controlSm)
-                .background(MeetColor.bgHover.color)
+                .dsShellMeasurement("document-actions-\(document.id)")
+                .padding(.horizontal, DSSpace.s050).frame(height: DSSize.controlSm)
+                .background(DSColor.bgHover.color)
                 .opacity(revealed ? 1 : 0).allowsHitTesting(revealed)
-                .environment(\.meetPreviewState, nil)
+                .environment(\.dsPreviewState, nil)
         }
         .clipShape(Capsule())
-        .meetHover($hover).meetFocus(focused)
+        .dsHover($hover).dsFocus(focused)
     }
 }
 
 /// «+» of the Resources row. Empty rows read «Add resource».
-struct MeetAddResourceButton: View {
+struct DSAddResourceButton: View {
     var empty = false
     var active = false
     var newDocument: () -> Void = {}
@@ -156,31 +156,31 @@ struct MeetAddResourceButton: View {
     @State private var hover = false
     @State private var menuOpen = false
     @FocusState private var focus: Bool
-    @Environment(\.meetPreviewState) private var preview
-    @Environment(\.meetNativeControls) private var nativeControls
-    static func menuItems(newDocument: @escaping () -> Void, addLink: @escaping () -> Void) -> [MeetGlassMenuItem] {
-        [MeetGlassMenuItem(id: "new-document", title: "New document…", icon: .objectDocument, shortcut: "⌘D", key: "d", action: newDocument),
-         MeetGlassMenuItem(id: "add-link", title: "Add link…", icon: .link, shortcut: "⌘L", key: "l", action: addLink)]
+    @Environment(\.dsPreviewState) private var preview
+    @Environment(\.dsNativeControls) private var nativeControls
+    static func menuItems(newDocument: @escaping () -> Void, addLink: @escaping () -> Void) -> [DSGlassMenuItem] {
+        [DSGlassMenuItem(id: "new-document", title: "New document…", icon: .objectDocument, shortcut: "⌘D", key: "d", action: newDocument),
+         DSGlassMenuItem(id: "add-link", title: "Add link…", icon: .link, shortcut: "⌘L", key: "l", action: addLink)]
     }
     var body: some View {
         let lit = active || menuOpen || hover || preview == .hover || preview == .open
         Button { menuOpen.toggle() } label: {
-            HStack(spacing: MeetSpace.s100) {
+            HStack(spacing: DSSpace.s100) {
                 Image("lucide-plus", bundle: .module).resizable().renderingMode(.template)
-                    .frame(width: MeetSize.iconSm, height: MeetSize.iconSm)
-                    .frame(width: empty ? MeetSize.iconMd : nil, height: empty ? MeetSize.iconMd : nil)
-                if empty { Text("Add resource").meetText(.footnote) }
+                    .frame(width: DSSize.iconSm, height: DSSize.iconSm)
+                    .frame(width: empty ? DSSize.iconMd : nil, height: empty ? DSSize.iconMd : nil)
+                if empty { Text("Add resource").dsText(.footnote) }
             }
-            .foregroundStyle((empty ? MeetColor.textSecondary : lit ? .textPrimary : .textSecondary).color)
-            .padding(.horizontal, empty ? MeetSpace.s125 : 0)
-            .frame(width: empty ? nil : MeetSize.controlSm, height: MeetSize.controlSm)
-            .background(lit ? (empty ? MeetColor.bgHover : .bgActive).color : .clear, in: Capsule())
+            .foregroundStyle((empty ? DSColor.textSecondary : lit ? .textPrimary : .textSecondary).color)
+            .padding(.horizontal, empty ? DSSpace.s125 : 0)
+            .frame(width: empty ? nil : DSSize.controlSm, height: DSSize.controlSm)
+            .background(lit ? (empty ? DSColor.bgHover : .bgActive).color : .clear, in: Capsule())
             .contentShape(Capsule())
-        }.buttonStyle(.plain).meetHover($hover).focused($focus).focusEffectDisabled().meetFocus(focus)
+        }.buttonStyle(.plain).dsHover($hover).focused($focus).focusEffectDisabled().dsFocus(focus)
             .accessibilityLabel("Add resource").accessibilityIdentifier("add-resource")
             .background {
                 if nativeControls {
-                    Color.clear.meetGlassMenu(isPresented: $menuOpen, width: MeetDocumentMetrics.addMenuWidth,
+                    Color.clear.dsGlassMenu(isPresented: $menuOpen, width: DSDocumentMetrics.addMenuWidth,
                         items: Self.menuItems(newDocument: newDocument, addLink: {
                             // The link editor anchors on this button once the menu has closed.
                             DispatchQueue.main.async(execute: addLink)
@@ -191,7 +191,7 @@ struct MeetAddResourceButton: View {
 }
 
 /// Deleting removes the document from every meeting it is on.
-struct MeetDocumentDeleteDialog: View {
+struct DSDocumentDeleteDialog: View {
     let title: String
     let meetings: [String]
     var cancel: () -> Void = {}
@@ -206,63 +206,63 @@ struct MeetDocumentDeleteDialog: View {
         }
     }
     var body: some View {
-        MeetConfirmDialog(title: "Delete “\(title)”?", message: Self.message(meetings: meetings), confirmTitle: "Delete document",
-                          label: "Delete document", width: MeetDocumentMetrics.dialogWidth, identifier: "document-delete",
+        DSConfirmDialog(title: "Delete “\(title)”?", message: Self.message(meetings: meetings), confirmTitle: "Delete document",
+                          label: "Delete document", width: DSDocumentMetrics.dialogWidth, identifier: "document-delete",
                           showsScrim: false, cancel: cancel, confirm: delete)
-            .meetShellMeasurement("document-delete-dialog")
+            .dsShellMeasurement("document-delete-dialog")
     }
 }
 
 /// The scrim and dialog over the whole window.
-struct MeetDocumentDeleteOverlay: View {
+struct DSDocumentDeleteOverlay: View {
     let title: String
     let meetings: [String]
     var cancel: () -> Void = {}
     var delete: () -> Void = {}
     var body: some View {
-        MeetConfirmDialog(title: "Delete “\(title)”?", message: MeetDocumentDeleteDialog.message(meetings: meetings),
-                          confirmTitle: "Delete document", label: "Delete document", width: MeetDocumentMetrics.dialogWidth,
+        DSConfirmDialog(title: "Delete “\(title)”?", message: DSDocumentDeleteDialog.message(meetings: meetings),
+                          confirmTitle: "Delete document", label: "Delete document", width: DSDocumentMetrics.dialogWidth,
                           identifier: "document-delete", cancel: cancel, confirm: delete)
     }
 }
 
 /// Top bar «Meeting / Document». The meeting returns to its page.
-struct MeetDocumentBreadcrumb: View {
+struct DSDocumentBreadcrumb: View {
     let meetingTitle: String
     var meetingIcon: String? = nil
     var tileColor: NoteTileColor = .gray
     let documentTitle: String
-    var documentIcon = MeetDocumentIcon(icon: nil, iconColor: nil)
+    var documentIcon = DSDocumentIcon(icon: nil, iconColor: nil)
     var back: () -> Void = {}
     @State private var hover = false
     var body: some View {
-        HStack(spacing: MeetSpace.s025) {
+        HStack(spacing: DSSpace.s025) {
             Button(action: back) {
-                HStack(spacing: MeetSpace.s075) {
-                    MeetBreadcrumbTile(title: meetingTitle, icon: meetingIcon, tileColor: tileColor)
-                    Text(meetingTitle).meetText(.footnote).foregroundStyle((hover ? MeetColor.textPrimary : .textSecondary).color)
+                HStack(spacing: DSSpace.s075) {
+                    DSBreadcrumbTile(title: meetingTitle, icon: meetingIcon, tileColor: tileColor)
+                    Text(meetingTitle).dsText(.footnote).foregroundStyle((hover ? DSColor.textPrimary : .textSecondary).color)
                         .lineLimit(1)
-                }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
-                    .background(hover ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                    .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
-            }.buttonStyle(.plain).meetHover($hover)
+                }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
+                    .background(hover ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                    .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
+            }.buttonStyle(.plain).dsHover($hover)
                 .accessibilityLabel(meetingTitle).accessibilityHint("Back to the meeting")
                 .accessibilityIdentifier("breadcrumb-meeting")
-                .meetShellMeasurement("breadcrumb-meeting")
-            MeetIconView(icon: .chevronRight, size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
-                .frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-            HStack(spacing: MeetSpace.s075) {
-                MeetDocumentGlyph(icon: documentIcon, size: MeetSize.iconSm).frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-                Text(documentTitle).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color).lineLimit(1)
-            }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
+                .dsShellMeasurement("breadcrumb-meeting")
+            DSIconView(icon: .chevronRight, size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
+                .frame(width: DSSize.iconMd, height: DSSize.iconMd)
+            HStack(spacing: DSSpace.s075) {
+                DSDocumentGlyph(icon: documentIcon, size: DSSize.iconSm).frame(width: DSSize.iconMd, height: DSSize.iconMd)
+                Text(documentTitle).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color).lineLimit(1)
+            }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
                 .accessibilityElement(children: .combine).accessibilityIdentifier("breadcrumb-document")
-                .meetShellMeasurement("breadcrumb-document")
+                .dsShellMeasurement("breadcrumb-document")
         }
     }
 }
 
 /// The meeting's 16 pt tile in the breadcrumb: its letter, Lucide or emoji.
-struct MeetBreadcrumbTile: View {
+struct DSBreadcrumbTile: View {
     let title: String
     var icon: String? = nil
     var tileColor: NoteTileColor = .gray
@@ -270,20 +270,20 @@ struct MeetBreadcrumbTile: View {
         let appearance = NoteIconAppearance(title: title, icon: icon, tileColor: tileColor)
         Group {
             switch appearance.glyph {
-            case .letter(let value): Text(value).meetText(.initials).foregroundStyle(appearance.color.color)
+            case .letter(let value): Text(value).dsText(.initials).foregroundStyle(appearance.color.color)
             case .lucide(let name):
                 Image("lucide-" + name, bundle: .module).resizable().renderingMode(.template)
-                    .frame(width: MeetSize.iconXs, height: MeetSize.iconXs).foregroundStyle(appearance.color.color)
-            case .emoji(let value): Text(value).font(.system(size: MeetSize.iconXs))
+                    .frame(width: DSSize.iconXs, height: DSSize.iconXs).foregroundStyle(appearance.color.color)
+            case .emoji(let value): Text(value).font(.system(size: DSSize.iconXs))
             case .calendar:
-                MeetIconView(icon: .objectCalendar, size: MeetSize.iconXs).foregroundStyle(MeetColor.textSecondary.color)
+                DSIconView(icon: .objectCalendar, size: DSSize.iconXs).foregroundStyle(DSColor.textSecondary.color)
             }
         }
-        .frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
+        .frame(width: DSSize.iconMd, height: DSSize.iconMd)
         .background {
             switch appearance.glyph {
             case .letter, .lucide:
-                RoundedRectangle(cornerRadius: MeetRadius.xs).fill(appearance.color.color.opacity(MeetIconPickerMetrics.tileOpacity))
+                RoundedRectangle(cornerRadius: DSRadius.xs).fill(appearance.color.color.opacity(DSIconPickerMetrics.tileOpacity))
             case .emoji, .calendar: Color.clear
             }
         }.accessibilityHidden(true)

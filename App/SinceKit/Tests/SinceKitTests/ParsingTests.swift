@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class ParsingTests: XCTestCase {
     func fixture(_ name: String) throws -> Data {

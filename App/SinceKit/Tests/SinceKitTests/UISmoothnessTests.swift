@@ -3,7 +3,7 @@ import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// UI smoothness audit (2026-11-21): per-body work moved to caches and background
 /// threads. Each test prints before/after timings (`UI-SMOOTH` lines) and checks the
@@ -16,16 +16,16 @@ import XCTest
     }
 
     func testDocumentTextStyleIsResolvedOncePerStyle() {
-        let style = MeetDocumentType(size: 11, lineHeight: 15, weight: MeetWeight.semibold, tracking: 0)
+        let style = DSDocumentType(size: 11, lineHeight: 15, weight: DSWeight.semibold, tracking: 0)
         let before = measure(500) {
-            let font = MeetTypography.font(size: style.size, weight: style.weight)
+            let font = DSTypography.font(size: style.size, weight: style.weight)
             _ = max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: font as NSFont))
         }
-        _ = MeetDocumentResolvedText.of(style)
-        let after = measure(500) { _ = MeetDocumentResolvedText.of(style) }
+        _ = DSDocumentResolvedText.of(style)
+        let after = measure(500) { _ = DSDocumentResolvedText.of(style) }
         print(String(format: "UI-SMOOTH meetDocumentText: %.1f µs → %.2f µs per Text", before, after))
-        let font = MeetTypography.font(size: style.size, weight: style.weight)
-        XCTAssertEqual(MeetDocumentResolvedText.of(style).extraLeading,
+        let font = DSTypography.font(size: style.size, weight: style.weight)
+        XCTAssertEqual(DSDocumentResolvedText.of(style).extraLeading,
                        max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: font as NSFont)))
         XCTAssertLessThan(after * 5, before)
     }
@@ -96,7 +96,7 @@ import XCTest
     }
 
     func testMarkdownLinkIconsRenderOncePerSourceThemeAndScale() throws {
-        let icons = MeetMarkdownLinkIcons()
+        let icons = DSMarkdownLinkIcons()
         let url = try XCTUnwrap(URL(string: "https://unlisted-example.org/page"))
         let light = try XCTUnwrap(NSAppearance(named: .aqua)), dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let first = measure(1) { _ = icons.image(for: url, data: nil, appearance: light, scale: 2) }
@@ -121,7 +121,7 @@ import XCTest
         parent.isReleasedWhenClosed = false
         let anchor = NSView(frame: CGRect(x: 20, y: 300, width: 32, height: 32))
         parent.contentView?.addSubview(anchor)
-        let presenter = MeetPopoverPresenter()
+        let presenter = DSPopoverPresenter()
         defer { presenter.close(); parent.close() }
         var open = true
         let binding = Binding(get: { open }, set: { open = $0 })
@@ -149,7 +149,7 @@ import XCTest
     }
 
     func testSplitViewKeepsRootsAndUpdatesColumns() {
-        let controller = MeetSplitViewController(sidebar: AnyView(Text("a")), content: AnyView(Text("b")), colorScheme: .light)
+        let controller = DSSplitViewController(sidebar: AnyView(Text("a")), content: AnyView(Text("b")), colorScheme: .light)
         controller.update(sidebar: AnyView(Text("c")), content: AnyView(Text("d")), colorScheme: .light)
         XCTAssertEqual(controller.colorScheme, .light)
         controller.update(sidebar: AnyView(Text("c")), content: AnyView(Text("d")), colorScheme: .dark)
@@ -157,9 +157,9 @@ import XCTest
     }
 
     func testParticipantLinkComparesByRevision() {
-        let a = MeetParticipantLink(participants: { _ in [] }, revision: 3, open: { _ in })
-        let b = MeetParticipantLink(participants: { _ in [] }, revision: 3, open: { _ in })
-        let c = MeetParticipantLink(participants: { _ in [] }, revision: 4, open: { _ in })
+        let a = DSParticipantLink(participants: { _ in [] }, revision: 3, open: { _ in })
+        let b = DSParticipantLink(participants: { _ in [] }, revision: 3, open: { _ in })
+        let c = DSParticipantLink(participants: { _ in [] }, revision: 4, open: { _ in })
         XCTAssertEqual(a, b)
         XCTAssertNotEqual(a, c)
     }

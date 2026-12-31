@@ -1,6 +1,6 @@
 @preconcurrency import AVFoundation
 import Foundation
-import WhisprCore
+import SinceCore
 
 /// Canonical, ready-to-analyze WAV. The file may include standard metadata chunks.
 private actor WAVInput {

@@ -8,10 +8,10 @@ struct PersonPageTabs: View {
     @Binding var tab: PersonPageTab
     var body: some View {
         let open = promises.personOpenCount(person)
-        HStack(spacing: MeetSpace.s050) {
-            MeetTab(title: PersonPageTab.meetings.rawValue, selected: tab == .meetings) { tab = .meetings }
-            MeetTab(title: PersonPageTab.promises.rawValue, detail: open > 0 ? "\(open)" : nil, selected: tab == .promises) { tab = .promises }
-        }.meetShellMeasurement("person-tabs")
+        HStack(spacing: DSSpace.s050) {
+            DSTab(title: PersonPageTab.meetings.rawValue, selected: tab == .meetings) { tab = .meetings }
+            DSTab(title: PersonPageTab.promises.rawValue, detail: open > 0 ? "\(open)" : nil, selected: tab == .promises) { tab = .promises }
+        }.dsShellMeasurement("person-tabs")
     }
 }
 
@@ -24,26 +24,26 @@ struct PersonPromisesTab: View {
     var body: some View {
         let groups = promises.personGroups(person)
         if groups.isEmpty {
-            MeetEmptyPlacement {
-                MeetEmptyState(title: "No promises yet", detail: "Promises with \(person.displayName) will appear here.", icon: .objectCalendar,
+            DSEmptyPlacement {
+                DSEmptyState(title: "No promises yet", detail: "Promises with \(person.displayName) will appear here.", icon: .objectCalendar,
                                button: "New promise") { promises.startNew(direction: .owe, person: person) }
-                    .meetShellMeasurement("person-promises-empty")
-            }.padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop - MeetSpace.s250)
+                    .dsShellMeasurement("person-promises-empty")
+            }.padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop - DSSpace.s250)
         } else {
-            VStack(alignment: .leading, spacing: MeetSpace.s050) {
+            VStack(alignment: .leading, spacing: DSSpace.s050) {
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: .zero) {
-                        MeetPromiseGroupHeader(direction: group.direction, title: title(group.direction), count: group.promises.count,
+                        DSPromiseGroupHeader(direction: group.direction, title: title(group.direction), count: group.promises.count,
                                                showsChevron: false, add: { promises.startNew(direction: group.direction, person: person) })
                         ForEach(group.promises) { promise in
-                            MeetPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
+                            DSPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
                                            meeting: promises.meeting(promise), counterpart: promises.counterpart(promise),
                                            compact: true, showsAvatar: false,
                                            statuses: promises.statuses, open: { promises.present(promise.id) }, setStatus: { promises.setStatus($0, for: promise.id) })
                         }
                     }
                 }
-            }.meetShellMeasurement("person-promises")
+            }.dsShellMeasurement("person-promises")
         }
     }
     private func title(_ direction: PromiseDirection) -> String {

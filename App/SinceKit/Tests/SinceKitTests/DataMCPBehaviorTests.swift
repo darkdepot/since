@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Behaviour kept by the data/MCP performance changes.
 @MainActor final class DataMCPBehaviorTests: XCTestCase {
@@ -8,31 +8,31 @@ import GRDB
     func testNarrowCardLookupMatchesTheFullIndex() throws {
         let (db, _) = try FeedPerformanceTests.fixture()
         try db.writer.read { db in
-            let full = try MeetDatabase.cardIndex(in: db)
-            let meetings = (0..<40).map { MeetDatabase.noteID(for: "meeting-\($0 * 50)") }
-            let notes = (0..<40).map { MeetDatabase.noteID(for: "plaud-\($0 * 40)") }
+            let full = try AppDatabase.cardIndex(in: db)
+            let meetings = (0..<40).map { AppDatabase.noteID(for: "meeting-\($0 * 50)") }
+            let notes = (0..<40).map { AppDatabase.noteID(for: "plaud-\($0 * 40)") }
             let ids = meetings + notes + [UUID()]
             let narrow = try MeetingCardResolver.cards(ids, in: db)
             for id in ids { XCTAssertEqual(narrow[id], full[id], id.uuidString) }
             for id in notes {
                 XCTAssertEqual(try MeetingCardResolver.resolve(id.uuidString, timeZone: .gmt, in: db),
-                               try MeetingCardResolver(snapshot: MeetDatabase.fetchMeetingSnapshot(db)).resolve(id.uuidString))
+                               try MeetingCardResolver(snapshot: AppDatabase.fetchMeetingSnapshot(db)).resolve(id.uuidString))
             }
             // A meeting id resolves to its recording, as before.
             XCTAssertEqual(try MeetingCardResolver.resolve(meetings[0].uuidString, timeZone: .gmt, in: db).recording?.id,
-                           MeetDatabase.noteID(for: "plaud-0"))
-            let seventh = MeetDatabase.noteID(for: "plaud-7")
+                           AppDatabase.noteID(for: "plaud-0"))
+            let seventh = AppDatabase.noteID(for: "plaud-7")
             XCTAssertEqual(try MeetingCardResolver.resolve(try XCTUnwrap(full[seventh]).title, timeZone: .gmt, in: db).id, seventh)
         }
     }
 
     func testOwnerAutosavesKeepAVersionAtMostEveryFiveMinutes() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("doc", "2026-11-05T08:00:00"), transcript: "Text"))
         let document = try db.createDocument(meeting: note.id.uuidString, body: "v1")
         let start = try XCTUnwrap(PlaudTime.parseUTC("2026-11-20T10:00:00Z"))
         func ownerSave(_ body: String, after seconds: TimeInterval, agentRevision: Int64? = nil) throws {
-            _ = try db.writer.write { try MeetDatabase.saveDocumentBody(document.id, body: body, at: start.addingTimeInterval(seconds),
+            _ = try db.writer.write { try AppDatabase.saveDocumentBody(document.id, body: body, at: start.addingTimeInterval(seconds),
                                                                         versions: .throttled(agentRevision: agentRevision), in: $0) }
         }
         func versions() throws -> [Int64] {
@@ -45,7 +45,7 @@ import GRDB
         try ownerSave("v5", after: 301)
         XCTAssertEqual(try versions(), [1, 4])
         // An agent write always keeps the replaced body; the revision it wrote is kept when the owner replaces it.
-        let agent = try db.writer.write { try MeetDatabase.saveDocumentBody(document.id, body: "agent", at: start.addingTimeInterval(302), in: $0) }
+        let agent = try db.writer.write { try AppDatabase.saveDocumentBody(document.id, body: "agent", at: start.addingTimeInterval(302), in: $0) }
         XCTAssertEqual(try versions(), [1, 4, 5])
         try ownerSave("owner", after: 303, agentRevision: agent.revision)
         XCTAssertEqual(try versions(), [1, 4, 5, agent.revision])
@@ -53,10 +53,10 @@ import GRDB
     }
 
     func testDocumentChipsAreNotRepublishedByAutosaves() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("chips", "2026-11-05T08:00:00"), transcript: "Text"))
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Plan", body: "v1")
-        var deliveries: [[MeetDocument]] = []
+        var deliveries: [[MeetingDocument]] = []
         let token = db.observeDocuments(forCard: note.id, onError: { XCTFail("\($0)") }, onChange: { deliveries.append($0) })
         XCTAssertEqual(deliveries.count, 1)
         XCTAssertEqual(deliveries.last?.first?.body, "", "Chips never carry the body")
@@ -70,7 +70,7 @@ import GRDB
     }
 
     func testShortQueriesMatchTitlesOnlyAndResultsAreCapped() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         _ = try db.save(recording: syntheticRecord("title", "2026-11-05T08:00:00", title: "Kickoff"), transcript: "text")
         _ = try db.save(recording: syntheticRecord("body", "2026-11-04T08:00:00", title: "Other"), transcript: "kitchen talk")
         for index in 0..<60 {
@@ -86,13 +86,13 @@ import GRDB
         let one = try await search("k"), two = try await search("ki"), many = try await search("budget")
         XCTAssertEqual(one.map(\.title.text), ["Kickoff"], "One letter: titles only")
         XCTAssertEqual(Set(two.map(\.title.text)), ["Kickoff", "Other"])
-        XCTAssertEqual(many.count, MeetDatabase.appSearchLimit)
+        XCTAssertEqual(many.count, AppDatabase.appSearchLimit)
     }
 
     func testTypingRunsOneSearchPerPause() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         _ = try db.save(recording: syntheticRecord("debounce", "2026-11-05T08:00:00", title: "Card fees"), transcript: "fees")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
         model.openSearch()
         for query in ["c", "ca", "car", "card"] { model.searchQuery = query }
         XCTAssertTrue(model.searchPending)
@@ -104,10 +104,10 @@ import GRDB
 
     /// Enter during the typing pause searches at once and opens the first result.
     func testEnterDuringThePauseOpensTheFirstResultAtOnce() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let newest = try XCTUnwrap(db.save(recording: syntheticRecord("enter-a", "2026-11-05T08:00:00", title: "Card fees"), transcript: "card fees"))
         _ = try db.save(recording: syntheticRecord("enter-b", "2026-11-03T08:00:00", title: "Card"), transcript: "other")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
         model.openSearch()
         model.searchQuery = "card fees"
         XCTAssertTrue(model.searchPending, "Still inside the pause")
@@ -127,7 +127,7 @@ import GRDB
     }
 
     func testMigrationAddsLookupIndexesAndNarrowsTheTranscriptIndexTrigger() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try db.writer.read { db in
             let indexes = Set(try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'index'"))
             XCTAssertTrue(indexes.isSuperset(of: ["notes_plaudID", "deletedPlaudIDs_plaudID", "noteMeetings_meetingID"]))
@@ -148,12 +148,12 @@ import GRDB
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("meet.sqlite")
-        try MeetDatabase(url: url).writer.close()
+        try AppDatabase(url: url).writer.close()
         let shared = SharedReadOnlyDatabase(url: url)
         let first = try shared.get()
         XCTAssertTrue(first === (try shared.get()))
         for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) }
-        let replacement = try MeetDatabase(url: url)
+        let replacement = try AppDatabase(url: url)
         _ = try replacement.save(recording: syntheticRecord("new", "2026-11-05T08:00:00"), transcript: "Text")
         try replacement.writer.close()
         let reopened = try shared.get()

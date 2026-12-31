@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Clickable things in the main window answer hover the same way and click over their whole visible
 /// area; the shared shapes hold while a picker is open, stay alike across rows and leave plain things alone.
 @MainActor final class HoverAffordanceTests: XCTestCase {
     private var windows: [NSWindow] = []
     override func tearDown() {
-        windows.forEach { MeetUITestHelpers.tearDownWindow($0) }
+        windows.forEach { UITestHelpers.tearDownWindow($0) }
         windows.removeAll()
         super.tearDown()
     }
@@ -16,11 +16,11 @@ import XCTest
     // MARK: 1. Whole-area click
 
     func testThemeVariantsAndIconTabsClickTwoPointsFromEveryEdge() async throws {
-        let theme = Box(MeetAppearance.system)
+        let theme = Box(AppAppearance.system)
         var frames: [String: CGRect] = [:]
-        let (window, host) = mount(MeetAppearanceControl(selection: Binding(get: { theme.value }, set: { theme.value = $0 })).padding(20)) { frames = $0 }
-        await MeetUITestHelpers.settle(host)
-        for value in MeetAppearance.allCases {
+        let (window, host) = mount(DSAppearanceControl(selection: Binding(get: { theme.value }, set: { theme.value = $0 })).padding(20)) { frames = $0 }
+        await UITestHelpers.settle(host)
+        for value in AppAppearance.allCases {
             let frame = try XCTUnwrap(frames["appearance-" + value.rawValue.lowercased()])
             for point in edgePoints(frame) {
                 theme.value = value == .dark ? .light : .dark
@@ -30,8 +30,8 @@ import XCTest
         }
         var picker: [String: CGRect] = [:]
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-hover-\(UUID().uuidString)"))
-        let (pWindow, pHost) = mount(MeetNoteIconPicker(recents: RecentIcons(defaults: defaults)), height: 700) { picker = $0 }
-        await MeetUITestHelpers.settle(pHost)
+        let (pWindow, pHost) = mount(DSNoteIconPicker(recents: RecentIcons(defaults: defaults)), height: 700) { picker = $0 }
+        await UITestHelpers.settle(pHost)
         for (tab, other) in [("emojis", "icons"), ("icons", "emojis")] {
             for point in edgePoints(try XCTUnwrap(picker["icon-tab-" + tab])) {
                 try await click(center(try XCTUnwrap(picker["icon-tab-" + other])), pWindow, pHost)
@@ -47,21 +47,21 @@ import XCTest
         let people = PeoplePreview.model(), companies = CompaniesPreview.model(people: people), spaces = SpacesPreview.model()
         people.open(PeoplePreview.nolan)
         let nolan = try XCTUnwrap(people.selectedPerson), company = try XCTUnwrap(companies.company(nolan.companyID))
-        let model = try await MeetUITestHelpers.signedInModel()
-        let value: (CGRect) -> CGPoint = { CGPoint(x: $0.minX + MeetSpace.s150 + MeetNoteSidebarMetrics.labelWidth + MeetSpace.s100 - 3, y: $0.midY) }
+        let model = try await UITestHelpers.signedInModel()
+        let value: (CGRect) -> CGPoint = { CGPoint(x: $0.minX + DSSpace.s150 + DSNoteSidebarMetrics.labelWidth + DSSpace.s100 - 3, y: $0.midY) }
         let outside: (CGRect) -> CGPoint = { CGPoint(x: $0.minX - 3, y: $0.midY) }
         let cases: [(String, AnyView, [(String, (CGRect) -> CGPoint)])] = [
-            ("meeting", AnyView(MeetNoteHeader(title: "Quarry sync", date: "")), [("note-icon", outside)]),
+            ("meeting", AnyView(DSNoteHeader(title: "Quarry sync", date: "")), [("note-icon", outside)]),
             ("document", AnyView(DocumentScreen(model: model, id: UUID())), [("document-icon", outside)]),
             ("person", AnyView(PersonColumn(people: people, companies: companies, person: nolan, openMeeting: { _ in })), [("person-avatar", outside)]),
             ("company", AnyView(CompanyColumn(companies: companies, company: company, openMeeting: { _ in })), [("company-logo", outside)]),
-            ("person sidebar", AnyView(PersonSidebar(people: people, companies: companies, person: nolan).environment(\.meetSpaces, spaces)),
+            ("person sidebar", AnyView(PersonSidebar(people: people, companies: companies, person: nolan).environment(\.dsSpaces, spaces)),
              [("person-label", value), ("person-company", value), ("person-role", value), ("person-space", value)]),
             ("company sidebar", AnyView(CompanySidebar(companies: companies, company: company, openPerson: { _ in })), [("company-domain", value)]),
-            ("meeting sidebar", AnyView(MeetNoteSidebar(date: "Nov 10", cardID: SpacesPreview.sprint).environment(\.meetSpaces, spaces)),
+            ("meeting sidebar", AnyView(DSNoteSidebar(date: "Nov 10", cardID: SpacesPreview.sprint).environment(\.dsSpaces, spaces)),
              [("sidebar-space", value), ("sidebar-event", value)]),
-            ("group", AnyView(MeetPromiseGroupHeader(direction: .owe, count: 2)), [("promise-group-header", { CGPoint(x: $0.midX, y: $0.midY) })]),
-            ("tables", AnyView(VStack { MeetPeopleTableHeader(sort: .constant(.lastMet)); MeetCompaniesTableHeader(sort: .constant(.lastMet)) }),
+            ("group", AnyView(DSPromiseGroupHeader(direction: .owe, count: 2)), [("promise-group-header", { CGPoint(x: $0.midX, y: $0.midY) })]),
+            ("tables", AnyView(VStack { DSPeopleTableHeader(sort: .constant(.lastMet)); DSCompaniesTableHeader(sort: .constant(.lastMet)) }),
              [("people-sort-name", outside), ("companies-sort-name", outside)])
         ]
         for scheme in [ColorScheme.light, .dark] {
@@ -82,9 +82,9 @@ import XCTest
     func testIconButtonsShowOnHighlightedRowsAndGroupHeader() throws {
         let promise = Promise(title: "Send the deck", direction: .owe, personName: "Robin", createdAt: PeoplePreview.now)
         let cases: [(String, AnyView, String, String)] = [
-            ("resource", AnyView(MeetResourceRow(resource: SpacesPreview.resources[0]).frame(width: 388)), "space-resource-remove", "space-resource-row"),
-            ("status", AnyView(MeetPromiseRow(promise: promise, counterpart: .init(person: nil, name: "Robin")).frame(width: 700)), "promise-status-button", "promise-row"),
-            ("group add", AnyView(MeetPromiseGroupHeader(direction: .owe, count: 2, showsChevron: false).frame(width: 700)), "promise-group-add", "promise-group-header")
+            ("resource", AnyView(DSResourceRow(resource: SpacesPreview.resources[0]).frame(width: 388)), "space-resource-remove", "space-resource-row"),
+            ("status", AnyView(DSPromiseRow(promise: promise, counterpart: .init(person: nil, name: "Robin")).frame(width: 700)), "promise-status-button", "promise-row"),
+            ("group add", AnyView(DSPromiseGroupHeader(direction: .owe, count: 2, showsChevron: false).frame(width: 700)), "promise-group-add", "promise-group-header")
         ]
         for scheme in [ColorScheme.light, .dark] {
             for (name, view, button, row) in cases {
@@ -98,14 +98,14 @@ import XCTest
 
     // 4. The comment header stays 20 and card rows 32 with the 24 buttons, before and during hover.
     func testCommentHeaderAndCardRowsKeepTheirHeights() throws {
-        let menu = [MeetGlassMenuItem(id: "edit", title: "Edit", icon: .pencil, action: {})]
-        let header = MeetPromiseCommentHeader(author: "You", isAgent: false, ownerInitials: "NQ", time: "now", exactTime: "",
-                                              edited: false, menu: menu, reply: {}).meetShellMeasurement("comment-header")
+        let menu = [DSGlassMenuItem(id: "edit", title: "Edit", icon: .pencil, action: {})]
+        let header = DSPromiseCommentHeader(author: "You", isAgent: false, ownerInitials: "NQ", time: "now", exactTime: "",
+                                              edited: false, menu: menu, reply: {}).dsShellMeasurement("comment-header")
         for scheme in [ColorScheme.light, .dark] {
             for hover in [false, true] {
                 XCTAssertEqual(try shot(header, scheme, hover: hover).frames["comment-header"]?.height, 20)
                 for (id, row) in try cardRows() {
-                    let height = id == "company-person-row" ? MeetCompaniesMetrics.personRow : MeetNoteSidebarMetrics.row
+                    let height = id == "company-person-row" ? DSCompaniesMetrics.personRow : DSNoteSidebarMetrics.row
                     XCTAssertEqual(try shot(row, scheme, hover: hover).frames[id]?.height, height, id)
                 }
             }
@@ -117,8 +117,8 @@ import XCTest
         for scheme in [ColorScheme.light, .dark] {
             for open in [true, false] {
                 let views: [(AnyView, CGPoint)] = [
-                    (AnyView(MeetPageIconButton(label: "Change icon", open: open, action: {}) { Color.red.frame(width: 32, height: 32) }.padding(8)), CGPoint(x: 20, y: 40)),
-                    (AnyView(MeetInlineButton(open: open, action: {}) { Text("Client") }.padding(8)), CGPoint(x: 20, y: 36))
+                    (AnyView(DSPageIconButton(label: "Change icon", open: open, action: {}) { Color.red.frame(width: 32, height: 32) }.padding(8)), CGPoint(x: 20, y: 40)),
+                    (AnyView(DSInlineButton(open: open, action: {}) { Text("Client") }.padding(8)), CGPoint(x: 20, y: 36))
                 ]
                 for (view, point) in views {
                     let filled = !same(try shot(view, scheme).pixel(point), try shot(Color.clear.frame(width: 1, height: 1), scheme).pixel(CGPoint(x: 0.25, y: 0.25)))
@@ -130,7 +130,7 @@ import XCTest
 
     // 6. Every clickable card row fills 4 pt in from the card edges with radius 7.
     func testCardRowsShareOneHighlightShape() throws {
-        let width = MeetNoteSidebarMetrics.width - MeetNoteSidebarMetrics.trailing
+        let width = DSNoteSidebarMetrics.width - DSNoteSidebarMetrics.trailing
         for scheme in [ColorScheme.light, .dark] {
             for (id, row) in try cardRows() {
                 let shot = try shot(row, scheme, hover: true), frame = try XCTUnwrap(shot.frames[id], id)
@@ -148,8 +148,8 @@ import XCTest
     // 7. A header that does not collapse and a property that does not change stay as they are.
     func testPlainGroupHeaderAndPropertyDoNotAnswerHover() throws {
         let views: [AnyView] = [
-            AnyView(MeetPromiseGroupHeader(direction: .owe, count: 2, showsChevron: false).frame(width: 600)),
-            AnyView(MeetProperty(label: "Meeting", editable: false, spokenValue: "Weekly", open: .constant(false)) { Text("Weekly") } picker: { EmptyView() }.frame(width: 388))
+            AnyView(DSPromiseGroupHeader(direction: .owe, count: 2, showsChevron: false).frame(width: 600)),
+            AnyView(DSProperty(label: "Meeting", editable: false, spokenValue: "Weekly", open: .constant(false)) { Text("Weekly") } picker: { EmptyView() }.frame(width: 388))
         ]
         for scheme in [ColorScheme.light, .dark] {
             for view in views {
@@ -165,10 +165,10 @@ import XCTest
         var opened = 0, removed = 0, toggled = 0, added = 0
         var frames: [String: CGRect] = [:]
         let (window, host) = mount(VStack(spacing: 0) {
-            MeetResourceRow(resource: SpacesPreview.resources[0], remove: { removed += 1 }, open: { _ in opened += 1 }).frame(width: 388)
-            MeetPromiseGroupHeader(direction: .owe, count: 2, toggle: { toggled += 1 }, add: { added += 1 }).frame(width: 600)
+            DSResourceRow(resource: SpacesPreview.resources[0], remove: { removed += 1 }, open: { _ in opened += 1 }).frame(width: 388)
+            DSPromiseGroupHeader(direction: .owe, count: 2, toggle: { toggled += 1 }, add: { added += 1 }).frame(width: 600)
         }.padding(20), width: 700, hover: true) { frames = $0 }
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         try await click(center(try XCTUnwrap(frames["space-resource-remove"])), window, host)
         XCTAssertEqual([opened, removed], [0, 1])
         try await click(center(try XCTUnwrap(frames["promise-group-add"])), window, host)
@@ -181,15 +181,15 @@ import XCTest
     private func cardRows() throws -> [(String, AnyView)] {
         let people = PeoplePreview.model(), companies = CompaniesPreview.model(people: people)
         let row = try XCTUnwrap(companies.peopleRows(CompaniesPreview.quarry).first)
-        let link = MeetParticipantLink(participants: { _ in [] }, open: { _ in })
+        let link = DSParticipantLink(participants: { _ in [] }, open: { _ in })
         let promiseLink = PromiseLink(id: UUID(), promiseID: UUID(), url: "https://linear.app/example/issue/I-203", urlKey: "", title: "I-203 Deck", createdAt: "")
-        let width = MeetNoteSidebarMetrics.width - MeetNoteSidebarMetrics.trailing
+        let width = DSNoteSidebarMetrics.width - DSNoteSidebarMetrics.trailing
         return [
-            ("participant-link", AnyView(MeetParticipantRow(person: row.person).environment(\.meetParticipantLink, link))),
-            ("company-person-row", AnyView(MeetCompanyPersonRow(row: row))),
-            ("space-resource-row", AnyView(MeetResourceRow(resource: SpacesPreview.resources[0]))),
-            ("promise-link-row", AnyView(MeetPromiseLinkRow(link: promiseLink).meetShellMeasurement("promise-link-row"))),
-            ("sidebar-add-row", AnyView(MeetSidebarAddRow(title: "Add person") {}))
+            ("participant-link", AnyView(DSParticipantRow(person: row.person).environment(\.dsParticipantLink, link))),
+            ("company-person-row", AnyView(DSCompanyPersonRow(row: row))),
+            ("space-resource-row", AnyView(DSResourceRow(resource: SpacesPreview.resources[0]))),
+            ("promise-link-row", AnyView(DSPromiseLinkRow(link: promiseLink).dsShellMeasurement("promise-link-row"))),
+            ("sidebar-add-row", AnyView(DSSidebarAddRow(title: "Add person") {}))
         ].map { ($0.0, AnyView($0.1.frame(width: width))) }
     }
     // MARK: - Helpers
@@ -206,10 +206,10 @@ import XCTest
         var frames: [String: CGRect] = [:]
         // A fixed top-aligned frame: a long page column would otherwise lose its top in the image.
         let content = view.padding(16).frame(width: 760, height: 640, alignment: .topLeading).clipped()
-            .background(MeetColor.bgMain.color)
-            .environment(\.meetPreviewState, hover ? .hover : nil)
-            .environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .background(DSColor.bgMain.color)
+            .environment(\.dsPreviewState, hover ? .hover : nil)
+            .environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in let _ = { frames = anchors.mapValues { proxy[$0] } }(); Color.clear }
             }
         var image: CGImage?
@@ -234,23 +234,23 @@ import XCTest
     /// `hover` forces the hover look (the resource «✕») without a real pointer.
     private func mount<V: View>(_ view: V, width: CGFloat = 600, height: CGFloat = 200, hover: Bool = false,
                                 frames: @escaping ([String: CGRect]) -> Void) -> (NSWindow, NSView) {
-        MeetTextRendering.configure()
-        let root = view.frame(width: width, height: height, alignment: .topLeading).background(MeetColor.bgMain.color)
-            .environment(\.meetPreviewState, hover ? .hover : nil).environment(\.meetNativeControls, true).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { frames(a.mapValues { p[$0] }) }(); Color.clear } }
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: root, width: width, height: height)
+        TextRendering.configure()
+        let root = view.frame(width: width, height: height, alignment: .topLeading).background(DSColor.bgMain.color)
+            .environment(\.dsPreviewState, hover ? .hover : nil).environment(\.dsNativeControls, true).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { frames(a.mapValues { p[$0] }) }(); Color.clear } }
+        let (window, host) = UITestHelpers.makeWindow(rootView: root, width: width, height: height)
         window.makeKeyAndOrderFront(nil); windows.append(window)
         return (window, host)
     }
     /// SwiftUI frames are top-left; window points are bottom-left.
     private func click(_ point: CGPoint, _ window: NSWindow, _ host: NSView) async throws {
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         let location = NSPoint(x: point.x, y: host.bounds.height - point.y)
         for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
             NSApp.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(
                 with: type, location: location, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                 windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
         }
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
     }
 }

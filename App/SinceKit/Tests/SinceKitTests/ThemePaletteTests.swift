@@ -2,13 +2,13 @@ import XCTest
 import SwiftUI
 import AppKit
 import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class ThemePaletteTests: XCTestCase {
     func testSecondaryTextAndCyanHaveApprovedLightPairs() throws {
-        XCTAssertEqual(MeetColor.textSecondary.pair.light, "#5c5c5e")
-        XCTAssertEqual(MeetColor.textSecondary.pair.dark, "#959597")
-        XCTAssertEqual(MeetColor.calendarCyan.pair.light, "#26b5ce")
+        XCTAssertEqual(DSColor.textSecondary.pair.light, "#5c5c5e")
+        XCTAssertEqual(DSColor.textSecondary.pair.dark, "#959597")
+        XCTAssertEqual(DSColor.calendarCyan.pair.light, "#26b5ce")
         let components = [92.0, 92.0, 94.0].map { value -> Double in
             let channel = value / 255
             return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
@@ -36,7 +36,7 @@ import MarkdownEngine
     }
 
     func testPersistedTealIconStillResolvesThroughTheCardReader() throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "cyan-preset", name: "Cyan note",
             start: Date(timeIntervalSince1970: 0), duration: 60), transcript: "Text"))
         try db.updateCard(note.id, icon: .lucide("calendar", color: .teal))
@@ -46,13 +46,13 @@ import MarkdownEngine
     }
 
     func testLetterAndLucideTilesUseQuarterOpacityWithoutChangingGeometry() throws {
-        XCTAssertEqual(MeetIconPickerMetrics.tileOpacity, 0.25)
+        XCTAssertEqual(DSIconPickerMetrics.tileOpacity, 0.25)
         for dark in [false, true] {
             for icon in [nil, "lucide:calendar:green"] as [String?] {
-                let bitmap = try render(MeetNoteIcon(title: "Green", icon: icon, tileColor: .green)
-                    .background(MeetColor.bgMain.color), dark: dark)
-                XCTAssertEqual(bitmap.pixelsWide, Int(MeetSize.tile))
-                XCTAssertEqual(bitmap.pixelsHigh, Int(MeetSize.tile))
+                let bitmap = try render(DSNoteIcon(title: "Green", icon: icon, tileColor: .green)
+                    .background(DSColor.bgMain.color), dark: dark)
+                XCTAssertEqual(bitmap.pixelsWide, Int(DSSize.tile))
+                XCTAssertEqual(bitmap.pixelsHigh, Int(DSSize.tile))
                 // The left middle misses the glyph and the rounded corners.
                 let background = dark ? [18.0, 18.0, 19.0] : [249.0, 249.0, 250.0]
                 let components = zip([76.0, 183.0, 130.0], background).map { Int(($0 * 0.25 + $1 * 0.75).rounded()) }
@@ -69,7 +69,7 @@ import MarkdownEngine
 
     func testOffToggleHasWhiteKnobInBothThemes() throws {
         for dark in [false, true] {
-            let bitmap = try render(MeetToggle(label: "Calendar", isOn: .constant(false)), dark: dark)
+            let bitmap = try render(DSToggle(label: "Calendar", isOn: .constant(false)), dark: dark)
             XCTAssertEqual(bitmap.pixelsWide, 34); XCTAssertEqual(bitmap.pixelsHigh, 20)
             try assertRenderedColor(XCTUnwrap(bitmap.colorAt(x: 10, y: 10)), hex: dark ? "#ffffff" : "#fffeff")
             try assertRenderedColor(XCTUnwrap(bitmap.colorAt(x: 25, y: 10)), hex: dark ? "#707172" : "#909091")
@@ -82,12 +82,12 @@ import MarkdownEngine
         let scale = 2
         for dark in [false, true] {
             // Indigo contrasts >= 3:1 with bgMain in both themes; Purple needs black in light theme.
-            let indigo = try render(MeetNoteIconPicker(recents: recents, tileColor: .indigo, query: "no-matching-icon"), dark: dark, scale: CGFloat(scale))
+            let indigo = try render(DSNoteIconPicker(recents: recents, tileColor: .indigo, query: "no-matching-icon"), dark: dark, scale: CGFloat(scale))
             let indigoCenter = 102
             XCTAssertGreaterThan(try count(indigo, hex: dark ? "#121213" : "#f9f9fa",
                 rect: CGRect(x: (indigoCenter - 6) * scale, y: (32 + 26 - 6) * scale, width: 12 * scale, height: 12 * scale)), 2)
 
-            let purple = try render(MeetNoteIconPicker(recents: recents, tileColor: .purple, query: "no-matching-icon"), dark: dark, scale: CGFloat(scale))
+            let purple = try render(DSNoteIconPicker(recents: recents, tileColor: .purple, query: "no-matching-icon"), dark: dark, scale: CGFloat(scale))
             // Swatches are the 52-point row below the 32-point tabs. Sample only
             // the middle of the eighth circle so the surrounding surface cannot pass.
             // N6 adds the Custom circle and divider; Purple is now centered at 293 pt.
@@ -98,7 +98,7 @@ import MarkdownEngine
     }
 
     func testNotesCaretKeepsAccentAfterTheEngineChangesSelection() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: UUID(), text: "Hello world")
         defer { window.close() }
         for dark in [false, true] {
@@ -124,15 +124,15 @@ import MarkdownEngine
 
     func testNotesCaretKeepsBodySizeAndNativeHeadingHeightAndAlignment() async throws {
         let source = "# Heading one\n\n## Heading two\n\n### Heading three\n\nBody text\n\n`Small code`"
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: UUID(), text: source)
         defer { window.close() }
         // A second real engine without the size override is the native geometry
         // reference. Both editors use the same document typography and insets.
-        var config = MeetMarkdownTheme.configuration()
+        var config = DSMarkdownTheme.configuration()
         config.insertionPointColor = NotesEditorStyle.color(.accentDefault)
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(source), configuration: config,
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size,
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size,
             documentId: UUID().uuidString, isEditable: true, isFocused: .constant(true)))
         let nativeWindow = CaretKeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -183,7 +183,7 @@ import MarkdownEngine
     private func render<V: View>(_ view: V, dark: Bool, scale: CGFloat = 1) throws -> NSBitmapImageRep {
         var image: CGImage?
         try appearance(dark).performAsCurrentDrawingAppearance {
-            let renderer = ImageRenderer(content: view.environment(\.meetNativeControls, false)
+            let renderer = ImageRenderer(content: view.environment(\.dsNativeControls, false)
                 .environment(\.colorScheme, dark ? .dark : .light))
             renderer.scale = scale; image = renderer.cgImage
         }
@@ -191,7 +191,7 @@ import MarkdownEngine
     }
     private func assertColor(_ color: NSColor, hex: String, file: StaticString = #filePath, line: UInt = #line) throws {
         let actual = try XCTUnwrap(color.usingColorSpace(.sRGB), file: file, line: line)
-        let expected = try XCTUnwrap(MeetColor.nsColor(hex: hex).usingColorSpace(.sRGB))
+        let expected = try XCTUnwrap(DSColor.nsColor(hex: hex).usingColorSpace(.sRGB))
         for (a, e) in zip([actual.redComponent, actual.greenComponent, actual.blueComponent, actual.alphaComponent],
                           [expected.redComponent, expected.greenComponent, expected.blueComponent, expected.alphaComponent]) {
             XCTAssertEqual(a, e, accuracy: 2.0 / 255, hex, file: file, line: line)
@@ -200,7 +200,7 @@ import MarkdownEngine
     // ImageRenderer's bitmap profile is not necessarily sRGB. Send the independent
     // expected solid through the same color-management path before comparing ink.
     private func reference(_ hex: String) throws -> NSColor {
-        let bitmap = try render(Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: hex))).frame(width: 4, height: 4), dark: false)
+        let bitmap = try render(Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: hex))).frame(width: 4, height: 4), dark: false)
         return try XCTUnwrap(bitmap.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
     }
     private func assertRenderedColor(_ color: NSColor, hex: String) throws {

@@ -5,15 +5,15 @@ import Foundation
 public enum CompaniesPreview {
     public static let now = PeoplePreview.now.addingTimeInterval(4 * 3600)
     // Labels share the database seed ids.
-    public static let team = MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "team")
-    public static let client = MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "client")
-    public static let partner = MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "partner")
-    public static let personal = MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "personal")
+    public static let team = AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "team")
+    public static let client = AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "client")
+    public static let partner = AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "partner")
+    public static let personal = AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "personal")
     public static let silverline = id(1), quarry = id(2), trellis = id(3), ramp = id(4), paper = id(5), legalfirm = id(6),
                       wonder = id(7), linear = id(8), bayside = id(9)
 
-    static let labels: [LabelRecord] = MeetDatabase.defaultLabels.enumerated().map { index, label in
-        LabelRecord(id: MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: label.type), name: label.name,
+    static let labels: [LabelRecord] = AppDatabase.defaultLabels.enumerated().map { index, label in
+        LabelRecord(id: AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: label.type), name: label.name,
                     icon: label.icon, color: label.color, position: index)
     }
     static let companies: [CompanyRecord] = [

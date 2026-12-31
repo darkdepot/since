@@ -3,12 +3,12 @@ import SwiftUI
 
 /// Single-line in-place field kept for fixed-height Settings and property rows
 /// (profile name, person role, company domain).
-struct MeetTitleField: NSViewRepresentable {
+struct DSTitleField: NSViewRepresentable {
     @Binding var text: String
     var commit: () -> Void
     var escape: (() -> Void)? = nil
-    var style: MeetType = .footnote
-    private var metrics: MeetDocumentType { style.documentType }
+    var style: DSType = .footnote
+    private var metrics: DSDocumentType { style.documentType }
     var placeholder = ""
     var accessibilityName = "Meeting title"
     /// Character limit that cuts a long paste to fit the data layer.
@@ -22,7 +22,7 @@ struct MeetTitleField: NSViewRepresentable {
         field.cell?.wraps = false; field.cell?.isScrollable = true
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
         field.textStyle = style
-        field.font = MeetTypography.font(size: metrics.size, weight: metrics.weight) as NSFont
+        field.font = DSTypography.font(size: metrics.size, weight: metrics.weight) as NSFont
         // The SwiftUI background owns the placeholder, including during field editing.
         field.delegate = context.coordinator
         field.setAccessibilityLabel(accessibilityName)
@@ -32,36 +32,36 @@ struct MeetTitleField: NSViewRepresentable {
     func updateNSView(_ field: Field, context: Context) {
         context.coordinator.parent = self
         if field.currentEditor() == nil { field.attributedStringValue = NSAttributedString(string: text, attributes: Self.attributes(metrics)) }
-        field.textColor = NSColor(MeetColor.textPrimary.color)
+        field.textColor = NSColor(DSColor.textPrimary.color)
         field.applyEditorAttributes()
     }
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Field, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? MeetLayout.content, height: metrics.lineHeight)
+        CGSize(width: proposal.width ?? DSLayout.content, height: metrics.lineHeight)
     }
-    private static func attributes(_ style: MeetDocumentType) -> [NSAttributedString.Key: Any] {
+    private static func attributes(_ style: DSDocumentType) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = extraLeading(style)
         paragraph.lineBreakMode = .byTruncatingTail
-        return [.font: MeetTypography.font(size: style.size, weight: style.weight) as NSFont,
+        return [.font: DSTypography.font(size: style.size, weight: style.weight) as NSFont,
                 .kern: style.tracking, .paragraphStyle: paragraph,
-                .foregroundColor: NSColor(MeetColor.textPrimary.color)]
+                .foregroundColor: NSColor(DSColor.textPrimary.color)]
     }
-    private static func extraLeading(_ style: MeetDocumentType) -> CGFloat {
-        max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: MeetTypography.font(size: style.size, weight: style.weight) as NSFont))
+    private static func extraLeading(_ style: DSDocumentType) -> CGFloat {
+        max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: DSTypography.font(size: style.size, weight: style.weight) as NSFont))
     }
     static func dismantleNSView(_ field: Field, coordinator: Coordinator) { field.stopMonitoring() }
 
     private final class TitleCell: NSTextFieldCell {
-        var metrics: MeetDocumentType = MeetType.docTitle
+        var metrics: DSDocumentType = DSType.docTitle
         override func drawingRect(forBounds rect: NSRect) -> NSRect {
-            rect.insetBy(dx: 0, dy: MeetTitleField.extraLeading(metrics) / 2)
+            rect.insetBy(dx: 0, dy: DSTitleField.extraLeading(metrics) / 2)
         }
         override func titleRect(forBounds rect: NSRect) -> NSRect { drawingRect(forBounds: rect) }
         override func select(withFrame rect: NSRect, in controlView: NSView, editor textObj: NSText,
                              delegate: Any?, start selStart: Int, length selLength: Int) {
             // NSTextView truncates fractional textContainerInset. Preserve the
             // missing fraction in the editor's frame, using the resting leading.
-            let leading = MeetTitleField.extraLeading(metrics) / 2
+            let leading = DSTitleField.extraLeading(metrics) / 2
             super.select(withFrame: rect.offsetBy(dx: 0, dy: leading - leading.rounded(.down)),
                          in: controlView, editor: textObj, delegate: delegate, start: selStart, length: selLength)
         }
@@ -81,17 +81,17 @@ struct MeetTitleField: NSViewRepresentable {
             get { TitleCell.self }
             set { }
         }
-        var textStyle: MeetType = .footnote { didSet { updateCellMetrics() } }
-        var metrics: MeetDocumentType { textStyle.documentType }
+        var textStyle: DSType = .footnote { didSet { updateCellMetrics() } }
+        var metrics: DSDocumentType { textStyle.documentType }
         private func updateCellMetrics() { (cell as? TitleCell)?.metrics = metrics }
         private var clickMonitor: Any?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             stopMonitoring()
             guard let window else { return }
-            MeetEditClickPoint.clear()
+            DSEditClickPoint.clear()
             formatter = AttributesFormatter { [weak self] in
-                MeetTitleField.attributes(self?.metrics ?? MeetType.footnote.documentType)
+                DSTitleField.attributes(self?.metrics ?? DSType.footnote.documentType)
             }
             // Nonfocusable transcript text does not resign AppKit's field editor on click.
             clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] event in
@@ -114,14 +114,14 @@ struct MeetTitleField: NSViewRepresentable {
         func applyEditorAttributes() {
             guard let editor = currentEditor() as? NSTextView, let storage = editor.textStorage else { return }
             let style = metrics
-            let attributes = MeetTitleField.attributes(style)
-            let leading = MeetTitleField.extraLeading(style) / 2
+            let attributes = DSTitleField.attributes(style)
+            let leading = DSTitleField.extraLeading(style) / 2
             // AppKit can rebuild existing runs from field.font on entry and from pasted
             // styles on insertion. Typing attributes alone do not style those glyphs.
             storage.setAttributes(attributes, range: NSRange(location: 0, length: storage.length))
             editor.textContainerInset = NSSize(width: 0, height: leading.rounded(.down))
             editor.typingAttributes = attributes
-            editor.insertionPointColor = NSColor(MeetColor.accentDefault.color)
+            editor.insertionPointColor = NSColor(DSColor.accentDefault.color)
         }
         func finishIfOutside(_ event: NSEvent) {
             guard let window, event.window === window, currentEditor() != nil,
@@ -151,9 +151,9 @@ struct MeetTitleField: NSViewRepresentable {
         }
     }
     final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: MeetTitleField
+        var parent: DSTitleField
         private var endingWithEscape = false
-        init(_ parent: MeetTitleField) { self.parent = parent }
+        init(_ parent: DSTitleField) { self.parent = parent }
         func controlTextDidBeginEditing(_ notification: Notification) {
             (notification.object as? Field)?.applyEditorAttributes()
         }
@@ -175,7 +175,7 @@ struct MeetTitleField: NSViewRepresentable {
         func controlTextDidEndEditing(_ notification: Notification) {
             guard let field = notification.object as? NSTextField else { return }
             if field.stringValue != parent.text { parent.text = Self.singleLine(field.stringValue) }
-            field.attributedStringValue = NSAttributedString(string: field.stringValue, attributes: MeetTitleField.attributes(parent.metrics))
+            field.attributedStringValue = NSAttributedString(string: field.stringValue, attributes: DSTitleField.attributes(parent.metrics))
             let action = endingWithEscape ? (parent.escape ?? parent.commit) : parent.commit
             endingWithEscape = false
             action()

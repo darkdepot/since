@@ -1,6 +1,6 @@
 import XCTest
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PickerLayerRenderingTests: XCTestCase {
     func testAnAlreadyRasterizedEmojiIsTheLayerContentsAndKeepsItsOrientation() throws {

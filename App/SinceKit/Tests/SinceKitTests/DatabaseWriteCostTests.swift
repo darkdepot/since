@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import Combine
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path MeetKit --filter DatabaseWriteCostTests
 /// Uses temporary files and fake sources, never the owner's database or network.
@@ -87,8 +87,8 @@ import GRDB
         print(String(decoding: try encoder.encode(report), as: UTF8.self))
     }
 
-    private func open(_ mode: Mode, at url: URL) throws -> MeetDatabase {
-        let database = try MeetDatabase(url: url, profileColor: { .blue })
+    private func open(_ mode: Mode, at url: URL) throws -> AppDatabase {
+        let database = try AppDatabase(url: url, profileColor: { .blue })
         try database.writer.writeWithoutTransaction { db in
             // Restore the old connection policy explicitly for the baseline only.
             if mode == .normal { try db.execute(sql: "PRAGMA synchronous=NORMAL; PRAGMA fullfsync=OFF") }
@@ -111,13 +111,13 @@ import GRDB
         // Use the real model boundaries, including the callback wired to the icon picker by NoteScreen.
         let notes = NotesModel(database: database, now: { self.date }, schedule: { _, _ in {} })
         database.notesModel = notes
-        let model = MeetModel(source: ImportSource([[]]), database: database,
+        let model = AppModel(source: ImportSource([[]]), database: database,
             preferences: MemoryFeedPreferences(date.addingTimeInterval(-86_400)), timeZone: .gmt, now: { self.date })
         model.selectedID = note.id
         let defaultsDomain = "Meet-write-cost-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsDomain))
         defer { defaults.removePersistentDomain(forName: defaultsDomain) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tileColor: .blue, select: model.setCardIcon)
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tileColor: .blue, select: model.setCardIcon)
         try notes.setBody(body, for: note.id)
         var result: [String: Stats] = [:]
         for path in paths where !path.hasSuffix("Import") {
@@ -198,7 +198,7 @@ import GRDB
         return elapsed
     }
 
-    private func measureImport(_ path: String, database: MeetDatabase) async throws -> Double {
+    private func measureImport(_ path: String, database: AppDatabase) async throws -> Double {
         if path == "calendarImport" {
             let events = (0..<recordsPerImport).map { index in
                 meetingEvent("event-\(index)", date.addingTimeInterval(-4 * 3_600 + Double(index) * 60))

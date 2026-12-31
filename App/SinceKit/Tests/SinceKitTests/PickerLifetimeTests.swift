@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PickerLifetimeTests: XCTestCase {
     private final class Owner {
@@ -14,7 +14,7 @@ import Darwin
     }
 
     func testCloseReleasesStoredContentAndBindingEvenIfThePresenterIsRetained() {
-        let presenter = MeetPopoverPresenter()
+        let presenter = DSPopoverPresenter()
         let anchor = NSView()
         weak var owner: Owner?
         autoreleasepool {
@@ -28,14 +28,14 @@ import Darwin
     }
 
     func testAnUnpresentedUpdateDoesNotKeepThePickerPreparationAlive() throws {
-        let presenter = MeetPopoverPresenter()
+        let presenter = DSPopoverPresenter()
         let anchor = NSView()
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-picker-closed-" + UUID().uuidString))
         weak var preparation: NoteIconPickerPreparation?
         autoreleasepool {
             let value = NoteIconPickerPreparation(); preparation = value
             presenter.update(anchor: anchor, isPresented: .constant(false), content: AnyView(
-                MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), preparation: value)))
+                DSNoteIconPicker(recents: RecentIcons(defaults: defaults), preparation: value)))
         }
         XCTAssertNil(preparation, "Closed popovers must not keep an unused picker's prepared catalog/search state")
     }
@@ -43,9 +43,9 @@ import Darwin
     func testClosedPopoverDoesNotConstructItsContentAndOpenPopoverStillDoes() {
         var builds = 0
         func content() -> Text { builds += 1; return Text("Popover") }
-        _ = Text("Anchor").meetPopover(isPresented: .constant(false)) { content() }
+        _ = Text("Anchor").dsPopover(isPresented: .constant(false)) { content() }
         XCTAssertEqual(builds, 0)
-        _ = Text("Anchor").meetPopover(isPresented: .constant(true)) { content() }
+        _ = Text("Anchor").dsPopover(isPresented: .constant(true)) { content() }
         XCTAssertEqual(builds, 1)
     }
 
@@ -118,7 +118,7 @@ import Darwin
                     defer { NSGraphicsContext.restoreGraphicsState() }
                     for icon in IconCatalog.shared.icons {
                         try autoreleasepool {
-                            let image = try XCTUnwrap(MeetIcon.bundle.image(forResource: NSImage.Name(icon.assetName)))
+                            let image = try XCTUnwrap(DSIcon.bundle.image(forResource: NSImage.Name(icon.assetName)))
                             images.add(image)
                             if scenario == "named-no-cache" { image.cacheMode = .never }
                             image.draw(in: NSRect(x: 0, y: 0, width: 16, height: 16))
@@ -146,8 +146,8 @@ import Darwin
                 if scenario == "picker-baked" { XCTAssertGreaterThan(preparation?.state.renderableEmojiIDs?.count ?? 0, 0) }
                 if scenario == "empty" { await preparation?.updateQuery("zzqx") }
                 try autoreleasepool {
-                    let root = AnyView(MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), query: scenario == "empty" ? "zzqx" : "",
-                        preparation: preparation).environment(\.meetNativeControls, false))
+                    let root = AnyView(DSNoteIconPicker(recents: RecentIcons(defaults: defaults), query: scenario == "empty" ? "zzqx" : "",
+                        preparation: preparation).environment(\.dsNativeControls, false))
                     weakHost = try paint(root, size: NSSize(width: 412, height: 640))
                 }
                 preparation?.cancel(); preparation = nil

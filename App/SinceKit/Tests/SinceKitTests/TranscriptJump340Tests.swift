@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// «Said at the meeting» opens the transcript on the line. Every sampled frame is checked:
 /// while the column shows, the line is in place; the blank wait never passes half a second.
@@ -24,11 +24,11 @@ import AppKit
     private var line: (() -> CGRect?)?
 
     func testLine150IsOnScreenInEveryVisibleFrameFromAClosedMeetingAndFromSummary() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("jump-150", "2026-11-10T08:00:00"), transcript: Self.lines(200)))
         _ = try await db.setSummary(id: note.id, markdown: String(repeating: "Long summary paragraph.\n\n", count: 120))
         for start in ["closed", "summary"] {
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
             if start == "summary" { model.selectedID = note.id; model.selectedTab = .summary }
             let host = host(JumpPageProbe(model: model))
             if start == "summary" {
@@ -71,11 +71,11 @@ import AppKit
     }
 
     func testMissingLineOrAnchorOpensAtTheTopWithinHalfASecond() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("jump-missing", "2026-11-10T08:00:00"), transcript: Self.lines(200)))
         _ = try await db.setSummary(id: note.id, markdown: String(repeating: "Long summary paragraph.\n\n", count: 120))
         for utterance in [500, nil] as [Int?] {
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
             model.selectedID = note.id; model.selectedTab = .summary
             let host = host(JumpPageProbe(model: model))
             _ = await sample(host, tail: 0) { $0.shown && $0.height > 400 }
@@ -97,12 +97,12 @@ import AppKit
         line = { state.line }
         _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
-        state.jump = MeetNoteJump(token: token, target: .waiting)
+        state.jump = DSNoteJump(token: token, target: .waiting)
         let waiting = await sample(host, tail: 0.1) { !$0.shown }
         XCTAssertFalse(waiting.isEmpty)
         XCTAssertTrue(waiting.allSatisfy { !$0.shown }, "Blank while the own transcript loads")
         state.own = true
-        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        state.jump = DSNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
         let frames = await sample(host) { $0.shown && $0.line != nil }
         let landed = try XCTUnwrap(frames.last)
         let firstShown = try XCTUnwrap(frames.first(where: \.shown))
@@ -111,33 +111,33 @@ import AppKit
         XCTAssertGreaterThan(landed.y - landed.top, 1000)
         for frame in frames where frame.shown {
             let line = try XCTUnwrap(frame.line, "frame at \(frame.time) s: line 150 is not laid out")
-            XCTAssertGreaterThanOrEqual(line.minY, MeetSize.topBar, "frame at \(frame.time) s"); XCTAssertLessThan(line.maxY, 640)
+            XCTAssertGreaterThanOrEqual(line.minY, DSSize.topBar, "frame at \(frame.time) s"); XCTAssertLessThan(line.maxY, 640)
         }
         // About a fifth down the page under the bar, as before.
-        XCTAssertEqual(try XCTUnwrap(landed.line).minY, MeetSize.topBar + 0.2 * (640 - MeetSize.topBar), accuracy: 30)
+        XCTAssertEqual(try XCTUnwrap(landed.line).minY, DSSize.topBar + 0.2 * (640 - DSSize.topBar), accuracy: 30)
     }
 
     /// Slower than half a second: the page shows anyway, then the late transcript still lands on
     /// the line; a wait that never ends keeps the page shown.
     func testWaitEndsAfterHalfASecondAndALateTranscriptStillLands() async throws {
-        XCTAssertEqual(MeetNoteJump.wait, .milliseconds(500))
+        XCTAssertEqual(DSNoteJump.wait, .milliseconds(500))
         let state = JumpState()
         let host = host(JumpNoteProbe(state: state))
         line = { state.line }
         _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
-        state.jump = MeetNoteJump(token: token, target: .waiting)
+        state.jump = DSNoteJump(token: token, target: .waiting)
         let waiting = await sample(host) { $0.shown }
         let firstShown = try XCTUnwrap(waiting.first(where: \.shown))
         XCTAssertGreaterThan(firstShown.time, 0.45)
         XCTAssertLessThan(firstShown.activeTime, 0.6, "Never blank longer than half a second")
         XCTAssertTrue(waiting.drop { !$0.shown }.allSatisfy(\.shown))
         state.own = true
-        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        state.jump = DSNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
         let landing = await sample(host) { $0.shown && $0.line != nil }
         XCTAssertTrue(landing.allSatisfy(\.shown))
         let line = try XCTUnwrap(landing.last?.line, "The late transcript lands on the line")
-        XCTAssertGreaterThanOrEqual(line.minY, MeetSize.topBar); XCTAssertLessThan(line.maxY, 640)
+        XCTAssertGreaterThanOrEqual(line.minY, DSSize.topBar); XCTAssertLessThan(line.maxY, 640)
     }
 
     /// Scrolled by hand after the wait ran out: the late transcript no longer moves the page.
@@ -147,7 +147,7 @@ import AppKit
         line = { state.line }
         _ = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let token = UUID()
-        state.jump = MeetNoteJump(token: token, target: .waiting)
+        state.jump = DSNoteJump(token: token, target: .waiting)
         let revealed = await sample(host, tail: 0) { $0.shown }
         XCTAssertEqual(revealed.last?.shown, true)
         let scroll = try XCTUnwrap(scrollViews(host).first)
@@ -163,7 +163,7 @@ import AppKit
         let beforeHeight = try XCTUnwrap(scroll.documentView?.frame.height)
         XCTAssertGreaterThan(beforeHeight, 0)
         state.own = true
-        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        state.jump = DSNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
         let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
         let last = try XCTUnwrap(frames.last)
         XCTAssertGreaterThan(last.height, beforeHeight, "The recording's own transcript appeared")
@@ -179,14 +179,14 @@ import AppKit
         let mounted = await sample(host, tail: 0) { $0.shown && $0.height > 0 }
         let beforeHeight = try XCTUnwrap(mounted.last).height
         let token = UUID()
-        state.jump = MeetNoteJump(token: token, target: .waiting)
+        state.jump = DSNoteJump(token: token, target: .waiting)
         let hidden = await sample(host, tail: 0) { !$0.shown }
         XCTAssertEqual(hidden.last?.shown, false)
         state.jump = nil
         let restored = await sample(host, tail: 0) { $0.shown }
         XCTAssertEqual(restored.last?.shown, true)
         state.own = true
-        state.jump = MeetNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
+        state.jump = DSNoteJump(token: token, target: .line(TranscriptScreenContent.rowID(150)))
         let frames = await sample(host, tail: 0.15) { $0.height > beforeHeight }
         XCTAssertTrue(frames.allSatisfy(\.shown), "No blank wait when coming back")
         let last = try XCTUnwrap(frames.last)
@@ -196,7 +196,7 @@ import AppKit
 
     func testJumpTargetWaitsForTheTranscriptThatStays() {
         let plain = TranscriptUtterance.parse(Self.lines(200))
-        let line = MeetNoteJump.Target.line(TranscriptScreenContent.rowID(150))
+        let line = DSNoteJump.Target.line(TranscriptScreenContent.rowID(150))
         XCTAssertEqual(NotePageScreen.jumpTarget(150, own: .none, loading: true, utterances: nil), .waiting)
         XCTAssertEqual(NotePageScreen.jumpTarget(150, own: .none, loading: false, utterances: plain), line)
         XCTAssertEqual(NotePageScreen.jumpTarget(500, own: .none, loading: false, utterances: plain), .top)
@@ -260,13 +260,13 @@ import AppKit
 }
 
 private struct JumpPageProbe: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     var body: some View {
         if let note = model.selectedNote { NotePageScreen(model: model, note: note).id(note.id) }
     }
 }
 @MainActor @Observable private final class JumpState {
-    var jump: MeetNoteJump?
+    var jump: DSNoteJump?
     var own = false
     /// Line 150's window frame while it is laid out.
     @ObservationIgnored var line: CGRect?
@@ -276,8 +276,8 @@ private struct JumpPageProbe: View {
 private struct JumpNoteProbe: View {
     let state: JumpState
     var body: some View {
-        MeetNotePage(back: {}, scrollIdentity: "transcript", jump: state.jump) {
-            LazyVStack(alignment: .leading, spacing: MeetLayout.utteranceGap) {
+        DSNotePage(back: {}, scrollIdentity: "transcript", jump: state.jump) {
+            LazyVStack(alignment: .leading, spacing: DSLayout.utteranceGap) {
                 ForEach(0..<200, id: \.self) { index in
                     Text(state.own ? "Line \(index), own transcript.\nA second line." : "Line \(index).")
                         .frame(maxWidth: .infinity, alignment: .leading)

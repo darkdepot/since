@@ -1,5 +1,5 @@
 @preconcurrency import AVFoundation
-import WhisprCore
+import SinceCore
 
 /// One bit of evidence per complete 20 ms frame on the meeting clock.
 package struct QuietMac: Sendable {

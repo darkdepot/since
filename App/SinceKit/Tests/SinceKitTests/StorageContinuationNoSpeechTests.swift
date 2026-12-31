@@ -2,10 +2,10 @@ import AppKit
 import Foundation
 import PDFKit
 import SwiftUI
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class StorageContinuationNoSpeechTests: XCTestCase {
     private let suite = "StorageContinuationNoSpeechTests-" + UUID().uuidString
@@ -23,7 +23,7 @@ import XCTest
         defer { try? fm.removeItem(at: root) }
 
         let dbURL = root.appending(path: "meet.sqlite")
-        let db = try MeetDatabase(url: dbURL)
+        let db = try AppDatabase(url: dbURL)
         let recordingRoot = root.appending(path: "Whispr")
         let settings = RecordingSettings(
             root: recordingRoot,
@@ -49,7 +49,7 @@ import XCTest
         let dbOnlyText = StorageUsage.text(dbBytes)
         XCTAssertNotEqual(expectedText, dbOnlyText)
 
-        let model = MeetModel(
+        let model = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(db),
             preferences: MemoryFeedPreferences(Date(timeIntervalSince1970: 1_763_476_200)),
@@ -100,7 +100,7 @@ import XCTest
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? fm.removeItem(at: root) }
 
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let recordingID = UUID()
         let start = Date(timeIntervalSince1970: 1_763_476_200)
         try await db.beginRecording(recordingID, for: nil, at: start)
@@ -113,7 +113,7 @@ import XCTest
             models: SpeechModels(root: root)
         )
         let controller = MeetingRecording(database: db, settings: settings)
-        let model = MeetModel(
+        let model = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(db),
             preferences: MemoryFeedPreferences(start),
@@ -150,7 +150,7 @@ import XCTest
         XCTAssertTrue(silentReview.lines.isEmpty)
         XCTAssertFalse(silentReview.gapsBeforeLine.isEmpty)
 
-        let silentText = try MeetUITestHelpers.renderedText(
+        let silentText = try UITestHelpers.renderedText(
             NoteScreen(model: model, note: note, review: silentReview).frame(width: 700, height: 500)
         )
         XCTAssertTrue(silentText.contains("No speech"), "Silent continued recording must show No speech, got: \(silentText)")
@@ -171,7 +171,7 @@ import XCTest
             names: [:],
             gaps: [gap]
         )
-        let spokenText = try MeetUITestHelpers.renderedText(
+        let spokenText = try UITestHelpers.renderedText(
             NoteScreen(model: model, note: note, review: spokenReview).frame(width: 700, height: 500)
         )
         XCTAssertTrue(spokenText.contains("Opening remark"), spokenText)
@@ -187,17 +187,17 @@ import XCTest
         defer {
             if let previous { app.setValue(previous, forKey: "accessibilityEnhancedUserInterface") }
         }
-        let (window, host) = MeetUITestHelpers.makeWindow(
-            rootView: view.frame(width: 700, height: 500).environment(\.meetNativeControls, false),
+        let (window, host) = UITestHelpers.makeWindow(
+            rootView: view.frame(width: 700, height: 500).environment(\.dsNativeControls, false),
             width: 700,
             height: 500
         )
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         let deadline = ContinuousClock.now + .seconds(5)
         var last: [String] = []
         while ContinuousClock.now < deadline {
             host.layoutSubtreeIfNeeded()
-            MeetUITestHelpers.drain(0.01)
+            UITestHelpers.drain(0.01)
             last = accessibilityStrings(from: host)
             if !last.isEmpty && ready(last) { return last }
             try await Task.sleep(for: .milliseconds(20))

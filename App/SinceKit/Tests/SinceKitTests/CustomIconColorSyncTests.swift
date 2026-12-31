@@ -2,7 +2,7 @@ import AppKit
 import Combine
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class CustomIconColorSyncTests: XCTestCase {
     func testPresetThenSameCustomHexAppliesAndPanelFollowsStoredColor() async throws {
@@ -23,7 +23,7 @@ import XCTest
         let calendars = CalendarModel(source: MeetingTestSource([]), preferences: CalendarPreferences(defaults: scene.defaults), clock: FakeCalendarClock(scene.now))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await scene.model.respondToAgent($0, calendars: calendars) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: scene.db, now: { scene.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: scene.db, now: { scene.now }, timeZone: .gmt, socketDirectory: directory)
         let id = scene.id.uuidString
         _ = try await Task.detached { try server.call("update_meeting", ["meeting": id, "icon": "calendar", "iconColor": "red"]) }.value
         // No view refresh can be necessary for accepting an intentional selection.
@@ -113,31 +113,31 @@ import XCTest
 
 @MainActor private final class ColorSyncScene {
     let now = calendarDate("2026-11-11T12:00:00Z")
-    let db: MeetDatabase
+    let db: AppDatabase
     let id: UUID
-    let model: MeetModel
+    let model: AppModel
     let controller = NoteIconColorPanel()
     let defaults: UserDefaults
     let window: NSWindow
-    let host: NSHostingView<MeetNoteIconPicker>
+    let host: NSHostingView<DSNoteIconPicker>
     let panel: NSColorPanel
     private let suite = "test-icon-color-sync-" + UUID().uuidString
-    var picker: MeetNoteIconPicker {
-        MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), cardID: model.selectedID,
+    var picker: DSNoteIconPicker {
+        DSNoteIconPicker(recents: RecentIcons(defaults: defaults), cardID: model.selectedID,
             currentIcon: model.selectedNote?.icon, tileColor: model.selectedNote?.tileColor ?? .teal,
             select: model.setCardIcon, colorPanel: controller)
     }
     init() async throws {
-        db = try MeetDatabase(url: nil, profileColor: { .teal })
+        db = try AppDatabase(url: nil, profileColor: { .teal })
         id = try XCTUnwrap(db.save(recording: syntheticRecord("sync", "2026-11-11T10:00:00"), transcript: "Text")).id
         try db.updateCard(id, icon: .lucide("calendar", color: try XCTUnwrap(NoteIconColor(rawValue: "#12ab34"))))
         let date = now
-        model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { date })
+        model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { date })
         let noteID = id
         await model.waitForNotes { $0.contains { $0.id == noteID } }
         model.selectedID = id
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        let initial = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), cardID: id,
+        let initial = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), cardID: id,
             currentIcon: "lucide:calendar:#12ab34", tileColor: .teal, select: model.setCardIcon, colorPanel: controller)
         host = NSHostingView(rootView: initial)
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 412, height: 640), styleMask: [.titled], backing: .buffered, defer: false)
@@ -160,7 +160,7 @@ import XCTest
         host.layoutSubtreeIfNeeded()
     }
     func pick(_ hex: String) {
-        panel.color = MeetColor.nsColor(hex: hex)
+        panel.color = DSColor.nsColor(hex: hex)
         controller.colorChanged(panel)
     }
     func icon() throws -> String? { try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(id.uuidString).icon }

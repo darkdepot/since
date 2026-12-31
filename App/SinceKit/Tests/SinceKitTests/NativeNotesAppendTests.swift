@@ -1,15 +1,15 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NativeNotesAppendTests: XCTestCase {
-    private func note(_ db: MeetDatabase) throws -> MeetNote {
+    private func note(_ db: AppDatabase) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "original"))
     }
     func testAppendPreservesMiddleAndEndSelectionsAndTypingContinuesAtTheSameUTF16Offset() async throws {
         for range in [NSRange(location: 8, length: 0), NSRange(location: 16, length: 0), NSRange(location: 3, length: 5)] {
-            let db = try MeetDatabase(url: nil), model = db.notesModel, note = try note(db)
+            let db = try AppDatabase(url: nil), model = db.notesModel, note = try note(db)
             let original = "😀 Owner русский"
             XCTAssertEqual((original as NSString).length, 16)
             let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: original)
@@ -29,7 +29,7 @@ import GRDB
     /// An append to another card is stored off the main thread. The main actor stays
     /// free meanwhile, and a page of that card mounted during the write reads the block.
     func testAppendToAnotherCardRunsOffTheMainThreadAndAPageMountedMeanwhileReadsIt() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, other = try note(db)
+        let db = try AppDatabase(url: nil), model = db.notesModel, other = try note(db)
         try model.setBody("Owner", for: other.id)
         // Hold the writer so the append has to wait for it.
         let release = DispatchSemaphore(value: 0), held = DispatchSemaphore(value: 0)
@@ -48,7 +48,7 @@ import GRDB
         XCTAssertEqual(try model.body(for: other.id), "Owner\n\nAgent")
     }
     func testAgentBlockSurvivesEveryUndoAndOnlyOwnerEditsAfterItCanBeUndoneAndRedone() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, note = try note(db)
+        let db = try AppDatabase(url: nil), model = db.notesModel, note = try note(db)
         let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: "Owner")
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -73,7 +73,7 @@ import GRDB
         XCTAssertEqual(try model.body(for: note.id), baseline)
     }
     func testRealMarkedInputWaitsForTimerAndDoesNotContinueTheOwnersList() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, note = try note(db)
+        let db = try AppDatabase(url: nil), model = db.notesModel, note = try note(db)
         let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: "- Owner ")
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -93,7 +93,7 @@ import GRDB
         XCTAssertEqual(try model.body(for: note.id), editor.string)
     }
     func testTenKilobyteAppendAndFollowingKeypressStayBelowFiftyMilliseconds() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, note = try note(db)
+        let db = try AppDatabase(url: nil), model = db.notesModel, note = try note(db)
         let text = String(repeating: "Notes and decisions.\n", count: 500)
         XCTAssertEqual(text.utf8.count, 10_500)
         let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: "Owner")

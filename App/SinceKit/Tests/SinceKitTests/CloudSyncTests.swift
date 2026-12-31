@@ -4,10 +4,10 @@ import GRDB
 import PDFKit
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class CloudSyncTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "cloud-sync-\(UUID().uuidString)")
@@ -22,7 +22,7 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let defaults: UserDefaults
         let suiteName: String
@@ -36,8 +36,8 @@ import WhisprCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         let suite = "cloud-sync-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -46,7 +46,7 @@ import WhisprCore
     private func recordAndProcess(
         in rig: MacRig,
         recordingID: UUID = UUID(),
-        calendarMeeting: MeetMeeting? = nil,
+        calendarMeeting: CalendarMeeting? = nil,
         startedAt: Date = Date(timeIntervalSince1970: 1_798_538_400),
         callApp: String? = "Zoom",
         syncEligible: Bool,
@@ -96,7 +96,7 @@ import WhisprCore
         )
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSec), text: transcript)
         return (recordingID, RecordingNote.id(recordingID))
@@ -110,7 +110,7 @@ import WhisprCore
             CalendarParticipant(email: "nora.lin@example.test", name: "Nora Lin", declined: false, organizer: true),
             CalendarParticipant(email: "owen.park@example.test", name: "Owen Park", declined: false, organizer: false)
         ]
-    ) -> MeetMeeting {
+    ) -> CalendarMeeting {
         let event = CalendarEvent(
             calendarItemExternalID: externalID,
             occurrenceStart: start,
@@ -127,10 +127,10 @@ import WhisprCore
             participants: participants,
             ownerEmails: ["nora.lin@example.test"]
         )
-        return MeetMeeting(event: event)
+        return CalendarMeeting(event: event)
     }
 
-    private func meetRoot() -> URL {
+    private func appRoot() -> URL {
         URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent()
             .deletingLastPathComponent()
@@ -696,7 +696,7 @@ import WhisprCore
     // MARK: - AC5: Open-source repository has no container ID or team ID
 
     func testAC5RepositoryBuildFilesContainNoContainerOrTeamID() throws {
-        let root = meetRoot()
+        let root = appRoot()
 
         let xcconfig = try String(contentsOf: root.appendingPathComponent("Config/Base.xcconfig"), encoding: .utf8)
         let settings = Dictionary(uniqueKeysWithValues: xcconfig.components(separatedBy: .newlines).compactMap { line -> (String, String)? in
@@ -1072,7 +1072,7 @@ import WhisprCore
         let mac = try await makeMac("model-wire")
         defer { Task { try? await mac.close() } }
 
-        let model = MeetModel(
+        let model = AppModel(
             source: StubPlaudSource(),
             database: mac.db,
             preferences: StubFeedPreferences()
@@ -1310,12 +1310,12 @@ import WhisprCore
         defer { Task { try? await mac.close() } }
 
         var shouldFailOpen = true
-        let model = MeetModel(
+        let model = AppModel(
             source: StubPlaudSource(),
-            databaseResult: .failure(MeetReadError.invalid("Temporary disk failure")),
+            databaseResult: .failure(CardReadError.invalid("Temporary disk failure")),
             preferences: StubFeedPreferences(),
             databaseOpener: {
-                if shouldFailOpen { throw MeetReadError.invalid("Temporary disk failure") }
+                if shouldFailOpen { throw CardReadError.invalid("Temporary disk failure") }
                 return mac.db
             },
             includeLiveRecordingSettings: false,
@@ -1576,7 +1576,7 @@ import WhisprCore
         try await rig.db.beginRecording(recordingID, for: meeting, at: startedAt, callApp: "Zoom", syncEligible: syncEligible)
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSeconds), text: transcript)
         return (recordingID, RecordingNote.id(recordingID))
@@ -2524,7 +2524,7 @@ import WhisprCore
             for i in 0..<101 {
                 let recID = UUID()
                 let nID = RecordingNote.id(recID)
-                let ts = MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_799_000_000 + Double(i * 60)))
+                let ts = AppDatabase.timestamp(Date(timeIntervalSince1970: 1_799_000_000 + Double(i * 60)))
                 try db.execute(sql: """
                     INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
                     VALUES (?, ?, 'Newer Placeholder', ?, 10, 'ready', 'text', '')
@@ -2547,7 +2547,7 @@ import WhisprCore
                     updatedAt: ts,
                     audioRefs: [dummyRef]
                 )
-                try MeetDatabase.saveSyncMeeting(syncRec, in: db)
+                try AppDatabase.saveSyncMeeting(syncRec, in: db)
             }
         }
 
@@ -2576,8 +2576,8 @@ import WhisprCore
     private func makeClockedMac(_ name: String, clock: LockedBox<Date>) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"), syncClock: { clock.value })
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"), syncClock: { clock.value })
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         let suite = "cloud-sync-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -2586,7 +2586,7 @@ import WhisprCore
     private func recordAndProcessToneLines(
         in rig: MacRig,
         recordingID: UUID = UUID(),
-        calendarMeeting: MeetMeeting? = nil,
+        calendarMeeting: CalendarMeeting? = nil,
         startedAt: Date = Date(timeIntervalSince1970: 1_798_538_400),
         callApp: String? = "Zoom",
         syncEligible: Bool,
@@ -2638,7 +2638,7 @@ import WhisprCore
         )
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSeconds), text: transcript)
         return (recordingID, RecordingNote.id(recordingID))
@@ -2896,7 +2896,7 @@ import WhisprCore
         let run1 = try await macA.store.analysisRun(for: rec1)
         try await macA.store.assign(.new(maya.displayName), to: .group(1), in: run1.key, externalID: maya.id.uuidString)
         let review1 = try await macA.store.review(run1.key)
-        let names1 = try await macA.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let names1 = try await macA.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let text1 = try await RecordingTranscript(review: review1, names: names1, showVoiceNames: true).text()
         try await macA.db.updateRecording(rec1, status: .ready, seconds: 6, text: text1)
 
@@ -2965,7 +2965,7 @@ import WhisprCore
         _ = try macA.db.updatePerson(maya.id, PersonChanges(name: "Maya Final"))
         try await macA.store.assign(.new(liam.displayName), to: .group(2), in: run1.key, externalID: liam.id.uuidString)
         let review1b = try await macA.store.review(run1.key)
-        let names1b = try await macA.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let names1b = try await macA.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let text1b = try await RecordingTranscript(review: review1b, names: names1b, showVoiceNames: true).text()
         try await macA.db.updateRecording(rec1, status: .ready, seconds: 6, text: text1b)
 
@@ -3143,7 +3143,7 @@ import WhisprCore
         for _ in 0..<200 where controller.store == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let model = MeetModel(
+        let model = AppModel(
             source: StubPlaudSource(),
             databaseResult: .success(macA.db),
             preferences: StubFeedPreferences(),
@@ -3221,14 +3221,14 @@ import WhisprCore
         for _ in 0..<200 where controllerA.store == nil || controllerB.store == nil {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let modelA = MeetModel(
+        let modelA = AppModel(
             source: StubPlaudSource(),
             databaseResult: .success(macA.db),
             preferences: StubFeedPreferences(),
             timeZone: .gmt,
             recordings: controllerA
         )
-        let modelB = MeetModel(
+        let modelB = AppModel(
             source: StubPlaudSource(),
             databaseResult: .success(macB.db),
             preferences: StubFeedPreferences(),
@@ -3298,7 +3298,7 @@ import WhisprCore
         do {
             _ = try await controllerB.editRecording(recID, .split(at: 3 * sec))
             XCTFail("Received recording must reject split")
-        } catch MeetReadError.invalid(let reason) {
+        } catch CardReadError.invalid(let reason) {
             XCTAssertEqual(reason, TrimRules.foreignReason)
         }
 
@@ -3453,7 +3453,7 @@ import WhisprCore
         try await macA.store.assign(.new(maya.displayName), to: .group(2), in: run.key, externalID: maya.id.uuidString)
         try await macA.store.assign(.new(nina.displayName), to: .group(3), in: run.key, externalID: nina.id.uuidString)
         let review = try await macA.store.review(run.key)
-        let names = try await macA.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let names = try await macA.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let text = try await RecordingTranscript(review: review, names: names, showVoiceNames: true).text()
         try await macA.db.updateRecording(recID, status: .ready, seconds: 8, text: text)
 
@@ -3574,7 +3574,7 @@ import WhisprCore
         try await macA2.store.assign(.new(owenA2.displayName), to: .group(1), in: run2.key, externalID: owenA2.id.uuidString)
         try await macA2.store.assign(.new(nina2.displayName), to: .group(2), in: run2.key, externalID: nina2.id.uuidString)
         let review2 = try await macA2.store.review(run2.key)
-        let names2 = try await macA2.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let names2 = try await macA2.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let text2 = try await RecordingTranscript(review: review2, names: names2, showVoiceNames: true).text()
         try await macA2.db.updateRecording(recID2, status: .ready, seconds: 6, text: text2)
 
@@ -3733,7 +3733,7 @@ import WhisprCore
 
         do {
             let settings = GeneralSettingsModel(defaults: mac.defaults, login: FakeCloudLoginController(), iCloudSyncAvailable: true)
-            let model = MeetModel(source: StubPlaudSource(), database: mac.db, preferences: StubFeedPreferences())
+            let model = AppModel(source: StubPlaudSource(), database: mac.db, preferences: StubFeedPreferences())
             let config = CloudSyncConfiguration(containerIdentifier: "example.sync.container")
             model.configureCloudSync(settings, configuration: config) { _, db, storeProvider, status, imported in
                 let service = CloudSyncService(
@@ -3813,7 +3813,7 @@ import WhisprCore
         let runA = try await mac.store.analysisRun(for: recA)
         try await mac.store.assign(.new(person.displayName), to: .group(1), in: runA.key, externalID: person.id.uuidString)
         let reviewA = try await mac.store.review(runA.key)
-        let namesA = try await mac.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let namesA = try await mac.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let textA = try await RecordingTranscript(review: reviewA, names: namesA, showVoiceNames: true).text()
         try await mac.db.updateRecording(recA, status: .ready, seconds: 8, text: textA)
 
@@ -3877,7 +3877,7 @@ import WhisprCore
             durationSeconds: 8,
             lines: [(nil, 0, 4, "Pending first part"), (nil, 4, 8, "Pending second part")]
         )
-        XCTAssertEqual(try mac.db.syncMeeting(notePending)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(notePending)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         // Edit title, split, and add summary while account is still unconfirmed.
         try mac.db.updateCard(notePending, title: "Edited Before Account Confirm")
@@ -3893,7 +3893,7 @@ import WhisprCore
         _ = try await mac.db.setSummary(id: notePending, markdown: "Pre-confirm summary")
         XCTAssertEqual(
             try mac.db.syncMeeting(splitSecondNote)?.accountHash,
-            MeetDatabase.pendingSyncAccountHash,
+            AppDatabase.pendingSyncAccountHash,
             "Split second half must inherit pending-account binding before account confirmation"
         )
 
@@ -4011,8 +4011,8 @@ import WhisprCore
                 stage: .audioPending,
                 deletedAt: nil,
                 lastAccepted: nil,
-                sortTime: MeetDatabase.timestamp(ts),
-                updatedAt: MeetDatabase.timestamp(ts),
+                sortTime: AppDatabase.timestamp(ts),
+                updatedAt: AppDatabase.timestamp(ts),
                 audioRefs: []
             ))
             queuedNotes.append(noteID)
@@ -4041,8 +4041,8 @@ import WhisprCore
             stage: .synced,
             deletedAt: nil,
             lastAccepted: nil,
-            sortTime: MeetDatabase.timestamp(start.addingTimeInterval(-3600)),
-            updatedAt: MeetDatabase.timestamp(start),
+            sortTime: AppDatabase.timestamp(start.addingTimeInterval(-3600)),
+            updatedAt: AppDatabase.timestamp(start),
             audioRefs: []
         ))
 
@@ -4101,8 +4101,8 @@ import WhisprCore
                     stage: .pending,
                     deletedAt: nil,
                     lastAccepted: nil,
-                    sortTime: MeetDatabase.timestamp(start.addingTimeInterval(600)),
-                    updatedAt: MeetDatabase.timestamp(start),
+                    sortTime: AppDatabase.timestamp(start.addingTimeInterval(600)),
+                    updatedAt: AppDatabase.timestamp(start),
                     audioRefs: []
                 ))
                 try macA.db.rename(coalescedNoteID, to: "Coalesced Draft")
@@ -4166,8 +4166,8 @@ import WhisprCore
             stage: .pending,
             deletedAt: nil,
             lastAccepted: nil,
-            sortTime: MeetDatabase.timestamp(start.addingTimeInterval(900)),
-            updatedAt: MeetDatabase.timestamp(start),
+            sortTime: AppDatabase.timestamp(start.addingTimeInterval(900)),
+            updatedAt: AppDatabase.timestamp(start),
             audioRefs: []
         ))
         await serviceA.setRecordingActive(true)
@@ -4538,8 +4538,8 @@ import WhisprCore
                 stage: .audioPending,
                 deletedAt: nil,
                 lastAccepted: nil,
-                sortTime: MeetDatabase.timestamp(ts),
-                updatedAt: MeetDatabase.timestamp(ts),
+                sortTime: AppDatabase.timestamp(ts),
+                updatedAt: AppDatabase.timestamp(ts),
                 audioRefs: []
             ))
             audioNotes.append(noteID)
@@ -4567,8 +4567,8 @@ import WhisprCore
             stage: .pending,
             deletedAt: nil,
             lastAccepted: nil,
-            sortTime: MeetDatabase.timestamp(start.addingTimeInterval(240)),
-            updatedAt: MeetDatabase.timestamp(start),
+            sortTime: AppDatabase.timestamp(start.addingTimeInterval(240)),
+            updatedAt: AppDatabase.timestamp(start),
             audioRefs: []
         ))
 
@@ -4626,8 +4626,8 @@ import WhisprCore
                     stage: .pending,
                     deletedAt: nil,
                     lastAccepted: nil,
-                    sortTime: MeetDatabase.timestamp(start.addingTimeInterval(360)),
-                    updatedAt: MeetDatabase.timestamp(start),
+                    sortTime: AppDatabase.timestamp(start.addingTimeInterval(360)),
+                    updatedAt: AppDatabase.timestamp(start),
                     audioRefs: []
                 ))
                 try await macA.db.saveSyncMeeting(SyncMeetingRecord(
@@ -4644,8 +4644,8 @@ import WhisprCore
                     stage: .pending,
                     deletedAt: nil,
                     lastAccepted: nil,
-                    sortTime: MeetDatabase.timestamp(start.addingTimeInterval(300)),
-                    updatedAt: MeetDatabase.timestamp(start),
+                    sortTime: AppDatabase.timestamp(start.addingTimeInterval(300)),
+                    updatedAt: AppDatabase.timestamp(start),
                     audioRefs: []
                 ))
             }
@@ -4817,8 +4817,8 @@ import WhisprCore
                     stage: .pending,
                     deletedAt: nil,
                     lastAccepted: nil,
-                    sortTime: MeetDatabase.timestamp(start.addingTimeInterval(360)),
-                    updatedAt: MeetDatabase.timestamp(start),
+                    sortTime: AppDatabase.timestamp(start.addingTimeInterval(360)),
+                    updatedAt: AppDatabase.timestamp(start),
                     audioRefs: []
                 ))
             }

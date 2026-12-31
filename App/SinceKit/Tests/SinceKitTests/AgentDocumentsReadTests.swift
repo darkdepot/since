@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// The helper opens a closed app's database read-only. Fixtures live in a temporary
 /// directory; the socket directory does not exist, so no request can reach a running app.
@@ -8,22 +8,22 @@ import GRDB
     private struct Fixture {
         let root: URL
         let url: URL
-        let recording: MeetNote
+        let recording: NoteRecord
         let meeting: CalendarEvent
         let empty: CalendarEvent
-        let documents: [String: MeetDocument]
+        let documents: [String: MeetingDocument]
     }
 
     private func fixture() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("docs-" + UUID().uuidString)
         let url = root.appendingPathComponent("meet.sqlite")
         let now = Date()
-        let app = try MeetDatabase(url: url)
+        let app = try AppDatabase(url: url)
         let recording = try XCTUnwrap(app.save(recording: PlaudRecording(id: "docs-recording", name: "Weekly sync", start: now.addingTimeInterval(-7200), duration: 60), transcript: "transcript"))
         let meeting = meetingEvent("Planning", now.addingTimeInterval(-3 * 86400), title: "Планирование")
         let empty = meetingEvent("Empty", now.addingTimeInterval(-2 * 86400), title: "Пустая встреча")
         try AgentSummaryTests().seed(app, event: meeting); try AgentSummaryTests().seed(app, event: empty)
-        var documents: [String: MeetDocument] = [:]
+        var documents: [String: MeetingDocument] = [:]
         let base = now.addingTimeInterval(-3600)
         documents["prep"] = try app.createDocument(meeting: recording.id.uuidString, title: "Подготовка к встрече", body: "# План\n- сроки",
                                                    icon: .lucide("file-text", color: .indigo), at: base)
@@ -35,10 +35,10 @@ import GRDB
         try app.writer.close()
         return Fixture(root: root, url: url, recording: recording, meeting: meeting, empty: empty, documents: documents)
     }
-    private func server(_ fixture: Fixture) -> MeetMCPServer {
-        MeetMCPServer(url: fixture.url, socketDirectory: fixture.root.appendingPathComponent("no-app"))
+    private func server(_ fixture: Fixture) -> MCPServer {
+        MCPServer(url: fixture.url, socketDirectory: fixture.root.appendingPathComponent("no-app"))
     }
-    private func toolCall(_ server: MeetMCPServer, _ name: String, _ arguments: [String: Any]) throws -> [String: Any] {
+    private func toolCall(_ server: MCPServer, _ name: String, _ arguments: [String: Any]) throws -> [String: Any] {
         let wire = try XCTUnwrap(server.handle(MCPJSON.string(["jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": ["name": name, "arguments": arguments]])))
         let result = try XCTUnwrap((try JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])?["result"] as? [String: Any])
         let text = try XCTUnwrap((result["content"] as? [[String: Any]])?.first?["text"] as? String)
@@ -144,7 +144,7 @@ import GRDB
         _ = try toolCall(server, "list_documents", [:])
         _ = try toolCall(server, "get_document", ["id": fixture.documents["plan"]!.id.uuidString])
         XCTAssertEqual(try Data(contentsOf: fixture.url), before)
-        let reader = try MeetDatabase(readOnlyAt: fixture.url)
+        let reader = try AppDatabase(readOnlyAt: fixture.url)
         XCTAssertThrowsError(try reader.saveDocumentBody(fixture.documents["plan"]!.id, body: "helper cannot write"))
         XCTAssertThrowsError(try reader.createDocument(meeting: fixture.recording.id.uuidString, title: "No"))
     }

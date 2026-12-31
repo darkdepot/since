@@ -1,10 +1,10 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 actor MeetingTestSource: CalendarSource {
     var access: CalendarAccess = .fullAccess
-    var available: [MeetCalendar] = [.init(id: "a", title: "Work", account: "Google"), .init(id: "b", title: "Other", account: "Google")]
+    var available: [SourceCalendar] = [.init(id: "a", title: "Work", account: "Google"), .init(id: "b", title: "Other", account: "Google")]
     var items: [CalendarEvent]
     var fail = false
     var reads: [(DateInterval, Set<String>)] = []
@@ -21,7 +21,7 @@ actor MeetingTestSource: CalendarSource {
     init(_ events: [CalendarEvent] = []) { items = events }
     func accessStatus() -> CalendarAccess { access }
     func requestAccess() {}
-    func calendars() throws -> [MeetCalendar] { if fail { throw CalendarTestError.failed }; return available }
+    func calendars() throws -> [SourceCalendar] { if fail { throw CalendarTestError.failed }; return available }
     func events(in interval: DateInterval, calendarIDs: Set<String>) async throws -> [CalendarEvent] {
         activeReads += 1; maxActiveReads = max(maxActiveReads, activeReads)
         defer { activeReads -= 1 }
@@ -62,14 +62,14 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     func context(now: Date? = nil, startup: Bool = false, last: Date? = nil, disabled: Set<String> = []) -> ReconcileContext {
         .init(now: now ?? self.now, timeZone: .gmt, firstLaunch: first, lastReconcile: last, startup: startup, disabledIDs: disabled)
     }
-    @discardableResult func note(_ db: MeetDatabase, _ id: String, _ start: Date) throws -> MeetNote {
+    @discardableResult func note(_ db: AppDatabase, _ id: String, _ start: Date) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: id, name: id, start: start, duration: 1200), transcript: "Original transcript"))
     }
-    func seed(_ db: MeetDatabase, _ event: CalendarEvent) async throws {
+    func seed(_ db: AppDatabase, _ event: CalendarEvent) async throws {
         let n = try note(db, "seed-" + event.calendarItemExternalID + event.start.description, event.start)
         try await db.link(noteID: n.id, to: event); try await db.delete(n)
     }
-    func feed(_ db: MeetDatabase, at date: Date? = nil, disabled: Set<String> = [], first: Date? = nil) throws -> [NoteFeedItem] {
+    func feed(_ db: AppDatabase, at date: Date? = nil, disabled: Set<String> = [], first: Date? = nil) throws -> [NoteFeedItem] {
         MeetingRules.feed(try db.meetingSnapshot(), disabledIDs: disabled, firstLaunch: first ?? self.first, now: date ?? now, timeZone: .gmt)
     }
     func testAmbiguityInvalidCandidatesAndInclusiveWindowEdges() throws {
@@ -84,16 +84,16 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         }
     }
     func testDuplicateCalendarCopiesAreOneCandidateRowAndEmptyNoteUntilAllCopiesDisappear() async throws {
-        let db = try MeetDatabase(url: nil); let date = now.addingTimeInterval(-7200)
+        let db = try AppDatabase(url: nil); let date = now.addingTimeInterval(-7200)
         let a = meetingEvent("copy", date), b = meetingEvent("copy", date, calendar: "b")
         let source = MeetingTestSource([b,a]); let engine = MeetingReconciler(source: source, database: db)
         _ = try await engine.reconcile(context())
         XCTAssertEqual(try db.meetingSnapshot().meetings.map(\.calendarID), ["a"]); XCTAssertEqual(try feed(db).count, 1)
         let n = try note(db, "AE1", date.addingTimeInterval(1260))
         try await engine.linkImported(noteID: n.id, start: n.date, timeZone: .gmt, disabledIDs: [])
-        XCTAssertEqual(try db.meetingSnapshot().links, [.init(noteID: n.id, meetingID: MeetMeeting(event: a).id, link: .auto)])
+        XCTAssertEqual(try db.meetingSnapshot().links, [.init(noteID: n.id, meetingID: CalendarMeeting(event: a).id, link: .auto)])
         _ = try await engine.reconcile(context())
-        XCTAssertEqual(try db.meetingSnapshot().links, [.init(noteID: n.id, meetingID: MeetMeeting(event: a).id, link: .auto)])
+        XCTAssertEqual(try db.meetingSnapshot().links, [.init(noteID: n.id, meetingID: CalendarMeeting(event: a).id, link: .auto)])
         XCTAssertEqual(try feed(db).map(\.id), [n.id])
         await source.update([b]); _ = try await engine.reconcile(context())
         XCTAssertEqual(try db.meetingSnapshot().meetings.map(\.calendarID), ["b"])
@@ -102,7 +102,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         XCTAssertEqual(try feed(db).first?.title, "AE1")
     }
     func testLongGapDeletionOracleKeepsThirtyDaysButDeletesTenAndStrictBoundaries() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ages: [Double] = [30,10,14,14.5,-14]
         for days in ages { try await seed(db, meetingEvent("age-\(days)", now.addingTimeInterval(-days * 86_400))) }
         let source = MeetingTestSource(); let engine = MeetingReconciler(source: source, database: db)
@@ -116,7 +116,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     }
     func testReadFailureDeniedAndDisappearedCalendarPreserveRowsAndLinks() async throws {
         for mode in 0..<3 {
-            let db = try MeetDatabase(url: nil); let event = meetingEvent("keep", now.addingTimeInterval(-7200))
+            let db = try AppDatabase(url: nil); let event = meetingEvent("keep", now.addingTimeInterval(-7200))
             let n = try note(db, "keep", event.start); try await db.link(noteID: n.id, to: event, kind: .auto)
             let before = try db.meetingSnapshot(); let source = MeetingTestSource()
             if mode == 0 { await source.setFailure(true) }
@@ -128,7 +128,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     }
     func testCancelledAndInvalidOccurrencesKeepOnlyManualWithinDeletionWindow() async throws {
         for invalid in 0..<3 {
-            let db = try MeetDatabase(url: nil); let date = now.addingTimeInterval(-7200)
+            let db = try AppDatabase(url: nil); let date = now.addingTimeInterval(-7200)
             let recurring = meetingEvent("series", date, occurrence: date), next = meetingEvent("series", date.addingTimeInterval(-86_400), occurrence: date.addingTimeInterval(-86_400))
             let manual = meetingEvent("manual", date, occurrence: date)
             let n = try note(db,"manual",date); try await db.link(noteID:n.id,to:manual)
@@ -136,15 +136,15 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
             var events = [next]
             if invalid > 0 { events += [meetingEvent("series", date, occurrence: date, allDay: invalid == 1, declined: invalid == 2),meetingEvent("manual",date,occurrence:date,allDay:invalid == 1,declined:invalid == 2)] }
             let source = MeetingTestSource(events); _ = try await MeetingReconciler(source: source,database:db).reconcile(context())
-            XCTAssertEqual(Set(try db.meetingSnapshot().meetings.map(\.id)), Set([MeetMeeting(event:manual).id,MeetMeeting(event:next).id]))
+            XCTAssertEqual(Set(try db.meetingSnapshot().meetings.map(\.id)), Set([CalendarMeeting(event:manual).id,CalendarMeeting(event:next).id]))
             XCTAssertEqual(try db.meetingSnapshot().links.first?.link,.manual)
         }
     }
     func testOneOffMovedAcrossPastDaysFutureAndOutsideWindowKeepsIdentityAndManualLink() async throws {
-        let db = try MeetDatabase(url:nil); let original = meetingEvent("moved",now.addingTimeInterval(-7200))
+        let db = try AppDatabase(url:nil); let original = meetingEvent("moved",now.addingTimeInterval(-7200))
         try await seed(db,original)
         let source = MeetingTestSource([original]); let engine = MeetingReconciler(source:source,database:db)
-        let id = MeetMeeting(event:original).id
+        let id = CalendarMeeting(event:original).id
         let offsets: [TimeInterval] = [-3 * 86_400, 2 * 86_400, 60 * 86_400]
         for offset in offsets {
             let moved = meetingEvent("moved",now.addingTimeInterval(offset),title:"New title")
@@ -158,20 +158,20 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         XCTAssertEqual(try feed(db,at:now.addingTimeInterval(61 * 86_400)).first?.id,id)
     }
     func testDetachedIdentityUsesOriginalOccurrenceAndMovedAutoRecalculatesManualFollows() async throws {
-        let db = try MeetDatabase(url:nil); let date = now.addingTimeInterval(-7200)
+        let db = try AppDatabase(url:nil); let date = now.addingTimeInterval(-7200)
         let old = meetingEvent("series",date,occurrence:date,detached:true)
         let n = try note(db,"auto",date.addingTimeInterval(1260)); let m = try note(db,"manual",date.addingTimeInterval(-2280))
         let source = MeetingTestSource([old]); let engine = MeetingReconciler(source:source,database:db)
         _ = try await engine.reconcile(context()); try await db.link(noteID:m.id,to:old)
         let moved = meetingEvent("series",date.addingTimeInterval(-7 * 86_400),occurrence:date,detached:true)
         await source.update([moved]); _ = try await engine.reconcile(context())
-        XCTAssertEqual(MeetMeeting(event:old).id,MeetMeeting(event:moved).id)
+        XCTAssertEqual(CalendarMeeting(event:old).id,CalendarMeeting(event:moved).id)
         XCTAssertEqual(try db.meetingSnapshot().links.map(\.noteID),[m.id])
         XCTAssertEqual(try feed(db).first { $0.id == m.id }?.date,moved.start)
         XCTAssertEqual(try feed(db).first { $0.id == n.id }?.date,n.date)
     }
     func testEmptyEligibilityDisabledProjectionAndOldAutomaticLinkPreservation() async throws {
-        let db = try MeetDatabase(url:nil); let date = now.addingTimeInterval(-7200)
+        let db = try AppDatabase(url:nil); let date = now.addingTimeInterval(-7200)
         let old = meetingEvent("old",now.addingTimeInterval(-40 * 86_400)), current = meetingEvent("current",date)
         let n = try note(db,"old",old.start); try await db.link(noteID:n.id,to:old,kind:.auto)
         let m = try note(db,"current",date)
@@ -181,16 +181,16 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         _ = try await engine.reconcile(context(disabled:["a"]))
         XCTAssertEqual(try db.meetingSnapshot().links.map(\.noteID),[n.id]); XCTAssertEqual(try db.meetingSnapshot().meetings.count,2)
         XCTAssertEqual(try feed(db,disabled:["a"]).count,2)
-        XCTAssertTrue(try feed(db).contains { $0.id == MeetMeeting(event:current).id && $0.isEmpty })
+        XCTAssertTrue(try feed(db).contains { $0.id == CalendarMeeting(event:current).id && $0.isEmpty })
         XCTAssertFalse(try feed(db).contains { $0.title == "future" || $0.title == "before-first" })
         XCTAssertTrue(try db.noteSummaries().contains { $0.id == m.id })
     }
     func testImportedOldAndOngoingRecordingMaterializesTargetAndReconcileIsIdempotent() async throws {
         for date in [first.addingTimeInterval(-86_400),now.addingTimeInterval(-600)] {
-            let db = try MeetDatabase(url:nil); let event = meetingEvent("import",date)
+            let db = try AppDatabase(url:nil); let event = meetingEvent("import",date)
             let n = try note(db,"import",date.addingTimeInterval(1260)); let source = MeetingTestSource([event]); let engine = MeetingReconciler(source:source,database:db)
             try await engine.linkImported(noteID:n.id,start:n.date,timeZone:.gmt,disabledIDs:[])
-            XCTAssertEqual(try db.meetingSnapshot().meetings.map(\.id),[MeetMeeting(event:event).id]); XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,MeetMeeting(event:event).id)
+            XCTAssertEqual(try db.meetingSnapshot().meetings.map(\.id),[CalendarMeeting(event:event).id]); XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,CalendarMeeting(event:event).id)
             _ = try await engine.reconcile(context())
             let before = try await db.writer.read { try Int.fetchOne($0,sql:"SELECT total_changes()") }
             _ = try await engine.reconcile(context())
@@ -199,10 +199,10 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         }
     }
     func testManualAttachReplacesOldLinkAndDeletedRecordingLeavesEmptyMeeting() async throws {
-        let db = try MeetDatabase(url:nil); let a = meetingEvent("A",now.addingTimeInterval(-7200)), b = meetingEvent("B",now.addingTimeInterval(-14400))
+        let db = try AppDatabase(url:nil); let a = meetingEvent("A",now.addingTimeInterval(-7200)), b = meetingEvent("B",now.addingTimeInterval(-14400))
         let n = try note(db,"recording",a.start); try await db.link(noteID:n.id,to:a); try await seed(db,b)
-        try await db.attach(noteID:n.id,to:MeetMeeting(event:b).id)
-        XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,MeetMeeting(event:b).id)
+        try await db.attach(noteID:n.id,to:CalendarMeeting(event:b).id)
+        XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,CalendarMeeting(event:b).id)
         XCTAssertEqual(try db.meetingSnapshot().links.first?.link, .manual)
         XCTAssertTrue(try feed(db).contains { $0.isEmpty && $0.title == "A" })
         try await db.delete(n); XCTAssertTrue(try db.meetingSnapshot().links.isEmpty); XCTAssertEqual(try feed(db).count,2)
@@ -210,7 +210,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     }
     func testAccessLossAndCalendarDisappearanceDuringReadPreserveExistingLinks() async throws {
         for mode in 0..<3 {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let event = meetingEvent("Preserve during IO", now.addingTimeInterval(-7200))
             let recording = try note(database, "existing", event.start)
             try await database.link(noteID: recording.id, to: event, kind: .auto)
@@ -223,7 +223,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         }
     }
     func testOldImportDoesNotLinkWhenItsCalendarDisappearsDuringRead() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let event = meetingEvent("Gone", first.addingTimeInterval(-86_400))
         let recording = try note(database, "old-import", event.start)
         let source = MeetingTestSource([event])
@@ -233,7 +233,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         XCTAssertTrue(try database.meetingSnapshot().meetings.isEmpty)
     }
     func testOverlappingReconciliationsJoinAndManualChoiceDuringIOWins() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let event = meetingEvent("Auto candidate", now.addingTimeInterval(-7200))
         let manual = meetingEvent("Manual outside window", now.addingTimeInterval(-60 * 86_400))
         let recording = try note(database, "concurrent", event.start)
@@ -249,7 +249,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         try await database.link(noteID: recording.id, to: manual)
         await source.releaseRead()
         _ = try await firstPass.value; _ = try await secondPass.value
-        XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: MeetMeeting(event: manual).id, link: .manual)])
+        XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: CalendarMeeting(event: manual).id, link: .manual)])
         let reads = await source.reads
         XCTAssertEqual(reads.count, 2)
         let concurrentReads = await source.maxActiveReads
@@ -257,7 +257,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         XCTAssertEqual(try feed(database).first { $0.id == recording.id }?.title, "Manual outside window")
     }
     func testStartupCatchupCreatesMissingPastMeetingsButNeverBeforeFirstLaunchDay() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let catchup = meetingEvent("Catchup", now.addingTimeInterval(-30 * 86_400))
         let tooOld = meetingEvent("Before first launch", first.addingTimeInterval(-86_400))
         let source = MeetingTestSource([catchup, tooOld])
@@ -268,21 +268,21 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     }
 
     func testRecurringMeetingMovedOutsideReadWindowKeepsManualLinkAndLastKnownData() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let original = meetingEvent("Recurring manual", now.addingTimeInterval(-7200), occurrence: now.addingTimeInterval(-7200))
         let recording = try note(database, "manual-recurring", original.start)
         try await database.link(noteID: recording.id, to: original)
         let moved = meetingEvent("Recurring manual", now.addingTimeInterval(60 * 86_400), occurrence: original.occurrenceStart)
         let source = MeetingTestSource([moved])
         _ = try await MeetingReconciler(source: source, database: database).reconcile(context())
-        XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: MeetMeeting(event: original).id, link: .manual)])
-        XCTAssertEqual(try database.meetingSnapshot().meetings, [MeetMeeting(event: original)])
+        XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: CalendarMeeting(event: original).id, link: .manual)])
+        XCTAssertEqual(try database.meetingSnapshot().meetings, [CalendarMeeting(event: original)])
         let lookups = await source.lookups
         XCTAssertTrue(lookups.isEmpty)
     }
 
     func testMaterializedMeetingProjectionRespectsFirstLaunchDayEndAndDisabledCalendar() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let firstLaunch = calendarDate("2026-11-09T18:00:00Z")
         try await seed(database, meetingEvent("Before first day", calendarDate("2026-11-08T23:00:00Z")))
         let eligible = meetingEvent("Earlier on first day", calendarDate("2026-11-09T01:00:00Z"))
@@ -294,7 +294,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     }
 
     func testMeetingBecomesEmptyOnlyAfterItsLastRecordingMovesAway() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let original = meetingEvent("Original meeting", now.addingTimeInterval(-7200))
         let destination = meetingEvent("Destination", now.addingTimeInterval(-14400))
         let first = try note(database, "first recording", original.start)
@@ -302,7 +302,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         try await database.link(noteID: first.id, to: original)
         try await database.link(noteID: second.id, to: original)
         try await seed(database, destination)
-        let destinationID = MeetMeeting(event: destination).id
+        let destinationID = CalendarMeeting(event: destination).id
         try await database.attach(noteID: first.id, to: destinationID)
         XCTAssertFalse(try feed(database).contains { $0.isEmpty && $0.title == original.title })
         try await database.attach(noteID: second.id, to: destinationID)
@@ -317,10 +317,10 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
             let invalid = meetingEvent("mixed-copy", date, allDay: allDay, declined: !allDay, title: "Invalid copy")
             let eligible = meetingEvent("mixed-copy", date, calendar: "b", title: "Eligible copy")
             for copies in [[invalid, eligible], [eligible, invalid]] {
-                let database = try MeetDatabase(url: nil)
+                let database = try AppDatabase(url: nil)
                 let source = MeetingTestSource(copies)
                 let engine = MeetingReconciler(source: source, database: database)
-                let id = MeetMeeting(event: eligible).id
+                let id = CalendarMeeting(event: eligible).id
                 _ = try await engine.reconcile(context())
                 XCTAssertEqual(try database.meetingSnapshot().meetings.map(\.calendarID), ["b"])
                 XCTAssertEqual(try feed(database).map(\.id), [id])
@@ -347,7 +347,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
     func testEligibleDuplicateLookupCopyUpdatesDistantManualMeeting() async throws {
         let date = now.addingTimeInterval(-7200)
         for allDay in [false, true] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let original = meetingEvent("lookup-copy", date)
             let recording = try note(database, "manual-copy", date)
             try await database.link(noteID: recording.id, to: original)
@@ -356,8 +356,8 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
             let eligible = meetingEvent("lookup-copy", movedDate, calendar: "b", title: "Eligible distant copy")
             let source = MeetingTestSource([invalid, eligible])
             _ = try await MeetingReconciler(source: source, database: database).reconcile(context())
-            XCTAssertEqual(try database.meetingSnapshot().meetings, [MeetMeeting(event: eligible)])
-            XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: MeetMeeting(event: original).id, link: .manual)])
+            XCTAssertEqual(try database.meetingSnapshot().meetings, [CalendarMeeting(event: eligible)])
+            XCTAssertEqual(try database.meetingSnapshot().links, [.init(noteID: recording.id, meetingID: CalendarMeeting(event: original).id, link: .manual)])
             let lookups = await source.lookups
             XCTAssertEqual(lookups, ["lookup-copy"])
         }
@@ -367,7 +367,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
         for allDay in [false, true] {
             for manual in [false, true] {
                 for outsideWindow in [false, true] {
-                    let database = try MeetDatabase(url: nil)
+                    let database = try AppDatabase(url: nil)
                     let date = now.addingTimeInterval(outsideWindow ? -30 * 86_400 : -7200)
                     let original = meetingEvent("invalid-copies", date)
                     if manual {
@@ -379,7 +379,7 @@ func meetingEvent(_ id: String, _ start: Date, calendar: String = "a", occurrenc
                     _ = try await MeetingReconciler(source: source, database: database).reconcile(
                         context(startup: true, last: now.addingTimeInterval(-40 * 86_400)))
                     let snapshot = try database.meetingSnapshot()
-                    XCTAssertEqual(snapshot.meetings.map(\.id), manual || outsideWindow ? [MeetMeeting(event: original).id] : [])
+                    XCTAssertEqual(snapshot.meetings.map(\.id), manual || outsideWindow ? [CalendarMeeting(event: original).id] : [])
                     XCTAssertEqual(snapshot.links.map(\.link), manual ? [.manual] : [])
                 }
             }
@@ -406,7 +406,7 @@ extension MeetingReconciliationTests {
                                  start: time(50), end: time(60), attendees: ["Cove"], ownerEmails: ["owner@example.test"])
         let source = MeetingTestSource([second, first, personal, room,
             group("Hidden", 50, calendar: "b"), group("Declined", 50, declined: true), group("All day", 50, allDay: true)])
-        let reconciler = MeetingReconciler(source: source, database: try MeetDatabase(url: nil))
+        let reconciler = MeetingReconciler(source: source, database: try AppDatabase(url: nil))
         // From 5 minutes before a start to 15 after it.
         let cases: [(Int, UUID?)] = [(7, first.meetingID), (10, first.meetingID), (12, first.meetingID), (50, nil),
                                      (-5, first.meetingID), (-6, nil), (14, first.meetingID), (15, second.meetingID),
@@ -434,7 +434,7 @@ extension MeetingReconciliationTests {
         let meeting = CalendarEvent(calendarItemExternalID: "harbor", calendarID: "a", title: "Harbor",
                                     start: start, end: start.addingTimeInterval(1800),
                                     participants: [person("reed@example.test", "Reed")])
-        let reconciler = MeetingReconciler(source: MeetingTestSource([meeting]), database: try MeetDatabase(url: nil))
+        let reconciler = MeetingReconciler(source: MeetingTestSource([meeting]), database: try AppDatabase(url: nil))
         for (minute, joins) in [(-6, false), (-5, true), (15, true), (16, false)] {
             let chosen = await reconciler.recordingMeeting(at: start.addingTimeInterval(Double(minute * 60)), timeZone: .gmt, disabledIDs: [])
             XCTAssertEqual(chosen?.id, joins ? meeting.meetingID : nil, "Minute offset: \(minute)")

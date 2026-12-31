@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// Typed SQLite column value for sync JSON serialization (U5).
 /// Unknown future columns are skipped by readers; missing columns fall back to schema defaults.

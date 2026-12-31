@@ -4,7 +4,7 @@ import SwiftUI
 extension NoteIconColor {
     var color: Color {
         if let preset { return preset.color }
-        return Color(nsColor: MeetColor.nsColor(hex: rawValue))
+        return Color(nsColor: DSColor.nsColor(hex: rawValue))
     }
 
     /// NSColorPanel may provide Display P3, grayscale, or a translucent color.
@@ -18,8 +18,8 @@ extension NoteIconColor {
     }
 
     func checkmarkColor(dark: Bool) -> NSColor {
-        let background = MeetColor.nsColor(hex: preset?.token.hex(dark: dark) ?? rawValue)
-        let preferred = MeetColor.nsColor(hex: MeetColor.bgMain.hex(dark: dark)!)
+        let background = DSColor.nsColor(hex: preset?.token.hex(dark: dark) ?? rawValue)
+        let preferred = DSColor.nsColor(hex: DSColor.bgMain.hex(dark: dark)!)
         if Self.contrast(preferred, background) >= 3 { return preferred }
         return Self.contrast(.black, background) >= Self.contrast(.white, background) ? .black : .white
     }
@@ -41,7 +41,7 @@ struct NoteIconColorCheckmark: View {
     let color: NoteIconColor
     @Environment(\.colorScheme) private var scheme
     var body: some View {
-        MeetIconView(icon: .check, size: MeetSize.iconXs)
+        DSIconView(icon: .check, size: DSSize.iconXs)
             .foregroundStyle(Color(nsColor: color.checkmarkColor(dark: scheme == .dark)))
     }
 }
@@ -50,13 +50,13 @@ struct CustomIconColorSwatch: View {
     let color: NoteIconColor?
     var body: some View {
         Circle().fill(AngularGradient(colors: [.statusError, .statusWarning, .calendarGreen,
-            .statusInfo, .accentDefault, .calendarPurple, .statusError].map { (role: MeetColor) in role.color }, center: .center))
+            .statusInfo, .accentDefault, .calendarPurple, .statusError].map { (role: DSColor) in role.color }, center: .center))
             .overlay {
                 if let color {
                     Circle().fill(color.color)
                     NoteIconColorCheckmark(color: color)
                 }
-            }.frame(width: MeetIconPickerMetrics.swatch, height: MeetIconPickerMetrics.swatch)
+            }.frame(width: DSIconPickerMetrics.swatch, height: DSIconPickerMetrics.swatch)
     }
 }
 

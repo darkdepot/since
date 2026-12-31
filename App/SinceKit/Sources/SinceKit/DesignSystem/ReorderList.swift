@@ -11,29 +11,29 @@ import UniformTypeIdentifiers
 
 extension UTType {
     /// A row dragged inside one Meet list (declared in the app's Info.plist).
-    static let meetReorderRow = UTType(exportedAs: "io.darkdepot.meet.reorder-row")
+    static let dsReorderRow = UTType(exportedAs: "io.darkdepot.meet.reorder-row")
 }
 
-protocol MeetReorderID: Hashable, Sendable {
+protocol DSReorderID: Hashable, Sendable {
     var reorderPayload: String { get }
     init?(reorderPayload: String)
 }
-extension UUID: MeetReorderID {
+extension UUID: DSReorderID {
     var reorderPayload: String { uuidString }
     init?(reorderPayload: String) { self.init(uuidString: reorderPayload) }
 }
-extension String: MeetReorderID {
+extension String: DSReorderID {
     var reorderPayload: String { self }
     init?(reorderPayload: String) { self = reorderPayload }
 }
 /// Tracks the single in-process reorder drag so a stale `dragging` left after dropping
 /// outside one list cannot match a drag started in another list on the same page.
-@MainActor enum MeetReorderSession {
+@MainActor enum DSReorderSession {
     struct Active: Equatable { let listID: UUID; let itemID: String }
     static var active: Active?
 }
 
-struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetReorderID {
+struct DSReorderList<Item: Identifiable, Row: View>: View where Item.ID: DSReorderID {
     let items: [Item]
     /// Default row height; individual measured heights override this when a row expands.
     let rowHeight: CGFloat
@@ -45,7 +45,7 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
     var slotInset: CGFloat = 0
     /// Optional coordinate space attached to the list so row hit targets share `tapPoint`'s coordinates.
     var coordinateSpace: AnyHashable? = nil
-    var clickSlop: CGFloat = MeetReorderMetrics.clickSlop
+    var clickSlop: CGFloat = DSReorderMetrics.clickSlop
     /// False for a row with an open text editor so dragging to select text never starts a reorder.
     var canDrag: (Item) -> Bool = { _ in true }
     /// The drop: the dragged row's final index in `items`; true when the order changed.
@@ -71,7 +71,7 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
     /// `drag` draws a drag in progress (renders): that row's placeholder at that index.
     init(items: [Item], rowHeight: CGFloat, spacing: CGFloat = 0, dropTail: CGFloat = 0, slotInset: CGFloat = 0,
          drag: (id: Item.ID, index: Int)? = nil, coordinateSpace: AnyHashable? = nil,
-         clickSlop: CGFloat = MeetReorderMetrics.clickSlop,
+         clickSlop: CGFloat = DSReorderMetrics.clickSlop,
          canDrag: @escaping (Item) -> Bool = { _ in true },
          move: @escaping (Item.ID, Int) -> Bool, tap: ((Item.ID) -> Void)? = nil,
          tapPoint: ((Item.ID, CGPoint) -> Void)? = nil,
@@ -99,7 +99,7 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
                         .overlay { if lifted { slot } }
                         .onDrag {
                             guard canDrag(item) else { return NSItemProvider() }
-                            MeetReorderSession.active = .init(listID: listID, itemID: id.reorderPayload)
+                            DSReorderSession.active = .init(listID: listID, itemID: id.reorderPayload)
                             dragging = id; target = nil; dropped = false; start = nil
                             return Self.provider(id)
                         } preview: { card(row(item, index, false), height: heights[id] ?? rowHeight) }
@@ -112,11 +112,11 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .padding(.bottom, dropTail)
         .contentShape(Rectangle())
-        .onDrop(of: [.meetReorderRow], delegate: MeetReorderDropDelegate(listID: listID, ids: ids, heights: rowHeights, spacing: spacing,
+        .onDrop(of: [.dsReorderRow], delegate: DSReorderDropDelegate(listID: listID, ids: ids, heights: rowHeights, spacing: spacing,
                                                                          clickSlop: clickSlop, dragging: $dragging, target: $target, dropped: $dropped,
                                                                          start: $start, move: move, tap: tap, tapPoint: tapPoint))
         .padding(.bottom, -dropTail)
-        .animation(reduceMotion ? nil : .snappy(duration: MeetReorderMetrics.slide), value: order)
+        .animation(reduceMotion ? nil : .snappy(duration: DSReorderMetrics.slide), value: order)
         // A dropped row stays drawn in place until the store reports the new order (the
         // database observation lands a moment after the write), so it never snaps back.
         .onChange(of: ids) { _, _ in if dragging != nil, target != nil, !isTracking { dragging = nil; target = nil } }
@@ -125,14 +125,14 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
                 guard let idx = items.firstIndex(where: { $0.id == id }) else { return nil }
                 return AnyView(card(row(items[idx], idx, false), height: heights[id] ?? rowHeight))
             }, { id, start in
-                guard MeetReorder.isClick(from: start, to: CGPoint(x: start.x + 2, y: start.y + 1), slop: clickSlop) else { return }
+                guard ListReorder.isClick(from: start, to: CGPoint(x: start.x + 2, y: start.y + 1), slop: clickSlop) else { return }
                 tap?(id); tapPoint?(id, start)
             })
         }
     }
     private var slot: some View {
-        RoundedRectangle(cornerRadius: MeetRadius.item)
-            .fill((colorScheme == .light ? MeetColor.chipHover : .bgHover).color)
+        RoundedRectangle(cornerRadius: DSRadius.item)
+            .fill((colorScheme == .light ? DSColor.chipHover : .bgHover).color)
             .padding(slotInset)
     }
     /// The lifted row: a solid card with the popover shadow (M2a). macOS may draw it slightly translucent.
@@ -140,14 +140,14 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
         let light = colorScheme == .light
         return content
             .frame(width: max(width, 1), height: height)
-            .background((light ? MeetColor.bgWindow : .glassSheet).color, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.item)
-                .strokeBorder((light ? MeetColor.borderCard : .borderSubtle).color, lineWidth: MeetBorder.hairline))
-            .shadow(color: (light ? MeetColor.shadowPopoverKey : .shadowPopover).color, radius: 1, y: 1)
-            .shadow(color: (light ? MeetColor.shadowPopover : .shadowPanel).color, radius: 12, y: 8)
-            .padding(MeetReorderMetrics.previewInset)
+            .background((light ? DSColor.bgWindow : .glassSheet).color, in: RoundedRectangle(cornerRadius: DSRadius.item))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.item)
+                .strokeBorder((light ? DSColor.borderCard : .borderSubtle).color, lineWidth: DSBorder.hairline))
+            .shadow(color: (light ? DSColor.shadowPopoverKey : .shadowPopover).color, radius: 1, y: 1)
+            .shadow(color: (light ? DSColor.shadowPopover : .shadowPanel).color, radius: 12, y: 8)
+            .padding(DSReorderMetrics.previewInset)
             .environment(\.colorScheme, colorScheme)
-            .environment(\.meetReorderPreview, true)
+            .environment(\.dsReorderPreview, true)
     }
     /// True while a drag is over the list; false once dropped.
     private var isTracking: Bool { dropped == false }
@@ -155,12 +155,12 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
     /// The order as drawn: the dragged row already at its target while the pointer is over the list.
     static func order(_ ids: [Item.ID], dragging: Item.ID?, target: Int?) -> [Item.ID] {
         guard let dragging, let target else { return ids }
-        return MeetReorder.moved(ids, dragging, to: target)
+        return ListReorder.moved(ids, dragging, to: target)
     }
 
     static func provider(_ id: Item.ID) -> NSItemProvider {
         let provider = NSItemProvider()
-        provider.registerDataRepresentation(forTypeIdentifier: UTType.meetReorderRow.identifier, visibility: .ownProcess) { done in
+        provider.registerDataRepresentation(forTypeIdentifier: UTType.dsReorderRow.identifier, visibility: .ownProcess) { done in
             done(Data(id.reorderPayload.utf8), nil)
             return nil
         }
@@ -168,7 +168,7 @@ struct MeetReorderList<Item: Identifiable, Row: View>: View where Item.ID: MeetR
     }
 }
 
-enum MeetReorderMetrics {
+enum DSReorderMetrics {
     static let slide: Double = 0.18
     /// Room around the drag preview so its shadow is not clipped.
     static let previewInset: CGFloat = 24
@@ -180,12 +180,12 @@ enum MeetReorderMetrics {
 
 /// Tracks the pointer over the list and drops the row there. Only a row of this list
 /// (the one that started the drag here) is accepted; leaving the list restores the order.
-struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
+struct DSReorderDropDelegate<ID: DSReorderID>: DropDelegate {
     let listID: UUID
     let ids: [ID]
     let heights: [CGFloat]
     let spacing: CGFloat
-    var clickSlop: CGFloat = MeetReorderMetrics.clickSlop
+    var clickSlop: CGFloat = DSReorderMetrics.clickSlop
     @Binding var dragging: ID?
     @Binding var target: Int?
     @Binding var dropped: Bool
@@ -195,14 +195,14 @@ struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
     var tap: ((ID) -> Void)?
     var tapPoint: ((ID, CGPoint) -> Void)?
 
-    static func accepts(listID: UUID, dragging: ID?, ids: [ID], active: MeetReorderSession.Active?) -> Bool {
+    static func accepts(listID: UUID, dragging: ID?, ids: [ID], active: DSReorderSession.Active?) -> Bool {
         guard let dragging, ids.contains(dragging) else { return false }
         return active == .init(listID: listID, itemID: dragging.reorderPayload)
     }
 
     func validateDrop(info: DropInfo) -> Bool {
-        Self.accepts(listID: listID, dragging: dragging, ids: ids, active: MeetReorderSession.active)
-            && info.hasItemsConforming(to: [.meetReorderRow])
+        Self.accepts(listID: listID, dragging: dragging, ids: ids, active: DSReorderSession.active)
+            && info.hasItemsConforming(to: [.dsReorderRow])
     }
     func dropEntered(info: DropInfo) { if validateDrop(info: info) { track(info) } }
     func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -216,19 +216,19 @@ struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
     func dropExited(info: DropInfo) { if !dropped { target = nil } }
     func performDrop(info: DropInfo) -> Bool {
         guard validateDrop(info: info), let id = dragging else { return false }
-        if let start, MeetReorder.isClick(from: start, to: info.location, slop: clickSlop) {
+        if let start, ListReorder.isClick(from: start, to: info.location, slop: clickSlop) {
             // A jittery click: put the row back and run the click it swallowed.
-            if MeetReorderSession.active?.listID == listID { MeetReorderSession.active = nil }
+            if DSReorderSession.active?.listID == listID { DSReorderSession.active = nil }
             dragging = nil; target = nil; self.start = nil
             tap?(id); tapPoint?(id, start)
             return true
         }
-        let index = MeetReorder.slot(y: info.location.y, heights: heights, spacing: spacing)
-        guard let provider = info.itemProviders(for: [.meetReorderRow]).first else { return false }
+        let index = ListReorder.slot(y: info.location.y, heights: heights, spacing: spacing)
+        guard let provider = info.itemProviders(for: [.dsReorderRow]).first else { return false }
         // The payload must be the row this list started dragging (another window's list keeps its own state).
         dropped = true
         let finish = { (payload: ID?) in
-            if MeetReorderSession.active?.listID == listID { MeetReorderSession.active = nil }
+            if DSReorderSession.active?.listID == listID { DSReorderSession.active = nil }
             let moved = payload == id && move(id, index)
             if moved, target == index {
                 // Cleared by the list when the new order arrives; a store that never reports it still lets go.
@@ -237,7 +237,7 @@ struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
                 dragging = nil; target = nil
             }
         }
-        _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.meetReorderRow.identifier) { data, _ in
+        _ = provider.loadDataRepresentation(forTypeIdentifier: UTType.dsReorderRow.identifier) { data, _ in
             let payload = data.flatMap { String(data: $0, encoding: .utf8) }.flatMap(ID.init(reorderPayload:))
             DispatchQueue.main.async { finish(payload) }
         }
@@ -246,7 +246,7 @@ struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
     private func track(_ info: DropInfo) {
         guard let dragging, ids.contains(dragging) else { return }
         if start == nil { start = info.location }
-        let index = MeetReorder.slot(y: info.location.y, heights: heights, spacing: spacing)
+        let index = ListReorder.slot(y: info.location.y, heights: heights, spacing: spacing)
         if target != index {
             // A light trackpad tick each time the gap moves to a new slot (like Keynote snapping).
             if target != nil { NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now) }
@@ -257,12 +257,12 @@ struct MeetReorderDropDelegate<ID: MeetReorderID>: DropDelegate {
 
 extension View {
     /// Measures a row's hit target in the list's coordinate space, skipping the offscreen drag preview copy.
-    func meetReorderHitFrame<Space: Hashable>(in space: Space, update: @escaping (CGRect) -> Void) -> some View {
-        modifier(MeetReorderHitFrameModifier(space: space, update: update))
+    func dsReorderHitFrame<Space: Hashable>(in space: Space, update: @escaping (CGRect) -> Void) -> some View {
+        modifier(DSReorderHitFrameModifier(space: space, update: update))
     }
 
     /// VoiceOver Move up / Move down, offered only where the row can move (as the row menu does).
-    func meetMoveActions(up: Bool, down: Bool, move: @escaping (Int) -> Void) -> some View {
+    func dsMoveActions(up: Bool, down: Bool, move: @escaping (Int) -> Void) -> some View {
         accessibilityActions {
             if up { Button("Move up") { move(-1) } }
             if down { Button("Move down") { move(1) } }
@@ -270,18 +270,18 @@ extension View {
     }
 }
 
-private struct MeetReorderPreviewKey: EnvironmentKey { static let defaultValue = false }
+private struct DSReorderPreviewKey: EnvironmentKey { static let defaultValue = false }
 private extension EnvironmentValues {
-    var meetReorderPreview: Bool {
-        get { self[MeetReorderPreviewKey.self] }
-        set { self[MeetReorderPreviewKey.self] = newValue }
+    var dsReorderPreview: Bool {
+        get { self[DSReorderPreviewKey.self] }
+        set { self[DSReorderPreviewKey.self] = newValue }
     }
 }
 
-private struct MeetReorderHitFrameModifier<Space: Hashable>: ViewModifier {
+private struct DSReorderHitFrameModifier<Space: Hashable>: ViewModifier {
     let space: Space
     let update: (CGRect) -> Void
-    @Environment(\.meetReorderPreview) private var isPreview
+    @Environment(\.dsReorderPreview) private var isPreview
     func body(content: Content) -> some View {
         if isPreview {
             content
@@ -296,13 +296,13 @@ extension SpacesModel {
     @discardableResult func moveAnnounced(_ id: UUID, to index: Int) -> Bool {
         let ids = spaces.map(\.id), name = space(id)?.name ?? ""
         guard move(id, to: index) else { return false }
-        let next = MeetReorder.moved(ids, id, to: index)
+        let next = ListReorder.moved(ids, id, to: index)
         let position = (next.firstIndex(of: id) ?? 0) + 1
         AccessibilityNotification.Announcement("\(name) moved to position \(position) of \(next.count)").post()
         return true
     }
     func moveAnnounced(_ id: UUID, by offset: Int) {
-        guard let next = MeetReorder.moved(spaces.map(\.id), id, by: offset), let index = next.firstIndex(of: id) else { return }
+        guard let next = ListReorder.moved(spaces.map(\.id), id, by: offset), let index = next.firstIndex(of: id) else { return }
         moveAnnounced(id, to: index)
     }
 }

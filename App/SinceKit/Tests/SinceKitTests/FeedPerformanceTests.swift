@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Regression guard for the Meetings feed at 2,000 cards (Debug build). Before the
 /// fix one resolve took seconds here (1.9 s at 500): every `date` read created an ISO8601DateFormatter.
@@ -9,28 +9,28 @@ import GRDB
     static let recordings = 1_600, calendarOnly = 400
 
     /// Notes, linked and calendar-only meetings, people and links, as the app stores them.
-    static func fixture() throws -> (MeetDatabase, now: Date) {
-        let db = try MeetDatabase(url: nil)
+    static func fixture() throws -> (AppDatabase, now: Date) {
+        let db = try AppDatabase(url: nil)
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-20T18:00:00Z"))
         try db.writer.write { db in
             for index in 0..<20 {
                 try db.execute(sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z')",
-                               arguments: [MeetDatabase.noteID(for: "person-\(index)").uuidString, "p\(index)@x.io", "Person \(index)"])
+                               arguments: [AppDatabase.noteID(for: "person-\(index)").uuidString, "p\(index)@x.io", "Person \(index)"])
             }
             for index in 0..<(recordings + calendarOnly) {
                 let start = now.addingTimeInterval(-Double(index) * 5 * 3600)
-                let meeting = MeetDatabase.noteID(for: "meeting-\(index)").uuidString
+                let meeting = AppDatabase.noteID(for: "meeting-\(index)").uuidString
                 try db.execute(sql: "INSERT INTO meetings(id, calendarItemExternalID, calendarID, calendarTitle, title, start, end, attendees) VALUES (?, ?, 'cal', 'Work', ?, ?, ?, ?)",
-                               arguments: [meeting, "event-\(index)", "Meeting \(index)", MeetDatabase.timestamp(start),
-                                           MeetDatabase.timestamp(start.addingTimeInterval(1800)), "[\"Person \(index % 20)\",\"Person \((index + 1) % 20)\"]"])
+                               arguments: [meeting, "event-\(index)", "Meeting \(index)", AppDatabase.timestamp(start),
+                                           AppDatabase.timestamp(start.addingTimeInterval(1800)), "[\"Person \(index % 20)\",\"Person \((index + 1) % 20)\"]"])
                 for offset in 0..<2 {
                     try db.execute(sql: "INSERT INTO meetingPeople(meetingID, personID) VALUES (?, ?)",
-                                   arguments: [meeting, MeetDatabase.noteID(for: "person-\((index + offset) % 20)").uuidString])
+                                   arguments: [meeting, AppDatabase.noteID(for: "person-\((index + offset) % 20)").uuidString])
                 }
                 guard index < recordings else { continue }
-                let note = MeetDatabase.noteID(for: "plaud-\(index)").uuidString
+                let note = AppDatabase.noteID(for: "plaud-\(index)").uuidString
                 try db.execute(sql: "INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript) VALUES (?, ?, ?, ?, 1800, 'ready', 'Text')",
-                               arguments: [note, "plaud-\(index)", "Recording \(index)", MeetDatabase.timestamp(start.addingTimeInterval(60))])
+                               arguments: [note, "plaud-\(index)", "Recording \(index)", AppDatabase.timestamp(start.addingTimeInterval(60))])
                 try db.execute(sql: "INSERT INTO noteMeetings(noteID, meetingID, link) VALUES (?, ?, 'auto')", arguments: [note, meeting])
             }
         }
@@ -48,7 +48,7 @@ import GRDB
         // Main-actor part of one change and of the minute tick.
         let clock = FakeCalendarClock(now)
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-3 * 365 * 86_400)); preferences.automaticSync = false
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
         let calendars = CalendarModel(source: FakeCalendarSource(events: []), preferences: CalendarPreferences(defaults: UserDefaults(suiteName: "feed-perf-" + UUID().uuidString)!), clock: clock)
         model.configureMeetings(calendars)
         for _ in 0..<2000 where model.feedItems.count < 2000 { try await Task.sleep(for: .milliseconds(5)) }
@@ -57,7 +57,7 @@ import GRDB
         XCTAssertLessThan(tick, 250, "refreshFeed on the main actor took \(tick) ms")
 
         // People counts and feed avatars follow every write too.
-        let people = try best(of: 3) { _ = try db.writer.read { try MeetDatabase.peopleSummaries(in: $0, now: now, timeZone: .gmt) } }
+        let people = try best(of: 3) { _ = try db.writer.read { try AppDatabase.peopleSummaries(in: $0, now: now, timeZone: .gmt) } }
         XCTAssertLessThan(people, 800, "People counts took \(people) ms")
         withExtendedLifetime(calendars) {}
     }
@@ -101,7 +101,7 @@ import GRDB
     func testUnchangedFeedIsNotRepublishedOnTheClockTick() async throws {
         let (db, now) = try Self.fixture()
         let clock = FakeCalendarClock(now)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-3 * 365 * 86_400)),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-3 * 365 * 86_400)),
                               timeZone: .gmt, now: { clock.now })
         let calendars = CalendarModel(source: FakeCalendarSource(events: []), preferences: CalendarPreferences(defaults: UserDefaults(suiteName: "feed-perf-" + UUID().uuidString)!), clock: clock)
         model.configureMeetings(calendars)
@@ -124,13 +124,13 @@ import GRDB
 
     /// Coming up shows a stored meeting under its recording's title (first link), else its own custom title.
     func testCardTitlesForComingUpFollowTheFirstLinkedRecording() throws {
-        let meeting = MeetMeeting(id: UUID(), calendarItemExternalID: "e", occurrenceStart: "", calendarID: "c", calendarTitle: "W",
+        let meeting = CalendarMeeting(id: UUID(), calendarItemExternalID: "e", occurrenceStart: "", calendarID: "c", calendarTitle: "W",
                                   title: "Calendar", start: "2026-11-20T10:00:00.000Z", end: "2026-11-20T11:00:00.000Z", attendees: [])
-        let other = MeetMeeting(id: UUID(), calendarItemExternalID: "f", occurrenceStart: "", calendarID: "c", calendarTitle: "W",
+        let other = CalendarMeeting(id: UUID(), calendarItemExternalID: "f", occurrenceStart: "", calendarID: "c", calendarTitle: "W",
                                 title: "Other", start: "2026-11-20T12:00:00.000Z", end: "2026-11-20T13:00:00.000Z", attendees: [])
-        let first = MeetNoteSummary(id: UUID(), plaudID: "a", title: "Renamed", plaudTitle: "a", manualTitle: "Renamed", start: "2026-11-20T10:01:00.000Z",
+        let first = NoteRow(id: UUID(), plaudID: "a", title: "Renamed", plaudTitle: "a", manualTitle: "Renamed", start: "2026-11-20T10:01:00.000Z",
                                     durationSeconds: 60, transcriptStatus: .ready)
-        let second = MeetNoteSummary(id: UUID(), plaudID: "b", title: "Second", plaudTitle: "b", manualTitle: "Second", start: "2026-11-20T10:02:00.000Z",
+        let second = NoteRow(id: UUID(), plaudID: "b", title: "Second", plaudTitle: "b", manualTitle: "Second", start: "2026-11-20T10:02:00.000Z",
                                      durationSeconds: 60, transcriptStatus: .ready)
         let snapshot = MeetingSnapshot(notes: [first, second], meetings: [meeting, other],
                                        links: [NoteMeeting(noteID: first.id, meetingID: meeting.id, link: .auto),
@@ -149,7 +149,7 @@ import GRDB
                        "2000-01-01T00:00:00.000Z", "1970-01-01T00:00:00Z", "1969-12-31T23:59:59.001Z", "2100-12-31T12:00:00.500"]
         for _ in 0..<5_000 {
             let date = Date(timeIntervalSince1970: Double(Int64.random(in: -2_000_000_000...4_000_000_000, using: &generator)) + Double(Int.random(in: 0...999)) / 1000)
-            samples.append(MeetDatabase.timestamp(date))
+            samples.append(AppDatabase.timestamp(date))
         }
         for text in samples {
             let fast = try XCTUnwrap(PlaudTime.fastUTC(text), text)

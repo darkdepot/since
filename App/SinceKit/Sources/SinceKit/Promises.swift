@@ -80,7 +80,7 @@ extension PromiseLink {
     public init(promiseID: UUID, url: String, title: String? = nil, createdAt: Date = Date()) {
         self.init(id: UUID(), promiseID: promiseID, url: url,
                   urlKey: (try? NormalizedNoteLink.normalize(url).urlKey) ?? url.lowercased(),
-                  title: Person.clean(title) ?? "", createdAt: MeetDatabase.timestamp(createdAt))
+                  title: Person.clean(title) ?? "", createdAt: AppDatabase.timestamp(createdAt))
     }
     /// «ENG-203» from linear.app/<team>/issue/ENG-203/…, nil for other addresses.
     public var linearIdentifier: String? {
@@ -101,7 +101,7 @@ extension PromiseEvent {
                 quoteSpeaker: String? = nil, quoteState: PromiseQuoteState = .visible, url: String? = nil, note: String? = nil, createdAt: Date) {
         self.init(id: id, promiseID: promiseID, kind: kind, agent: Person.clean(agent) ?? "", field: field ?? "", oldValue: oldValue ?? "",
                   newValue: newValue ?? "", cardID: cardID, quote: quote ?? "", quoteAt: quoteAt, quoteSpeaker: quoteSpeaker ?? "",
-                  quoteState: quoteState, url: url ?? "", note: note ?? "", createdAt: MeetDatabase.timestamp(createdAt))
+                  quoteState: quoteState, url: url ?? "", note: note ?? "", createdAt: AppDatabase.timestamp(createdAt))
     }
     /// The agent's name; nil for the owner.
     public var agentName: String? { agent.isEmpty ? nil : agent }
@@ -220,7 +220,7 @@ public enum PromisesStoreError: LocalizedError, Equatable {
     /// Owner delete of any comment, with its replies.
     func deleteComment(id: UUID) throws
     /// The same delete, returning what puts the comment and its replies back (for Undo).
-    func deleteCommentRestorably(id: UUID) throws -> MeetRestore?
+    func deleteCommentRestorably(id: UUID) throws -> UndoRestore?
     /// Called when a watched promise's comments change (owner or agent).
     var onCommentsChange: (() -> Void)? { get set }
     /// Why the observation stopped (GRDB ends it after an error); nil while it runs.
@@ -429,7 +429,7 @@ extension PromisesStore {
         guard text != current.body else { return }
         commentRows[index] = PromiseComment(id: id, promiseID: current.promiseID, parentID: current.parentID, author: current.author,
                                             agentName: current.agentName, body: text, createdAt: current.createdAt,
-                                            updatedAt: MeetDatabase.timestamp(now()))
+                                            updatedAt: AppDatabase.timestamp(now()))
         onCommentsChange?()
     }
     public func deleteComment(id: UUID) throws {
@@ -437,7 +437,7 @@ extension PromisesStore {
         commentRows.removeAll { $0.id == id || $0.parentID == id }
         onCommentsChange?()
     }
-    public func deleteCommentRestorably(id: UUID) throws -> MeetRestore? {
+    public func deleteCommentRestorably(id: UUID) throws -> UndoRestore? {
         let removed = commentRows.filter { $0.id == id || $0.parentID == id }
         try deleteComment(id: id)
         return { [weak self] in
@@ -463,7 +463,7 @@ extension PromisesStore {
             guard parent.parentID == nil, parent.promiseID == promiseID else { throw PromisesStoreError.rejected("Replies go under the first comment.") }
         }
         let comment = PromiseComment(promiseID: promiseID, parentID: replyTo, author: actor.isAgent ? .agent : .owner, agentName: actor.name,
-                                     body: text, createdAt: MeetDatabase.timestamp(date ?? now()))
+                                     body: text, createdAt: AppDatabase.timestamp(date ?? now()))
         commentRows.append(comment)
         onCommentsChange?()
         return comment
@@ -624,11 +624,11 @@ public struct PromiseJump: Equatable, Identifiable {
     public private(set) var editError: String?
     /// Counts store changes, for views that read through closures.
     public private(set) var revision = 0
-    public var timeFormat: MeetTimeFormat = .twentyFourHour
+    public var timeFormat: TimeFormat = .twentyFourHour
     /// The owner's profile (Settings › Profile); the window sets it.
     @ObservationIgnored public var profile: OwnerProfileModel?
     /// The window's undo (⌘Z and the toast); nil records nothing.
-    @ObservationIgnored public var undo: MeetUndo?
+    @ObservationIgnored public var undo: AppUndo?
     /// Previews and tests without a profile.
     @ObservationIgnored private let fallbackOwnerName: String
     /// The owner's full name from the profile; «You» stays as the label beside it.
@@ -671,7 +671,7 @@ public struct PromiseJump: Equatable, Identifiable {
     /// The app's model: the database store once the database is open; `feed` gives live calendar meetings.
     /// `card`: the window's resolved cards by id; called again on every feed change, which
     /// re-renders meeting chips without refetching the promises.
-    func attachDatabase(_ database: MeetDatabase?, feed: @escaping @MainActor () -> [NoteFeedItem],
+    func attachDatabase(_ database: AppDatabase?, feed: @escaping @MainActor () -> [NoteFeedItem],
                         card: (@MainActor (UUID) -> MeetingCard?)? = nil, feedItem: (@MainActor (UUID) -> NoteFeedItem?)? = nil) {
         guard followsDatabase, let database else { return }
         if let attached = storage as? DatabasePromisesStore { attached.cardsChanged(); return }
@@ -697,7 +697,7 @@ public struct PromiseJump: Equatable, Identifiable {
 
     /// The notebook interrupts the composer even if only a person or due date was chosen.
     func dismissForRecordingNotes() {
-        MeetOpenDialogs.suppressSheetFocusRestore()
+        DSOpenDialogs.suppressSheetFocusRestore()
         if modalPromiseID != nil { dismissModal() }
         guard let draft else { return }
         if let draftOrigin { interruptedDrafts[draftOrigin] = draft }
@@ -709,7 +709,7 @@ public struct PromiseJump: Equatable, Identifiable {
     /// «Open page» in the window: the full page beside the app sidebar.
     public func openModalAsPage() {
         guard let id = modalPromiseID else { return }
-        MeetOpenDialogs.suppressSheetFocusRestore()
+        DSOpenDialogs.suppressSheetFocusRestore()
         leaveMeeting?()
         open(id)
     }
@@ -838,7 +838,7 @@ public struct PromiseJump: Equatable, Identifiable {
     }
     public func goToQuote(_ promise: Promise) {
         guard let jump = jump(for: promise) else { return }
-        MeetOpenDialogs.suppressSheetFocusRestore()
+        DSOpenDialogs.suppressSheetFocusRestore()
         modalPromiseID = nil
         leave()
         openMeeting?(jump)
@@ -870,7 +870,7 @@ public struct PromiseJump: Equatable, Identifiable {
     /// while the profile has no name (`N3`).
     public var ownerSelfLabel: (name: String, tag: String?) { ownerName == "You" ? ("You", nil) : (ownerName, "You") }
     /// The owner's initials for the self avatar.
-    public var ownerInitials: String { MeetInitials.of(ownerName) }
+    public var ownerInitials: String { NameInitials.of(ownerName) }
 
     /// When the quote speaker matches this promise's counterpart, reuse the counterpart's
     /// card even if their name in People was changed later.
@@ -1056,7 +1056,7 @@ public struct PromiseJump: Equatable, Identifiable {
     @discardableResult public func moveStatus(_ id: String, to index: Int) -> Bool {
         guard let status = statuses.first(where: { $0.id == id }) else { return false }
         let stageIDs = statuses(in: status.stage).map(\.id)
-        guard MeetReorder.moved(stageIDs, id, to: index) != stageIDs else { return false }
+        guard ListReorder.moved(stageIDs, id, to: index) != stageIDs else { return false }
         statusWrite { try store.moveStatus(id, to: index) }
         return statusError == nil
     }

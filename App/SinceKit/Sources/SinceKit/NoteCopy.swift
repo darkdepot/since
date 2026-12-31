@@ -34,12 +34,12 @@ import SwiftUI
         if let text { feedback.perform(text, write: write) }
     }
     func button(feedback: SummaryCopyFeedback) -> some View {
-        MeetButton(title: "Copy", variant: .secondary, size: .sm,
-            icon: feedback.copied ? .check : .copy, iconSize: MeetSize.iconMd, iconColor: .textBody,
-            horizontalPadding: MeetSpace.s150, contentGap: MeetSpace.s100) {
+        DSButton(title: "Copy", variant: .secondary, size: .sm,
+            icon: feedback.copied ? .check : .copy, iconSize: DSSize.iconMd, iconColor: .textBody,
+            horizontalPadding: DSSpace.s150, contentGap: DSSpace.s100) {
             perform(feedback: feedback)
         }.disabled(!isAvailable).accessibilityLabel("Copy").help("Copy")
-            .meetShellMeasurement("note-copy")
+            .dsShellMeasurement("note-copy")
     }
 }
 
@@ -100,13 +100,13 @@ struct DocumentCopyButton: View {
         .onDisappear { feedback.cancel() }
     }
     fileprivate static func button(copy: DocumentCopy, feedback: SummaryCopyFeedback) -> some View {
-        MeetButton(title: "Copy", variant: .secondary, size: .sm,
-            icon: feedback.copied ? .check : .copy, iconSize: MeetSize.iconMd, iconColor: .textBody,
-            horizontalPadding: MeetSpace.s150, contentGap: MeetSpace.s100) {
+        DSButton(title: "Copy", variant: .secondary, size: .sm,
+            icon: feedback.copied ? .check : .copy, iconSize: DSSize.iconMd, iconColor: .textBody,
+            horizontalPadding: DSSpace.s150, contentGap: DSSpace.s100) {
             copy.perform(feedback: feedback)
         }.disabled(!copy.isAvailable).accessibilityLabel("Copy").help("Copy document")
             .accessibilityIdentifier("document-copy")
-            .meetShellMeasurement("note-copy")
+            .dsShellMeasurement("note-copy")
     }
     /// Observe the editor so the first edit and whitespace-only text toggle availability.
     private struct Observed: View {

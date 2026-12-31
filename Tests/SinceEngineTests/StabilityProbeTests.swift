@@ -1,9 +1,9 @@
 import Foundation
 import Testing
 import os
-@testable import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+@testable import SinceCapture
+import SinceCore
+import SinceMeetings
 
 private final class JournalSource: RecordingSource, Sendable {
     let fails: Bool
@@ -84,7 +84,7 @@ func callRecordingOwnsOneActivity(until exit: ActivityExit) async throws {
     #expect(try StabilityJournal.directory(for: root, allowedRoot: root, environment: [:]) == nil)
     #expect(!FileManager.default.fileExists(atPath: file.path))
     #expect(throws: CocoaError.self) {
-        try StabilityJournal.directory(for: LocalCallsDirectory.standardRoot, allowedRoot: LocalCallsDirectory.standardRoot, environment: ["WHISPR_STABILITY_PROBE": "1"])
+        try StabilityJournal.directory(for: EngineDirectory.standardRoot, allowedRoot: EngineDirectory.standardRoot, environment: ["WHISPR_STABILITY_PROBE": "1"])
     }
     #expect(throws: CocoaError.self) { try StabilityJournal.directory(for: root, allowedRoot: nil, environment: enabled) }
     #expect(throws: CocoaError.self) { try StabilityJournal.directory(for: root, allowedRoot: folder, environment: enabled) }

@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SecondaryRecordingTests: XCTestCase {
     private let now = calendarDate("2026-11-10T12:00:00Z")
@@ -16,24 +16,24 @@ import GRDB
                       ownerEmails: ["owner@studio.example"])
     }
 
-    private func saveLocal(_ db: MeetDatabase, event: CalendarEvent?, start: Date, duration: Int,
+    private func saveLocal(_ db: AppDatabase, event: CalendarEvent?, start: Date, duration: Int,
                            title: String = "Local title", transcript: String = "Local transcript") async throws -> UUID {
         let recordingID = UUID()
         let noteID = RecordingNote.id(recordingID)
         let source = RecordingNote.source(recordingID)
-        let stamp = MeetDatabase.timestamp(start)
-        let meeting = event.map(MeetMeeting.init(event:))
+        let stamp = AppDatabase.timestamp(start)
+        let meeting = event.map(CalendarMeeting.init(event:))
         if let meeting {
             try await db.writer.write { raw in
-                try MeetDatabase.store(meeting, in: raw, profileColor: .blue)
+                try AppDatabase.store(meeting, in: raw, profileColor: .blue)
             }
         }
         try await db.writer.write { raw in
             try raw.execute(sql: """
                 INSERT INTO notes (id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
                 VALUES (?, ?, ?, ?, ?, 'ready', ?, ?)
-                """, arguments: [noteID.uuidString, source, title, stamp, duration, transcript, MeetDatabase.hash(transcript)])
-            try MeetDatabase.ensureProfile(noteID, color: .blue, in: raw)
+                """, arguments: [noteID.uuidString, source, title, stamp, duration, transcript, AppDatabase.hash(transcript)])
+            try AppDatabase.ensureProfile(noteID, color: .blue, in: raw)
         }
         if let event {
             try await db.link(noteID: noteID, to: event, kind: .manual)
@@ -41,7 +41,7 @@ import GRDB
         return noteID
     }
 
-    private func savePlaud(_ db: MeetDatabase, id: String, event: CalendarEvent?, start: Date, duration: Int,
+    private func savePlaud(_ db: AppDatabase, id: String, event: CalendarEvent?, start: Date, duration: Int,
                            title: String = "Plaud title", transcript: String = "Plaud transcript",
                            kind: MeetingLink = .auto) async throws -> UUID {
         let recording = try PlaudRecording(id: id, name: title, start: start, duration: TimeInterval(duration))
@@ -60,7 +60,7 @@ import GRDB
         XCTAssertTrue(condition())
     }
 
-    private func tableDump(_ db: MeetDatabase) throws -> [String: [[String]]] {
+    private func tableDump(_ db: AppDatabase) throws -> [String: [[String]]] {
         try db.writer.read { raw in
             var dump: [String: [[String]]] = [:]
             for table in ["notes", "meetings", "noteMeetings", "cardSpaces", "promises", "people", "companies"] {
@@ -83,7 +83,7 @@ import GRDB
         ]
 
         for scenario in cases {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let spaceA = try db.createSpace(name: "Alpha Space")
             let spaceB = try db.createSpace(name: "Beta Space")
             let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
@@ -171,14 +171,14 @@ import GRDB
             XCTAssertEqual(northwind.meetingsCount, 2, scenario.name)
             let launch = firstLaunch
             let companyPage = try await db.writer.read {
-                try MeetDatabase.companyPage(northwind.id, in: $0, now: now, disabledIDs: [], firstLaunch: launch, timeZone: .gmt)
+                try AppDatabase.companyPage(northwind.id, in: $0, now: now, disabledIDs: [], firstLaunch: launch, timeZone: .gmt)
             }
             XCTAssertEqual(companyPage?.cards.map(\.id), [ownID, plaudOnly], scenario.name)
             XCTAssertEqual(try db.companyMeetings(northwind.id, now: now, disabledIDs: [], firstLaunch: firstLaunch, timeZone: .gmt).map(\.id),
                            [ownID, plaudOnly], scenario.name)
 
             // Agent MCP lists & counts (AC3)
-            let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+            let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
             let allAgentMeetings = try XCTUnwrap(server.call("list_meetings", [:])["meetings"] as? [[String: Any]])
             XCTAssertEqual(allAgentMeetings.compactMap { $0["id"] as? String },
                            [ownID, standaloneLocal, standalonePlaud, plaudOnly].map(\.uuidString), scenario.name)
@@ -210,7 +210,7 @@ import GRDB
             let plaudTranscript = try server.call("get_transcript", ["meeting": plaudID.uuidString])
             XCTAssertEqual(plaudTranscript["text"] as? String, "Plaud captured obsidian", scenario.name)
             XCTAssertThrowsError(try server.call("get_meeting", ["meeting": sharedEvent.meetingID.uuidString])) { error in
-                guard case MeetReadError.ambiguous(let candidates) = error else { return XCTFail("Expected ambiguous, got \(error)") }
+                guard case CardReadError.ambiguous(let candidates) = error else { return XCTFail("Expected ambiguous, got \(error)") }
                 XCTAssertEqual(Set(candidates.map(\.id)), [ownID, plaudID], scenario.name)
             }
 
@@ -224,7 +224,7 @@ import GRDB
     // MARK: AC5 — Search finds both recordings; promises from secondary Plaud keep title and source navigation
 
     func testSearchFindsBothRecordingsAndSecondaryPlaudPromisesKeepTitleAndNavigation() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let spaceA = try db.createSpace(name: "Core")
         let spaceB = try db.createSpace(name: "Archive")
         let event = calendarEvent("budget-sync", title: "Quarterly Review", start: now.addingTimeInterval(-7200))
@@ -253,9 +253,9 @@ import GRDB
         XCTAssertTrue(inbox.cards.isEmpty)
         let inboxPromise = try XCTUnwrap(inbox.promises.first { $0.promise.id == created.promise.id })
         XCTAssertEqual(inboxPromise.meetingTitle, "Quarterly Review")
-        XCTAssertEqual(inboxPromise.meetingDate, MeetMeeting(event: event).start)
+        XCTAssertEqual(inboxPromise.meetingDate, CalendarMeeting(event: event).start)
 
-        let observedInboxPromises = try await db.writer.read { try MeetDatabase.inboxPromiseItems(in: $0) }
+        let observedInboxPromises = try await db.writer.read { try AppDatabase.inboxPromiseItems(in: $0) }
         XCTAssertEqual(observedInboxPromises.first { $0.promise.id == created.promise.id }?.meetingTitle, "Quarterly Review")
 
         // Space B page hides the secondary Plaud card, but its promise still carries the meeting title!
@@ -263,10 +263,10 @@ import GRDB
         XCTAssertTrue(spaceBPage.cards.isEmpty)
         let spacePromise = try XCTUnwrap(spaceBPage.promises.first { $0.promise.id == created.promise.id })
         XCTAssertEqual(spacePromise.meetingTitle, "Quarterly Review")
-        XCTAssertEqual(spacePromise.meetingDate, MeetMeeting(event: event).start)
+        XCTAssertEqual(spacePromise.meetingDate, CalendarMeeting(event: event).start)
 
         // App PromisesStore resolves meeting chip and jumps to the Plaud recording's page & quote!
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(firstLaunch),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(firstLaunch),
                               timeZone: .gmt, now: { self.now })
         await eventually { model.feedItems.map(\.id) == [ownID] }
         let store = DatabasePromisesStore(database: db, feed: { model.feedItems }, card: { model.storedCard($0) },
@@ -283,11 +283,11 @@ import GRDB
     // MARK: AC4 & AC9 — Bidirectional switching on meeting page; open Plaud page does not close when own recording appears
 
     func testMeetingRecordingsOrderSwitchingAndOpenPlaudSurvivesOwnRecordingArrival() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = calendarEvent("live-sync", title: "Architecture Sync", start: now.addingTimeInterval(-3600))
         let plaudID = try await savePlaud(db, id: "plaud-arch", event: event, start: event.start, duration: 2400,
                                           title: "Plaud Arch", transcript: "Plaud transcript")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(firstLaunch),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(firstLaunch),
                               timeZone: .gmt, now: { self.now })
         await eventually { model.feedItems.map(\.id) == [plaudID] }
 
@@ -329,7 +329,7 @@ import GRDB
 
     func testDeletingOrUnlinkingOwnRecordingRestoresPlaudInAllLists() async throws {
         for mode in ["delete", "relink"] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let space = try db.createSpace(name: "Product")
             let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
             let event = calendarEvent("restore-event", title: "Roadmap", start: now.addingTimeInterval(-7200), participants: [mira])
@@ -339,7 +339,7 @@ import GRDB
             try db.assignSpace(space.id, toCard: ownID, by: .owner)
             try db.assignSpace(space.id, toCard: plaudID, by: .owner)
 
-            let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+            let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
             XCTAssertEqual(MeetingRules.feed(try db.meetingSnapshot(), disabledIDs: [], firstLaunch: firstLaunch, now: now, timeZone: .gmt).map(\.id), [ownID], mode)
 
             if mode == "delete" {
@@ -365,7 +365,7 @@ import GRDB
     // MARK: AC6 — Two own recordings or two Plaud recordings without own keep recordingDetails
 
     func testTwoOwnRecordingsAndTwoPlaudWithoutOwnRemainVisibleWithDurationDetails() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ownEvent = calendarEvent("two-own", title: "Two Local", start: now.addingTimeInterval(-7200))
         let plaudEvent = calendarEvent("two-plaud", title: "Two Plaud", start: now.addingTimeInterval(-14_400))
 
@@ -387,7 +387,7 @@ import GRDB
 
     func testListMeetingsFindsMeetingByWordOnlyInPlaudAcrossAllFilters() async throws {
         for localFirst in [true, false] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let spaceA = try db.createSpace(name: "Alpha Space")
             let spaceB = try db.createSpace(name: "Beta Space")
             let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
@@ -422,7 +422,7 @@ import GRDB
             try db.assignSpace(spaceB.id, toCard: inboxPlaudID, by: .owner)
 
             let dumpBefore = try tableDump(db)
-            let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+            let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
             let label = localFirst ? "localFirst" : "plaudFirst"
 
             // AC1: general list_meetings finds Plaud-only word and returns own recording id + Plaud snippet.
@@ -473,7 +473,7 @@ import GRDB
     }
 
     func testListMeetingsPaginationWithDualRecordingsHasNoDuplicatesOrDrops() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
 
         // 1. Dual meeting: word ONLY in Plaud (newest)
@@ -507,7 +507,7 @@ import GRDB
         let plaud6 = try await savePlaud(db, id: "p-page-6", event: e6, start: e6.start, duration: 1200, transcript: "Plaud six unrelated.")
 
         let secondaryIDs = Set([plaud1, plaud2, plaud3, plaud4, plaud6].map(\.uuidString))
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
 
         func collectAllPages(query: String, limit: Int) throws -> (rows: [[String: Any]], pageCount: Int) {
             var all: [[String: Any]] = []
@@ -564,7 +564,7 @@ import GRDB
     // MARK: Two own recordings with direct match & transcript-backed snippets
 
     func testListMeetingsWithTwoOwnRecordingsAndDirectMatchReturnsOneRowWithLimitOne() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
 
         // Ensure the non-matching own recording sorts BEFORE the matching own recording in cards order (smaller uuidString).
@@ -577,14 +577,14 @@ import GRDB
                              title: String, transcript: String) async throws -> UUID {
             let noteID = RecordingNote.id(recordingID)
             let source = RecordingNote.source(recordingID)
-            let stamp = MeetDatabase.timestamp(start)
+            let stamp = AppDatabase.timestamp(start)
             try await db.writer.write { raw in
-                try MeetDatabase.store(MeetMeeting(event: event), in: raw, profileColor: .blue)
+                try AppDatabase.store(CalendarMeeting(event: event), in: raw, profileColor: .blue)
                 try raw.execute(sql: """
                     INSERT INTO notes (id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
                     VALUES (?, ?, ?, ?, ?, 'ready', ?, ?)
-                    """, arguments: [noteID.uuidString, source, title, stamp, duration, transcript, MeetDatabase.hash(transcript)])
-                try MeetDatabase.ensureProfile(noteID, color: .blue, in: raw)
+                    """, arguments: [noteID.uuidString, source, title, stamp, duration, transcript, AppDatabase.hash(transcript)])
+                try AppDatabase.ensureProfile(noteID, color: .blue, in: raw)
             }
             try await db.link(noteID: noteID, to: event, kind: .manual)
             return noteID
@@ -616,7 +616,7 @@ import GRDB
         let olderTitleOwn = try await saveLocal(db, event: olderTitleEvent, start: olderTitleEvent.start, duration: 600,
                                                 title: "Older Quarterly", transcript: "Older quarterly malachite check.")
 
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
         func collectAll(query: String, limit: Int) throws -> [[String: Any]] {
             var rows: [[String: Any]] = []
             var cursor: String?
@@ -651,7 +651,7 @@ import GRDB
     }
 
     func testListMeetingsSnippetComesFromTranscriptMatchingQueryWord() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let mira = CalendarParticipant(email: "mira@northwind.example", name: "Mira Cole")
 
         // Case 1: Two words — first only in raw own recording title, second only in Plaud transcript.
@@ -674,7 +674,7 @@ import GRDB
         let own3 = try await saveLocal(db, event: e3, start: e3.start, duration: 900,
                                        title: "Local Garnet", transcript: "\(padding) and then we reviewed peridot metrics in detail.")
 
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { self.feedSettings })
 
         for query in ["Obsidian cobaltite", "cobaltite Obsidian"] {
             let rows = try XCTUnwrap(server.call("list_meetings", ["query": query])["meetings"] as? [[String: Any]])
@@ -697,7 +697,7 @@ import GRDB
     // MARK: MCP description check
 
     func testListMeetingsDescriptionMentionsLocalRecordingPreference() throws {
-        let tool = try XCTUnwrap(MeetMCPServer.tools.first { $0["name"] as? String == "list_meetings" })
+        let tool = try XCTUnwrap(MCPServer.tools.first { $0["name"] as? String == "list_meetings" })
         let description = try XCTUnwrap(tool["description"] as? String)
         XCTAssertTrue(description.contains("local recording"), description)
         XCTAssertTrue(description.contains("Plaud recording"), description)

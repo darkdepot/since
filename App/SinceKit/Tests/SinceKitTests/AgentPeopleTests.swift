@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// People MCP tools: list_people and get_person read from the database even while the app is closed;
 /// the socket connection is only needed for writes and deletes.
@@ -8,18 +8,18 @@ import GRDB
     private let now = calendarDate("2026-11-10T12:00:00Z")
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, events: [CalendarEvent] = []) throws -> Rig {
+    private func rig(_ db: AppDatabase, events: [CalendarEvent] = []) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pp-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -30,11 +30,11 @@ import GRDB
         do { _ = try await body(); XCTFail("Expected \(code)", file: file, line: line) }
         catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, code, error.localizedDescription, file: file, line: line) }
     }
-    private func seed(_ db: MeetDatabase, _ events: [CalendarEvent]) async throws {
+    private func seed(_ db: AppDatabase, _ events: [CalendarEvent]) async throws {
         _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(
             .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: []))
     }
-    nonisolated private func owner(_ db: MeetDatabase, _ email: String) throws {
+    nonisolated private func owner(_ db: AppDatabase, _ email: String) throws {
         try db.writer.write { try $0.execute(sql: "INSERT INTO ownerEmails(email) VALUES (?)", arguments: [email]) }
     }
     private var brightmark: CalendarEvent {
@@ -44,7 +44,7 @@ import GRDB
     }
 
     func testToolsAreListedWithWriteAnnotations() {
-        let tools = Dictionary(uniqueKeysWithValues: MeetMCPServer.tools.map { ($0["name"] as! String, $0) })
+        let tools = Dictionary(uniqueKeysWithValues: MCPServer.tools.map { ($0["name"] as! String, $0) })
         for name in ["list_people", "get_person"] {
             XCTAssertEqual((tools[name]?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, true, name)
         }
@@ -53,11 +53,11 @@ import GRDB
             XCTAssertTrue(AgentChannel.isWrite(["operation": name]))
         }
         XCTAssertNotNil(((tools["list_meetings"]?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any])?["person"])
-        XCTAssertTrue(MeetMCPServer.instructions.contains("save_person"))
+        XCTAssertTrue(MCPServer.instructions.contains("save_person"))
     }
 
     func testAgentTypeAppearsInPersonAndMeetingParticipants() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await seed(db, [brightmark])
         let rig = try rig(db); defer { rig.stop() }
 
@@ -66,7 +66,7 @@ import GRDB
         XCTAssertEqual(saved["created"] as? Bool, false, "the calendar already created this person")
         XCTAssertEqual(saved["label"] as? String, "Partner", "labels are matched without case and returned by name")
         let id = try XCTUnwrap(saved["id"] as? String)
-        XCTAssertEqual(id, MeetDatabase.personID(for: "vs@trellis.example").uuidString)
+        XCTAssertEqual(id, AppDatabase.personID(for: "vs@trellis.example").uuidString)
 
         let card = try await call(rig, "get_person", ["person": "vs@trellis.example"])
         XCTAssertEqual(card["label"] as? String, "Partner")
@@ -95,7 +95,7 @@ import GRDB
     }
 
     func testCreateByEmailThenInvitationLinksSamePerson() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db); defer { rig.stop() }
         let created = try await call(rig, "save_person", ["email": "new@client.test", "company": "Client Co"])
         XCTAssertEqual(created["created"] as? Bool, true)
@@ -113,7 +113,7 @@ import GRDB
     }
 
     func testOwnerThenAgentLastWriteWins() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try db.savePerson(email: "vs@trellis.example", PersonChanges(role: "CEO")).person.id
         let rig = try rig(db); defer { rig.stop() }
         try db.updatePerson(id, PersonChanges(role: "Founder"))
@@ -126,7 +126,7 @@ import GRDB
     }
 
     func testSavePersonValidationAndPhotoErrorRejectsWholeCall() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin@silverline.test")
         let id = try db.savePerson(email: "vs@trellis.example", PersonChanges(role: "CEO")).person.id
         let rig = try rig(db); defer { rig.stop() }
@@ -155,11 +155,11 @@ import GRDB
     }
 
     func testDeletePersonOnlyWithoutMeetings() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await seed(db, [brightmark])
         let lonely = try db.savePerson(email: "lonely@x.io").person.id
         let rig = try rig(db); defer { rig.stop() }
-        let vs = MeetDatabase.personID(for: "vs@trellis.example")
+        let vs = AppDatabase.personID(for: "vs@trellis.example")
         await assertCode("has_meetings") { try await self.call(rig, "delete_person", ["id": vs.uuidString]) }
         XCTAssertNotNil(try db.person(vs))
         let deleted = try await call(rig, "delete_person", ["id": lonely.uuidString])
@@ -170,7 +170,7 @@ import GRDB
     }
 
     func testListPeopleQueryTypePagingAndAmbiguousNames() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         for (email, name, type, company) in [("a@x.io", "Anna Porter", "client", "Acme"), ("b@x.io", "Boris", "", "Trellis"),
                                              ("c@y.io", "Anna Porter", "team", ""), ("d@z.io", "", "partner", "")] {
             try db.savePerson(email: email, PersonChanges(name: name, label: type.isEmpty ? nil : .named(type),
@@ -208,7 +208,7 @@ import GRDB
     /// Regression: the People screen showed no meetings for a person whose meetings predate the
     /// first launch, while list_people/get_person counted 2. Both now follow the app's settings.
     func testHelperCountsFollowTheAppsDisabledCalendarsAndFirstLaunch() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await seed(db, [
             peopleEvent("early", now.addingTimeInterval(-20 * 86_400), title: "Before first launch", participants: [person("vs@trellis.example")]),
             peopleEvent("work", now.addingTimeInterval(-2 * 86_400), title: "Work sync", participants: [person("vs@trellis.example")]),
@@ -218,7 +218,7 @@ import GRDB
         defaults.set(["b"], forKey: "meetDisabledCalendarIDs")
         defaults.set(now.addingTimeInterval(-5 * 86_400), forKey: "meetFirstLaunch")
         XCTAssertEqual(PersonFeedSettings(defaults: defaults), PersonFeedSettings(disabledIDs: ["b"], firstLaunch: now.addingTimeInterval(-5 * 86_400)))
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { PersonFeedSettings(defaults: defaults) })
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { PersonFeedSettings(defaults: defaults) })
         let listed = try await Task.detached { try server.call("list_people", [:]) }.value
         XCTAssertEqual((listed["people"] as? [[String: Any]])?.first?["meetingsCount"] as? Int, 1)
         let card = try await Task.detached { try server.call("get_person", ["person": "vs@trellis.example"]) }.value
@@ -228,11 +228,11 @@ import GRDB
         XCTAssertEqual((meetings["meetings"] as? [[String: Any]])?.map { $0["title"] as? String }, ["Work sync"])
         // The People screen counts the same.
         XCTAssertEqual(try db.people(now: now, disabledIDs: ["b"], firstLaunch: now.addingTimeInterval(-5 * 86_400), timeZone: .gmt).first?.meetingsCount, 1)
-        XCTAssertEqual(MeetApplication.bundleIdentifier(forExecutable: URL(fileURLWithPath: "/nowhere/since-mcp")), nil)
+        XCTAssertEqual(AppIdentity.bundleIdentifier(forExecutable: URL(fileURLWithPath: "/nowhere/since-mcp")), nil)
     }
 
     func testListMeetingsPersonFilterBeforePagingWithCursor() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = (0..<5).map { index in
             peopleEvent("m\(index)", now.addingTimeInterval(-Double(index + 1) * 86_400), title: "Sync \(index)",
                         participants: index == 2 ? [person("other@x.io")] : [person("vs@trellis.example"), person("other@x.io")])
@@ -255,13 +255,13 @@ import GRDB
         await assertCode("invalid_request") {
             try await self.call(rig, "list_meetings", ["person": "other@x.io", "limit": 2, "cursor": first["cursor"] as! String])
         }
-        let filtered = try await call(rig, "list_meetings", ["person": MeetDatabase.personID(for: "vs@trellis.example").uuidString, "query": "sync", "from": "2026-11-07"])
+        let filtered = try await call(rig, "list_meetings", ["person": AppDatabase.personID(for: "vs@trellis.example").uuidString, "query": "sync", "from": "2026-11-07"])
         XCTAssertEqual((filtered["meetings"] as? [[String: Any]])?.map { $0["title"] as? String }, ["Sync 0", "Sync 1"])
         await assertCode("person_not_found") { try await self.call(rig, "list_meetings", ["person": "ghost@x.io"]) }
     }
 
     func testUpcomingRowsCarryLiveParticipantsAndPersonFilter() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin.second@gmail.com")
         try db.savePerson(email: "vs@trellis.example", PersonChanges(label: .named("partner")))
         let soon = peopleEvent("soon", now.addingTimeInterval(3600), title: "Partner call",
@@ -284,7 +284,7 @@ import GRDB
 
 extension AgentPeopleTests {
     func testNameOnlySpeakerEditConfirmsTheWriteThroughMCP() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let speaker = try db.createSpeaker(named: "Aster Vale")
         let rig = try rig(db)
         defer { rig.stop() }
@@ -302,7 +302,7 @@ extension AgentPeopleTests {
     }
 
     func testNameOnlySpeakerIsVisibleWithoutAddressOrAutomaticCompanyEvenInPromises() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let speaker = try db.createSpeaker(named: "Aster Vale")
         XCTAssertNil(speaker.companyID)
         XCTAssertEqual(try db.people().map(\.person), [speaker])

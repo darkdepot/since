@@ -4,7 +4,7 @@ import AppKit
 import GRDB
 import Darwin
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// save_document through the helper, the socket and the app, including
 /// the open document in the real Notes engine editor.
@@ -14,25 +14,25 @@ import Darwin
 
     /// Disables wall-clock autosave timers so open-document tests control
     /// exactly when unsaved input becomes a stored revision.
-    private func controlledNotesModel(in db: MeetDatabase) -> NotesModel {
+    private func controlledNotesModel(in db: AppDatabase) -> NotesModel {
         let model = NotesModel(database: db, now: Date.init) { _, _ in {} }
         db.notesModel = model
         return model
     }
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, events: [CalendarEvent] = []) throws -> Rig {
+    private func rig(_ db: AppDatabase, events: [CalendarEvent] = []) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dw-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -44,7 +44,7 @@ import Darwin
         do { _ = try await body(); XCTFail("Expected \(code)", file: file, line: line) }
         catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, code, error.localizedDescription, file: file, line: line) }
     }
-    private func recording(_ db: MeetDatabase, _ key: String, title: String) throws -> MeetNote {
+    private func recording(_ db: AppDatabase, _ key: String, title: String) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: title, start: now.addingTimeInterval(-3600), duration: 60), transcript: "t"))
     }
     /// Mounts the document in the real engine editor, as DocumentScreen does.
@@ -74,7 +74,7 @@ import Darwin
     // MARK: Create, edit, meetings
 
     func testCreateOnStoredAndLiveMeetingsThenEditWholeAndInPieces() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let stored = try recording(db, "stored", title: "Weekly sync")
         let live = meetingEvent("live-doc", now.addingTimeInterval(3600), title: "Planning live")
         let rig = try rig(db, events: [live]); defer { rig.stop() }
@@ -112,7 +112,7 @@ import Darwin
     }
 
     func testAddAndRemoveMeetingsIncludingLiveAndNeverTheLast() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try recording(db, "first", title: "First"), second = try recording(db, "second", title: "Second")
         let live = meetingEvent("live-add", now.addingTimeInterval(7200), title: "Later")
         let rig = try rig(db, events: [live]); defer { rig.stop() }
@@ -132,7 +132,7 @@ import Darwin
     }
 
     func testEveryContractErrorLeavesTheDocumentUnchanged() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try recording(db, "errors", title: "Errors")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "one\ntwo\ntwo")
@@ -159,7 +159,7 @@ import Darwin
 
     func testLostAcknowledgementsReturnOutcomeUnknownWithCheckInstructionsAndNeverRetry() async throws {
         for mode in ["create", "edit"] {
-            let db = try MeetDatabase(url: nil), note = try recording(db, "unknown-\(mode)", title: "Unknown")
+            let db = try AppDatabase(url: nil), note = try recording(db, "unknown-\(mode)", title: "Unknown")
             let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "text")
             let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
                 preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
@@ -184,7 +184,7 @@ import Darwin
             }
             XCTAssertEqual(writes, 1, "The helper never retries a write")
             if mode == "create" {
-                let rows = try MeetMCPServer(database: db).call("list_documents", ["meeting": note.id.uuidString])["documents"] as? [[String: Any]]
+                let rows = try MCPServer(database: db).call("list_documents", ["meeting": note.id.uuidString])["documents"] as? [[String: Any]]
                 XCTAssertEqual(rows?.filter { $0["title"] as? String == "Agent doc" }.count, 1, "Checking finds the created document once")
             } else {
                 XCTAssertEqual(try db.document(document.id)?.body, "New text")
@@ -193,13 +193,13 @@ import Darwin
     }
 
     func testRemovingTheOpenDocumentsContextMeetingMovesTheBreadcrumb() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = meetingEvent("ctx-first", now.addingTimeInterval(-7200), title: "First meeting")
         let second = meetingEvent("ctx-second", now.addingTimeInterval(-3600), title: "Second meeting")
         try AgentSummaryTests().seed(db, event: first); try AgentSummaryTests().seed(db, event: second)
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: first.meetingID.uuidString, title: "Prep")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
                               timeZone: .gmt, now: { self.now })
         model.selectedID = first.meetingID
         model.openDocument(document.id)
@@ -213,7 +213,7 @@ import Darwin
     // MARK: The open document
 
     func testPatchInTheOpenDocumentKeepsCaretIsOneUndoStepAndMarksSaved() async throws {
-        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
+        let db = try AppDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "open", title: "Open")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Prep", body: "# Prep\n- question one\n- question two")
@@ -250,7 +250,7 @@ import Darwin
     }
 
     func testTwoCommandsInARowAndNotesAppendWhileTheDocumentIsOpen() async throws {
-        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
+        let db = try AppDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "twice", title: "Twice")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "a\nb")
@@ -269,7 +269,7 @@ import Darwin
     }
 
     func testCommandWaitsForIMEAndRefusesWithEditingAfterTheTimeout() async throws {
-        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
+        let db = try AppDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "ime", title: "IME")
         let rig = try rig(db); defer { rig.stop() }
         let document = try db.createDocument(meeting: note.id.uuidString, title: "Doc", body: "Owner\n")
@@ -295,7 +295,7 @@ import Darwin
     }
 
     func testDocumentDeletedDuringTheWaitReturnsNotFoundAndEngineRefusalAfterCommitReloads() async throws {
-        let db = try MeetDatabase(url: nil), model = controlledNotesModel(in: db)
+        let db = try AppDatabase(url: nil), model = controlledNotesModel(in: db)
         let note = try recording(db, "delete", title: "Delete")
         let rig = try rig(db); defer { rig.stop() }
         let doomed = try db.createDocument(meeting: note.id.uuidString, title: "Doomed", body: "Owner ")

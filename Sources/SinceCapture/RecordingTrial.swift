@@ -1,15 +1,15 @@
 #if DEBUG
 import CoreAudio
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// Drives only the acoustic controls. The app's normal Start button, capture,
 /// latency correction, storage and Stop path are used unchanged.
 package actor RecordingTrial {
     package enum Failure: Error { case muted, invalidResult }
     package nonisolated let scenario: ProbeScenario
-    private let directory: LocalCallsDirectory
+    private let directory: EngineDirectory
     private let speaker: AudioObjectID
     private let control: URL
     private var originalInput: (previous: AudioObjectID, selected: AudioObjectID)?
@@ -32,7 +32,7 @@ package actor RecordingTrial {
               Bundle.main.bundleURL.pathExtension == "app", Bundle.main.bundleIdentifier == "io.darkdepot.whispr.dev",
               let root = root?.resolvingSymlinksInPath(),
               root.deletingLastPathComponent().standardizedFileURL.path ==
-                LocalCallsDirectory.standardRoot.appending(path: "Probes").resolvingSymlinksInPath().standardizedFileURL.path,
+                EngineDirectory.standardRoot.appending(path: "Probes").resolvingSymlinksInPath().standardizedFileURL.path,
               root.lastPathComponent.hasPrefix("W90-Trial-") else { return nil }
         return scenario
     }
@@ -43,7 +43,7 @@ package actor RecordingTrial {
         return scenario
     }
 
-    package init(_ scenario: ProbeScenario, directory: LocalCallsDirectory) throws {
+    package init(_ scenario: ProbeScenario, directory: EngineDirectory) throws {
         self.directory = directory
         self.scenario = scenario
         speaker = try Self.checkedMarkerSpeaker()
@@ -134,7 +134,7 @@ package actor RecordingTrial {
     }
 
     package static func exportRehearsal(_ saved: StoredRecording, from store: MeetingStore, segment: MacCaptureSegment) async throws {
-        try await exportAudio(saved, from: store, probes: LocalCallsDirectory(root: store.root).probes, label: "rehearsal", segments: [segment])
+        try await exportAudio(saved, from: store, probes: EngineDirectory(root: store.root).probes, label: "rehearsal", segments: [segment])
     }
 
     static func exportAudio(_ saved: StoredRecording, from store: MeetingStore, probes: URL, label: String,

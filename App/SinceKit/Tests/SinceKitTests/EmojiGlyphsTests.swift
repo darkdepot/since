@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class EmojiGlyphsTests: XCTestCase {
     func testNotdefIsRejectedEvenWhenTheRunUsesAppleColorEmoji() {

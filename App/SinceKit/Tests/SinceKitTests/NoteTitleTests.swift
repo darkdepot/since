@@ -1,11 +1,11 @@
 import XCTest
 import GRDB
 import SQLiteData
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteTitleTests: XCTestCase {
     func testSaveResultKeepsDisplayTitleWhileUpdatingPlaudMetadata() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try syntheticRecord("uniform-title", "2026-11-03T08:00:00", title: "Plaud original")
         let note = try XCTUnwrap(db.save(recording: first, transcript: "Text"))
         try db.rename(note.id, to: "Manual display")
@@ -23,7 +23,7 @@ import SQLiteData
     }
 
     func testFreshSchemaHasIndependentStrictTitleTableAndSearchView() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         try database.writer.read { db in
             XCTAssertTrue(try db.tableExists("noteTitles"))
             XCTAssertTrue(try db.viewExists("noteSearch"))
@@ -41,14 +41,14 @@ import SQLiteData
 }
 
 extension NoteTitleTests {
-    private func title(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func title(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT title FROM noteTitles WHERE id = ?", arguments: [id.uuidString]) }
     }
-    private func integrity(_ db: MeetDatabase) throws {
+    private func integrity(_ db: AppDatabase) throws {
         try db.writer.write { try $0.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)") }
     }
     func testTrimResetAndNoOpWritesKeepIndependentRowAndPlaudTitle() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("rename", "2026-11-03T08:00:00", title: "Original"), transcript: "Transcript"))
         let before = try db.writer.read { try Int.fetchOne($0, sql: "SELECT total_changes()") }
         try db.rename(note.id, to: " \n\t ")
@@ -71,7 +71,7 @@ extension NoteTitleTests {
         try integrity(db)
     }
     func testSaveAndPeriodAndFullImportsNeverWriteManualTitlesButUpdatePlaud() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T00:00:00"))
         let source = ImportSource([[]])
         let importer = PlaudImporter(source: source, database: db)
@@ -106,7 +106,7 @@ extension NoteTitleTests {
         try integrity(db)
     }
     func testSearchReplacesOldTitleHighlightsManualAndTracksEveryTriggerTransition() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("fts-title", "2026-11-03T08:00:00", title: "Orchid")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "BodyOnly"))
         try integrity(db)
@@ -134,8 +134,8 @@ extension NoteTitleTests {
         XCTAssertNil(try title(db, note.id)); XCTAssertTrue(try db.search("Elm").isEmpty)
     }
     func testOrphanTitleWaitsForNoteThenDeletionAndResetCleanItAtomically() async throws {
-        let db = try MeetDatabase(url: nil)
-        let id = MeetDatabase.noteID(for: "orphan")
+        let db = try AppDatabase(url: nil)
+        let id = AppDatabase.noteID(for: "orphan")
         try db.rename(id, to: "ArrivedFirst")
         XCTAssertTrue(try db.notes().isEmpty); XCTAssertTrue(try db.noteSummaries().isEmpty); XCTAssertTrue(try db.search("ArrivedFirst").isEmpty)
         try integrity(db)
@@ -156,11 +156,11 @@ extension NoteTitleTests {
         for version in ["v1-notes", "v2-notes-search", "v3-meetings"] {
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
             defer { try? FileManager.default.removeItem(at: url) }
-            let id = MeetDatabase.noteID(for: version)
+            let id = AppDatabase.noteID(for: version)
             var original: Row!
             do {
                 let writer = try DatabaseQueue(path: url.path)
-                try MeetDatabase.migrator.migrate(writer, upTo: version)
+                try AppDatabase.migrator.migrate(writer, upTo: version)
                 try writer.write { db in
                     try db.execute(sql: "INSERT INTO notes (id, plaudID, title, transcript) VALUES (?, ?, 'Legacy orchid', 'Body')", arguments: [id.uuidString, version])
                     original = try Row.fetchOne(db, sql: "SELECT \(legacyNoteColumns) FROM notes")
@@ -169,10 +169,10 @@ extension NoteTitleTests {
                     }
                 }
             }
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             try db.writer.read { db in
                 XCTAssertEqual(try Row.fetchOne(db, sql: "SELECT \(legacyNoteColumns) FROM notes"), original)
-                XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestMeetMigrationID])
+                XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestAppMigrationID])
                 XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT strict FROM pragma_table_list WHERE name = 'noteTitles'"), 1)
                 XCTAssertTrue(try db.viewExists("noteSearch"))
                 XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM noteTitles"), 0)
@@ -187,19 +187,19 @@ extension NoteTitleTests {
     func testManualTitleSurvivesReopen() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".sqlite")
         defer { try? FileManager.default.removeItem(at: url) }
-        let id = MeetDatabase.noteID(for: "persistent-title")
+        let id = AppDatabase.noteID(for: "persistent-title")
         do {
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             _ = try db.save(recording: syntheticRecord("persistent-title", "2026-11-03T08:00:00"), transcript: "Text")
             try db.rename(id, to: "Persistent")
         }
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         XCTAssertEqual(try reopened.notes().first?.title, "Persistent")
         XCTAssertEqual(try title(reopened, id), "Persistent")
         XCTAssertEqual(try reopened.search("Persistent").map(\.id), [id]); try integrity(reopened)
     }
     @MainActor func testSearchObservationRefreshesInitiallyEmptyMatchOnRenameAndReset() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("observe-title", "2026-11-03T08:00:00"), transcript: "Body"))
         let empty = expectation(description: "Initial empty search")
         let renamed = expectation(description: "Rename enters results")

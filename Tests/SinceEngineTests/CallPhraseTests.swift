@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import WhisprCore
+import SinceCore
 
 @Test func attenuationUsesWholeReferenceBlocksAtEveryWindowOffset() throws {
     var phrase = [Int16](repeating: 4000, count: 12000)

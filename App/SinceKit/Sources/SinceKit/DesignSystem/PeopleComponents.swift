@@ -4,7 +4,7 @@ import SwiftUI
 
 // People components (Wonder page «People ✓», approved 2026-11-20).
 
-enum MeetPeopleMetrics {
+enum DSPeopleMetrics {
     static let listAvatar: CGFloat = 28
     static let nameColumn: CGFloat = 200
     static let countColumn: CGFloat = 80
@@ -20,13 +20,13 @@ enum MeetPeopleMetrics {
     static let photoMenuWidth: CGFloat = 220
     static let headerToFeed: CGFloat = 40
     /// Wonder A: rows carry a summary, so day groups sit closer than on Meetings.
-    static let feedGroupGap: CGFloat = MeetSpace.s300
+    static let feedGroupGap: CGFloat = DSSpace.s300
 }
 
 /// Avatar palette: lch(L 40|45, C 60, H every 10°), 72 tokens `color/light/avatar/lXX-hYYY`,
 /// same values in dark. Light hues use L45 instead of L55 (where white initials fell to 3.26);
 /// at L45 every colour keeps white at 4.5 or more. Hue order and indexes are unchanged.
-enum MeetAvatarPalette {
+enum DSAvatarPalette {
     static let lightness = [40, 45]
     static let hues = Array(stride(from: 0, to: 360, by: 10))
     static let hex: [String] = [
@@ -45,7 +45,7 @@ enum MeetAvatarPalette {
     static func token(_ index: Int) -> String {
         String(format: "avatar/l%02d-h%03d", lightness[index / hues.count], hues[index % hues.count])
     }
-    private static let colors: [Color] = hex.map { Color(nsColor: MeetColor.nsColor(hex: $0)) }
+    private static let colors: [Color] = hex.map { Color(nsColor: DSColor.nsColor(hex: $0)) }
     /// Stable FNV-1a over the key (the person's email), independent of Swift's Hasher.
     static func index(for key: String) -> Int {
         let hash = key.lowercased().utf8.reduce(UInt64(14695981039346656037)) { ($0 ^ UInt64($1)) &* 1099511628211 }
@@ -55,13 +55,13 @@ enum MeetAvatarPalette {
 }
 
 /// Lucide glyph from the bundled catalog without a design-library MeetIcon case.
-struct MeetLucideIcon: View {
+struct DSLucideIcon: View {
     /// Interface glyphs outside the curated picker catalog (Companies and Labels).
     static let interfaceGlyphs = ["building-2", "tag", "smile", "circle-dashed", "undo-2", "rotate-ccw", "arrow-left-to-line", "arrow-right-to-line"]
     let name: String
-    var size: CGFloat = MeetSize.iconMd
+    var size: CGFloat = DSSize.iconMd
     var body: some View {
-        Image("lucide-" + name, bundle: MeetIcon.bundle).renderingMode(.template).resizable().scaledToFit()
+        Image("lucide-" + name, bundle: DSIcon.bundle).renderingMode(.template).resizable().scaledToFit()
             .frame(width: size, height: size).accessibilityHidden(true)
     }
 }
@@ -135,19 +135,19 @@ struct MeetLucideIcon: View {
 /// Photo, else initials on the person's palette color. Accepts a known person or a name
 /// (resolved through `MeetParticipantLink.directory`). A photo not decoded yet shows the
 /// initials for the frame or two its background decode takes.
-struct MeetPersonAvatar: View {
+struct DSPersonAvatar: View {
     let person: Person?
     let name: String
-    var size: CGFloat = MeetPeopleMetrics.listAvatar
+    var size: CGFloat = DSPeopleMetrics.listAvatar
     var initials: String? = nil
     var fontSize: CGFloat? = nil
-    @Environment(\.meetParticipantLink) private var link
+    @Environment(\.dsParticipantLink) private var link
     @Environment(\.displayScale) private var scale
     @State private var loaded = 0
-    init(person: Person, size: CGFloat = MeetPeopleMetrics.listAvatar, fontSize: CGFloat? = nil) {
+    init(person: Person, size: CGFloat = DSPeopleMetrics.listAvatar, fontSize: CGFloat? = nil) {
         self.init(name: person.displayName, person: person, size: size, fontSize: fontSize)
     }
-    init(name: String, person: Person? = nil, size: CGFloat = MeetPeopleMetrics.listAvatar, initials: String? = nil, fontSize: CGFloat? = nil) {
+    init(name: String, person: Person? = nil, size: CGFloat = DSPeopleMetrics.listAvatar, initials: String? = nil, fontSize: CGFloat? = nil) {
         self.person = person; self.name = name; self.size = size; self.initials = initials; self.fontSize = fontSize
     }
     var body: some View {
@@ -160,15 +160,15 @@ struct MeetPersonAvatar: View {
             if let request, let image = PersonPhotoImages.cached(request) {
                 Image(nsImage: image).resizable().scaledToFill().frame(width: size, height: size).clipShape(Circle())
             } else {
-                let fill = resolved == nil && trimmed.isEmpty ? MeetColor.avatarUnknownBg.color : MeetAvatarPalette.color(for: resolved?.colorKey ?? trimmed)
-                let label = MeetInitials.fit(initials ?? resolved?.initials ?? MeetInitials.of(trimmed), size: size)
+                let fill = resolved == nil && trimmed.isEmpty ? DSColor.avatarUnknownBg.color : DSAvatarPalette.color(for: resolved?.colorKey ?? trimmed)
+                let label = NameInitials.fit(initials ?? resolved?.initials ?? NameInitials.of(trimmed), size: size)
                 Group {
                     if label.isEmpty {
-                        Image("lucide-user", bundle: MeetIcon.bundle).resizable().renderingMode(.template)
-                            .frame(width: MeetSize.iconXs, height: MeetSize.iconXs).foregroundStyle(MeetColor.textSecondary.color)
+                        Image("lucide-user", bundle: DSIcon.bundle).resizable().renderingMode(.template)
+                            .frame(width: DSSize.iconXs, height: DSSize.iconXs).foregroundStyle(DSColor.textSecondary.color)
                     } else {
-                        Text(label).meetDocumentText(.init(size: glyphSize, lineHeight: ceil(glyphSize * 1.3), weight: MeetWeight.semibold, tracking: 0))
-                            .foregroundStyle(MeetColor.avatarSandFg.color).lineLimit(1).fixedSize()
+                        Text(label).dsDocumentText(.init(size: glyphSize, lineHeight: ceil(glyphSize * 1.3), weight: DSWeight.semibold, tracking: 0))
+                            .foregroundStyle(DSColor.avatarSandFg.color).lineLimit(1).fixedSize()
                     }
                 }.frame(width: size, height: size).background(fill, in: Circle()).task(id: request) {
                     guard let request, await PersonPhotoImages.load(request) != nil, !Task.isCancelled else { return }
@@ -184,13 +184,13 @@ struct MeetPersonAvatar: View {
 }
 
 /// Toolbar of a section list with the app sidebar (A5): title 14 medium, hairline below.
-struct MeetSectionToolbar: View {
+struct DSSectionToolbar: View {
     let title: String
     var collapsed = false
     var fullScreen = false
     var body: some View {
-        MeetPageBar(id: "section-toolbar", collapsed: collapsed, fullScreen: fullScreen, divider: true) {
-            Text(title).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+        DSPageBar(id: "section-toolbar", collapsed: collapsed, fullScreen: fullScreen, divider: true) {
+            Text(title).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
         }
     }
 }
@@ -198,23 +198,23 @@ struct MeetSectionToolbar: View {
 /// People list column header: 13 medium, tertiary.
 /// Column titles; Name, Meetings and Last met sort the list on click, the sorted one
 /// in text/secondary with a chevron.
-struct MeetPeopleTableHeader: View {
+struct DSPeopleTableHeader: View {
     var sort: Binding<PeopleListSort>? = nil
     var body: some View {
-        HStack(spacing: MeetSpace.s150 + MeetSpace.s025) {
+        HStack(spacing: DSSpace.s150 + DSSpace.s025) {
             column("Name", .name, alignment: .leading)
-                .frame(width: MeetPeopleMetrics.listAvatar + MeetSpace.s150 + MeetSpace.s025 + MeetPeopleMetrics.nameColumn, alignment: .leading)
+                .frame(width: DSPeopleMetrics.listAvatar + DSSpace.s150 + DSSpace.s025 + DSPeopleMetrics.nameColumn, alignment: .leading)
             Text("Email").frame(maxWidth: .infinity, alignment: .leading)
-            column("Meetings", .meetings, alignment: .trailing).frame(width: MeetPeopleMetrics.countColumn, alignment: .trailing)
-            column("Last met", .lastMet, alignment: .trailing).frame(width: MeetPeopleMetrics.lastMetColumn, alignment: .trailing)
-        }.meetText(.captionStrong).foregroundStyle(MeetColor.textTertiary.color).lineLimit(1)
-            .frame(height: MeetPeopleMetrics.headerRow)
+            column("Meetings", .meetings, alignment: .trailing).frame(width: DSPeopleMetrics.countColumn, alignment: .trailing)
+            column("Last met", .lastMet, alignment: .trailing).frame(width: DSPeopleMetrics.lastMetColumn, alignment: .trailing)
+        }.dsText(.captionStrong).foregroundStyle(DSColor.textTertiary.color).lineLimit(1)
+            .frame(height: DSPeopleMetrics.headerRow)
             .accessibilityElement(children: .contain).accessibilityAddTraits(.isHeader)
-            .meetShellMeasurement("people-header")
+            .dsShellMeasurement("people-header")
     }
     @ViewBuilder private func column(_ title: String, _ order: PeopleListSort, alignment: HorizontalAlignment) -> some View {
         if let sort {
-            MeetSortColumnTitle(title: title, selected: sort.wrappedValue == order, trailing: alignment == .trailing,
+            DSSortColumnTitle(title: title, selected: sort.wrappedValue == order, trailing: alignment == .trailing,
                                 id: "people-sort-\(order.rawValue)") { sort.wrappedValue = order }
         } else {
             Text(title)
@@ -224,7 +224,7 @@ struct MeetPeopleTableHeader: View {
 
 /// A column title that sorts a table, in People and Companies. The chevron keeps its slot,
 /// so the word stays put; a right-aligned column has it on the left, its word over the values.
-struct MeetSortColumnTitle: View {
+struct DSSortColumnTitle: View {
     let title: String
     let selected: Bool
     var trailing = false
@@ -232,33 +232,33 @@ struct MeetSortColumnTitle: View {
     let id: String
     let action: () -> Void
     var body: some View {
-        MeetInlineButton(action: action) {
-            HStack(spacing: MeetSpace.s025) {
+        DSInlineButton(action: action) {
+            HStack(spacing: DSSpace.s025) {
                 if trailing { chevron }
-                Text(title).meetShellMeasurement(id + "-title")
+                Text(title).dsShellMeasurement(id + "-title")
                 if !trailing { chevron }
-            }.foregroundStyle((selected ? MeetColor.textSecondary : .textTertiary).color)
+            }.foregroundStyle((selected ? DSColor.textSecondary : .textTertiary).color)
         }.help("Sort by " + title.lowercased())
             .accessibilityLabel(title).accessibilityHint("Sorts the list").accessibilityAddTraits(selected ? .isSelected : [])
-            .meetShellMeasurement(id)
+            .dsShellMeasurement(id)
     }
     @ViewBuilder private var chevron: some View {
         if selected {
-            MeetChevronDown(size: MeetSize.iconXs).meetShellMeasurement(id + "-chevron")
+            DSChevronDown(size: DSSize.iconXs).dsShellMeasurement(id + "-chevron")
         } else {
-            MeetChevronDown(size: MeetSize.iconXs).hidden()
+            DSChevronDown(size: DSSize.iconXs).hidden()
         }
     }
 }
 
 /// Empty cell placeholder in People and Companies tables: secondary em dash visually, «None» for VoiceOver.
-struct MeetTableEmptyCell: View {
+struct DSTableEmptyCell: View {
     static let dash = "—"
     static let spoken = "None"
     var body: some View {
         Text(Self.dash)
-            .meetText(.caption)
-            .foregroundStyle(MeetColor.textSecondary.color)
+            .dsText(.caption)
+            .foregroundStyle(DSColor.textSecondary.color)
             .lineLimit(1)
             .accessibilityLabel(Self.spoken)
     }
@@ -266,15 +266,15 @@ struct MeetTableEmptyCell: View {
 
 /// People list row: avatar 28, name 14 medium (200), email 13, count and last met right-aligned.
 /// Without a name the email takes the name cell and the Email cell shows «—».
-struct MeetPersonListRow: View {
+struct DSPersonListRow: View {
     static func spokenLabel(row: PeopleListRow, lastMet: String) -> String {
         let person = row.person
         let email = person.hasName ? person.contactEmail?.trimmingCharacters(in: .whitespacesAndNewlines) : nil
-        let spokenEmail = (email?.isEmpty == false) ? email! : MeetTableEmptyCell.spoken
-        let spokenMeetings = row.meetingCount > 0 ? MeetCount.meetings(row.meetingCount) : MeetTableEmptyCell.spoken
+        let spokenEmail = (email?.isEmpty == false) ? email! : DSTableEmptyCell.spoken
+        let spokenMeetings = row.meetingCount > 0 ? CountFormat.meetings(row.meetingCount) : DSTableEmptyCell.spoken
         let trimmedLastMet = lastMet.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spokenLastMet = trimmedLastMet.isEmpty ? MeetTableEmptyCell.spoken : "last met " + trimmedLastMet
-        return MeetSpoken.label([person.displayName, spokenEmail, spokenMeetings, spokenLastMet])
+        let spokenLastMet = trimmedLastMet.isEmpty ? DSTableEmptyCell.spoken : "last met " + trimmedLastMet
+        return DSSpoken.label([person.displayName, spokenEmail, spokenMeetings, spokenLastMet])
     }
     let row: PeopleListRow
     let lastMet: String
@@ -283,160 +283,160 @@ struct MeetPersonListRow: View {
     var action: () -> Void = {}
     @State private var hover = false
     @FocusState private var focus: Bool
-    @Environment(\.meetPreviewState) private var preview
+    @Environment(\.dsPreviewState) private var preview
     var body: some View {
         let person = row.person
         let email = person.hasName ? person.contactEmail : nil
         Button(action: action) {
-            HStack(spacing: MeetSpace.s150 + MeetSpace.s025) {
-                MeetPersonAvatar(person: person, size: MeetPeopleMetrics.listAvatar)
-                Text(person.displayName).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
-                    .lineLimit(1).truncationMode(.tail).frame(width: MeetPeopleMetrics.nameColumn, alignment: .leading)
+            HStack(spacing: DSSpace.s150 + DSSpace.s025) {
+                DSPersonAvatar(person: person, size: DSPeopleMetrics.listAvatar)
+                Text(person.displayName).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
+                    .lineLimit(1).truncationMode(.tail).frame(width: DSPeopleMetrics.nameColumn, alignment: .leading)
                 Group {
                     if let email, !email.isEmpty {
-                        Text(email).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                        Text(email).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                             .lineLimit(1).truncationMode(.tail)
                     } else {
-                        MeetTableEmptyCell()
+                        DSTableEmptyCell()
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
                 Group {
                     if row.meetingCount > 0 {
-                        Text("\(row.meetingCount)").meetText(.caption).monospacedDigit()
-                            .foregroundStyle(MeetColor.textSecondary.color)
+                        Text("\(row.meetingCount)").dsText(.caption).monospacedDigit()
+                            .foregroundStyle(DSColor.textSecondary.color)
                     } else {
-                        MeetTableEmptyCell()
+                        DSTableEmptyCell()
                     }
-                }.frame(width: MeetPeopleMetrics.countColumn, alignment: .trailing)
+                }.frame(width: DSPeopleMetrics.countColumn, alignment: .trailing)
                 Group {
                     if !lastMet.isEmpty {
-                        Text(lastMet).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color).lineLimit(1)
+                        Text(lastMet).dsText(.caption).foregroundStyle(DSColor.textSecondary.color).lineLimit(1)
                     } else {
-                        MeetTableEmptyCell()
+                        DSTableEmptyCell()
                     }
-                }.frame(width: MeetPeopleMetrics.lastMetColumn, alignment: .trailing).help(exactDate)
+                }.frame(width: DSPeopleMetrics.lastMetColumn, alignment: .trailing).help(exactDate)
             }
-            .padding(.horizontal, MeetSpace.s150).frame(height: MeetSize.noteRow)
-            .background(hover || preview == .hover ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.card))
-            .contentShape(RoundedRectangle(cornerRadius: MeetRadius.card))
-            .meetFocus(focus || preview == .focus, radius: MeetRadius.card)
-            .padding(.horizontal, -MeetSpace.s150)
-        }.buttonStyle(.plain).meetHover($hover).focused($focus).focusEffectDisabled()
+            .padding(.horizontal, DSSpace.s150).frame(height: DSSize.noteRow)
+            .background(hover || preview == .hover ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.card))
+            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+            .dsFocus(focus || preview == .focus, radius: DSRadius.card)
+            .padding(.horizontal, -DSSpace.s150)
+        }.buttonStyle(.plain).dsHover($hover).focused($focus).focusEffectDisabled()
             .accessibilityLabel(Self.spokenLabel(row: row, lastMet: lastMet))
-            .meetShellMeasurement("person-row")
+            .dsShellMeasurement("person-row")
     }
 }
 
 /// Properties/Meetings card row: label 76, value. No icon column (Wonder A).
-struct MeetPersonProperty<Value: View>: View {
+struct DSPersonProperty<Value: View>: View {
     let label: String
     @ViewBuilder var value: Value
     var body: some View {
-        HStack(spacing: MeetSpace.s100) {
-            Text(label).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
-                .frame(width: MeetNoteSidebarMetrics.labelWidth, alignment: .leading)
+        HStack(spacing: DSSpace.s100) {
+            Text(label).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
+                .frame(width: DSNoteSidebarMetrics.labelWidth, alignment: .leading)
             value
             Spacer(minLength: 0)
-        }.padding(.horizontal, MeetSpace.s150).frame(height: MeetNoteSidebarMetrics.row)
+        }.padding(.horizontal, DSSpace.s150).frame(height: DSNoteSidebarMetrics.row)
     }
 }
 
 /// Empty property: gray glyph + «Add label / Add role / Add company».
-struct MeetPersonEmptyValue<Glyph: View>: View {
+struct DSPersonEmptyValue<Glyph: View>: View {
     let title: String
     @ViewBuilder var glyph: Glyph
     var body: some View {
-        HStack(spacing: MeetSpace.s075) {
-            glyph.frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-            Text(title).meetText(.footnote).lineLimit(1)
-        }.foregroundStyle(MeetColor.textSecondary.color)
+        HStack(spacing: DSSpace.s075) {
+            glyph.frame(width: DSSize.iconMd, height: DSSize.iconMd)
+            Text(title).dsText(.footnote).lineLimit(1)
+        }.foregroundStyle(DSColor.textSecondary.color)
     }
 }
 
 /// Single-line in-place field for fixed-height property and Settings rows (role, domain,
 /// profile name). Return or a click outside saves, Esc cancels.
-struct MeetInlineEditField: View {
+struct DSInlineEditField: View {
     @Binding var text: String
-    var style: MeetType = .footnote
+    var style: DSType = .footnote
     var placeholder = ""
     /// Characters the field accepts: the data layer's limit, so a long paste is cut, not rejected.
     var limit = PersonFieldLimit.text
     var accessibilityName: String? = nil
     var commit: () -> Void
     var cancel: () -> Void
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s050) {
+        VStack(alignment: .leading, spacing: DSSpace.s050) {
             field
             // The limit shows before the field cuts the text.
-            MeetLimitCaption(count: text.count, limit: limit)
+            DSLimitCaption(count: text.count, limit: limit)
         }
     }
     private var field: some View {
         ZStack(alignment: .topLeading) {
-            if text.isEmpty { styled(Text(placeholder)).foregroundStyle(MeetColor.textTertiary.color).allowsHitTesting(false).accessibilityHidden(true) }
+            if text.isEmpty { styled(Text(placeholder)).foregroundStyle(DSColor.textTertiary.color).allowsHitTesting(false).accessibilityHidden(true) }
             if nativeControls {
-                MeetTitleField(text: $text, commit: commit, escape: cancel, style: style,
+                DSTitleField(text: $text, commit: commit, escape: cancel, style: style,
                                placeholder: placeholder, accessibilityName: accessibilityName ?? placeholder, limit: limit)
             } else {
                 // Offscreen renders (no AppKit field editor): the text and the caret.
                 HStack(spacing: .zero) {
-                    if !text.isEmpty { styled(Text(text)).foregroundStyle(MeetColor.textPrimary.color) }
-                    Rectangle().fill(MeetColor.accentDefault.color)
-                        .frame(width: MeetBorder.thin, height: style.lineHeight)
+                    if !text.isEmpty { styled(Text(text)).foregroundStyle(DSColor.textPrimary.color) }
+                    Rectangle().fill(DSColor.accentDefault.color)
+                        .frame(width: DSBorder.thin, height: style.lineHeight)
                     Spacer(minLength: 0)
                 }
             }
         }
     }
     private func styled(_ text: Text) -> some View {
-        text.meetText(style).lineLimit(1)
+        text.dsText(style).lineLimit(1)
     }
 }
 
 /// Top bar crumbs «People / Name» (Wonder A): People returns to the list.
-struct MeetPeopleBreadcrumb: View {
+struct DSPeopleBreadcrumb: View {
     let person: Person
     var back: () -> Void = {}
     @State private var hover = false
     var body: some View {
-        HStack(spacing: MeetSpace.s025) {
+        HStack(spacing: DSSpace.s025) {
             Button(action: back) {
-                HStack(spacing: MeetSpace.s075) {
-                    MeetLucideIcon(name: "users", size: MeetSize.iconSm).frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-                        .foregroundStyle(MeetColor.textSecondary.color)
-                    Text("People").meetText(.footnote).foregroundStyle((hover ? MeetColor.textPrimary : .textSecondary).color)
-                }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
-                    .background(hover ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                    .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
-            }.buttonStyle(.plain).meetHover($hover)
+                HStack(spacing: DSSpace.s075) {
+                    DSLucideIcon(name: "users", size: DSSize.iconSm).frame(width: DSSize.iconMd, height: DSSize.iconMd)
+                        .foregroundStyle(DSColor.textSecondary.color)
+                    Text("People").dsText(.footnote).foregroundStyle((hover ? DSColor.textPrimary : .textSecondary).color)
+                }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
+                    .background(hover ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                    .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
+            }.buttonStyle(.plain).dsHover($hover)
                 .accessibilityLabel("People").accessibilityHint("Back to the list")
-                .meetShellMeasurement("breadcrumb-people")
-            MeetIconView(icon: .chevronRight, size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
-                .frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-            HStack(spacing: MeetSpace.s075) {
-                MeetPersonAvatar(person: person, size: MeetPeopleMetrics.crumbAvatar)
-                Text(person.displayName).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color).lineLimit(1)
-            }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
+                .dsShellMeasurement("breadcrumb-people")
+            DSIconView(icon: .chevronRight, size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
+                .frame(width: DSSize.iconMd, height: DSSize.iconMd)
+            HStack(spacing: DSSpace.s075) {
+                DSPersonAvatar(person: person, size: DSPeopleMetrics.crumbAvatar)
+                Text(person.displayName).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color).lineLimit(1)
+            }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
                 .accessibilityElement(children: .combine)
-                .meetShellMeasurement("breadcrumb-person")
+                .dsShellMeasurement("breadcrumb-person")
         }
     }
 }
 
 /// Person page top bar: crumbs, then the panel toggle. With the sidebar collapsed it leaves
 /// room for the window's traffic lights and toolbar controls, as the Meetings toolbar does.
-struct MeetPersonTopBar: View {
+struct DSPersonTopBar: View {
     let person: Person
     var collapsed = false
     var fullScreen = false
     var back: () -> Void = {}
-    @AppStorage(MeetNoteSidebarMetrics.storageKey) private var sidebarVisible = true
+    @AppStorage(DSNoteSidebarMetrics.storageKey) private var sidebarVisible = true
     var body: some View {
-        MeetPageBar(id: "person-top-bar", collapsed: collapsed, fullScreen: fullScreen) {
-            MeetPeopleBreadcrumb(person: person, back: back)
+        DSPageBar(id: "person-top-bar", collapsed: collapsed, fullScreen: fullScreen) {
+            DSPeopleBreadcrumb(person: person, back: back)
         } trailing: {
-            MeetNoteSidebarToggle(visible: $sidebarVisible, subject: "details")
+            DSNoteSidebarToggle(visible: $sidebarVisible, subject: "details")
         }
     }
 }
@@ -444,7 +444,7 @@ struct MeetPersonTopBar: View {
 /// How a participants list opens a person page; set by the window, absent in previews.
 /// Equal by `revision`: the closures are rebuilt on every MeetView update, and an
 /// environment value SwiftUI can't compare redraws every row that reads it.
-struct MeetParticipantLink: Equatable {
+struct DSParticipantLink: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }
     /// People linked to the meeting card through `meetingPeople`; empty keeps the calendar names.
     let participants: (UUID) -> [Person]
@@ -458,10 +458,10 @@ struct MeetParticipantLink: Equatable {
         PersonAvatarMatch.avatars(names: names, linked: participants(card))
     }
 }
-private struct MeetParticipantLinkKey: EnvironmentKey { static let defaultValue: MeetParticipantLink? = nil }
+private struct DSParticipantLinkKey: EnvironmentKey { static let defaultValue: DSParticipantLink? = nil }
 extension EnvironmentValues {
-    var meetParticipantLink: MeetParticipantLink? {
-        get { self[MeetParticipantLinkKey.self] }
-        set { self[MeetParticipantLinkKey.self] = newValue }
+    var dsParticipantLink: DSParticipantLink? {
+        get { self[DSParticipantLinkKey.self] }
+        set { self[DSParticipantLinkKey.self] = newValue }
     }
 }

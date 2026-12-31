@@ -11,20 +11,20 @@ struct PeopleListScreen: View {
         VStack(alignment: .leading, spacing: .zero) {
             // A stopped observation says so instead of freezing on old rows.
             if let error = people.loadError {
-                MeetErrorBanner(title: "Cannot load people", detail: error, retry: people.retryLoad).padding(.bottom, MeetSpace.s200)
+                DSErrorBanner(title: "Cannot load people", detail: error, retry: people.retryLoad).padding(.bottom, DSSpace.s200)
             }
             if rows.isEmpty {
-                MeetEmptyPlacement {
-                    MeetEmptyState(title: "No people yet", detail: "People from your calendar meetings appear here.", lucide: "users")
+                DSEmptyPlacement {
+                    DSEmptyState(title: "No people yet", detail: "People from your calendar meetings appear here.", lucide: "users")
                 }
             } else {
-                MeetPeopleTableHeader(sort: $people.sort)
+                DSPeopleTableHeader(sort: $people.sort)
                 LazyVStack(alignment: .leading, spacing: .zero) {
                     ForEach(rows) { row in
-                        MeetPersonListRow(row: row, lastMet: row.lastMet.map(people.relative) ?? "",
+                        DSPersonListRow(row: row, lastMet: row.lastMet.map(people.relative) ?? "",
                                           exactDate: row.lastMet.map { people.format($0, "EEE, MMM d, yyyy") } ?? "") { people.open(row.person.id) }
                     }
-                }.padding(.top, MeetSpace.s050)
+                }.padding(.top, DSSpace.s050)
             }
         }
     }
@@ -40,13 +40,13 @@ struct PersonPageScreen: View {
     var fullScreen = false
     var openMeeting: (UUID) -> Void = { _ in }
     var body: some View {
-        MeetNotePage(back: {}, scrollIdentity: person.id, sidebar: AnyView(PersonSidebar(people: people, companies: companies, person: person)),
+        DSNotePage(back: {}, scrollIdentity: person.id, sidebar: AnyView(PersonSidebar(people: people, companies: companies, person: person)),
                      topBar: AnyView(topBar)) {
             PersonColumn(people: people, companies: companies, person: person, openMeeting: openMeeting)
         }
     }
     private var topBar: some View {
-        MeetPersonTopBar(person: person, collapsed: collapsed, fullScreen: fullScreen, back: people.showList)
+        DSPersonTopBar(person: person, collapsed: collapsed, fullScreen: fullScreen, back: people.showList)
     }
 }
 
@@ -58,7 +58,7 @@ struct PersonColumn: View {
     var companies: CompaniesModel? = nil
     let person: Person
     var openMeeting: (UUID) -> Void
-    @Environment(\.meetPromises) private var promises
+    @Environment(\.appPromises) private var promises
     @State private var edit = InPlaceEditSession<PersonEditField>()
     @State private var nameDraft = ""
     @State private var aboutDraft = ""
@@ -66,20 +66,20 @@ struct PersonColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: .zero) {
             if let error = people.loadError {
-                MeetErrorBanner(title: "Cannot load people", detail: error, retry: people.retryLoad).padding(.bottom, MeetSpace.s250)
+                DSErrorBanner(title: "Cannot load people", detail: error, retry: people.retryLoad).padding(.bottom, DSSpace.s250)
             }
             header
-            MeetInlineError(message: people.editError ?? companies?.editError).padding(.top, MeetSpace.s100)
-            MeetNarrowPanelSlot()
+            DSInlineError(message: people.editError ?? companies?.editError).padding(.top, DSSpace.s100)
+            DSNarrowPanelSlot()
             if let promises {
                 // Meetings · Promises N tabs under the header, reusing the meeting tabs component.
-                PersonPageTabs(promises: promises, person: person, tab: $people.personTab).padding(.vertical, MeetSpace.s250)
+                PersonPageTabs(promises: promises, person: person, tab: $people.personTab).padding(.vertical, DSSpace.s250)
                 switch people.personTab {
                 case .meetings: feed
                 case .promises: PersonPromisesTab(promises: promises, person: person)
                 }
             } else {
-                feed.padding(.top, MeetPeopleMetrics.headerToFeed)
+                feed.padding(.top, DSPeopleMetrics.headerToFeed)
             }
         }
         .onChange(of: person.id) { oldID, _ in flushOnLeave(ownerID: oldID) }
@@ -89,48 +89,48 @@ struct PersonColumn: View {
     private var header: some View {
         let ownerID = person.id, token = edit.token
         return VStack(alignment: .leading, spacing: .zero) {
-            MeetPageIconButton(label: person.photo == nil ? "Add photo" : "Change photo", open: photoMenu, action: { photoMenu.toggle() }) {
-                MeetPersonAvatar(person: person, size: MeetPeopleMetrics.headerAvatar)
+            DSPageIconButton(label: person.photo == nil ? "Add photo" : "Change photo", open: photoMenu, action: { photoMenu.toggle() }) {
+                DSPersonAvatar(person: person, size: DSPeopleMetrics.headerAvatar)
             }
-                .meetGlassMenu(isPresented: $photoMenu, width: MeetPeopleMetrics.photoMenuWidth, items: photoItems,
+                .dsGlassMenu(isPresented: $photoMenu, width: DSPeopleMetrics.photoMenuWidth, items: photoItems,
                                label: "Photo", alignment: .leading)
-                .meetShellMeasurement("person-avatar")
+                .dsShellMeasurement("person-avatar")
             // The label lives in Properties only (no tag in the header).
             Group {
                 if edit.field == .name {
-                    MeetInPlaceTextEditor(text: $nameDraft, style: MeetType.docTitle, color: .textPrimary,
+                    DSInPlaceTextEditor(text: $nameDraft, style: DSType.docTitle, color: .textPrimary,
                                           placeholder: person.contactEmail ?? "Name", limit: PersonFieldLimit.text,
                                           accessibilityName: "Name",
                                           tryCommit: { text, kind in commit(.name, ownerID: ownerID, token: token, text: text, kind: kind) },
                                           cancel: { cancel(.name, ownerID: ownerID, token: token) })
                 } else {
-                    Text(person.displayName).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
+                    Text(person.displayName).dsDocumentText(DSType.docTitle).foregroundStyle(DSColor.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        .meetEditTrigger("Rename") { begin(.name, person.name) }
+                        .dsEditTrigger("Rename") { begin(.name, person.name) }
                 }
-            }.padding(.top, MeetSpace.s200).meetShellMeasurement("person-name")
+            }.padding(.top, DSSpace.s200).dsShellMeasurement("person-name")
             Group {
                 if edit.field == .about {
-                    MeetInPlaceTextEditor(text: $aboutDraft, style: MeetType.body.documentType, color: .textBody,
+                    DSInPlaceTextEditor(text: $aboutDraft, style: DSType.body.documentType, color: .textBody,
                                           placeholder: "Add a description…", limit: PersonFieldLimit.about,
                                           accessibilityName: "Add a description…",
                                           tryCommit: { text, kind in commit(.about, ownerID: ownerID, token: token, text: text, kind: kind) },
                                           cancel: { cancel(.about, ownerID: ownerID, token: token) })
                 } else {
-                    Text(person.about ?? "Add a description…").meetText(.body)
-                        .foregroundStyle((person.about == nil ? MeetColor.textTertiary : .textBody).color)
+                    Text(person.about ?? "Add a description…").dsText(.body)
+                        .foregroundStyle((person.about == nil ? DSColor.textTertiary : .textBody).color)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        .meetEditTrigger("Edit description") { begin(.about, person.about) }
+                        .dsEditTrigger("Edit description") { begin(.about, person.about) }
                 }
-            }.padding(.top, MeetSpace.s050).meetShellMeasurement("person-about")
+            }.padding(.top, DSSpace.s050).dsShellMeasurement("person-about")
         }
     }
-    private var photoItems: [MeetGlassMenuItem] {
-        var items = [MeetGlassMenuItem(id: "photo-change", title: person.photo == nil ? "Add photo…" : "Change photo…", icon: .objectImage) {
+    private var photoItems: [DSGlassMenuItem] {
+        var items = [DSGlassMenuItem(id: "photo-change", title: person.photo == nil ? "Add photo…" : "Change photo…", icon: .objectImage) {
             choosePhoto()
         }]
         if person.photo != nil {
-            items.append(MeetGlassMenuItem(id: "photo-remove", title: "Remove photo", icon: .trash2) { people.setPhoto(nil, for: person.id) })
+            items.append(DSGlassMenuItem(id: "photo-remove", title: "Remove photo", icon: .trash2) { people.setPhoto(nil, for: person.id) })
         }
         return items
     }
@@ -157,15 +157,15 @@ struct PersonColumn: View {
     @ViewBuilder private var feed: some View {
         let days = people.days(for: person.id)
         if days.isEmpty {
-            MeetEmptyState(title: "No meetings yet", detail: "Meetings with \(person.displayName) will appear here.",
-                           lucide: "calendar", layout: .stacked).padding(.top, MeetSpace.s400).meetShellMeasurement("person-feed-empty")
+            DSEmptyState(title: "No meetings yet", detail: "Meetings with \(person.displayName) will appear here.",
+                           lucide: "calendar", layout: .stacked).padding(.top, DSSpace.s400).dsShellMeasurement("person-feed-empty")
         } else {
-            LazyVStack(alignment: .leading, spacing: MeetPeopleMetrics.feedGroupGap) {
+            LazyVStack(alignment: .leading, spacing: DSPeopleMetrics.feedGroupGap) {
                 ForEach(days) { day in
-                    VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                        MeetGroupLabel(title: people.dayLabel(day.date))
+                    VStack(alignment: .leading, spacing: DSSpace.s025) {
+                        DSGroupLabel(title: people.dayLabel(day.date))
                         ForEach(day.meetings) { meeting in
-                            MeetNoteRow(meeting: meeting, time: people.time(meeting.start)) { openMeeting(meeting.id) }
+                            DSNoteRow(meeting: meeting, time: people.time(meeting.start)) { openMeeting(meeting.id) }
                         }
                     }
                 }
@@ -199,7 +199,7 @@ struct PersonColumn: View {
         case .role: return true
         }
     }
-    @discardableResult private func commit(_ field: PersonEditField, ownerID: UUID, token: UUID, text: String, kind: MeetInPlaceTextEditor.CommitKind) -> Bool {
+    @discardableResult private func commit(_ field: PersonEditField, ownerID: UUID, token: UUID, text: String, kind: DSInPlaceTextEditor.CommitKind) -> Bool {
         guard edit.matches(field, ownerID: ownerID, token: token) else { return true }
         if kind == .blur, edit.refused == field { edit.clear(); return true }
         // Refused: keep the field open with the typed text and the reason shows.
@@ -218,85 +218,85 @@ struct PersonSidebar: View {
     @State private var draft = ""
     @State private var labelMenu = false
     @State private var companyMenu = false
-    @Environment(\.meetSpaces) private var spaces
+    @Environment(\.dsSpaces) private var spaces
     var body: some View {
         let stats = people.stats(for: person.id)
         let label = companies?.label(person.labelID)
         let company = companies?.company(person.companyID)
-        VStack(alignment: .leading, spacing: MeetNoteSidebarMetrics.cardGap) {
-            MeetSidebarCard {
-                MeetSidebarCardHeader(title: "Properties")
-                MeetProperty(label: "Label", spokenValue: label?.name ?? "No label", open: $labelMenu) {
+        VStack(alignment: .leading, spacing: DSNoteSidebarMetrics.cardGap) {
+            DSSidebarCard {
+                DSSidebarCardHeader(title: "Properties")
+                DSProperty(label: "Label", spokenValue: label?.name ?? "No label", open: $labelMenu) {
                     if let label {
-                        HStack(spacing: MeetSpace.s075) {
-                            MeetLabelIcon(label: label)
-                            Text(label.name).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                        HStack(spacing: DSSpace.s075) {
+                            DSLabelIcon(label: label)
+                            Text(label.name).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
                         }
-                    } else { MeetPersonEmptyValue(title: "Add label") { MeetLucideIcon(name: "tag", size: MeetSize.iconMd) } }
+                    } else { DSPersonEmptyValue(title: "Add label") { DSLucideIcon(name: "tag", size: DSSize.iconMd) } }
                 } picker: {
-                    MeetLabelMenu(labels: companies?.labels ?? [], selected: person.labelID) { choice in
+                    DSLabelMenu(labels: companies?.labels ?? [], selected: person.labelID) { choice in
                         labelMenu = false; people.setLabel(choice, for: person.id)
                     }
-                }.meetShellMeasurement("person-label")
-                MeetProperty(label: "Company", spokenValue: company?.displayName ?? "No company", open: $companyMenu) {
+                }.dsShellMeasurement("person-label")
+                DSProperty(label: "Company", spokenValue: company?.displayName ?? "No company", open: $companyMenu) {
                     if let company {
-                        HStack(spacing: MeetSpace.s075) {
-                            MeetCompanyLogo(company: company, size: MeetCompaniesMetrics.smallLogo)
-                            Text(company.displayName).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1).truncationMode(.tail)
+                        HStack(spacing: DSSpace.s075) {
+                            DSCompanyLogo(company: company, size: DSCompaniesMetrics.smallLogo)
+                            Text(company.displayName).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1).truncationMode(.tail)
                         }
-                    } else { MeetPersonEmptyValue(title: "Add company") { MeetLucideIcon(name: "building-2", size: MeetSize.iconMd) } }
+                    } else { DSPersonEmptyValue(title: "Add company") { DSLucideIcon(name: "building-2", size: DSSize.iconMd) } }
                 } picker: {
-                    MeetCompanyMenu(companies: companies?.pickerCompanies ?? [], selected: person.companyID) { choice in
+                    DSCompanyMenu(companies: companies?.pickerCompanies ?? [], selected: person.companyID) { choice in
                         companyMenu = false; companies?.setCompany(choice, for: person.id)
                     }
-                }.meetShellMeasurement("person-company")
+                }.dsShellMeasurement("person-company")
                 textProperty("Role", field: .role, value: person.role, empty: "Add role", glyph: "briefcase")
                 // Ordered general to specific, after Role.
-                if let spaces { MeetPersonSpaceRow(spaces: spaces, personID: person.id) }
+                if let spaces { PersonSpaceRow(spaces: spaces, personID: person.id) }
                 if let email = person.contactEmail {
-                    MeetPersonProperty(label: "Email") {
-                        Text(email).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1).truncationMode(.middle)
+                    DSPersonProperty(label: "Email") {
+                        Text(email).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1).truncationMode(.middle)
                             .textSelection(.enabled)
-                    }.meetShellMeasurement("person-email")
+                    }.dsShellMeasurement("person-email")
                 }
-            }.meetShellMeasurement("person-properties")
-            MeetSidebarCard {
-                MeetSidebarCardHeader(title: "Meetings")
+            }.dsShellMeasurement("person-properties")
+            DSSidebarCard {
+                DSSidebarCardHeader(title: "Meetings")
                 statRow("First met", stats.first.map(people.shortDate))
                 statRow("Last met", stats.last.map(people.shortDate))
-                MeetPersonProperty(label: "Next") {
-                    Text(stats.next.map(people.nextLabel) ?? "No upcoming").meetText(.footnote)
-                        .foregroundStyle((stats.next == nil ? MeetColor.textSecondary : .textBody).color).lineLimit(1)
+                DSPersonProperty(label: "Next") {
+                    Text(stats.next.map(people.nextLabel) ?? "No upcoming").dsText(.footnote)
+                        .foregroundStyle((stats.next == nil ? DSColor.textSecondary : .textBody).color).lineLimit(1)
                 }
                 statRow("Total", stats.total > 0 ? PeopleModel.totalLine(stats) : nil)
-            }.meetShellMeasurement("person-meetings")
+            }.dsShellMeasurement("person-meetings")
         }
-        .frame(width: MeetNoteSidebarMetrics.width - MeetNoteSidebarMetrics.trailing, alignment: .topLeading)
+        .frame(width: DSNoteSidebarMetrics.width - DSNoteSidebarMetrics.trailing, alignment: .topLeading)
         .onChange(of: person.id) { _, _ in editing = nil }
     }
-    private struct MeetPersonSpaceRow: View {
+    private struct PersonSpaceRow: View {
         let spaces: SpacesModel
         let personID: UUID
-        var body: some View { if spaces.hasSpaces { MeetPersonSpaceProperty(spaces: spaces, personID: personID) } }
+        var body: some View { if spaces.hasSpaces { DSPersonSpaceProperty(spaces: spaces, personID: personID) } }
     }
     @ViewBuilder private func statRow(_ label: String, _ value: String?) -> some View {
         if let value {
-            MeetPersonProperty(label: label) {
-                Text(value).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+            DSPersonProperty(label: label) {
+                Text(value).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
             }
         }
     }
     private func textProperty(_ label: String, field: PersonEditField, value: String?, empty: String, glyph: String) -> some View {
-        MeetPersonProperty(label: label) {
+        DSPersonProperty(label: label) {
             if editing == field {
-                MeetInlineEditField(text: $draft, placeholder: empty, limit: PersonFieldLimit.text, commit: { commit(field) }, cancel: { editing = nil })
+                DSInlineEditField(text: $draft, placeholder: empty, limit: PersonFieldLimit.text, commit: { commit(field) }, cancel: { editing = nil })
             } else {
-                MeetInlineButton(action: { draft = value ?? ""; editing = field }) {
-                    if let value { Text(value).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1).truncationMode(.tail) }
-                    else { MeetPersonEmptyValue(title: empty) { MeetLucideIcon(name: glyph, size: MeetSize.iconMd) } }
+                DSInlineButton(action: { draft = value ?? ""; editing = field }) {
+                    if let value { Text(value).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1).truncationMode(.tail) }
+                    else { DSPersonEmptyValue(title: empty) { DSLucideIcon(name: glyph, size: DSSize.iconMd) } }
                 }.accessibilityLabel(value.map { label + ", " + $0 } ?? empty)
             }
-        }.meetShellMeasurement("person-" + label.lowercased())
+        }.dsShellMeasurement("person-" + label.lowercased())
     }
     private func commit(_ field: PersonEditField) {
         guard editing == field else { return }

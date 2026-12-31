@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class RecentIconsTests: XCTestCase {
     func testLoadingFiltersMissingGlyphsBeforeTheLimitAndNormalizesEmoji() throws {

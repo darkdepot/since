@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import WhisprMeetings
+import SinceMeetings
 
 @MainActor @Observable final class RecordingSettings {
     let preferences: RecordingPreferences
@@ -14,7 +14,7 @@ import WhisprMeetings
         let root: URL
         switch (bundleID, data.lastPathComponent) {
         case ("io.darkdepot.meet", "Meet"):
-            root = data.deletingLastPathComponent().appending(path: LocalCallsDirectory.rootName)
+            root = data.deletingLastPathComponent().appending(path: EngineDirectory.rootName)
         case ("io.darkdepot.meet.dev", "Meet Dev"):
             root = data.appending(path: "Whispr")
         default: return nil
@@ -26,9 +26,9 @@ import WhisprMeetings
     }
 
     static func live(bundleID: String? = Bundle.main.bundleIdentifier,
-                     data: URL = MeetApplication.dataDirectory) -> RecordingSettings? {
+                     data: URL = AppIdentity.dataDirectory) -> RecordingSettings? {
         guard let root = root(bundleID: bundleID, data: data) else { return nil }
-        let voiceNaming = MeetApplication.voiceNamingEnabled(forBundleIdentifier: bundleID)
+        let voiceNaming = AppIdentity.voiceNamingEnabled(forBundleIdentifier: bundleID)
         return RecordingSettings(root: root, preferences: RecordingPreferences(),
                                  models: SpeechModels(root: root, voiceNamingEnabled: voiceNaming),
                                  voiceNamingEnabled: voiceNaming)
@@ -43,7 +43,7 @@ import WhisprMeetings
     }
 
     func openLibrary(continuations: Set<UUID> = []) async throws -> MeetingStore {
-        let catalog = try LocalCallsDirectory(root: directory.deletingLastPathComponent())
+        let catalog = try EngineDirectory(root: directory.deletingLastPathComponent())
         return try await MeetingStore.open(in: catalog, continuations: continuations)
     }
 

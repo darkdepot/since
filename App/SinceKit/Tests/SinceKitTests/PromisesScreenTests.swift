@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Promises screen layer over `InMemoryPromisesStore`.
 @MainActor final class PromisesScreenTests: XCTestCase {
@@ -127,8 +127,8 @@ import XCTest
         let quote = try XCTUnwrap(promises.quote(promise))
         XCTAssertEqual(quote.speaker, "Робин"); XCTAssertEqual(quote.time, "12:40")
         XCTAssertEqual(quote.meeting.map(promises.meetingDate), "Fri, Nov 14")
-        XCTAssertTrue(MeetPromiseQuoteBody.isOwner("Робин", promises.ownerName))
-        XCTAssertFalse(MeetPromiseQuoteBody.isOwner("Эмма", promises.ownerName))
+        XCTAssertTrue(DSPromiseQuoteBody.isOwner("Робин", promises.ownerName))
+        XCTAssertFalse(DSPromiseQuoteBody.isOwner("Эмма", promises.ownerName))
         XCTAssertEqual(promises.dueLong(promise), "Fri, Nov 21")
         XCTAssertEqual(promise.dueText, "к пятнице")
         XCTAssertEqual(promises.links(promise).first?.linearIdentifier, "I-203")
@@ -241,7 +241,7 @@ import XCTest
         navigation.toggleOnHome()
         navigation.navigate(to: .promise("x"))
         XCTAssertTrue(navigation.isCollapsed, "Promises share the Meetings collapse state")
-        XCTAssertTrue(MeetRoute.promises.isMainSection); XCTAssertTrue(MeetRoute.promise("x").isMainSection)
+        XCTAssertTrue(AppRoute.promises.isMainSection); XCTAssertTrue(AppRoute.promise("x").isMainSection)
     }
 
     func testStatusKeysTimecodeAndStoredValues() {

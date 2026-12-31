@@ -2,14 +2,14 @@ import XCTest
 import SwiftUI
 import AppKit
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MarkdownPolishRenderTests: XCTestCase {
     private func render(_ source: String, configuration: MarkdownEditorConfiguration) async throws -> (NSWindow, NSTextView, NSBitmapImageRep) {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(source), configuration: configuration,
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size, isEditable: false)
-            .frame(width: 805, height: 300, alignment: .top).background(MeetColor.bgMain.color).environment(\.colorScheme, .dark))
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size, isEditable: false)
+            .frame(width: 805, height: 300, alignment: .top).background(DSColor.bgMain.color).environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 805, height: 300),
                               styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.appearance = NSAppearance(named: .darkAqua); window.contentView = host
@@ -23,7 +23,7 @@ import AppKit
         return (window, text, bitmap)
     }
     func testShortTableRasterFillsTheSevenHundredPointColumn() async throws {
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         let (window, text, _) = try await render("| Name | Value |\n| --- | ---: |\n| A | 1 |\n\nTail", configuration: c)
         defer { window.close() }
         var table: NSImage?
@@ -31,18 +31,18 @@ import AppKit
         storage.enumerateAttribute(.latexImage, in: NSRange(location: 0, length: storage.length)) { value, _, _ in
             if let image = value as? NSImage { table = image }
         }
-        XCTAssertEqual(try XCTUnwrap(table).size.width, MeetLayout.content, accuracy: 0.1)
+        XCTAssertEqual(try XCTUnwrap(table).size.width, DSLayout.content, accuracy: 0.1)
         XCTAssertFalse(TableStyle.default.fillsAvailableWidth)
     }
     func testCheckedTaskRendersAccentFill() async throws {
-        let (window, _, bitmap) = try await render("- [x] Done\n\nTail", configuration: MeetMarkdownTheme.configuration())
+        let (window, _, bitmap) = try await render("- [x] Done\n\nTail", configuration: DSMarkdownTheme.configuration())
         defer { window.close() }
         XCTAssertGreaterThan(count(.accentDefault, in: bitmap, width: 45, height: 60), 20,
             "The checked task must paint accent pixels in its checkbox slot")
         XCTAssertNil(MarkdownEditorConfiguration.default.taskCheckbox.checkedFillColor)
     }
     func testFencedLanguageRendersTertiaryCaptionAtTopLeft() async throws {
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         let source = "```csv\na,b\n1,2\n```\n\nTail"
         let (window, editor, bitmap) = try await render(source, configuration: c)
         XCTAssertEqual(editor.textStorage?.attribute(.codeLanguageLabel, at: 0, effectiveRange: nil) as? String, "csv")
@@ -57,8 +57,8 @@ import AppKit
         XCTAssertEqual(c.codeBlock.languageLabel?.font.pointSize, 13)
         XCTAssertNil(MarkdownEditorConfiguration.default.codeBlock.languageLabel)
     }
-    private func count(_ role: MeetColor, in bitmap: NSBitmapImageRep, width: Int, height: Int) -> Int {
-        let target = MeetColor.nsColor(hex: role.hex(dark: true)!).usingColorSpace(.deviceRGB)!
+    private func count(_ role: DSColor, in bitmap: NSBitmapImageRep, width: Int, height: Int) -> Int {
+        let target = DSColor.nsColor(hex: role.hex(dark: true)!).usingColorSpace(.deviceRGB)!
         var matches = 0
         for y in 0..<min(height, bitmap.pixelsHigh) { for x in 0..<min(width, bitmap.pixelsWide) {
             guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB) else { continue }

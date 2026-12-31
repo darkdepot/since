@@ -1,87 +1,87 @@
 import SwiftUI
 
 struct PlaudScreen: View {
-    @Bindable var model: MeetModel
-    @State private var period: MeetDateRange
-    init(model: MeetModel) {
+    @Bindable var model: AppModel
+    @State private var period: DSDateRange
+    init(model: AppModel) {
         self.model = model
-        let calendar = MeetRangeCalendar.make(timeZone: model.timeZone)
-        _period = State(initialValue: model.importDateRange.map { MeetDateRange(from: $0.from, through: $0.through, calendar: calendar) }
-            ?? MeetDateRange.initial(now: Date(), calendar: calendar))
+        let calendar = DSRangeCalendar.make(timeZone: model.timeZone)
+        _period = State(initialValue: model.importDateRange.map { DSDateRange(from: $0.from, through: $0.through, calendar: calendar) }
+            ?? DSDateRange.initial(now: Date(), calendar: calendar))
     }
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Integrations")
-            MeetSettingsCard {
-                MeetSettingsRow(title: "Plaud") {
-                    MeetToggle(label: "Plaud", isOn: $model.plaudEnabled)
-                        .meetShellMeasurement("plaud-toggle")
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "Integrations")
+            DSSettingsCard {
+                DSSettingsRow(title: "Plaud") {
+                    DSToggle(label: "Plaud", isOn: $model.plaudEnabled)
+                        .dsShellMeasurement("plaud-toggle")
                 }
                 if model.plaudEnabled {
-                    MeetCardDivider()
-                    MeetSettingsRow(title: statusTitle, detail: statusDetail, secondaryDetail: statusRequirement, status: connectionStatus) {
+                    DSCardDivider()
+                    DSSettingsRow(title: statusTitle, detail: statusDetail, secondaryDetail: statusRequirement, status: connectionStatus) {
                         if model.plaudToolIssue != nil {
-                            MeetButton(title: "Check again", variant: .secondary) { model.checkConnection() }.disabled(model.busy)
-                                .meetShellMeasurement("plaud-check-again")
+                            DSButton(title: "Check again", variant: .secondary) { model.checkConnection() }.disabled(model.busy)
+                                .dsShellMeasurement("plaud-check-again")
                         } else if model.plaudSyncState == .notConnected || !model.isPlaudConnected {
-                            MeetButton(title: "Connect Plaud", variant: .secondary) { model.signIn() }.disabled(model.busy)
-                                .meetShellMeasurement("plaud-connect")
+                            DSButton(title: "Connect Plaud", variant: .secondary) { model.signIn() }.disabled(model.busy)
+                                .dsShellMeasurement("plaud-connect")
                         } else if model.authentication == .expired {
-                            MeetButton(title: "Sign in", variant: .secondary) { model.signIn() }.disabled(model.busy)
+                            DSButton(title: "Sign in", variant: .secondary) { model.signIn() }.disabled(model.busy)
                         } else {
-                            MeetButton(title: model.syncError == nil ? "Sync now" : "Try again", variant: .secondary) { model.syncNow() }.disabled(model.busy)
-                                .meetShellMeasurement("plaud-sync")
+                            DSButton(title: model.syncError == nil ? "Sync now" : "Try again", variant: .secondary) { model.syncNow() }.disabled(model.busy)
+                                .dsShellMeasurement("plaud-sync")
                         }
                     }
                     ForEach(model.unreadableRecordings.prefix(3)) { record in
-                        MeetCardContent {
-                            MeetRowDescription(text: failureDescription(record))
+                        DSCardContent {
+                            DSRowDescription(text: failureDescription(record))
                         }
                     }
                     if model.unreadableRecordings.count > 3 {
-                        MeetCardContent { MeetRowDescription(text: "and \(model.unreadableRecordings.count - 3) more") }
+                        DSCardContent { DSRowDescription(text: "and \(model.unreadableRecordings.count - 3) more") }
                     }
-                    MeetCardDivider()
-                    MeetSettingsRow(title: "Sync new recordings automatically") {
-                        MeetToggle(label: "Sync new recordings automatically", isOn: $model.automaticSync)
+                    DSCardDivider()
+                    DSSettingsRow(title: "Sync new recordings automatically") {
+                        DSToggle(label: "Sync new recordings automatically", isOn: $model.automaticSync)
                     }
                 }
             }
             if model.plaudEnabled {
-                MeetSettingsCard {
-                    MeetCardContent {
-                        MeetCardHeading(title: "Import older recordings", detail: model.progress == nil
+                DSSettingsCard {
+                    DSCardContent {
+                        DSCardHeading(title: "Import older recordings", detail: model.progress == nil
                             ? "Older recordings are not imported automatically. Pick a period; they will appear in Meetings on their dates."
                             : "Imported meetings appear in the feed on their dates as soon as each one is ready. You can leave this page.")
                         if let progress = model.progress {
-                            HStack(spacing: MeetSpace.s200) {
-                                MeetProgressBar(completed: progress.completed, total: progress.total,
-                                    period: model.importDateRange.map { MeetDisplay.period($0, timeZone: model.timeZone) } ?? "")
-                                MeetButton(title: "Cancel", variant: .secondary) { model.cancelImport() }
+                            HStack(spacing: DSSpace.s200) {
+                                DSProgressBar(completed: progress.completed, total: progress.total,
+                                    period: model.importDateRange.map { DisplayFormat.period($0, timeZone: model.timeZone) } ?? "")
+                                DSButton(title: "Cancel", variant: .secondary) { model.cancelImport() }
                             }
                         } else {
-                            HStack(spacing: MeetSpace.s100) {
-                                MeetDateRangeField(value: $period, calendar: MeetRangeCalendar.make(timeZone: model.timeZone))
-                                Spacer(minLength: MeetSpace.s100)
-                                MeetButton(title: "Import", variant: .primary) { model.importPeriod(from: period.from, through: period.through) }
+                            HStack(spacing: DSSpace.s100) {
+                                DSDateRangeField(value: $period, calendar: DSRangeCalendar.make(timeZone: model.timeZone))
+                                Spacer(minLength: DSSpace.s100)
+                                DSButton(title: "Import", variant: .primary) { model.importPeriod(from: period.from, through: period.through) }
                                     .disabled(importDisabled)
                             }
                         }
                         if let message = model.importMessage {
-                            MeetRowDescription(text: message)
+                            DSRowDescription(text: message)
                         } else if !canImportFromPlaud {
-                            MeetRowDescription(text: "Connect Plaud to import older recordings.")
+                            DSRowDescription(text: "Connect Plaud to import older recordings.")
                         }
                     }
                 }
             }
-            MeetSettingsCard {
-                MeetSettingsRow(title: "Granola") {
-                    Text("Soon").meetText(.footnote).foregroundStyle(MeetColor.textTertiary.color)
+            DSSettingsCard {
+                DSSettingsRow(title: "Granola") {
+                    Text("Soon").dsText(.footnote).foregroundStyle(DSColor.textTertiary.color)
                 }
             }
         }
-        .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+        .padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
     }
     private var canImportFromPlaud: Bool {
         model.plaudEnabled && model.isPlaudConnected && model.plaudToolIssue == nil && model.authentication != .expired && model.authentication != .notSignedIn
@@ -101,7 +101,7 @@ struct PlaudScreen: View {
         default: "Plaud returned an error for this recording. Since will try again."
         }
     }
-    var connectionStatus: MeetConnectionStatus {
+    var connectionStatus: DSConnectionStatus {
         if model.busy && model.progress == nil { return .syncing }
         if model.plaudSyncState == .notConnected { return .disconnected }
         if model.authentication == .expired || model.syncError != nil { return .failed }
@@ -116,21 +116,21 @@ struct PlaudScreen: View {
         if model.plaudToolIssue != nil {
             if model.plaudSyncState == .notConnected { return PlaudError.toolSetupMessage }
             var detail = PlaudError.toolSetupMessage
-            if let last = model.lastSync { detail += " Last successful sync \(MeetDisplay.relative(last))." }
+            if let last = model.lastSync { detail += " Last successful sync \(DisplayFormat.relative(last))." }
             return detail
         }
         if model.plaudSyncState == .notConnected {
             return "Connect Plaud to sync your recordings."
         }
         if let error = model.syncError {
-            var detail = error == PlaudError.timeout.localizedDescription ? "Plaud did not respond." : MeetSyncSources.plaudFailureReason(error)
+            var detail = error == PlaudError.timeout.localizedDescription ? "Plaud did not respond." : DSSyncSources.plaudFailureReason(error)
             if model.automaticSync {
-                let delay = max(1, Int(exactly: ceil((model.nextAttempt?.timeIntervalSinceNow ?? MeetModel.syncInterval) / 60)) ?? 15)
+                let delay = max(1, Int(exactly: ceil((model.nextAttempt?.timeIntervalSinceNow ?? AppModel.syncInterval) / 60)) ?? 15)
                 detail += " Since will retry in \(delay) min."
             } else { detail += " Automatic sync is off." }
-            if let last = model.lastSync { detail += " Last successful sync \(MeetDisplay.relative(last))." }
+            if let last = model.lastSync { detail += " Last successful sync \(DisplayFormat.relative(last))." }
             return detail
         }
-        return model.lastSync.map { "Last synced \(MeetDisplay.relative($0))" } ?? "Connect Plaud to sync your recordings."
+        return model.lastSync.map { "Last synced \(DisplayFormat.relative($0))" } ?? "Connect Plaud to sync your recordings."
     }
 }

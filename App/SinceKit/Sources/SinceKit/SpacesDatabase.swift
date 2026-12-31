@@ -64,7 +64,7 @@ public struct SpaceRecord: Equatable, Hashable, Sendable, Identifiable {
     public let createdAt: String
     public let updatedAt: String
     public let resources: [SpaceResource]
-    public var isPersonal: Bool { id == MeetDatabase.personalSpaceID }
+    public var isPersonal: Bool { id == AppDatabase.personalSpaceID }
     /// `.lucide(name, color)` / `.emoji` / nil, as the meeting icon picker reads it.
     public var cardIcon: CardIcon? {
         if icon.isEmpty { return nil }
@@ -196,9 +196,9 @@ public struct SpaceDirectory: Equatable, Sendable {
     public func space(_ id: UUID?) -> SpaceRecord? { id.flatMap { id in spaces.first { $0.id == id } } }
     static func load(in db: Database) throws -> SpaceDirectory {
         var directory = SpaceDirectory()
-        directory.spaces = try MeetDatabase.allSpaces(in: db)
-        for row in try Row.fetchAll(db, sql: "SELECT * FROM cardSpaces") { if let value = MeetDatabase.cardSpace(row) { directory.cardSpaces[value.cardID] = value } }
-        for row in try Row.fetchAll(db, sql: "SELECT * FROM cardSpaceProposals") { if let value = MeetDatabase.proposal(row) { directory.proposals[value.cardID] = value } }
+        directory.spaces = try AppDatabase.allSpaces(in: db)
+        for row in try Row.fetchAll(db, sql: "SELECT * FROM cardSpaces") { if let value = AppDatabase.cardSpace(row) { directory.cardSpaces[value.cardID] = value } }
+        for row in try Row.fetchAll(db, sql: "SELECT * FROM cardSpaceProposals") { if let value = AppDatabase.proposal(row) { directory.proposals[value.cardID] = value } }
         for row in try Row.fetchAll(db, sql: "SELECT calendarID, spaceID FROM calendarSpaces") {
             if let space = UUID(uuidString: row["spaceID"]) { directory.calendarSpaces[row["calendarID"]] = space }
         }
@@ -242,7 +242,7 @@ public struct SpaceInbox: Equatable, Sendable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static let spaceNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b813-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.spaces")
     /// Created by the migration; a fixed id on every Mac.
     public static let personalSpaceID = uuidV5(namespace: spaceNamespace, name: "personal")
@@ -911,7 +911,7 @@ public enum SpacePlacement {
     }
     /// nil: no rule matched, the card stays in the Inbox. `card` is the meeting's
     /// card: its linked recording, else the meeting id.
-    public static func resolve(_ meeting: MeetMeeting, card: UUID, in db: Database) throws -> Result? {
+    public static func resolve(_ meeting: CalendarMeeting, card: UUID, in db: Database) throws -> Result? {
         try resolve(Target(id: meeting.id, series: meeting.calendarItemExternalID, start: meeting.start, calendarID: meeting.calendarID), card: card, in: db)
     }
     /// The meeting columns the rules read.
@@ -926,12 +926,12 @@ public enum SpacePlacement {
     /// `repeated`: the series ids with more than one stored meeting, when the caller knows them
     /// (the history pass): the series rule is skipped for the rest without scanning `meetings`.
     static func resolve(_ meeting: Target, card: UUID, repeated: Set<String>? = nil, in db: Database) throws -> Result? {
-        if let row = try MeetDatabase.cardSpace(card, in: db) { return Result(spaceID: row.spaceID, rule: .existing) }
+        if let row = try AppDatabase.cardSpace(card, in: db) { return Result(spaceID: row.spaceID, rule: .existing) }
         // (a) The nearest earlier occurrence whose card has a space. Its card is the
         // linked recording when there is one (every past occurrence on a real base is).
         if !meeting.series.isEmpty, repeated?.contains(meeting.series) ?? true, let raw = try String.fetchOne(db, sql: """
             SELECT cs.spaceID FROM meetings m
-            JOIN cardSpaces cs ON cs.cardID = \(MeetDatabase.primaryMeetingCardSQL)
+            JOIN cardSpaces cs ON cs.cardID = \(AppDatabase.primaryMeetingCardSQL)
             WHERE m.calendarItemExternalID = ? AND m.id <> ? AND m.start < ?
             ORDER BY m.start DESC LIMIT 1
             """, arguments: [meeting.series, meeting.id.uuidString, meeting.start]), let id = UUID(uuidString: raw) {
@@ -941,8 +941,8 @@ public enum SpacePlacement {
         // not count): a strict leader only.
         let people = try String.fetchAll(db, sql: "SELECT personID FROM meetingPeople WHERE meetingID = ? AND declined = 0", arguments: [meeting.id.uuidString])
             .compactMap(UUID.init(uuidString:))
-        let spaces = try people.compactMap { try MeetDatabase.personSpace($0, before: meeting.start, excluding: meeting.id, in: db)?.spaceID }
-        if let id = MeetDatabase.leader(spaces) { return Result(spaceID: id, rule: .participants) }
+        let spaces = try people.compactMap { try AppDatabase.personSpace($0, before: meeting.start, excluding: meeting.id, in: db)?.spaceID }
+        if let id = AppDatabase.leader(spaces) { return Result(spaceID: id, rule: .participants) }
         // (c) The calendar's space.
         if let raw = try String.fetchOne(db, sql: "SELECT spaceID FROM calendarSpaces WHERE calendarID = ?", arguments: [meeting.calendarID]),
            let id = UUID(uuidString: raw) { return Result(spaceID: id, rule: .calendar) }
@@ -954,7 +954,7 @@ public enum SpacePlacement {
         guard let result = try resolve(meeting, card: card, repeated: repeated, in: db) else { return nil }
         if result.rule != .existing {
             try db.execute(sql: "INSERT OR IGNORE INTO cardSpaces(cardID, spaceID, source, updatedAt) VALUES (?, ?, 'rule', ?)",
-                           arguments: [card.uuidString, result.spaceID.uuidString, MeetDatabase.timestamp(date)])
+                           arguments: [card.uuidString, result.spaceID.uuidString, AppDatabase.timestamp(date)])
         }
         return result
     }
@@ -983,7 +983,7 @@ public enum SpacePlacement {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// `N5`: one-time passes are recorded in the database itself, so a restored or replaced
     /// database runs a pass it never had, and a database that had it never runs it again.
     static let spacesHistoryMarker = "spacesHistoryPlaced"
@@ -1047,7 +1047,7 @@ extension CardTextTable {
     /// choice keeps a calendar-only card alive (losing attendees must not drop
     /// where the owner filed it); agent and rule rows do not. Erased with its card.
     static let spaces = CardTextTable(name: "cardSpaces", move: { db, from, to in
-        let source = try MeetDatabase.cardSpace(from, in: db), target = try MeetDatabase.cardSpace(to, in: db)
+        let source = try AppDatabase.cardSpace(from, in: db), target = try AppDatabase.cardSpace(to, in: db)
         switch (source, target) {
         case let (source?, nil):
             try db.execute(sql: "UPDATE cardSpaces SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, source.cardID.uuidString])
@@ -1066,7 +1066,7 @@ extension CardTextTable {
                 """, arguments: [to.uuidString, from.uuidString, to.uuidString])
         case (nil, _?): break
         }
-        if try MeetDatabase.cardProposal(to, in: db) == nil {
+        if try AppDatabase.cardProposal(to, in: db) == nil {
             try db.execute(sql: "UPDATE cardSpaceProposals SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, from.uuidString])
         } else {
             try db.execute(sql: "DELETE FROM cardSpaceProposals WHERE cardID = ?", arguments: [from.uuidString])

@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 public struct MeetingStore: Sendable {
     package var root: URL { disk.root }
@@ -13,22 +13,22 @@ public struct MeetingStore: Sendable {
     let outputs: PlaybackOutputs
     let levels: PlaybackLevels
 
-    public static func open(in directory: LocalCallsDirectory, continuations: Set<UUID> = []) async throws -> Self {
+    public static func open(in directory: EngineDirectory, continuations: Set<UUID> = []) async throws -> Self {
         try await open(in: directory, outputs: PlaybackOutputs(), continuations: continuations)
     }
 
-    package static func open(in directory: LocalCallsDirectory, probe: @escaping WriteProbe) async throws -> Self {
+    package static func open(in directory: EngineDirectory, probe: @escaping WriteProbe) async throws -> Self {
         try await open(in: directory, outputs: PlaybackOutputs(), probe: probe)
     }
 
-    package static func open(in directory: LocalCallsDirectory, deadlineClock: any RecordingDeadlineClock,
+    package static func open(in directory: EngineDirectory, deadlineClock: any RecordingDeadlineClock,
                              databaseClock: (any RecordingDeadlineClock)? = nil,
                              probe: @escaping WriteProbe = { _, _ in }) async throws -> Self {
         try await open(in: directory, outputs: PlaybackOutputs(), deadlineClock: deadlineClock,
                        databaseClock: databaseClock, probe: probe)
     }
 
-    static func open(in directory: LocalCallsDirectory, outputs: PlaybackOutputs, continuations: Set<UUID> = [],
+    static func open(in directory: EngineDirectory, outputs: PlaybackOutputs, continuations: Set<UUID> = [],
                      turnLeadUS: Int64 = calibratedTurnLeadUS,
                      deadlineClock: any RecordingDeadlineClock = SuspendingClock(),
                      databaseClock: (any RecordingDeadlineClock)? = nil,

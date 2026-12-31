@@ -1,9 +1,9 @@
 @preconcurrency import AVFoundation
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+import SinceMeetings
 
 private actor ChunkLog {
     var sizes: [Int] = []

@@ -4,7 +4,7 @@ import AppKit
 import Combine
 import CoreText
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryNativeTests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -16,8 +16,8 @@ import CoreText
     func textViews(_ view: NSView) -> [NSTextView] {
         (view as? NativeTextView).map { [$0 as NSTextView] } ?? view.subviews.flatMap(textViews)
     }
-    func titleFields(_ view: NSView) -> [MeetInPlaceTextView.TextView] {
-        (view as? MeetInPlaceTextView.TextView).map { [$0] } ?? view.subviews.flatMap(titleFields)
+    func titleFields(_ view: NSView) -> [DSInPlaceTextView.TextView] {
+        (view as? DSInPlaceTextView.TextView).map { [$0] } ?? view.subviews.flatMap(titleFields)
     }
     func scrollViews(_ view: NSView) -> [NSScrollView] {
         ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap(scrollViews)
@@ -46,7 +46,7 @@ import CoreText
         let headingIndex = (text.string as NSString).range(of: "Decisions").location
         let headingFont = try XCTUnwrap(text.textStorage?.attribute(.font, at: headingIndex, effectiveRange: nil) as? NSFont)
         let variation = CTFontCopyVariation(headingFont as CTFont) as? [NSNumber: NSNumber]
-        XCTAssertEqual(variation?[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue, 600,
+        XCTAssertEqual(variation?[NSNumber(value: DSTypography.weightAxis)]?.doubleValue, 600,
             "The shared theme must use the approved semibold variable-font weight")
         XCTAssertFalse(text.string.contains("!["))
         let storage = try XCTUnwrap(text.textStorage)
@@ -68,8 +68,8 @@ import CoreText
             XCTAssertFalse(delegate.textView(text, clickedOnLink: try XCTUnwrap(link), at: range.location))
         }
         XCTAssertTrue(SummaryMarkdownTheme.configuration().services.images is NoOpEmbeddedImageProvider)
-        XCTAssertEqual(MeetMarkdownTheme.configuration().readingWidth, MeetLayout.content)
-        XCTAssertEqual(MeetMarkdownTheme.configuration().extensions.map(\.id), [StrikethroughExtension().id])
+        XCTAssertEqual(DSMarkdownTheme.configuration().readingWidth, DSLayout.content)
+        XCTAssertEqual(DSMarkdownTheme.configuration().extensions.map(\.id), [StrikethroughExtension().id])
         let native = try XCTUnwrap(text as? NativeTextView)
         var hitPoint: NSPoint?
         for y in stride(from: 0, to: 350, by: 2) {
@@ -87,12 +87,12 @@ import CoreText
         XCTAssertGreaterThan(text.selectedRange().length, 50, "Selection spans several Markdown blocks")
     }
     func testLiveSummaryReplacementRecreatesNativeViewAndKeepsOuterScrollWhileClearingSelection() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("native-summary", "2026-11-10T08:00:00")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
         let long = "# First\n\n" + String(repeating: "A paragraph across blocks with enough content to scroll.\n\n", count: 180)
         _ = try await db.setSummary(id: note.id, markdown: long)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { self.now })
         model.selectedID = note.id
         model.beginRenaming()
         model.titleDraft = "Unfinished title"
@@ -144,11 +144,11 @@ import CoreText
     }
     /// «Said at the meeting» still lands on its transcript line after the tab reset.
     func testSaidAtTheMeetingScrollsToTheLineDespiteTheTabReset() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let lines = (0..<200).map { "**Ira** · \($0 / 60):\(String(format: "%02d", $0 % 60))\nLine \($0) of the meeting, said out loud." }
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("jump-scroll", "2026-11-10T08:00:00"), transcript: lines.joined(separator: "\n\n")))
         _ = try await db.setSummary(id: note.id, markdown: "Short summary.")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
         model.selectedID = note.id
         model.selectedTab = .summary
         let host = host(SummaryPageProbe(model: model))
@@ -162,13 +162,13 @@ import CoreText
     }
     /// QA 2026-11-21: another tab starts at its top (was: tabs kept the previous offset).
     func testEveryTabAndAnotherNoteStartAtTop() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("tab-scroll", "2026-11-10T08:00:00"),
             transcript: String(repeating: "Long transcript paragraph.\n\n", count: 250)))
         let other = try XCTUnwrap(db.save(recording: syntheticRecord("other-scroll", "2026-11-09T08:00:00"), transcript: "Other"))
         let long = String(repeating: "Long summary paragraph.\n\n", count: 250)
         _ = try await db.setSummary(id: note.id, markdown: long)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
         model.selectedID = note.id
         let identity = NotePageScreen(model: model, note: try XCTUnwrap(model.selectedNote)).scrollIdentity
         let host = host(SummaryPageProbe(model: model))
@@ -313,7 +313,7 @@ import CoreText
     func testLongTableURLDemands120PointsAndPreservesOrdinaryWordsAndShortValues() throws {
         _ = NSApplication.shared
         let c = SummaryMarkdownTheme.configuration()
-        let font = MeetTypography.font(size: MeetType.docBody.size, weight: MeetType.docBody.weight) as NSFont
+        let font = DSTypography.font(size: DSType.docBody.size, weight: DSType.docBody.weight) as NSFont
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let longURL = "https://example.com/teams/whispr/meetings/quarterly-architecture-review-notes"
         func render(_ source: String, style: MarkdownEngine.TableStyle = c.table) throws -> RenderedTableImage {
@@ -348,7 +348,7 @@ import CoreText
     func testWideWindowTableColumnWidthsStayUnchanged() throws {
         _ = NSApplication.shared
         let c = SummaryMarkdownTheme.configuration()
-        let font = MeetTypography.font(size: MeetType.docBody.size, weight: MeetType.docBody.weight) as NSFont
+        let font = DSTypography.font(size: DSType.docBody.size, weight: DSType.docBody.weight) as NSFont
         let source = """
         | Task | Owner | Due | Status |
         | --- | --- | --- | --- |
@@ -393,7 +393,7 @@ import CoreText
         XCTAssertTrue(try XCTUnwrap(textViews(host).first) === original)
         XCTAssertEqual(height(), 180)
         XCTAssertEqual(original.string, state.source)
-        state.configuration = MeetMarkdownTheme.configuration()
+        state.configuration = DSMarkdownTheme.configuration()
         await settle(); host.layoutSubtreeIfNeeded()
         XCTAssertTrue(try XCTUnwrap(textViews(host).first) === original)
         XCTAssertEqual(height(), 24)
@@ -418,20 +418,20 @@ import CoreText
         await settle(); host.layoutSubtreeIfNeeded()
         XCTAssertTrue(try XCTUnwrap(textViews(host).first) === editor)
         XCTAssertEqual(editor.markdownSelectionRepresentations()?[.string], Data(second.utf8))
-        state.configuration = MeetMarkdownTheme.configuration()
+        state.configuration = DSMarkdownTheme.configuration()
         await settle(); host.layoutSubtreeIfNeeded()
         XCTAssertNil(editor.configuration.selectionCopySource)
         XCTAssertEqual(editor.markdownSelectionRepresentations()?[.string], Data(originalSource.markdown.utf8))
     }
 
     func testSharedThemeUsesDocumentTokensForLinkChipsAndCodeSize() throws {
-        let c = MeetMarkdownTheme.configuration()
+        let c = DSMarkdownTheme.configuration()
         let out = MarkdownThemeTests().styled("# [Link](https://example.com)\n\nBody `code`\n\n```\nblock\n```", configuration: c)
         let ns = out.string as NSString
         let linkIndex = ns.range(of: "Link").location
         XCTAssertEqual((out.attribute(.font, at: linkIndex, effectiveRange: nil) as? NSFont)?.pointSize, 16)
         XCTAssertNotNil(out.attribute(.link, at: linkIndex, effectiveRange: nil))
-        XCTAssertEqual(out.attribute(.foregroundColor, at: linkIndex, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textBody.color))
+        XCTAssertEqual(out.attribute(.foregroundColor, at: linkIndex, effectiveRange: nil) as? NSColor, NSColor(DSColor.textBody.color))
         XCTAssertEqual(out.attribute(.underlineStyle, at: linkIndex, effectiveRange: nil) as? Int, 0)
         for code in ["code", "block"] {
             let i = ns.range(of: code).location
@@ -441,21 +441,21 @@ import CoreText
     }
 }
 private struct SummaryPageProbe: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     var body: some View {
         if let note = model.selectedNote { NotePageScreen(model: model, note: note).id(note.id) }
     }
 }
 
 @MainActor private final class NativeConfigState: ObservableObject {
-    @Published var configuration = MeetMarkdownTheme.configuration()
+    @Published var configuration = DSMarkdownTheme.configuration()
     @Published var source = "# Heading\n\nBody"
 }
 private struct NativeConfigProbe: View {
     @ObservedObject var state: NativeConfigState
     var body: some View {
         NativeTextViewWrapper(text: .constant(state.source), configuration: state.configuration,
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size, isEditable: false)
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size, isEditable: false)
     }
 }
 

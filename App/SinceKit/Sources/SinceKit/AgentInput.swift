@@ -49,12 +49,12 @@ public enum AgentInput {
     }
     /// Throws `invalid_request` when `value` breaks a rule.
     static func check(_ value: String, field: String, multiline: Bool, limit: Int? = nil) throws {
-        if let problem = problem(value, field: field, multiline: multiline, limit: limit) { throw MeetReadError.invalid(problem) }
+        if let problem = problem(value, field: field, multiline: multiline, limit: limit) { throw CardReadError.invalid(problem) }
     }
     /// Throws `invalid_request` when `value` is longer than `limit` characters.
     static func checkLength(_ value: String, field: String, limit: Int) throws {
         if exceeds(value, limit) {
-            throw MeetReadError.invalid("\(field) is too long: at most \(limit) characters, got \(value.count).")
+            throw CardReadError.invalid("\(field) is too long: at most \(limit) characters, got \(value.count).")
         }
     }
     /// Notes append text (already non-empty after trimming).
@@ -62,7 +62,7 @@ public enum AgentInput {
     /// A Summary: never blank, at most `summary` characters, no control characters.
     static func checkSummary(_ content: String) throws {
         guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MeetReadError.invalid("content is empty. Pass the complete Summary in markdown; an empty Summary is not stored.")
+            throw CardReadError.invalid("content is empty. Pass the complete Summary in markdown; an empty Summary is not stored.")
         }
         try check(content, field: "content", multiline: true, limit: summary)
     }

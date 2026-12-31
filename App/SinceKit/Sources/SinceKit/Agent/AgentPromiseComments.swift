@@ -40,7 +40,7 @@ struct PromiseCommentSave {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// The agent's save_promise_comment in one transaction.
     func saveAgentPromiseComment(_ save: PromiseCommentSave, agent: String, at date: Date = Date()) throws -> (comment: PromiseComment, created: Bool) {
         let actor = PromiseActor.agent(PromiseActor.agentName(agent))
@@ -55,7 +55,7 @@ extension MeetDatabase {
         let trimmed = reference.trimmingCharacters(in: .whitespacesAndNewlines)
         if let id = UUID(uuidString: trimmed) { return try requirePromise(id, in: db).id }
         let matches = try Row.fetchAll(db, sql: promiseSelect).compactMap(promiseRecord)
-            .filter { MeetMCPServer.sameTitle($0.title, trimmed) }.sorted(by: listOrder)
+            .filter { MCPServer.sameTitle($0.title, trimmed) }.sorted(by: listOrder)
         guard let first = matches.first else { throw PromiseError.notFound }
         guard matches.count == 1 else { throw PromiseError.ambiguous(matches) }
         return first.id
@@ -81,7 +81,7 @@ extension MeetingJSON {
     }
 }
 
-extension MeetMCPServer {
+extension MCPServer {
     static let promiseCommentTools: [[String: Any]] = [
         tool("save_promise_comment", "Create or edit a comment on a promise, like a Linear issue comment; requires running Since. Without id: create with promise (id, or exact title from list_promises) and body (markdown). replyTo (a top-level comment id from get_promise comments) makes a reply; there is one level of replies, so a reply to a reply returns invalid_request. With id and body: edit only a comment you wrote (same agent name); someone else's returns not_own_comment, an unknown id comment_not_found. Agents never delete comments. Your name is the author (--agent in the helper arguments, else your MCP client name, at most 40 characters, case-sensitive; without either it is Agent). The name is not a secret: clients with the same name share one identity and can edit each other's comments, and every unnamed client is Agent, so set --agent per agent. The owner sees it at once in the open promise. Returns the comment (id, author, agentName, body, createdAt, updatedAt, replyTo) with promiseId and created. On outcome_unknown read get_promise comments before retrying: a repeated create adds a second comment.", [
             "promise": ["type": "string", "description": "Create: promise id or exact title."],

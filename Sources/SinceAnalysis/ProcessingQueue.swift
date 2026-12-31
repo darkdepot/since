@@ -2,8 +2,8 @@ import CoreML
 import Darwin
 import Foundation
 import os
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 private final class ResidentMemory: Sendable {
     private let peak = OSAllocatedUnfairLock(initialState: Int64(0))

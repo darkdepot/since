@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 
 /// A meeting document. `meetings` lists card ids in the order they were linked.
-public struct MeetDocument: Equatable, Sendable, Identifiable {
+public struct MeetingDocument: Equatable, Sendable, Identifiable {
     public let id: UUID
     public let title: String
     public let body: String
@@ -20,7 +20,7 @@ public enum DocumentError: LocalizedError, Equatable {
     case notFound
     case iconColorWithoutLucide
     /// An exact title shared by several documents.
-    case ambiguous([MeetDocument])
+    case ambiguous([MeetingDocument])
     public var code: String {
         switch self {
         case .ambiguous: return "ambiguous"
@@ -38,20 +38,20 @@ public enum DocumentError: LocalizedError, Equatable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Versions of replaced bodies stay readable for this long after replacement.
     static let documentVersionLifetime: TimeInterval = 60 * 60
 
     // MARK: Reads
 
-    public func document(_ id: UUID) throws -> MeetDocument? {
+    public func document(_ id: UUID) throws -> MeetingDocument? {
         try writer.read { try Self.document(id, in: $0) }
     }
     /// The card's documents in link order (position).
-    public func documents(forCard id: UUID) throws -> [MeetDocument] {
+    public func documents(forCard id: UUID) throws -> [MeetingDocument] {
         try writer.read { try Self.documents(forCard: id, in: $0) }
     }
-    public func allDocuments() throws -> [MeetDocument] {
+    public func allDocuments() throws -> [MeetingDocument] {
         try writer.read { try Self.allDocuments(in: $0) }
     }
     /// A replaced body, while it remains within the version lifetime.
@@ -61,11 +61,11 @@ extension MeetDatabase {
                                 arguments: [id.uuidString, revision])
         }
     }
-    static func document(_ id: UUID, in db: Database) throws -> MeetDocument? {
+    static func document(_ id: UUID, in db: Database) throws -> MeetingDocument? {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM documents WHERE id = ?", arguments: [id.uuidString]) else { return nil }
         return document(row, meetings: try documentCards(id, in: db))
     }
-    static func documents(forCard id: UUID, in db: Database) throws -> [MeetDocument] {
+    static func documents(forCard id: UUID, in db: Database) throws -> [MeetingDocument] {
         let rows = try Row.fetchAll(db, sql: """
             SELECT d.* FROM documentMeetings m JOIN documents d ON d.id = m.documentID
             WHERE m.cardID = ? ORDER BY m.position, m.rowid
@@ -75,7 +75,7 @@ extension MeetDatabase {
             return document(row, meetings: try documentCards(UUID(uuidString: id)!, in: db))
         }
     }
-    static func allDocuments(in db: Database) throws -> [MeetDocument] {
+    static func allDocuments(in db: Database) throws -> [MeetingDocument] {
         var cards: [String: [UUID]] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT documentID, cardID FROM documentMeetings ORDER BY rowid") {
             if let card = UUID(uuidString: row["cardID"]) { cards[row["documentID"], default: []].append(card) }
@@ -88,8 +88,8 @@ extension MeetDatabase {
         try String.fetchAll(db, sql: "SELECT cardID FROM documentMeetings WHERE documentID = ? ORDER BY rowid",
                             arguments: [id.uuidString]).compactMap(UUID.init(uuidString:))
     }
-    private static func document(_ row: Row, meetings: [UUID]) -> MeetDocument {
-        MeetDocument(id: UUID(uuidString: row["id"])!, title: row["title"], body: row["body"], icon: row["icon"],
+    private static func document(_ row: Row, meetings: [UUID]) -> MeetingDocument {
+        MeetingDocument(id: UUID(uuidString: row["id"])!, title: row["title"], body: row["body"], icon: row["icon"],
                      iconColor: row["iconColor"], revision: row["revision"], createdAt: row["createdAt"],
                      updatedAt: row["updatedAt"], meetings: meetings)
     }
@@ -101,40 +101,40 @@ extension MeetDatabase {
     /// owner types) changes revision and updatedAt, which chips never show, so it
     /// is not delivered; the editor owns the open body.
     @MainActor public func observeDocuments(forCard id: UUID, onError: @escaping @MainActor @Sendable (Error) -> Void,
-                                            onChange: @escaping @MainActor @Sendable ([MeetDocument]) -> Void) -> AnyDatabaseCancellable {
+                                            onChange: @escaping @MainActor @Sendable ([MeetingDocument]) -> Void) -> AnyDatabaseCancellable {
         ValueObservation.tracking { db in try Self.documentHeaders(forCard: id, in: db) }
             .removeDuplicates { $0.count == $1.count && zip($0, $1).allSatisfy(Self.sameHeader) }
             .start(in: writer, scheduling: .immediate, onError: onError, onChange: onChange)
     }
     /// One document with its cards, metadata only as above; nil once it is deleted.
     @MainActor public func observeDocument(_ id: UUID, onError: @escaping @MainActor @Sendable (Error) -> Void,
-                                           onChange: @escaping @MainActor @Sendable (MeetDocument?) -> Void) -> AnyDatabaseCancellable {
+                                           onChange: @escaping @MainActor @Sendable (MeetingDocument?) -> Void) -> AnyDatabaseCancellable {
         ValueObservation.tracking { db in try Self.documentHeader(id, in: db) }
             .removeDuplicates { a, b in a == nil ? b == nil : b.map { Self.sameHeader(a!, $0) } ?? false }
             .start(in: writer, scheduling: .immediate, onError: onError, onChange: onChange)
     }
     private static let headerColumns = "d.id, d.title, '' AS body, d.icon, d.iconColor, d.revision, d.createdAt, d.updatedAt"
-    static func documentHeaders(forCard id: UUID, in db: Database) throws -> [MeetDocument] {
+    static func documentHeaders(forCard id: UUID, in db: Database) throws -> [MeetingDocument] {
         let rows = try Row.fetchAll(db, sql: """
             SELECT \(headerColumns) FROM documentMeetings m JOIN documents d ON d.id = m.documentID
             WHERE m.cardID = ? ORDER BY m.position, m.rowid
             """, arguments: [id.uuidString])
         return try rows.map { row in document(row, meetings: try documentCards(UUID(uuidString: row["id"])!, in: db)) }
     }
-    static func documentHeader(_ id: UUID, in db: Database) throws -> MeetDocument? {
+    static func documentHeader(_ id: UUID, in db: Database) throws -> MeetingDocument? {
         guard let row = try Row.fetchOne(db, sql: "SELECT \(headerColumns) FROM documents d WHERE d.id = ?", arguments: [id.uuidString]) else { return nil }
         return document(row, meetings: try documentCards(id, in: db))
     }
     /// What chips and the page header show; revision and updatedAt may lag behind.
-    private static func sameHeader(_ a: MeetDocument, _ b: MeetDocument) -> Bool {
+    private static func sameHeader(_ a: MeetingDocument, _ b: MeetingDocument) -> Bool {
         a.id == b.id && a.title == b.title && a.icon == b.icon && a.iconColor == b.iconColor && a.meetings == b.meetings && a.createdAt == b.createdAt
     }
 
     /// Icons of every document, for in-text document links; bodies are not read.
     @MainActor func observeDocumentLinkEntries(onError: @escaping @MainActor @Sendable (Error) -> Void,
-                                               onChange: @escaping @MainActor @Sendable ([UUID: MeetDocumentLinks.Entry]) -> Void) -> AnyDatabaseCancellable {
+                                               onChange: @escaping @MainActor @Sendable ([UUID: DocumentLinks.Entry]) -> Void) -> AnyDatabaseCancellable {
         ValueObservation.tracking { db in
-            var entries: [UUID: MeetDocumentLinks.Entry] = [:]
+            var entries: [UUID: DocumentLinks.Entry] = [:]
             for row in try Row.fetchAll(db, sql: "SELECT id, icon, iconColor FROM documents") {
                 guard let id = UUID(uuidString: row["id"]) else { continue }
                 entries[id] = .init(icon: row["icon"], iconColor: row["iconColor"])
@@ -152,12 +152,12 @@ extension MeetDatabase {
     /// A live calendar event missing from the database is stored first through
     /// `materializing`, the same path header edits and links use.
     public func createDocument(meeting: String, title: String = "", body: String = "", icon: CardIcon? = nil,
-                               materializing live: MeetMeeting? = nil,
-                               timeZone: TimeZone = .current, at date: Date = Date()) throws -> MeetDocument {
+                               materializing live: CalendarMeeting? = nil,
+                               timeZone: TimeZone = .current, at date: Date = Date()) throws -> MeetingDocument {
         try createDocument(on: .reference(meeting), title: title, body: body, icon: icon, materializing: live, timeZone: timeZone, at: date)
     }
     func createDocument(on target: MeetingWriteTarget, title: String = "", body: String = "", icon: CardIcon? = nil,
-                        materializing live: MeetMeeting?, timeZone: TimeZone, at date: Date = Date()) throws -> MeetDocument {
+                        materializing live: CalendarMeeting?, timeZone: TimeZone, at date: Date = Date()) throws -> MeetingDocument {
         let title = try CardTextLimit.validate(title, field: "title")
         let (iconValue, colorValue) = try Self.documentIcon(icon)
         let color = live == nil ? nil : profileColor()
@@ -180,7 +180,7 @@ extension MeetDatabase {
     /// UPDATE only: a deleted document is never recreated. Changing the body
     /// increments revision and keeps the replaced body as a version for an hour.
     @discardableResult
-    public func saveDocumentBody(_ id: UUID, body: String, at date: Date = Date()) throws -> MeetDocument {
+    public func saveDocumentBody(_ id: UUID, body: String, at date: Date = Date()) throws -> MeetingDocument {
         try writer.write { db in try Self.saveDocumentBody(id, body: body, at: date, in: db) }
     }
     /// Owner autosaves keep a full copy of the replaced body at most every five
@@ -191,7 +191,7 @@ extension MeetDatabase {
         case throttled(agentRevision: Int64?)
     }
     static let ownerVersionInterval: TimeInterval = 5 * 60
-    static func saveDocumentBody(_ id: UUID, body: String, at date: Date, versions: VersionPolicy = .always, in db: Database) throws -> MeetDocument {
+    static func saveDocumentBody(_ id: UUID, body: String, at date: Date, versions: VersionPolicy = .always, in db: Database) throws -> MeetingDocument {
         guard let current = try document(id, in: db) else { throw DocumentError.notFound }
         guard current.body != body else { return current }
         let stamp = timestamp(date)
@@ -213,7 +213,7 @@ extension MeetDatabase {
     }
     /// Title and icon never change revision. Omitted fields stay unchanged; `.clear` removes the icon.
     @discardableResult
-    public func updateDocument(_ id: UUID, title: String? = nil, icon: CardIcon? = nil, at date: Date = Date()) throws -> MeetDocument {
+    public func updateDocument(_ id: UUID, title: String? = nil, icon: CardIcon? = nil, at date: Date = Date()) throws -> MeetingDocument {
         let title = try title.map { try CardTextLimit.validate($0, field: "title") }
         let iconFields = try icon.map { try Self.documentIcon($0) }
         return try writer.write { db in
@@ -228,7 +228,7 @@ extension MeetDatabase {
     }
     /// Links the document to another card; an existing link keeps its position.
     @discardableResult
-    public func attachDocument(_ id: UUID, toMeeting meeting: String, timeZone: TimeZone = .current) throws -> MeetDocument {
+    public func attachDocument(_ id: UUID, toMeeting meeting: String, timeZone: TimeZone = .current) throws -> MeetingDocument {
         try writer.write { db in
             guard try Self.document(id, in: db) != nil else { throw DocumentError.notFound }
             let card = try MeetingCardResolver.resolve(meeting, timeZone: timeZone, in: db)
@@ -304,7 +304,7 @@ extension CardTextTable {
     }, erasingDocuments: { db, id in
         let linked = try String.fetchAll(db, sql: "SELECT documentID FROM documentMeetings WHERE cardID = ?", arguments: [id.uuidString]).compactMap(UUID.init(uuidString:))
         try db.execute(sql: "DELETE FROM documentMeetings WHERE cardID = ?", arguments: [id.uuidString])
-        return try MeetDatabase.deleteUnlinkedDocuments(linked, in: db)
+        return try AppDatabase.deleteUnlinkedDocuments(linked, in: db)
     }, hasText: { db, id in
         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM documentMeetings WHERE cardID = ?)", arguments: [id.uuidString]) ?? false
     }, eraseAll: { db in

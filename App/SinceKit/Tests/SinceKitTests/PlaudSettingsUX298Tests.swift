@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PlaudSettingsUX298Tests: XCTestCase {
     private let now = calendarDate("2026-12-23T16:00:00Z")
@@ -13,8 +13,8 @@ import PDFKit
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
         ImageRenderer(content: view
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetPreviewState, .normal)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsPreviewState, .normal)
             .environment(\.colorScheme, scheme)
         ).render { size, draw in
             var bounds = CGRect(origin: .zero, size: size)
@@ -35,8 +35,8 @@ import PDFKit
         appearance.performAsCurrentDrawingAppearance {
             result = Result {
                 let renderer = ImageRenderer(content: view
-                    .environment(\.meetNativeControls, false)
-                    .environment(\.meetPreviewState, .normal)
+                    .environment(\.dsNativeControls, false)
+                    .environment(\.dsPreviewState, .normal)
                     .environment(\.colorScheme, scheme))
                 renderer.scale = 1
                 return NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
@@ -49,11 +49,11 @@ import PDFKit
         var frames: [String: CGRect] = [:]
         let measured = view
             .frame(width: width)
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetPreviewState, .normal)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsPreviewState, .normal)
             .environment(\.colorScheme, scheme)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -76,10 +76,10 @@ import PDFKit
 
     func testPlaudNotConnectedMissingSignInShowsCalmStateConnectPlaudAndDisabledImport() async throws {
         let source = MutablePlaud298Source(authResult: .success(.notSignedIn), signInError: .notSignedIn)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
         prefs.plaudEnabled = true
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
         await model.start()
 
@@ -110,7 +110,7 @@ import PDFKit
                 // Verify the Connect Plaud button itself is mounted (independent of explanatory captions).
                 let frames = try measuredFrames(PlaudScreen(model: model), width: 700, scheme: scheme)
                 let connectButton = try XCTUnwrap(frames["plaud-connect"], "Missing Connect Plaud button in \(phase) \(scheme)")
-                XCTAssertEqual(connectButton.height, MeetSize.controlMd, accuracy: 0.5)
+                XCTAssertEqual(connectButton.height, DSSize.controlMd, accuracy: 0.5)
                 XCTAssertNil(frames["plaud-check-again"])
                 XCTAssertNil(frames["plaud-sync"])
             }
@@ -138,13 +138,13 @@ import PDFKit
     func testFirstSignInNetworkFailureKeepsConnectPlaudAndDisablesImportAcrossRelaunchAndExpiredSignIn() async throws {
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
 
         // 1) Never connected, first Connect Plaud fails with a network error.
         let source = MutablePlaud298Source(authResult: .success(.notSignedIn), signInError: .network)
         let firstPrefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         firstPrefs.plaudEnabled = true
-        let model = MeetModel(source: source, database: db,
+        let model = AppModel(source: source, database: db,
                               preferences: firstPrefs,
                               timeZone: .gmt, now: { self.now })
         await model.start()
@@ -154,7 +154,7 @@ import PDFKit
         XCTAssertTrue(PlaudScreen(model: model).importDisabled, "Import must stay disabled after failed first sign-in")
 
         // Relaunch with persisted network failure and .notSignedIn startup.
-        let relaunched = MeetModel(source: source, database: db,
+        let relaunched = AppModel(source: source, database: db,
                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                    timeZone: .gmt, now: { self.now })
         await relaunched.start()
@@ -178,7 +178,7 @@ import PDFKit
 
         // 2) Previously connected, then sign-in expires: Import is disabled until signed in again.
         await source.setAuthResult(.success(.expired))
-        let expiredModel = MeetModel(source: source, database: db,
+        let expiredModel = AppModel(source: source, database: db,
                                      preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                      timeZone: .gmt, now: { self.now })
         await expiredModel.start()
@@ -223,10 +223,10 @@ import PDFKit
 
         for (error, expectedRequirementFragment) in cases {
             let source = MutablePlaud298Source(authResult: .failure(error), signInError: error)
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
             prefs.plaudEnabled = true
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
             await model.start()
 
@@ -278,10 +278,10 @@ import PDFKit
     func testCheckAgainTransitionsFromMissingToolToNeedsSignInAndToConnected() async throws {
         // Transition 1: toolMissing -> still missing -> installed (notSignedIn)
         let sourceA = MutablePlaud298Source(authResult: .failure(.toolMissing))
-        let dbA = try MeetDatabase(url: nil)
+        let dbA = try AppDatabase(url: nil)
         let prefsA = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
         prefsA.plaudEnabled = true
-        let modelA = MeetModel(source: sourceA, database: dbA,
+        let modelA = AppModel(source: sourceA, database: dbA,
                                preferences: prefsA,
                                timeZone: .gmt, now: { self.now })
         await modelA.start()
@@ -309,10 +309,10 @@ import PDFKit
 
         // Transition 2: nodeMissing -> installed and already signed in -> connected + synced.
         let sourceB = MutablePlaud298Source(authResult: .failure(.nodeMissing))
-        let dbB = try MeetDatabase(url: nil)
+        let dbB = try AppDatabase(url: nil)
         let prefsB = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
         prefsB.plaudEnabled = true
-        let modelB = MeetModel(source: sourceB, database: dbB,
+        let modelB = AppModel(source: sourceB, database: dbB,
                                preferences: prefsB,
                                timeZone: .gmt, now: { self.now })
         await modelB.start()
@@ -335,7 +335,7 @@ import PDFKit
     // MARK: Real sync failures in Settings › General › Sync + secondary Try again button
 
     func testSettingsGeneralSyncShowsLastSyncFailedHumanCopyWithoutPackageAndSecondaryTryAgainButton() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = now.addingTimeInterval(-86_400)
 
         // 1) Network error after prior connection.
@@ -343,11 +343,11 @@ import PDFKit
         await networkSource.setFailure(.network)
         let networkPrefs = DefaultsFeedPreferences(defaults: suite(), now: first)
         networkPrefs.hasConnected = true
-        let networkModel = MeetModel(source: networkSource, database: db, preferences: networkPrefs, timeZone: .gmt, now: { self.now })
+        let networkModel = AppModel(source: networkSource, database: db, preferences: networkPrefs, timeZone: .gmt, now: { self.now })
         await networkModel.sync(manual: true)
 
         for scheme in [ColorScheme.light, .dark] {
-            let sources = MeetSyncSources(model: networkModel, calendars: CalendarModel.preview())
+            let sources = DSSyncSources(model: networkModel, calendars: CalendarModel.preview())
             let general = try renderText(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700), scheme: scheme)
             XCTAssertTrue(general.contains("Last sync failed "), "\(scheme): \(general)")
             XCTAssertTrue(general.contains(PlaudError.network.localizedDescription), "\(scheme): \(general)")
@@ -361,9 +361,9 @@ import PDFKit
             await source.setFailure(error)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: first)
             prefs.hasConnected = true
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             await model.sync(manual: true)
-            let sources = MeetSyncSources(model: model, calendars: CalendarModel.preview())
+            let sources = DSSyncSources(model: model, calendars: CalendarModel.preview())
             for scheme in [ColorScheme.light, .dark] {
                 let general = try renderText(GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources).frame(width: 700), scheme: scheme)
                 XCTAssertTrue(general.contains("Last sync failed "), "\(error) \(scheme): \(general)")
@@ -374,7 +374,7 @@ import PDFKit
         }
 
         // Legacy persisted failure message containing package name is sanitized too.
-        let legacyText = MeetSyncSources.plaudFailureText(
+        let legacyText = DSSyncSources.plaudFailureText(
             SyncFailure(message: "The Plaud MCP tool was not found. Install @plaud-ai/mcp@0.3.14 globally, then reopen Meet.", date: now),
             now: now
         )
@@ -385,14 +385,14 @@ import PDFKit
         // 3) Try again is drawn with the shared small secondary MeetButton (32 pt capsule with background/border),
         //    and non-retry MeetInlineError stays unchanged.
         for scheme in [ColorScheme.light, .dark] {
-            let sources = MeetSyncSources(model: networkModel, calendars: CalendarModel.preview())
-            let frames = try measuredFrames(MeetSyncStatusCard(sources: sources), width: 640, scheme: scheme)
+            let sources = DSSyncSources(model: networkModel, calendars: CalendarModel.preview())
+            let frames = try measuredFrames(DSSyncStatusCard(sources: sources), width: 640, scheme: scheme)
             let retryFrame = try XCTUnwrap(frames["inline-error-retry"], "Missing Try again button measurement in \(scheme)")
-            XCTAssertEqual(retryFrame.height, MeetSize.controlSm, accuracy: 0.5, "Try again must use small MeetButton height in \(scheme)")
+            XCTAssertEqual(retryFrame.height, DSSize.controlSm, accuracy: 0.5, "Try again must use small MeetButton height in \(scheme)")
 
-            let inline = try renderBitmap(MeetInlineError(message: "Error", retry: {}).frame(width: 400).padding(8), scheme: scheme)
-            let reference = try renderBitmap(MeetButton(title: "Try again", variant: .secondary, size: .sm) {}.fixedSize(), scheme: scheme)
-            XCTAssertEqual(reference.pixelsHigh, Int(MeetSize.controlSm))
+            let inline = try renderBitmap(DSInlineError(message: "Error", retry: {}).frame(width: 400).padding(8), scheme: scheme)
+            let reference = try renderBitmap(DSButton(title: "Try again", variant: .secondary, size: .sm) {}.fixedSize(), scheme: scheme)
+            XCTAssertEqual(reference.pixelsHigh, Int(DSSize.controlSm))
             // Compare the button's rendered capsule fill against the standalone secondary small MeetButton.
             let buttonCenter = try XCTUnwrap(reference.colorAt(x: reference.pixelsWide / 2, y: 4)?.usingColorSpace(.sRGB))
             let inlineSample = try XCTUnwrap(inline.colorAt(x: inline.pixelsWide - 8 - reference.pixelsWide / 2, y: 12)?.usingColorSpace(.sRGB))
@@ -402,18 +402,18 @@ import PDFKit
         }
 
         // Plain MeetInlineError without retry keeps no Try again button.
-        let plainErrorText = try renderText(MeetInlineError(message: "Could not save title.").frame(width: 400))
+        let plainErrorText = try renderText(DSInlineError(message: "Could not save title.").frame(width: 400))
         XCTAssertTrue(plainErrorText.contains("Could not save title."))
         XCTAssertFalse(plainErrorText.contains("Try again"))
 
         // 4) Pressing Try again triggers Plaud sync and clears the failure once source recovers.
-        let sources = MeetSyncSources(model: networkModel, calendars: CalendarModel.preview())
+        let sources = DSSyncSources(model: networkModel, calendars: CalendarModel.preview())
         let sourceCode = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("Sources/MeetKit/DesignSystem/MeetInlineError.swift"), encoding: .utf8)
         XCTAssertTrue(sourceCode.contains("MeetButton(title: \"Try again\", variant: .secondary, size: .sm, action: retry)"))
         await networkSource.setFailure(nil)
-        let host = NSHostingView(rootView: MeetSyncStatusCard(sources: sources).frame(width: 640))
+        let host = NSHostingView(rootView: DSSyncStatusCard(sources: sources).frame(width: 640))
         host.frame = CGRect(x: 0, y: 0, width: 640, height: 300)
         host.layoutSubtreeIfNeeded()
         if let retryButton = accessible(host, label: "Try again") {
@@ -432,14 +432,14 @@ import PDFKit
     // MARK: Import card copy says "in Meetings on their dates", not "as notes"
 
     func testImportCardCopySaysInMeetingsOnTheirDatesAndOmitsAsNotes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         for connected in [false, true] {
             let source = ImportSource([[]])
             await source.setAuth(connected ? .signedIn : .notSignedIn)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
             prefs.hasConnected = connected
             prefs.plaudEnabled = true
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             if connected { await model.sync(manual: true) } else { await model.start() }
 
             for scheme in [ColorScheme.light, .dark] {
@@ -454,19 +454,19 @@ import PDFKit
     // MARK: Settings › Plaud title top matches Settings › General title top
 
     func testSettingsPlaudHeaderTopMatchesSettingsGeneralHeaderTopInSameWindow() throws {
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db,
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db,
                               preferences: DefaultsFeedPreferences(defaults: suite(), now: now),
                               timeZone: .gmt, now: { self.now })
         let generalModel = GeneralSettingsModel.preview()
-        let sources = MeetSyncSources(model: model, calendars: CalendarModel.preview())
+        let sources = DSSyncSources(model: model, calendars: CalendarModel.preview())
 
         func settingsContainer<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
             content()
-                .frame(maxWidth: MeetLayout.content, alignment: .leading)
-                .padding(.horizontal, MeetLayout.pageGutter)
-                .padding(.top, MeetLayout.pageTop)
-                .padding(.bottom, MeetLayout.pageTop)
+                .frame(maxWidth: DSLayout.content, alignment: .leading)
+                .padding(.horizontal, DSLayout.pageGutter)
+                .padding(.top, DSLayout.pageTop)
+                .padding(.bottom, DSLayout.pageTop)
                 .frame(width: 960, height: 640, alignment: .top)
         }
 
@@ -477,7 +477,7 @@ import PDFKit
         let plaudTitle = try XCTUnwrap(plaudFrames["settings-page-title"], "Missing Plaud title measurement")
         XCTAssertEqual(plaudTitle.minY, generalTitle.minY, accuracy: 0.5,
                        "Settings › Plaud title top (\(plaudTitle.minY)) must match Settings › General title top (\(generalTitle.minY))")
-        XCTAssertEqual(plaudTitle.minY, MeetSettingsMetrics.top, accuracy: 0.5)
+        XCTAssertEqual(plaudTitle.minY, DSSettingsMetrics.top, accuracy: 0.5)
     }
 
     private func accessible(_ object: Any, label: String) -> (any NSAccessibilityProtocol)? {

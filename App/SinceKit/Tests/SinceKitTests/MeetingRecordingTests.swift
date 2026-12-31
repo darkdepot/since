@@ -3,11 +3,11 @@ import SwiftUI
 import XCTest
 import os
 import GRDB
-import WhisprCapture
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCapture
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 private actor FixtureCall: MeetingCapture {
     let writer: MeetingRecorder
@@ -54,9 +54,9 @@ private actor FixtureCall: MeetingCapture {
     }
 
     func testDeniedOrIndeterminateAccessAndMissingModelsLeaveNoIntentOrCapture() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
-        let event = MeetMeeting(event: meetingEvent("Blue", Date()))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
+        let event = CalendarMeeting(event: meetingEvent("Blue", Date()))
         for (mic, mac, ready) in [(MicrophoneAccess.denied, 0 as Int?, true), (.allowed, 1, true),
                                   (.allowed, nil, true), (.allowed, 2, true), (.allowed, 0, false)] {
             var device = allowed
@@ -83,8 +83,8 @@ private actor FixtureCall: MeetingCapture {
     }
 
     func testPauseAndStopWhilePreviousCallIsProcessingAndRetryWithAudioIntact() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         var ids: [UUID] = []
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }, capture: { mic, store, id in
@@ -106,9 +106,9 @@ private actor FixtureCall: MeetingCapture {
         let task = Task { await controller.run(store: store, queue: queue) }
         defer { task.cancel() }
         try await waitFor { controller.canStart }
-        let a = MeetMeeting(event: meetingEvent("A", Date()))
-        let b = MeetMeeting(event: meetingEvent("B", Date().addingTimeInterval(3600)))
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let a = CalendarMeeting(event: meetingEvent("A", Date()))
+        let b = CalendarMeeting(event: meetingEvent("B", Date().addingTimeInterval(3600)))
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.record(a)
         try await waitFor { model.selectedNote?.recording?.transcriptStatus == .recording }
@@ -164,7 +164,7 @@ private actor RecognitionGate {
 }
 
 extension MeetingRecordingTests {
-    private func abandon(_ id: UUID, in directory: LocalCallsDirectory) async throws {
+    private func abandon(_ id: UUID, in directory: EngineDirectory) async throws {
         let store = try await MeetingStore.open(in: directory)
         let writer = try await store.createRecording(id: id)
         for channel in [Channel.mic, .remote] {
@@ -176,12 +176,12 @@ extension MeetingRecordingTests {
     }
 
     func testRecoveryReopensBothTracksBindsIntentSkipsSyntheticAndRepairsOldCompletedText() async throws {
-        let directory = try LocalCallsDirectory(root: root)
+        let directory = try EngineDirectory(root: root)
         let event = meetingEvent("Blue lagoon", Date().addingTimeInterval(-3600))
         let id = UUID(), orphan = UUID(), synthetic = UUID()
-        let db = try MeetDatabase(url: nil)
-        try await db.beginRecording(orphan, for: MeetMeeting(event: event), at: event.start)
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        let db = try AppDatabase(url: nil)
+        try await db.beginRecording(orphan, for: CalendarMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         try await abandon(id, in: directory)
         let deadline = ContinuousClock.now + .seconds(2)
         let store: MeetingStore
@@ -219,7 +219,7 @@ extension MeetingRecordingTests {
         defer { other.cancel() }
         try await waitFor { try db.note(note)?.transcript == text }
         XCTAssertEqual(try db.notes().map(\.id), [note])
-        XCTAssertEqual(try db.note(note)?.transcriptSHA256, MeetDatabase.hash(text))
+        XCTAssertEqual(try db.note(note)?.transcriptSHA256, AppDatabase.hash(text))
         let count = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingIntents") }
         XCTAssertEqual(count, 0)
         other.cancel()
@@ -227,18 +227,18 @@ extension MeetingRecordingTests {
         try await store.close()
     }
 
-    private func openMeeting(in db: MeetDatabase, controller: MeetingRecording) async throws -> (MeetModel, MeetMeeting) {
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+    private func openMeeting(in db: AppDatabase, controller: MeetingRecording) async throws -> (AppModel, CalendarMeeting) {
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         try await waitFor { model.feedLoaded }
         let event = meetingEvent("Blue", Date().addingTimeInterval(600))
         model.openUpcoming(event)
         try await waitFor { model.selectedNote?.meeting?.id == event.meetingID && model.selectedTab == .notes }
-        return (model, MeetMeeting(event: event))
+        return (model, CalendarMeeting(event: event))
     }
 
     func testRecordFromOpenMeetingSelectsItsTranscript() async throws {
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
@@ -259,7 +259,7 @@ extension MeetingRecordingTests {
     }
 
     func testBackgroundAttachmentKeepsOpenMeetingAndNotesAcrossStaleFeedRefresh() async throws {
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         let controller = MeetingRecording(database: db, settings: settings())
         let (model, meeting) = try await openMeeting(in: db, controller: controller)
         let id = UUID()
@@ -278,22 +278,22 @@ extension MeetingRecordingTests {
     }
 
     func testCalendarMeetingLinkDraftSurvivesRecordingAttachInRealSplitWindow() async throws {
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         let (model, meeting) = try await openMeeting(in: db, controller: MeetingRecording(database: db, settings: settings()))
-        let (win, host) = MeetUITestHelpers.makeWindow(rootView: MeetView(model: model).frame(width: 960, height: 640), width: 960, height: 640)
-        defer { MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }; MeetUITestHelpers.tearDownWindow(win) }
-        win.makeKeyAndOrderFront(nil); await MeetUITestHelpers.settle(host)
+        let (win, host) = UITestHelpers.makeWindow(rootView: AppView(model: model).frame(width: 960, height: 640), width: 960, height: 640)
+        defer { DSOpenPopovers.open.reversed().forEach { $0.dismiss() }; UITestHelpers.tearDownWindow(win) }
+        win.makeKeyAndOrderFront(nil); await UITestHelpers.settle(host)
 
         func openLinkEditor() throws -> NSTextField {
             let ev = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
                 characters: "l", charactersIgnoringModifiers: "l", isARepeat: false, keyCode: 37))
-            if MeetOpenDialogs.handleKeyDown(ev) != nil { _ = win.performKeyEquivalent(with: ev) }
-            MeetUITestHelpers.drain(0.05)
-            return try XCTUnwrap(MeetUITestHelpers.findSubview(of: NSTextField.self, in: MeetOpenPopovers.open.last?.panel?.contentView))
+            if DSOpenDialogs.handleKeyDown(ev) != nil { _ = win.performKeyEquivalent(with: ev) }
+            UITestHelpers.drain(0.05)
+            return try XCTUnwrap(UITestHelpers.findSubview(of: NSTextField.self, in: DSOpenPopovers.open.last?.panel?.contentView))
         }
         func setURL(_ field: NSTextField, _ text: String) {
-            field.window?.makeFirstResponder(field); MeetUITestHelpers.drain(0.03)
+            field.window?.makeFirstResponder(field); UITestHelpers.drain(0.03)
             if let editor = field.currentEditor() as? NSTextView {
                 editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
                 editor.insertText(text, replacementRange: editor.selectedRange())
@@ -301,11 +301,11 @@ extension MeetingRecordingTests {
                 field.stringValue = text
                 NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
             }
-            MeetUITestHelpers.drain(0.05)
+            UITestHelpers.drain(0.05)
         }
         func closePopovers() {
-            MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }
-            host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain(0.05)
+            DSOpenPopovers.open.reversed().forEach { $0.dismiss() }
+            host.layoutSubtreeIfNeeded(); UITestHelpers.drain(0.05)
         }
 
         let otherMeeting = UUID(), promiseID = UUID(), spaceID = UUID()
@@ -320,7 +320,7 @@ extension MeetingRecordingTests {
         try await db.beginRecording(id, for: meeting, at: Date())
         try await db.attachRecording(id, recoveredStart: Date())
         try await waitFor { model.selectedID == RecordingNote.id(id) }
-        host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
+        host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
 
         let afterAttach = try openLinkEditor()
         XCTAssertEqual(afterAttach.stringValue, "https://example.com/before-recording")
@@ -337,8 +337,8 @@ extension MeetingRecordingTests {
     }
 
     func testRecordRetriesFailedIntentCleanupWithoutTakingAnotherOwnersLock() async throws {
-        let db = try MeetDatabase(url: nil)
-        let directory = try LocalCallsDirectory(root: root)
+        let db = try AppDatabase(url: nil)
+        let directory = try EngineDirectory(root: root)
         let devices = allowed
         var starts = 0
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
@@ -386,8 +386,8 @@ extension MeetingRecordingTests {
     }
 
     func testActivationReopensLibraryReconcilesCallsAndDoesNotStartCapture() async throws {
-        let db = try MeetDatabase(url: nil)
-        let directory = try LocalCallsDirectory(root: root)
+        let db = try AppDatabase(url: nil)
+        let directory = try EngineDirectory(root: root)
         let owner = try await MeetingStore.open(in: directory)
         let deleted = UUID(), saved = UUID()
         try await saveCall(in: owner, id: deleted, value: 2)
@@ -418,9 +418,9 @@ extension MeetingRecordingTests {
     }
 
     func testActivationAfterSchedulerFailureReleasesLibraryEvenWithOutstandingReader() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: settings())
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         var reader: MeetingStore?
         let work = Task {
@@ -445,8 +445,8 @@ extension MeetingRecordingTests {
     }
 
     func testLockedLibraryExplainsHowToRecoverBeforeAnyRecordingStarts() async throws {
-        let owner = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
-        let db = try MeetDatabase(url: nil)
+        let owner = try await MeetingStore.open(in: EngineDirectory(root: root))
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: settings())
         let work = Task { await controller.run() }
         defer { work.cancel() }
@@ -465,15 +465,15 @@ extension MeetingRecordingTests {
     }
 
     func testBusyEngineReleasesIntentAndLeavesExistingNotesAlone() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, _, _ in throw RecordingLock.Failure.busy })
         let task = Task { await controller.run(store: store) }
         defer { task.cancel() }
         try await waitFor { controller.canStart }
-        let id = await controller.start(MeetMeeting(event: meetingEvent("Blue", Date())))
+        let id = await controller.start(CalendarMeeting(event: meetingEvent("Blue", Date())))
         XCTAssertNil(id)
         XCTAssertTrue(controller.canStart)
         XCTAssertEqual(controller.problem, "Another recording is already in progress")
@@ -500,10 +500,10 @@ extension MeetingRecordingTests {
     }
 
     func testAlertCanRetryAnInterruptedRecordingWithoutACard() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let id = UUID(), event = meetingEvent("Lake", Date())
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         let writer = try await store.createRecording(id: id)
         _ = try await writer.accept(Array(repeating: 35, count: 2400), channel: .mic, startUS: 0)
         _ = try await writer.close(endUS: 100_000)
@@ -531,8 +531,8 @@ extension MeetingRecordingTests {
     }
 
     private func exerciseRetry(catalogFailure: Bool, persistent: Bool = false) async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }, capture: { _, store, id in
             let writer = try await store.createRecording(id: id)
@@ -545,7 +545,7 @@ extension MeetingRecordingTests {
         let task = Task { await controller.run(store: store, queue: queue) }
         defer { task.cancel() }
         try await waitFor { controller.canStart }
-        let start = await controller.start(MeetMeeting(event: meetingEvent("Blue", Date())))
+        let start = await controller.start(CalendarMeeting(event: meetingEvent("Blue", Date())))
         let id = try XCTUnwrap(start)
         let attempts = OSAllocatedUnfairLock(initialState: [ContinuousClock.Instant]())
         if catalogFailure {
@@ -570,7 +570,7 @@ extension MeetingRecordingTests {
         try await Task.sleep(for: .milliseconds(250))
         XCTAssertTrue(controller.canStart)
         if persistent {
-            let next = await controller.start(MeetMeeting(event: meetingEvent("Green", Date())))
+            let next = await controller.start(CalendarMeeting(event: meetingEvent("Green", Date())))
             let second = RecordingNote.id(try XCTUnwrap(next))
             await controller.stop()
             try await waitFor { try db.note(second)?.transcriptStatus == .ready }
@@ -618,7 +618,7 @@ extension MeetingRecordingTests {
     }
 
     func testImportedNoteUsesRecordingStopWhileAnalysisIsQueuedRunningOrFailed() async throws {
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let running = UUID(), queued = UUID(), failed = UUID()
         let cases: [(UUID, RunStatus, TimeInterval)] = [
             (running, .running, 1_700_000_000.25),
@@ -636,7 +636,7 @@ extension MeetingRecordingTests {
         let gate = RecognitionGate()
         let queue = ProcessingQueue(store: store, transcribe: { _, _ in try await gate.words() },
                                     diarize: { _, _, _ in [] })
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: settings())
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
@@ -650,7 +650,7 @@ extension MeetingRecordingTests {
             XCTAssertEqual(run.kind, .afterStop)
             XCTAssertEqual(run.status, status)
             XCTAssertEqual(try db.note(RecordingNote.id(id))?.start,
-                           MeetDatabase.timestamp(Date(timeIntervalSince1970: stop - 1)), status.rawValue)
+                           AppDatabase.timestamp(Date(timeIntervalSince1970: stop - 1)), status.rawValue)
         }
         work.cancel()
         await work.value
@@ -658,7 +658,7 @@ extension MeetingRecordingTests {
     }
 
     func testImportedNoteUsesFirstRecordingStopAndFallsBackToFilesForTrialsAndUnknownStops() async throws {
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let imported = UUID(), trial = UUID(), unknown = UUID()
         let before = Date().timeIntervalSince1970
         let writer = try await store.createRecording(id: imported)
@@ -678,10 +678,10 @@ extension MeetingRecordingTests {
             let dates = try call.tracks.flatMap(\.parts).compactMap {
                 try $0.file.resourceValues(forKeys: [.creationDateKey]).creationDate
             }
-            return MeetDatabase.timestamp(try XCTUnwrap(dates.min()))
+            return AppDatabase.timestamp(try XCTUnwrap(dates.min()))
         }
         let stop = 1_700_000_000.75
-        let start = MeetDatabase.timestamp(Date(timeIntervalSince1970: stop - 1.25))
+        let start = AppDatabase.timestamp(Date(timeIntervalSince1970: stop - 1.25))
         XCTAssertNotEqual(try earliest(recording), start)
         try await store.disk.db.write { db in
             try db.execute(sql: "UPDATE runs SET status='complete', stoppedAt=0")
@@ -692,7 +692,7 @@ extension MeetingRecordingTests {
                                arguments: [UUID().uuidString, imported.uuidString, status, time])
             }
         }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         for launch in 1...2 {
             if launch == 2 {
                 try await store.disk.db.write {
@@ -717,10 +717,10 @@ extension MeetingRecordingTests {
 
     func testReleaseExcludesMarkedSyntheticAndReconcilesOrdinaryCallsOnceWithoutCalendarLinks() async throws {
         let settings = try XCTUnwrap(RecordingSettings.live(bundleID: "io.darkdepot.meet", data: root.appending(path: "Meet")))
-        let catalog = try LocalCallsDirectory(root: root.appending(path: "LocalCalls"))
+        let catalog = try EngineDirectory(root: root.appending(path: "LocalCalls"))
         let source = try await MeetingStore.open(in: catalog)
         let tagged = UUID(), ordinary = UUID(), second = UUID(), removed = UUID(), probeID = UUID()
-        let probe = try LocalCallsDirectory(root: catalog.probes.appending(path: "00F-Call-Fiction"))
+        let probe = try EngineDirectory(root: catalog.probes.appending(path: "00F-Call-Fiction"))
         let isolated = try await MeetingStore.open(in: probe)
         try await saveCall(in: isolated, id: probeID, value: 7)
         try await isolated.close()
@@ -745,7 +745,7 @@ extension MeetingRecordingTests {
         }
         try await source.close()
 
-        let db = try MeetDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
         try await db.writer.write {
             try $0.execute(sql: "INSERT INTO deletedPlaudIDs(id,plaudID) VALUES (?,?)",
                            arguments: [RecordingNote.id(removed).uuidString, RecordingNote.source(removed)])
@@ -796,8 +796,8 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testDeletingImportedCallRemovesAudioOwnerNotesSearchAndMCPOnlyAfterCommit() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let id = UUID()
         let recording = try await saveCall(in: store, id: id, value: 7)
         let files = recording.tracks.flatMap(\.parts).map(\.file)
@@ -816,11 +816,11 @@ extension MeetingRecordingTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let lease = try AgentInstanceLock(directory: directory)
         let socket = try AgentSocketServer(lease: lease) { request in
-            guard request["operation"] as? String == "upcoming" else { throw MeetReadError.notFound }
+            guard request["operation"] as? String == "upcoming" else { throw CardReadError.notFound }
             return ["ok": true, "meetings": []]
         }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: directory)
+        let server = MCPServer(database: db, socketDirectory: directory)
         let args = ["meeting": card.uuidString]
         XCTAssertTrue(try XCTUnwrap(server.call("get_transcript", args)["text"] as? String).contains("Pinecone"))
         XCTAssertEqual(try db.appSearch("Pinecone").map(\.id), [card])
@@ -833,12 +833,12 @@ extension MeetingRecordingTests {
         XCTAssertEqual(try db.note(card), note)
         for file in files { XCTAssertTrue(FileManager.default.fileExists(atPath: file.path)) }
         try await db.writer.write { try $0.execute(sql: "DROP TRIGGER refuse_delete") }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.selectedID = card
         try await waitFor { model.selectedNote?.id == card }
         let page = NotePageScreen(model: model, note: try XCTUnwrap(model.selectedNote))
-        let bar = MeetWindowTopBar(copyTranscript: model.selectedTranscriptCopy, deleteRecording: page.deleteRecordingAction)
+        let bar = DSWindowTopBar(copyTranscript: model.selectedTranscriptCopy, deleteRecording: page.deleteRecordingAction)
         let action = try XCTUnwrap(bar.noteActions.first { $0.title == "Delete recording" })
         action.perform()
         XCTAssertEqual(model.pendingRecordingDeletion, .recording(id, linked: false))
@@ -853,7 +853,7 @@ extension MeetingRecordingTests {
         try await Task.detached {
             for method in ["get_meeting", "get_transcript"] {
                 XCTAssertThrowsError(try server.call(method, args)) {
-                    guard case MeetReadError.notFound = $0 else { return XCTFail("Unexpected error: \($0)") }
+                    guard case CardReadError.notFound = $0 else { return XCTFail("Unexpected error: \($0)") }
                 }
             }
         }.value
@@ -866,8 +866,8 @@ extension MeetingRecordingTests {
     }
 
     func testDeletionDuringRecognitionCancelsBeforeReturningAndNextRecordingCompletes() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let id = UUID(), next = UUID()
         let recording = try await saveCall(in: store, id: id, value: 1)
         let gate = RecognitionGate()
@@ -905,9 +905,9 @@ private extension RecognitionGate {
 
 extension MeetingRecordingTests {
     func testResetWaitsThroughPauseAndStopAndCannotRaceAnotherStart() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
-        let meeting = MeetMeeting(event: meetingEvent("Lemon", Date()))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
+        let meeting = CalendarMeeting(event: meetingEvent("Lemon", Date()))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }, capture: { _, store, id in
             let writer = try await store.createRecording(id: id)
@@ -952,8 +952,8 @@ extension MeetingRecordingTests {
     }
 
     func testResetIncludesUnlinkedEngineCallsAndProtectsStandEvenAcrossRelaunch() async throws {
-        let db = try MeetDatabase(url: root.appending(path: "test.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: root.appending(path: "test.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let id = UUID(), missing = UUID(), stand = UUID()
         let saved = try await saveCall(in: store, id: id, value: 5)
         let other = try await saveCall(in: store, id: stand, value: 6)
@@ -976,7 +976,7 @@ extension MeetingRecordingTests {
         work.cancel()
         await work.value
         try await store.close()
-        let reopened = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let reopened = try await MeetingStore.open(in: EngineDirectory(root: root))
         let second = MeetingRecording(database: db, settings: settings())
         let restart = Task { await second.run(store: reopened) }
         defer { restart.cancel() }
@@ -992,9 +992,9 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testLaunchFinishesEveryTombstoneBeforeProcessingEvenIfOneDeleteFails() async throws {
-        let directory = try LocalCallsDirectory(root: root)
+        let directory = try EngineDirectory(root: root)
         let url = root.appending(path: "test.sqlite")
-        let db = try MeetDatabase(url: url)
+        let db = try AppDatabase(url: url)
         let store = try await MeetingStore.open(in: directory)
         let first = UUID(), second = UUID()
         for id in [first, second] {
@@ -1012,7 +1012,7 @@ extension MeetingRecordingTests {
         try await store.close()
         for launch in 1...2 {
             let reopened = try await MeetingStore.open(in: directory)
-            let database = try MeetDatabase(url: url)
+            let database = try AppDatabase(url: url)
             let controller = MeetingRecording(database: database, settings: settings())
             let queue = ProcessingQueue(store: reopened, transcribe: { _, _ in
                 XCTFail("Deleted recording reached recognition")
@@ -1040,12 +1040,12 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testCalendarMenuDeletesOnlySelectedCallAndKeepsNotesWithSurvivingCard() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let event = meetingEvent("Gold", Date().addingTimeInterval(-3600))
         let first = UUID(), last = UUID()
         for (id, offset) in [(first, 0.0), (last, 60)] {
-            try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start.addingTimeInterval(offset))
+            try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start.addingTimeInterval(offset))
             try await saveCall(in: store, id: id, value: 21)
             try await db.attachRecording(id)
             try db.notesModel.setBody(id == first ? "First" : "Last", for: RecordingNote.id(id))
@@ -1054,7 +1054,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.selectedID = try db.openMeeting(event)
         try await waitFor { model.selectedNote?.id == RecordingNote.id(last) }
@@ -1080,7 +1080,7 @@ extension MeetingRecordingTests {
 extension MeetingRecordingTests {
     func testFloatingWarningsFollowTheSourceAndLeaveTheCapsuleInPlace() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         var captured: FixtureCall?
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }) { _, store, id in
@@ -1091,7 +1091,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run() }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController(visibleFrame: { NSRect(x: -8000, y: -8000, width: 800, height: 600) })
         overlay.connect(model: model) { XCTFail("Warnings must not open Meet") }
@@ -1128,14 +1128,14 @@ extension MeetingRecordingTests {
 
     func testPanelFollowsWindowlessCaptureThroughPauseAndStop() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
         let work = Task { await controller.run() }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         // Headless test processes have no NSScreen. Exercise a real panel offscreen.
         let overlay = RecordingPanelController(visibleFrame: { NSRect(x: -8000, y: -8000, width: 800, height: 600) })
@@ -1180,11 +1180,11 @@ extension MeetingRecordingTests {
         let early = peopleEvent("Early", start, participants: guest)
         let late = peopleEvent("Late", start.addingTimeInterval(120), participants: guest)
         let hint = CallHint(application: MicrophoneApplication(bundleID: "us.zoom.xos", name: "Zoom"))
-        XCTAssertEqual(MeetModel.panelPlate(question: true, reminders: [late, early], hints: [hint]), .question)
-        XCTAssertEqual(MeetModel.panelPlate(question: false, reminders: [late, early], hints: [hint]), .reminder(early))
-        XCTAssertEqual(MeetModel.panelPlate(question: false, reminders: [late], hints: [hint]), .reminder(late))
-        XCTAssertEqual(MeetModel.panelPlate(question: false, reminders: [], hints: [hint]), .hint(hint))
-        XCTAssertNil(MeetModel.panelPlate(question: false, reminders: [], hints: []))
+        XCTAssertEqual(AppModel.panelPlate(question: true, reminders: [late, early], hints: [hint]), .question)
+        XCTAssertEqual(AppModel.panelPlate(question: false, reminders: [late, early], hints: [hint]), .reminder(early))
+        XCTAssertEqual(AppModel.panelPlate(question: false, reminders: [late], hints: [hint]), .reminder(late))
+        XCTAssertEqual(AppModel.panelPlate(question: false, reminders: [], hints: [hint]), .hint(hint))
+        XCTAssertNil(AppModel.panelPlate(question: false, reminders: [], hints: []))
     }
 
     func testCrossOnEachPlateOpensTheNextAndACallCrossLastsUntilTheMicrophoneIsReleased() async throws {
@@ -1233,7 +1233,7 @@ extension MeetingRecordingTests {
 
     func testReminderRecordsItsOwnMeetingWithoutAMainWindow() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
@@ -1246,7 +1246,7 @@ extension MeetingRecordingTests {
         let target = peopleEvent("Weekly", clock.now.addingTimeInterval(60), participants: guest)
         let source = FakeCalendarSource(events: [target, nearby])
         let calendars = CalendarModel(source: source, preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         var opens = 0
@@ -1280,8 +1280,8 @@ extension MeetingRecordingTests {
 
     func testReminderMenuPreservesPausedCallThenStopAndRecordSavesBothTracksAndProcesses() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         var starts: [UUID] = []
         var instant = SuspendingClock.Instant.now
@@ -1311,7 +1311,7 @@ extension MeetingRecordingTests {
         let event = peopleEvent("Design", clock.now.addingTimeInterval(1200), participants: [person("reed@example.test")])
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         model.record(callApp: "Telegram")
@@ -1372,7 +1372,7 @@ extension MeetingRecordingTests {
 
     func testReminderReportsStartFailureWithNoMainWindow() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         var devices = allowed
         devices.microphoneAccess = .denied
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
@@ -1384,7 +1384,7 @@ extension MeetingRecordingTests {
         let event = peopleEvent("Design", clock.now, participants: [person("reed@example.test")])
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.configureMeetings(calendars)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
@@ -1406,9 +1406,9 @@ extension MeetingRecordingTests {
     }
 
     func testReminderStartsNextMeetingAfterClosingWithAudioLossAndPreservesWarning() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }) { _, store, id in
             let writer = try await store.createRecording(id: id)
             _ = try await writer.accept(Array(repeating: 90, count: 2400), channel: .mic, startUS: 0)
@@ -1422,7 +1422,7 @@ extension MeetingRecordingTests {
         let event = peopleEvent("Design", clock.now, participants: [person("reed@example.test")])
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.configureMeetings(calendars)
         await calendars.refresh()
@@ -1441,7 +1441,7 @@ extension MeetingRecordingTests {
     }
 
     func testReminderNeverReplacesAnUnsavedRecording() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         var starts = 0
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }) { _, store, id in
@@ -1459,7 +1459,7 @@ extension MeetingRecordingTests {
         let next = peopleEvent("Design", clock.now.addingTimeInterval(1200), participants: guest)
         let calendars = CalendarModel(source: FakeCalendarSource(events: [first, next]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         await calendars.refresh()
@@ -1499,7 +1499,7 @@ extension MeetingRecordingTests {
     }
 
     func testRecordingNotesDismissPromiseDialogsAndKeepUnfinishedDrafts() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
@@ -1561,7 +1561,7 @@ extension MeetingRecordingTests {
     }
 
     func testCapsuleOpensNotesOfActiveRecordingAfterNavigatingAway() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices },
                                           capture: { _, store, id in FixtureCall(writer: try await store.createRecording(id: id)) })
@@ -1596,8 +1596,8 @@ extension MeetingRecordingTests {
     }
 
     func testNewRecordingWithoutWindowReservesStartAtTapAndStopsInTheSameSession() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         var starts = 0
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }) { _, store, id in
@@ -1618,14 +1618,14 @@ extension MeetingRecordingTests {
         let source = MeetingTestSource([second, first])
         let clock = FakeCalendarClock(calendarDate("2026-11-10T14:10:00Z"))
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         func menu() throws -> String {
-            try renderedScreenText(VStack { MeetRecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
+            try renderedScreenText(VStack { RecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
         }
         func toolbar() throws -> String {
-            try renderedScreenText(MeetMeetingsToolbar(model: model).frame(width: 720))
+            try renderedScreenText(DSMeetingsToolbar(model: model).frame(width: 720))
         }
         let idle = try menu()
         for title in ["New recording", "Open Since", "Quit Since"] { XCTAssertTrue(idle.contains(title), title) }
@@ -1640,7 +1640,7 @@ extension MeetingRecordingTests {
         XCTAssertTrue(paused)
         XCTAssertFalse(controller.canRequestRecording)
         model.record()
-        model.record(MeetMeeting(event: second))
+        model.record(CalendarMeeting(event: second))
         clock.now = calendarDate("2026-11-10T14:50:00Z")
         await source.releaseRead()
         try await waitFor { model.selectedNote?.recording?.transcriptStatus == .recording && !controller.busy }
@@ -1684,8 +1684,8 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testContinuationUsesOriginalNotesBlocksDeletionAndRebuildsBothPartsInSession() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), request: { devices }) { _, store, id in
             let writer = try await store.createRecording(id: id)
@@ -1744,9 +1744,9 @@ extension MeetingRecordingTests {
         _ = try await writer.close(endUS: 100_000)
     }
 
-    private func pending(_ db: MeetDatabase, store: MeetingStore, event: CalendarEvent) async throws -> RecordingContinuation {
+    private func pending(_ db: AppDatabase, store: MeetingStore, event: CalendarEvent) async throws -> RecordingContinuation {
         let link = RecordingContinuation(id: UUID(), original: UUID(), offsetUS: 100_000, gapUS: 180_000_000)
-        let meeting = MeetMeeting(event: event)
+        let meeting = CalendarMeeting(event: event)
         try await db.beginRecording(link.original, for: meeting, at: event.start)
         try await savedPart(link.original, in: store)
         try await db.attachRecording(link.original)
@@ -1759,8 +1759,8 @@ extension MeetingRecordingTests {
             let folder = root.appending(path: UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let path = folder.appending(path: "meet.sqlite")
-            let db = try MeetDatabase(url: path)
-            let dir = try LocalCallsDirectory(root: folder.appending(path: "audio"))
+            let db = try AppDatabase(url: path)
+            let dir = try EngineDirectory(root: folder.appending(path: "audio"))
             let seed = try await MeetingStore.open(in: dir)
             let link = try await self.pending(db, store: seed, event: meetingEvent("Blue", Date()))
             try await savedPart(link.id, in: seed)
@@ -1773,7 +1773,7 @@ extension MeetingRecordingTests {
             try await seed.close()
             try db.writer.close()
 
-            let reopened = try MeetDatabase(url: path)
+            let reopened = try AppDatabase(url: path)
             let store = try await MeetingStore.open(in: dir, continuations: [link.id])
             let controller = MeetingRecording(database: reopened, settings: settings())
             let counts = OSAllocatedUnfairLock(initialState: [Int]())
@@ -1808,8 +1808,8 @@ extension MeetingRecordingTests {
 
     func testContinuationWithoutAudioReleasesSourceOnLaunchAndRecoversRealFragments() async throws {
         for state in ["absent", "empty", "audio"] {
-            let db = try MeetDatabase(url: nil)
-            let dir = try LocalCallsDirectory(root: root.appending(path: state))
+            let db = try AppDatabase(url: nil)
+            let dir = try EngineDirectory(root: root.appending(path: state))
             let lastSound = Date().addingTimeInterval(-21 * 60)
             func interrupt() async throws -> RecordingContinuation {
                 let seed = try await MeetingStore.open(in: dir)
@@ -1866,10 +1866,10 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testContinuationFailedStartDropsIntentAndUnblocksLatestLocalNoteEvenWithNewerPlaud() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let event = meetingEvent("Amber", Date().addingTimeInterval(-3600))
-        let meeting = MeetMeeting(event: event)
+        let meeting = CalendarMeeting(event: event)
         let remote = try PlaudRecording(id: "plaud", name: "Field", start: event.start.addingTimeInterval(120), duration: 15)
         let imported = try XCTUnwrap(db.save(recording: remote, transcript: "Imported"))
         try await db.link(noteID: imported.id, to: event)
@@ -1926,8 +1926,8 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testContinuationOfExplicitCallSurvivesCaptureFailureAfterAudioWithoutCalendarOrExtraNote() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let original = UUID()
         try await db.beginRecording(original, for: nil, at: Date(), callApp: "Fixture")
         try await db.attachRecording(original)
@@ -1960,8 +1960,8 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testContinuationStartsDuringPendingJoinAndKeepsBothDividersInOrder() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let event = meetingEvent("Cobalt", Date())
         let link = try await pending(db, store: store, event: event)
         try await savedPart(link.id, in: store)
@@ -1984,11 +1984,11 @@ extension MeetingRecordingTests {
         let task = Task { await controller.run(store: store, queue: queue) }
         defer { task.cancel() }
         try await waitFor { controller.canStart && controller.problem != nil }
-        let started = await controller.start(at: Date().addingTimeInterval(300), callApp: nil) { MeetMeeting(event: event) }
+        let started = await controller.start(at: Date().addingTimeInterval(300), callApp: nil) { CalendarMeeting(event: event) }
         let third = try XCTUnwrap(started)
         XCTAssertEqual(controller.activeNoteID, RecordingNote.id(link.original))
         await controller.stop()
-        let denied = await controller.start(MeetMeeting(event: event))
+        let denied = await controller.start(CalendarMeeting(event: event))
         XCTAssertNil(denied)
         XCTAssertEqual(starts, 2)
         let pending = try await db.recordingContinuations()
@@ -2016,8 +2016,8 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     func testContinueKeepsWatchingTheCallAppWhenAnotherAppAlsoHoldsTheMicrophone() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let telegram = MicrophoneApplication(bundleID: "ru.keepcoder.Telegram", name: "Telegram")
         let other = MicrophoneApplication(bundleID: "test.audio", name: "Audio")
@@ -2045,7 +2045,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.record(application: telegram)
         try await waitFor { finished && !controller.busy }
@@ -2072,8 +2072,8 @@ extension MeetingRecordingTests {
 
     func testCallEndDeadlineStopsBothTracksAndPanelContinuesIntoSameNoteAfterThreeMinutes() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let start = SuspendingClock.Instant.now
         var instant = start
@@ -2104,7 +2104,7 @@ extension MeetingRecordingTests {
         defer { work.cancel() }
         try await waitFor { controller.canStart }
         var date = Date()
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), now: { date }, recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
         overlay.connect(model: model) { XCTFail("Call controls must not activate Meet") }
@@ -2137,7 +2137,7 @@ extension MeetingRecordingTests {
             let saved = try await store.samples(first, channel: channel, range: Span(0, 100_000)!)
             XCTAssertEqual(saved, Array(repeating: channel == .mic ? 71 : 86, count: 2400))
         }
-        let menu = try renderedScreenText(VStack { MeetRecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
+        let menu = try renderedScreenText(VStack { RecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
         for label in ["New recording", "Open Since", "Quit Since"] { XCTAssertTrue(menu.contains(label), menu) }
         XCTAssertFalse(menu.contains("Continue") || menu.contains("Recording stopped"), menu)
         try await waitFor { model.selectedNote?.id == RecordingNote.id(first) }
@@ -2166,8 +2166,8 @@ extension MeetingRecordingTests {
 extension MeetingRecordingTests {
     func testCallEndPanelKeepResumeStopAndRemovalOfContinueOnDeletionResetOrNewStart() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         var instant = SuspendingClock.Instant.now
         var fixture: FixtureCall?
@@ -2184,11 +2184,11 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
         overlay.connect(model: model) { XCTFail("Unexpected Open Meet") }
-        let meeting = MeetMeeting(event: meetingEvent("Weekly sync", Date()))
+        let meeting = CalendarMeeting(event: meetingEvent("Weekly sync", Date()))
         let started = await controller.start(meeting)
         let first = try XCTUnwrap(started)
         await controller.togglePause()
@@ -2201,7 +2201,7 @@ extension MeetingRecordingTests {
         func checkRemoved(_ old: UUID) throws {
             XCTAssertNil(controller.stoppedCall)
             XCTAssertNil(model.callEndPlate)
-            let menu = try renderedScreenText(VStack { MeetRecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
+            let menu = try renderedScreenText(VStack { RecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
             XCTAssertFalse(menu.contains("Continue") || menu.contains("Recording stopped"), menu)
             model.continueRecording(old)
             XCTAssertNil(controller.activeID)
@@ -2285,8 +2285,8 @@ extension MeetingRecordingTests {
             (0, .applications([zoom])), (2, .applications([zoom, telegram])), (9, .applications([zoom, telegram]))
         ]
         var finished = false
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let controller = MeetingRecording(database: db, settings: settings(), now: { instant }, microphoneUpdates: {
             AsyncStream(unfolding: {
@@ -2303,7 +2303,7 @@ extension MeetingRecordingTests {
         let queue = ProcessingQueue(store: store, transcribe: { _, _ in ([], 0) }, diarize: { _, _, _ in [] })
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         controller.observeCallHints()
         try await waitFor { controller.canStart && finished }
@@ -2328,11 +2328,11 @@ extension MeetingRecordingTests {
 extension MeetingRecordingTests {
     func testCallHintPanelDisappearsWithoutATapOnlyAfterEightObservedSeconds() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let start = SuspendingClock.Instant.now
         var instant = start
         let controller = MeetingRecording(database: db, settings: settings(), now: { instant })
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
         overlay.connect(model: model) { XCTFail("A hint must not activate Meet") }
@@ -2367,11 +2367,11 @@ extension MeetingRecordingTests {
 
 extension MeetingRecordingTests {
     private func withIdleMicrophone(
-        _ body: (MeetModel, MeetingRecording, (_ second: Int, _ apps: Set<MicrophoneApplication>) -> Void) async throws -> Void
+        _ body: (AppModel, MeetingRecording, (_ second: Int, _ apps: Set<MicrophoneApplication>) -> Void) async throws -> Void
     ) async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let start = SuspendingClock.Instant.now
         var instant = start
@@ -2386,7 +2386,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt,
                               now: { calendarDate("2026-12-18T14:07:00Z") }, recordings: controller)
         try await body(model, controller) { second, apps in
@@ -2528,7 +2528,7 @@ extension MeetingRecordingTests {
             let item = try XCTUnwrap(model.continueMenuItem(for: second))
             XCTAssertEqual(item.title, "Continue")
             XCTAssertTrue(item.enabled)
-            let menu = try renderedScreenText(VStack { MeetRecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
+            let menu = try renderedScreenText(VStack { RecordingMenu(model: model) }.buttonStyle(.plain).frame(width: 220))
             XCTAssertFalse(menu.contains("Continue"), menu)
             item.perform()
             try await waitFor { controller.activeID != nil && !controller.busy }
@@ -2571,7 +2571,7 @@ extension MeetingRecordingTests {
             XCTAssertEqual(NoteDateLine.text(note, model: model), "Dec 18 · 14:07")
             // PDF rendering skips the native scroll views around these two columns.
             let text = try renderedScreenText(NoteScreen(model: model, note: note)
-                .environment(\.meetNativeControls, false).frame(width: 700, height: 800))
+                .environment(\.dsNativeControls, false).frame(width: 700, height: 800))
             for label in ["Telegram call", "Transcript", "Recording"] { XCTAssertTrue(text.contains(label), text) }
             let properties = try renderedScreenText(NotePageScreen(model: model, note: note).sidebar)
             for label in ["Date", "App", "Telegram", "This Mac"] {
@@ -2705,10 +2705,10 @@ actor GatedQuitCall: MeetingCapture {
 }
 
 @MainActor struct RecordingQuitTestHarness {
-    let db: MeetDatabase
+    let db: AppDatabase
     let store: MeetingStore
     let controller: MeetingRecording
-    let model: MeetModel
+    let model: AppModel
     let presenter: RecordingQuitSpyPresenter
     let calls: () -> [GatedQuitCall]
     let work: Task<Void, Never>
@@ -2725,8 +2725,8 @@ actor GatedQuitCall: MeetingCapture {
         defaults: UserDefaults,
         requestOverride: (() async -> RecordingDevices)? = nil
     ) async throws -> Self {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let settings = RecordingSettings(
             root: root,
             preferences: RecordingPreferences(defaults: defaults),
@@ -2755,7 +2755,7 @@ actor GatedQuitCall: MeetingCapture {
         }
         XCTAssertTrue(controller.canStart, "Timed out waiting for recording controller to start")
         let presenter = RecordingQuitSpyPresenter()
-        let model = MeetModel(
+        let model = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(db),
             preferences: MemoryFeedPreferences(.distantPast),
@@ -2813,7 +2813,7 @@ extension MeetingRecordingTests {
         let h = try await makeQuitHarness()
         let (store, controller, model, presenter, calls, work) = (h.store, h.controller, h.model, h.presenter, h.calls, h.work)
         defer { work.cancel() }
-        let started = await controller.start(MeetMeeting(event: meetingEvent("River", Date())))
+        let started = await controller.start(CalendarMeeting(event: meetingEvent("River", Date())))
         let id = try XCTUnwrap(started)
         let call = try XCTUnwrap(calls().last)
 
@@ -2880,7 +2880,7 @@ extension MeetingRecordingTests {
         let h = try await makeQuitHarness()
         let (store, controller, model, presenter, calls, work) = (h.store, h.controller, h.model, h.presenter, h.calls, h.work)
         defer { work.cancel() }
-        let started = await controller.start(MeetMeeting(event: meetingEvent("Lake", Date())))
+        let started = await controller.start(CalendarMeeting(event: meetingEvent("Lake", Date())))
         let id = try XCTUnwrap(started)
         let call = try XCTUnwrap(calls().last)
         await call.failNextStop()
@@ -2915,7 +2915,7 @@ extension MeetingRecordingTests {
         defer { work.cancel() }
 
         // 1. In-flight stop fails -> quit waits without prompt, then cancels termination with standard message.
-        let started = await controller.start(MeetMeeting(event: meetingEvent("Cove", Date())))
+        let started = await controller.start(CalendarMeeting(event: meetingEvent("Cove", Date())))
         let id = try XCTUnwrap(started)
         let call = try XCTUnwrap(calls().last)
         await call.holdNextStop(fail: true)
@@ -2971,7 +2971,7 @@ extension MeetingRecordingTests {
         let h = try await makeQuitHarness()
         let (store, controller, model, presenter, work) = (h.store, h.controller, h.model, h.presenter, h.work)
         defer { work.cancel() }
-        let started = await controller.start(MeetMeeting(event: meetingEvent("Pine", Date())))
+        let started = await controller.start(CalendarMeeting(event: meetingEvent("Pine", Date())))
         _ = try XCTUnwrap(started)
 
         var replies: [Bool] = []
@@ -2998,7 +2998,7 @@ extension MeetingRecordingTests {
 
         // 1. Start succeeds -> quit waits in .starting, then opens the normal confirmation prompt;
         // Cancel leaves the newly started recording uninterrupted.
-        let firstStart = Task { await h.controller.start(MeetMeeting(event: meetingEvent("Spruce", Date()))) }
+        let firstStart = Task { await h.controller.start(CalendarMeeting(event: meetingEvent("Spruce", Date()))) }
         try await waitFor { h.controller.busy && h.controller.activeID == nil && releaseStart != nil }
 
         var cancelReplies: [Bool] = []
@@ -3034,7 +3034,7 @@ extension MeetingRecordingTests {
         XCTAssertNil(h.controller.activeID)
 
         // 2. Start succeeds -> confirming "Stop and quit" stops and saves the recording, then quits.
-        let secondStart = Task { await h.controller.start(MeetMeeting(event: meetingEvent("Birch", Date()))) }
+        let secondStart = Task { await h.controller.start(CalendarMeeting(event: meetingEvent("Birch", Date()))) }
         try await waitFor { h.controller.busy && h.controller.activeID == nil && releaseStart != nil }
 
         var confirmReplies: [Bool] = []
@@ -3067,7 +3067,7 @@ extension MeetingRecordingTests {
         }
         defer { h.work.cancel() }
 
-        let startTask = Task { await h.controller.start(MeetMeeting(event: meetingEvent("Alder", Date()))) }
+        let startTask = Task { await h.controller.start(CalendarMeeting(event: meetingEvent("Alder", Date()))) }
         try await waitFor { h.controller.busy && h.controller.activeID == nil && releaseStart != nil }
 
         var replies: [Bool] = []
@@ -3142,11 +3142,11 @@ extension MeetingRecordingTests {
         }
         let pill = RecordingPill(progress: .init(elapsedUS: 4_512_000_000, paused: true), pause: {}, stop: {})
         XCTAssertEqual(pill.time, "1:15:12")
-        XCTAssertTrue(MeetUITestHelpers.viewTreeDump(pill.body).contains("Paused 1:15:12"))
+        XCTAssertTrue(UITestHelpers.viewTreeDump(pill.body).contains("Paused 1:15:12"))
     }
 
     func testRecordingControlsShowStartingOnlyWhenStartingNotWhenStoppingContinuation() async throws {
-        let db = try MeetDatabase(url: nil), store = try await MeetingStore.open(in: LocalCallsDirectory(root: root)), devices = allowed
+        let db = try AppDatabase(url: nil), store = try await MeetingStore.open(in: EngineDirectory(root: root)), devices = allowed
         var hold = true, entered = false, gate: CheckedContinuation<Void, Never>?
         let controller = MeetingRecording(database: db, settings: settings(), request: {
             if hold { entered = true; await withCheckedContinuation { gate = $0 } }
@@ -3159,13 +3159,13 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: ProcessingQueue(store: store, transcribe: { _, _ in ([], 0) }, diarize: { _, _, _ in [] })) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let event = MeetMeeting(event: meetingEvent("River", Date()))
+        let event = CalendarMeeting(event: meetingEvent("River", Date()))
 
         let firstStart = Task { await controller.start(event) }
         try await waitFor { entered }
         let starting = RecordingControls(controller: controller, showInWindow: true)
         XCTAssertGreaterThan(NSHostingView(rootView: starting).fittingSize.height, 0)
-        XCTAssertTrue(MeetUITestHelpers.viewTreeDump(starting.body).contains("Starting recording…"))
+        XCTAssertTrue(UITestHelpers.viewTreeDump(starting.body).contains("Starting recording…"))
         hold = false; gate?.resume(); gate = nil
         let first = await firstStart.value; _ = try XCTUnwrap(first)
         await controller.stop(); try await waitFor { controller.canStart }
@@ -3192,8 +3192,8 @@ extension MeetingRecordingTests {
 extension MeetingRecordingTests {
     func testStopAutomaticallyOffKeepsSilenceQuestionAndTurningItOnGivesAFullMinute() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         var instant = SuspendingClock.Instant.now
         let settings = settings()
@@ -3206,7 +3206,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let started = await controller.start(at: Date(), callApp: nil) { nil }
         let id = try XCTUnwrap(started)
@@ -3266,8 +3266,8 @@ extension MeetingRecordingTests {
 
     func testStopAutomaticallyOffKeepsCallEndedQuestionUntilAnsweredEvenWithoutCallDetection() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let devices = allowed
         let start = SuspendingClock.Instant.now
         var instant = start
@@ -3292,7 +3292,7 @@ extension MeetingRecordingTests {
         let work = Task { await controller.run(store: store, queue: queue) }
         defer { work.cancel() }
         try await waitFor { controller.canStart }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.record(application: app)
         try await waitFor { controller.question != nil && !controller.busy }
@@ -3320,7 +3320,7 @@ extension MeetingRecordingTests {
 
     func testEachNotificationSwitchHidesOnlyItsOwnPlateAtOnce() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let start = SuspendingClock.Instant.now
         var instant = start
         let controller = MeetingRecording(database: db, settings: settings(), now: { instant })
@@ -3329,7 +3329,7 @@ extension MeetingRecordingTests {
         let target = peopleEvent("Weekly", clock.now.addingTimeInterval(60), participants: [person("reed@example.test")])
         let calendars = CalendarModel(source: FakeCalendarSource(events: [target]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
@@ -3382,7 +3382,7 @@ extension MeetingRecordingTests {
         let target = peopleEvent("Weekly", clock.now.addingTimeInterval(60), participants: [person("reed@example.test")])
         let calendars = CalendarModel(source: FakeCalendarSource(events: [target]),
                                       preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: clock)
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .failure(CocoaError(.fileReadCorruptFile)),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .failure(CocoaError(.fileReadCorruptFile)),
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now },
                               recordingSettings: page)
         model.configureMeetings(calendars)

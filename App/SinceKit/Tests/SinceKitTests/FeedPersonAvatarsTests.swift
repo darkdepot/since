@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// Feed and Coming up avatars come from People: the linked person's palette color,
 /// photo and initials; a click on the avatar opens the person, the row opens the meeting.
@@ -25,7 +25,7 @@ final class FeedPersonAvatarsTests: XCTestCase {
     /// Regression: after renaming a person, a stored meeting outside the calendar window
     /// still carried the old calendar name and its avatar fell back to a plain name.
     func testRenamedPersonKeepsTheAvatarOnAStoredMeetingOutsideTheWindow() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = calendarDate("2026-11-10T12:00:00Z")
         let old = peopleEvent("old-sync", calendarDate("2026-10-01T09:00:00Z"), title: "Old sync",
                               participants: [person("anna@acme.com", "Anya (Acme)"), person("nolan@quarry.test", "Nolan", organizer: true)])
@@ -40,7 +40,7 @@ final class FeedPersonAvatarsTests: XCTestCase {
         for _ in 0..<100 where store.person(id: anna.id)?.name != "Anna Porter" || store.participants(forCard: meeting.id).isEmpty {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let link = MeetParticipantLink(participants: store.participants(forCard:)) { _ in }
+        let link = DSParticipantLink(participants: store.participants(forCard:)) { _ in }
         let avatars = link.avatars(card: meeting.id, names: meeting.attendees)
         XCTAssertEqual(avatars.people.map { $0?.email }, ["nolan@quarry.test", "anna@acme.com"], "Organizer first, then by name")
         XCTAssertEqual(avatars.names, ["Nolan", "Anna Porter"], "The renamed person keeps the avatar under the new name")
@@ -50,7 +50,7 @@ final class FeedPersonAvatarsTests: XCTestCase {
     func testAvatarOrderDoesNotFollowEventKitGuestOrder() async throws {
         XCTAssertEqual(CalendarEvent.stableAttendees(["vladislav@x.io", "Katya H", " ", "julia B", "Anastasiia K"]),
                        ["Anastasiia K", "julia B", "Katya H", "vladislav@x.io"])
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         _ = try db.savePerson(email: "b@x.io", PersonChanges(name: "Boris"))
         _ = try db.savePerson(email: "a@x.io", PersonChanges(name: "Alla"))
         _ = try db.savePerson(email: "c@x.io", PersonChanges(name: "Clara"))
@@ -67,23 +67,23 @@ final class FeedPersonAvatarsTests: XCTestCase {
     }
 
     func testRowAvatarTakesColorAndInitialsFromThePerson() throws {
-        let stack = MeetAvatarStack(names: ["nolan vance", "Room 5"], compact: true, people: [nolan, nil])
+        let stack = DSAvatarStack(names: ["nolan vance", "Room 5"], compact: true, people: [nolan, nil])
         XCTAssertEqual(stack.visible.map(\.person), [nolan, nil])
         XCTAssertEqual(stack.visible.map(\.label), ["Nolan Vance", "Room 5"], "Tooltip and label use the person's name")
         // The row draws the person's palette color and initial (one letter at 20 pt).
-        let link = MeetParticipantLink(participants: { [nolan] id in id == self.card ? [nolan] : [] }) { _ in }
-        let row = MeetNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance", "Room 5"], cardID: card)
-            .environment(\.meetParticipantLink, link)
+        let link = DSParticipantLink(participants: { [nolan] id in id == self.card ? [nolan] : [] }) { _ in }
+        let row = DSNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance", "Room 5"], cardID: card)
+            .environment(\.dsParticipantLink, link)
         for scheme in [ColorScheme.light, .dark] {
             let shot = try render(row, scheme)
             XCTAssertTrue(shot.text.contains("N"), "Person initial: \(shot.text)")
             XCTAssertFalse(shot.text.contains("NV"), "A 20 pt avatar holds one letter: \(shot.text)")
             let frame = try XCTUnwrap(shot.frames["avatar-0"], "Live avatar is measured: \(shot.frames.keys.sorted())")
-            XCTAssertEqual(frame.width, MeetHomeMetrics.avatar, accuracy: 0.5, "Avatar size is unchanged")
+            XCTAssertEqual(frame.width, DSHomeMetrics.avatar, accuracy: 0.5, "Avatar size is unchanged")
             let slot = try XCTUnwrap(shot.frames["note-row-avatars"])
             XCTAssertEqual(frame.minX, slot.minX, accuracy: 0.5, "Live stack sits in the row's avatar slot")
             let actual = try pixel(shot.bitmap, CGPoint(x: frame.midX, y: frame.maxY - 3.5))
-            let hex = MeetAvatarPalette.hex[MeetAvatarPalette.index(for: nolan.colorKey)]
+            let hex = DSAvatarPalette.hex[DSAvatarPalette.index(for: nolan.colorKey)]
             let expected = try reference(hex)
             for (value, target) in zip([actual.redComponent, actual.greenComponent, actual.blueComponent],
                                        [expected.redComponent, expected.greenComponent, expected.blueComponent]) {
@@ -95,9 +95,9 @@ final class FeedPersonAvatarsTests: XCTestCase {
     func testAvatarOpensPersonAndRowOpensMeeting() async throws {
         var opened: [UUID] = []
         var meetingOpened = 0
-        let link = MeetParticipantLink(participants: { [nolan] id in id == self.card ? [nolan] : [] }) { opened.append($0.id) }
-        let row = MeetNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance", "Room 5"], cardID: card) { meetingOpened += 1 }
-            .environment(\.meetParticipantLink, link).frame(width: 700)
+        let link = DSParticipantLink(participants: { [nolan] id in id == self.card ? [nolan] : [] }) { opened.append($0.id) }
+        let row = DSNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance", "Room 5"], cardID: card) { meetingOpened += 1 }
+            .environment(\.dsParticipantLink, link).frame(width: 700)
         let (window, host) = mount(row)
         defer { window.close() }
         await settle(host)
@@ -120,9 +120,9 @@ final class FeedPersonAvatarsTests: XCTestCase {
     }
 
     func testRowWithoutLinkedPeopleKeepsTheOldInertStack() throws {
-        let link = MeetParticipantLink(participants: { _ in [] }) { _ in XCTFail("Nothing to open") }
-        let row = MeetNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance"], cardID: card)
-            .environment(\.meetParticipantLink, link)
+        let link = DSParticipantLink(participants: { _ in [] }) { _ in XCTFail("Nothing to open") }
+        let row = DSNoteRow(title: "Partner sync", time: "14:00", attendees: ["Nolan Vance"], cardID: card)
+            .environment(\.dsParticipantLink, link)
         let shot = try render(row, .light)
         XCTAssertNil(shot.frames["slot-avatar-0"], "No layout slot without a linked person")
         XCTAssertNotNil(shot.frames["avatar-0"])
@@ -133,7 +133,7 @@ final class FeedPersonAvatarsTests: XCTestCase {
         let event = CalendarEvent(calendarItemExternalID: "x1", calendarID: "c", calendarTitle: "Work", title: "Sync",
                                   start: Date(timeIntervalSince1970: 0), end: Date(timeIntervalSince1970: 3600),
                                   attendees: ["Anya (Acme)"], participants: [CalendarParticipant(email: "anna@acme.com", name: "Anya (Acme)")])
-        let link = MeetParticipantLink(participants: { [anna] id in id == event.meetingID ? [anna] : [] }) { _ in }
+        let link = DSParticipantLink(participants: { [anna] id in id == event.meetingID ? [anna] : [] }) { _ in }
         let avatars = link.avatars(card: event.meetingID, names: event.attendees)
         XCTAssertEqual(avatars.people, [anna])
         XCTAssertEqual(avatars.names, ["Anna Porter"])
@@ -143,12 +143,12 @@ final class FeedPersonAvatarsTests: XCTestCase {
 
     private struct Shot { let frames: [String: CGRect]; let bitmap: NSBitmapImageRep; let text: String }
     private func render<V: View>(_ view: V, _ scheme: ColorScheme) throws -> Shot {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         var frames: [String: CGRect] = [:]
-        let content = view.environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
-            .frame(width: 700).fixedSize(horizontal: false, vertical: true).padding(.horizontal, MeetSpace.s150)
-            .background(MeetColor.bgMain.color)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        let content = view.environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
+            .frame(width: 700).fixedSize(horizontal: false, vertical: true).padding(.horizontal, DSSpace.s150)
+            .background(DSColor.bgMain.color)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -177,13 +177,13 @@ final class FeedPersonAvatarsTests: XCTestCase {
     }
     /// The palette swatch through the same color-managed renderer.
     private func reference(_ hex: String) throws -> NSColor {
-        let swatch = ImageRenderer(content: Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: hex))).frame(width: 4, height: 4))
+        let swatch = ImageRenderer(content: Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: hex))).frame(width: 4, height: 4))
         swatch.scale = 2
         return try pixel(NSBitmapImageRep(cgImage: try XCTUnwrap(swatch.cgImage)), CGPoint(x: 2, y: 2))
     }
     private func mount<V: View>(_ view: V) -> (NSWindow, NSHostingView<AnyView>) {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: AnyView(view.environment(\.meetNativeControls, true)))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.dsNativeControls, true)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 120), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         host.frame = NSRect(x: 0, y: 0, width: 760, height: 120); host.layoutSubtreeIfNeeded()

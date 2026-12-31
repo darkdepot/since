@@ -1,7 +1,7 @@
 import XCTest
 import GRDB
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// Patch semantics, the line conflict check and the replacements the
 /// open editor receives, without the app or the socket.

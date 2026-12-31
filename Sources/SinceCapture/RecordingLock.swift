@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import WhisprMeetings
+import SinceMeetings
 
 /// Hold from before a recording or probe starts until both tracks have closed.
 public actor RecordingLock {
@@ -11,7 +11,7 @@ public actor RecordingLock {
     private init(descriptor: Int32) { self.descriptor = descriptor }
 
     public static func acquire() async throws -> RecordingLock {
-        try acquire(in: LocalCallsDirectory.standardRoot)
+        try acquire(in: EngineDirectory.standardRoot)
     }
 
     static func acquire(in directory: URL) throws -> RecordingLock {

@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 final class DatabaseStorageSourceTests: XCTestCase {
     func testRemovedFileStorageAndDownloadUIAreAbsent() throws {
@@ -34,10 +34,10 @@ final class DatabaseStorageSourceTests: XCTestCase {
 
     @MainActor func testTopBarWithoutTranscriptHasNoMoreTrigger() throws {
         var frames: [String: CGRect] = [:]
-        let view = MeetWindowTopBar()
+        let view = DSWindowTopBar()
             .frame(width: 1440)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear

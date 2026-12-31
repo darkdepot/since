@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// Synthetic fixtures only. Check pixels in each failure row, with screenshots for visual review.
 @MainActor final class PlaudFailureRenderTests: XCTestCase {
@@ -12,15 +12,15 @@ import AppKit
             let source = ImportSource([records])
             for record in records { await source.failTranscript(record.id, .unreadableTranscript) }
             let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T10:00:00"))
-            let model = MeetModel(source: source, database: try MeetDatabase(url: nil),
+            let model = AppModel(source: source, database: try AppDatabase(url: nil),
                 preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400 * 30)), timeZone: .gmt, now: { now })
             await model.sync(manual: true)
             XCTAssertEqual(model.unreadableRecordings.count, count)
             for scheme in [ColorScheme.light, .dark] {
                 let host = NSHostingView(rootView: PlaudScreen(model: model)
-                    .environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
-                    .padding(MeetSpace.s300).frame(width: 900, height: 1000, alignment: .top)
-                    .background(MeetColor.bgMain.color))
+                    .environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
+                    .padding(DSSpace.s300).frame(width: 900, height: 1000, alignment: .top)
+                    .background(DSColor.bgMain.color))
                 host.appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
                 host.frame = NSRect(x: 0, y: 0, width: 900, height: 1000)
                 host.layoutSubtreeIfNeeded()
@@ -29,7 +29,7 @@ import AppKit
                 let image = try XCTUnwrap(bitmap.cgImage)
                 XCTAssertGreaterThan(image.width * image.height, 0)
                 var contentPixels = 0
-                let background = MeetColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
+                let background = DSColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
                 for y in stride(from: 0, to: bitmap.pixelsHigh, by: 4) {
                     for x in stride(from: 0, to: bitmap.pixelsWide, by: 4) {
                         guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
@@ -39,7 +39,7 @@ import AppKit
                 XCTAssertGreaterThan(contentPixels, 100, "Blank Settings content")
                 // In this fixed top-aligned viewport, each MeetCardContent row is 56 pt (24 pt line + 32 pt vertical insets).
                 // Check the right-hand text region so the automatic-sync title cannot satisfy it.
-                let surface = MeetColor.nsColor(hex: try XCTUnwrap(MeetColor.bgSurface.hex(dark: scheme == .dark))).usingColorSpace(.sRGB)!
+                let surface = DSColor.nsColor(hex: try XCTUnwrap(DSColor.bgSurface.hex(dark: scheme == .dark))).usingColorSpace(.sRGB)!
                 for index in 0..<min(count, 3) {
                     var rowInk = 0
                     for y in (220 + index * 56)..<(238 + index * 56) {

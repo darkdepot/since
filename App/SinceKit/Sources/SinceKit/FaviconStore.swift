@@ -9,7 +9,7 @@ actor FaviconStore {
     static let lifetime: TimeInterval = 7 * 24 * 60 * 60
     static var defaultDirectory: URL {
         FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent(MeetApplication.dataDirectory.lastPathComponent, isDirectory: true)
+            .appendingPathComponent(AppIdentity.dataDirectory.lastPathComponent, isDirectory: true)
             .appendingPathComponent("favicons", isDirectory: true)
     }
     private let transport: any FaviconTransport

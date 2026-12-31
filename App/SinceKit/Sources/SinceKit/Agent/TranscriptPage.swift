@@ -16,7 +16,7 @@ struct TranscriptPage {
     static func make(_ text: String, offset: Int) throws -> TranscriptPage {
         let scalars = Array(text.unicodeScalars)
         guard offset >= 0, offset <= scalars.count else {
-            throw MeetReadError.invalid("Pass cursor: the nextCursor of the previous transcript page, or omit it for the first page.")
+            throw CardReadError.invalid("Pass cursor: the nextCursor of the previous transcript page, or omit it for the first page.")
         }
         func page(_ end: Int) -> TranscriptPage {
             TranscriptPage(text: String(String.UnicodeScalarView(scalars[offset..<end])), totalChars: scalars.count,

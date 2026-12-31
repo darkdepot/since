@@ -2,45 +2,45 @@ import SwiftUI
 import AppKit
 
 /// Search palette geometry.
-enum MeetSearchMetrics {
+enum DSSearchMetrics {
     static let width: CGFloat = 640, top: CGFloat = 140, bottom: CGFloat = 40
     static let input: CGFloat = 52, footer: CGFloat = 40, clear: CGFloat = 20
     static let keycap: CGFloat = 18, highlightRadius: CGFloat = 3
     static let shadowRadius: CGFloat = 64, shadowY: CGFloat = 24
-    static let resultHeight = MeetType.bodyStrong.lineHeight + MeetSpace.s025 + MeetType.footnote.lineHeight + 2 * MeetSpace.s125
+    static let resultHeight = DSType.bodyStrong.lineHeight + DSSpace.s025 + DSType.footnote.lineHeight + 2 * DSSpace.s125
 }
-struct MeetSearchInput: View {
+struct DSSearchInput: View {
     @Binding var query: String
     var clear: () -> Void
     var placeholder = "Search meetings and transcripts"
-    var height = MeetSearchMetrics.input
+    var height = DSSearchMetrics.input
     var move: (Int) -> Void = { _ in }
     var open: () -> Void = {}
     var close: () -> Void = {}
     var showsRule = true
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     var body: some View {
-        HStack(spacing: MeetSpace.s150) {
-            MeetIconView(icon: .actionSearch).foregroundStyle(MeetColor.textSecondary.color)
+        HStack(spacing: DSSpace.s150) {
+            DSIconView(icon: .actionSearch).foregroundStyle(DSColor.textSecondary.color)
             if nativeControls {
-                MeetSearchField(query: $query, move: move, open: open, close: close, placeholder: placeholder)
+                DSSearchField(query: $query, move: move, open: open, close: close, placeholder: placeholder)
             } else {
-                HStack(spacing: MeetSpace.s025) {
-                    if query.isEmpty { Rectangle().fill(MeetColor.textPrimary.color).frame(width: MeetBorder.thin, height: MeetSize.iconMd) }
-                    Text(query.isEmpty ? placeholder : query).meetText(.body)
-                        .foregroundStyle((query.isEmpty ? MeetColor.textTertiary : .textPrimary).color)
+                HStack(spacing: DSSpace.s025) {
+                    if query.isEmpty { Rectangle().fill(DSColor.textPrimary.color).frame(width: DSBorder.thin, height: DSSize.iconMd) }
+                    Text(query.isEmpty ? placeholder : query).dsText(.body)
+                        .foregroundStyle((query.isEmpty ? DSColor.textTertiary : .textPrimary).color)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
             if !query.isEmpty {
-                MeetIconButton(label: "Clear search", slot: MeetSearchMetrics.clear, help: "", action: clear) {
-                    MeetIconView(icon: .actionClose, size: MeetSize.iconSm)
+                DSIconButton(label: "Clear search", slot: DSSearchMetrics.clear, help: "", action: clear) {
+                    DSIconView(icon: .actionClose, size: DSSize.iconSm)
                 }.focusable(false)
             }
-        }.padding(.horizontal, MeetSpace.s200).frame(height: height)
-            .overlay(alignment: .bottom) { if showsRule { MeetSearchRule() } }
+        }.padding(.horizontal, DSSpace.s200).frame(height: height)
+            .overlay(alignment: .bottom) { if showsRule { DSSearchRule() } }
     }
 }
-struct MeetSearchField: NSViewRepresentable {
+struct DSSearchField: NSViewRepresentable {
     enum Kind { case search, iconPicker }
     @Binding var query: String
     let move: (Int) -> Void
@@ -60,24 +60,24 @@ struct MeetSearchField: NSViewRepresentable {
     func updateNSView(_ field: FocusField, context: Context) {
         context.coordinator.parent = self
         field.alignToBounds = kind == .iconPicker
-        let size = kind == .iconPicker ? MeetType.caption.size : MeetType.body.size
-        field.font = MeetTypography.font(size: size, weight: MeetWeight.regular) as NSFont
-        field.textColor = NSColor(MeetColor.textPrimary.color)
+        let size = kind == .iconPicker ? DSType.caption.size : DSType.body.size
+        field.font = DSTypography.font(size: size, weight: DSWeight.regular) as NSFont
+        field.textColor = NSColor(DSColor.textPrimary.color)
         let attributes: [NSAttributedString.Key: Any] = [.foregroundColor: field.textColor!, .font: field.font!,
                                                        .kern: kind == .iconPicker ? -0.13 : 0]
         if field.currentEditor() == nil || field.stringValue != query {
             field.attributedStringValue = NSAttributedString(string: query, attributes: attributes)
         }
         field.placeholderAttributedString = NSAttributedString(string: placeholder,
-            attributes: [.foregroundColor: NSColor(MeetColor.textTertiary.color), .font: field.font!,
+            attributes: [.foregroundColor: NSColor(DSColor.textTertiary.color), .font: field.font!,
                          .kern: kind == .iconPicker ? -0.13 : 0])
         configureEditor(field.currentEditor() as? NSTextView, attributes: attributes)
     }
     private func configureEditor(_ editor: NSTextView?, attributes: [NSAttributedString.Key: Any]? = nil) {
         guard kind == .iconPicker, let editor else { return }
-        editor.typingAttributes = attributes ?? [.font: MeetTypography.font(size: MeetType.caption.size, weight: MeetWeight.regular) as NSFont,
-                                                .foregroundColor: NSColor(MeetColor.textPrimary.color), .kern: -0.13]
-        editor.insertionPointColor = NSColor(MeetColor.accentDefault.color)
+        editor.typingAttributes = attributes ?? [.font: DSTypography.font(size: DSType.caption.size, weight: DSWeight.regular) as NSFont,
+                                                .foregroundColor: NSColor(DSColor.textPrimary.color), .kern: -0.13]
+        editor.insertionPointColor = NSColor(DSColor.accentDefault.color)
     }
     final class FocusField: NSTextField {
         var alignToBounds = false
@@ -91,8 +91,8 @@ struct MeetSearchField: NSViewRepresentable {
         }
     }
     final class Coordinator: NSObject, NSTextFieldDelegate {
-        var parent: MeetSearchField
-        init(_ parent: MeetSearchField) { self.parent = parent }
+        var parent: DSSearchField
+        init(_ parent: DSSearchField) { self.parent = parent }
         func controlTextDidBeginEditing(_ notification: Notification) {
             parent.configureEditor((notification.object as? NSTextField)?.currentEditor() as? NSTextView)
         }
@@ -112,60 +112,60 @@ struct MeetSearchField: NSViewRepresentable {
         }
     }
 }
-struct MeetSearchRule: View {
-    var body: some View { Rectangle().fill(MeetColor.borderSubtle.color).frame(height: MeetBorder.hairline) }
+struct DSSearchRule: View {
+    var body: some View { Rectangle().fill(DSColor.borderSubtle.color).frame(height: DSBorder.hairline) }
 }
-struct MeetKeycap: View {
+struct DSKeycap: View {
     var text: String? = nil
-    var icons: [MeetIcon] = []
+    var icons: [DSIcon] = []
     var body: some View {
-        HStack(spacing: MeetBorder.thin) {
-            if let text { Text(text).meetText(.micro) }
-            ForEach(icons, id: \.self) { MeetIconView(icon: $0, size: MeetSize.iconXs) }
-        }.foregroundStyle(MeetColor.textSecondary.color).padding(.horizontal, text == nil ? MeetSpace.s050 : MeetSpace.s075)
-            .frame(minWidth: MeetSearchMetrics.keycap).frame(height: MeetSearchMetrics.keycap)
-            .background(MeetColor.bgHover.color, in: RoundedRectangle(cornerRadius: MeetRadius.sm))
+        HStack(spacing: DSBorder.thin) {
+            if let text { Text(text).dsText(.micro) }
+            ForEach(icons, id: \.self) { DSIconView(icon: $0, size: DSSize.iconXs) }
+        }.foregroundStyle(DSColor.textSecondary.color).padding(.horizontal, text == nil ? DSSpace.s050 : DSSpace.s075)
+            .frame(minWidth: DSSearchMetrics.keycap).frame(height: DSSearchMetrics.keycap)
+            .background(DSColor.bgHover.color, in: RoundedRectangle(cornerRadius: DSRadius.sm))
     }
 }
-struct MeetSearchFooter: View {
+struct DSSearchFooter: View {
     var body: some View {
-        HStack(spacing: MeetSpace.s200) {
-            hint("Navigate") { MeetKeycap(icons: [.arrowUp, .arrowDown]) }
-            hint("Open") { MeetKeycap(icons: [.actionEnter]) }
-            hint("Close") { MeetKeycap(text: "esc") }
+        HStack(spacing: DSSpace.s200) {
+            hint("Navigate") { DSKeycap(icons: [.arrowUp, .arrowDown]) }
+            hint("Open") { DSKeycap(icons: [.actionEnter]) }
+            hint("Close") { DSKeycap(text: "esc") }
             Spacer(minLength: .zero)
-        }.padding(.horizontal, MeetSpace.s200).frame(height: MeetSearchMetrics.footer)
-            .overlay(alignment: .top) { MeetSearchRule() }
+        }.padding(.horizontal, DSSpace.s200).frame(height: DSSearchMetrics.footer)
+            .overlay(alignment: .top) { DSSearchRule() }
     }
     private func hint<V: View>(_ label: String, @ViewBuilder key: () -> V) -> some View {
-        HStack(spacing: MeetSpace.s075) {
+        HStack(spacing: DSSpace.s075) {
             key()
-            Text(label).meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+            Text(label).dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
         }.accessibilityElement(children: .combine)
     }
 }
-struct MeetSearchCount: View {
+struct DSSearchCount: View {
     let count: Int
     var body: some View {
-        Text(MeetCount.meetings(count)).meetText(.captionStrong)
-            .foregroundStyle(MeetColor.textSecondary.color)
-            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, MeetSpace.s150)
-            .padding(.top, MeetSpace.s075).padding(.bottom, MeetSpace.s025)
+        Text(CountFormat.meetings(count)).dsText(.captionStrong)
+            .foregroundStyle(DSColor.textSecondary.color)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, DSSpace.s150)
+            .padding(.top, DSSpace.s075).padding(.bottom, DSSpace.s025)
     }
 }
-struct MeetSearchHighlightedText: View {
+struct DSSearchHighlightedText: View {
     let value: SearchText
     var title = false
     @Environment(\.colorScheme) private var scheme
     var body: some View {
         Canvas { context, size in
             context.withCGContext { SearchTextLine(value: value, title: title, dark: scheme == .dark).draw(in: $0, size: size) }
-        }.frame(height: title ? MeetType.bodyStrong.lineHeight : MeetType.footnote.lineHeight)
+        }.frame(height: title ? DSType.bodyStrong.lineHeight : DSType.footnote.lineHeight)
             .accessibilityLabel(value.singleLine)
     }
 }
 
-struct MeetSearchResult: View {
+struct DSSearchResult: View {
     let result: NoteSearchResult
     let day: String
     let time: String
@@ -178,23 +178,23 @@ struct MeetSearchResult: View {
     }
     var body: some View {
         Button(action: open) {
-            HStack(alignment: .top, spacing: MeetSize.rowGap) {
-                MeetNoteIcon(title: result.title.text, icon: result.icon, tileColor: result.tileColor)
-                    .meetShellMeasurement("search-result-icon")
-                VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                    MeetSearchHighlightedText(value: result.title, title: true)
-                    MeetSearchHighlightedText(value: result.snippet)
+            HStack(alignment: .top, spacing: DSSize.rowGap) {
+                DSNoteIcon(title: result.title.text, icon: result.icon, tileColor: result.tileColor)
+                    .dsShellMeasurement("search-result-icon")
+                VStack(alignment: .leading, spacing: DSSpace.s025) {
+                    DSSearchHighlightedText(value: result.title, title: true)
+                    DSSearchHighlightedText(value: result.snippet)
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                    .meetShellMeasurement("search-result-text")
+                    .dsShellMeasurement("search-result-text")
                 VStack(alignment: .trailing, spacing: .zero) {
-                    Text(day).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
-                    Text(time).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    Text(day).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
+                    Text(time).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                 }.lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                    .meetShellMeasurement("search-result-time")
-                    .padding(.top, MeetSpace.s025)
-            }.padding(.horizontal, MeetSpace.s150).padding(.vertical, MeetSpace.s125)
-                .background(highlighted ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
+                    .dsShellMeasurement("search-result-time")
+                    .padding(.top, DSSpace.s025)
+            }.padding(.horizontal, DSSpace.s150).padding(.vertical, DSSpace.s125)
+                .background(highlighted ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
         }.buttonStyle(.plain).focusable(false).onHover { if $0 { highlight() } }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(accessibilityText)
@@ -203,16 +203,16 @@ struct MeetSearchResult: View {
             .accessibilityAddTraits(highlighted ? .isSelected : [])
     }
 }
-struct MeetSearchNoResults: View {
+struct DSSearchNoResults: View {
     let query: String
     var body: some View {
-        Text("No meetings match “\(query)”").meetText(.body).foregroundStyle(MeetColor.textSecondary.color)
-            .frame(maxWidth: .infinity).padding(.vertical, MeetSpace.s600)
+        Text("No meetings match “\(query)”").dsText(.body).foregroundStyle(DSColor.textSecondary.color)
+            .frame(maxWidth: .infinity).padding(.vertical, DSSpace.s600)
     }
 }
 /// Search opens and closes instantly: ⌘K is a keyboard action used many times a day, and any
 /// fade there reads as delay (Raycast and Linear open their palettes with no animation).
-struct MeetSearchPresentation<Content: View>: View {
+struct DSSearchPresentation<Content: View>: View {
     let isPresented: Bool
     @ViewBuilder var content: () -> Content
     var body: some View {
@@ -220,27 +220,27 @@ struct MeetSearchPresentation<Content: View>: View {
     }
 }
 /// The modal surface sizes to its content, with only results scrolling in short windows.
-struct MeetSearchOverlay<Content: View>: View {
+struct DSSearchOverlay<Content: View>: View {
     var close: () -> Void
     @ViewBuilder var content: (CGFloat) -> Content
     var body: some View {
         GeometryReader { proxy in
             ZStack(alignment: .top) {
-                MeetScrim(action: close)
-                content(max(.zero, proxy.size.height - MeetSearchMetrics.top - MeetSearchMetrics.bottom))
-                    .frame(width: MeetSearchMetrics.width)
-                    .clipShape(RoundedRectangle(cornerRadius: MeetRadius.popover))
-                    .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderStrong.color, lineWidth: MeetBorder.hairline))
+                DSScrim(action: close)
+                content(max(.zero, proxy.size.height - DSSearchMetrics.top - DSSearchMetrics.bottom))
+                    .frame(width: DSSearchMetrics.width)
+                    .clipShape(RoundedRectangle(cornerRadius: DSRadius.popover))
+                    .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderStrong.color, lineWidth: DSBorder.hairline))
                     // The shadow belongs to the surface shape: on the content it rendered
                     // the scrolling results offscreen on every scroll and highlight frame.
-                    .background(RoundedRectangle(cornerRadius: MeetRadius.popover).fill(MeetColor.bgSurface.color)
-                        .shadow(color: MeetColor.shadowPopover.color, radius: MeetSearchMetrics.shadowRadius, y: MeetSearchMetrics.shadowY))
-                    .padding(.top, MeetSearchMetrics.top)
+                    .background(RoundedRectangle(cornerRadius: DSRadius.popover).fill(DSColor.bgSurface.color)
+                        .shadow(color: DSColor.shadowPopover.color, radius: DSSearchMetrics.shadowRadius, y: DSSearchMetrics.shadowY))
+                    .padding(.top, DSSearchMetrics.top)
             }
         }.ignoresSafeArea().accessibilityAddTraits(.isModal)
     }
 }
-struct MeetSearchResults<Content: View>: View {
+struct DSSearchResults<Content: View>: View {
     let count: Int
     let maxHeight: CGFloat
     let scrollRequest: SearchScrollRequest?
@@ -248,11 +248,11 @@ struct MeetSearchResults<Content: View>: View {
     var body: some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: MeetSpace.s050) {
-                    MeetSearchCount(count: count)
-                    LazyVStack(spacing: MeetSpace.s025) { content }
-                }.padding(MeetSpace.s100)
-            }.frame(height: max(.zero, min(maxHeight, MeetSpace.s100 * 2 + MeetType.captionStrong.lineHeight + MeetSpace.s075 + MeetSpace.s025 + MeetSpace.s050 + CGFloat(count) * MeetSearchMetrics.resultHeight + CGFloat(max(0, count - 1)) * MeetSpace.s025)))
+                VStack(alignment: .leading, spacing: DSSpace.s050) {
+                    DSSearchCount(count: count)
+                    LazyVStack(spacing: DSSpace.s025) { content }
+                }.padding(DSSpace.s100)
+            }.frame(height: max(.zero, min(maxHeight, DSSpace.s100 * 2 + DSType.captionStrong.lineHeight + DSSpace.s075 + DSSpace.s025 + DSSpace.s050 + CGFloat(count) * DSSearchMetrics.resultHeight + CGFloat(max(0, count - 1)) * DSSpace.s025)))
                 .onChange(of: scrollRequest) { _, request in if let request { reader.scrollTo(request.noteID) } }
         }
     }

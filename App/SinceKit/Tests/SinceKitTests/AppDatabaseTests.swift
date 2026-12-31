@@ -1,15 +1,15 @@
 import XCTest
 import GRDB
 import SQLiteData
-@testable import MeetKit
+@testable import SinceKit
 
-@MainActor final class MeetDatabaseTests: XCTestCase {
+@MainActor final class AppDatabaseTests: XCTestCase {
     func testGeneratedQueriesFindRawSQLNoteAndTombstoneByUUID() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("abc", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(database.save(recording: record, transcript: "UUID round trip"))
         XCTAssertEqual(note.id.uuidString, "FADE5427-6056-5621-89BD-1BE8C33916AD")
-        let fetched = try await database.writer.read { try MeetNote.find(#bind(note.id)).fetchOne($0) }
+        let fetched = try await database.writer.read { try NoteRecord.find(#bind(note.id)).fetchOne($0) }
         XCTAssertEqual(fetched, note)
         try await database.delete(note)
         let tombstone = try await database.writer.read { try DeletedPlaudID.find(#bind(note.id)).fetchOne($0) }
@@ -18,13 +18,13 @@ import SQLiteData
         XCTAssertFalse(try XCTUnwrap(tombstone).deletedAt.isEmpty)
     }
     func testUUIDv5UsesFullPlaudIdentityAndKnownNamespace() {
-        XCTAssertEqual(MeetDatabase.plaudNamespace.uuidString.lowercased(), "8c9276b7-72cb-5c03-9b2c-cc88dc1762a9")
+        XCTAssertEqual(AppDatabase.plaudNamespace.uuidString.lowercased(), "8c9276b7-72cb-5c03-9b2c-cc88dc1762a9")
         for (id, expected) in [("synthetic-recording-1", "29d7cff8-4fcf-5aec-b64c-8a327dd84fd9"), ("of_0123456789abcdef0123456789abcdef", "9761a632-3a74-5738-96d8-242e3d93022f"), ("abc", "fade5427-6056-5621-89bd-1be8c33916ad")] {
-            XCTAssertEqual(MeetDatabase.noteID(for: id).uuidString.lowercased(), expected)
+            XCTAssertEqual(AppDatabase.noteID(for: id).uuidString.lowercased(), expected)
         }
     }
     func testSaveIsIdempotentAndEmptyAnswerPreservesReadableTextAndHash() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("abc", "2026-11-03T08:00:00")
         let first = try XCTUnwrap(database.save(recording: record, transcript: "Keep searchable text"))
         let before = try database.writer.read { try Int.fetchOne($0, sql: "SELECT total_changes()") }
@@ -41,9 +41,9 @@ import SQLiteData
     }
 }
 
-extension MeetDatabaseTests {
+extension AppDatabaseTests {
     func testSchemaDefaultsAndNullReplacementMatchSyncContract() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         try database.writer.write { db in
             let notes = try Row.fetchAll(db, sql: "PRAGMA table_info(notes)")
             XCTAssertEqual(notes.map { $0["name"] as String }, ["id", "plaudID", "title", "start", "durationSeconds", "transcriptStatus", "transcript", "transcriptSHA256", "callApp"])
@@ -72,7 +72,7 @@ extension MeetDatabaseTests {
         }
     }
     func testTitleChangeDoesNotWriteUnchangedTranscriptColumns() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("abc", "2026-11-03T08:00:00"), transcript: "Same text")
         try database.writer.write { db in
             try db.execute(sql: "CREATE TABLE writes (columnName TEXT); CREATE TRIGGER log_transcript AFTER UPDATE OF transcript ON notes BEGIN INSERT INTO writes VALUES ('transcript'); END; CREATE TRIGGER log_hash AFTER UPDATE OF transcriptSHA256 ON notes BEGIN INSERT INTO writes VALUES ('hash'); END")
@@ -82,7 +82,7 @@ extension MeetDatabaseTests {
         XCTAssertEqual(try database.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM writes") }, 0)
     }
     func testDeleteRollsBackTombstoneOnFailureThenBlocksEveryReimport() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("abc", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(database.save(recording: record, transcript: "Keep until committed"))
         try await database.writer.write { try $0.execute(sql: "CREATE TRIGGER fail_delete BEFORE DELETE ON notes BEGIN SELECT RAISE(ABORT, 'synthetic failure'); END") }
@@ -104,17 +104,17 @@ extension MeetDatabaseTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("meet.sqlite")
         do {
-            let database = try MeetDatabase(url: url)
+            let database = try AppDatabase(url: url)
             XCTAssertTrue(database.wasCreated)
             XCTAssertEqual(try database.writer.read { try String.fetchOne($0, sql: "PRAGMA journal_mode") }, "wal")
             _ = try database.save(recording: syntheticRecord("persist", "2026-11-03T08:00:00"), transcript: "Saved")
         }
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         XCTAssertFalse(reopened.wasCreated)
         XCTAssertEqual(try reopened.notes().map(\.plaudID), ["persist"])
         XCTAssertEqual(try reopened.notes().first?.transcript, "Saved")
-        XCTAssertEqual(MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").appendingPathComponent("meet.sqlite").path,
+        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").appendingPathComponent("meet.sqlite").path,
                        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet/meet.sqlite").path)
-        XCTAssertEqual(MeetDatabase.defaultURL.path, FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet Dev/meet.sqlite").path)
+        XCTAssertEqual(AppDatabase.defaultURL.path, FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet Dev/meet.sqlite").path)
     }
 }

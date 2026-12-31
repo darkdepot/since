@@ -75,7 +75,7 @@ public struct ItemApplyResult: Equatable, Sendable {
 
 // MARK: - Database Migration & Trigger Wiring (U4)
 
-extension MeetDatabase {
+extension AppDatabase {
     static let syncItemsApplyingKey = "sync_items_applying"
     public static let syncItemsAccountKey = "sync_items_account"
 
@@ -396,13 +396,13 @@ extension MeetDatabase {
 /// When `enabled` is `false` (default: `ItemSync.enabled`), no exchange runs and the database
 /// is never modified by sync operations.
 public struct ItemSyncStore: Sendable {
-    public let database: MeetDatabase
+    public let database: AppDatabase
     public let writer: String
     public let accountHash: String
     public let enabled: Bool
 
     public init(
-        database: MeetDatabase,
+        database: AppDatabase,
         writer: String,
         accountHash: String,
         enabled: Bool = ItemSync.enabled
@@ -561,7 +561,7 @@ public struct ItemSyncStore: Sendable {
                 return nil
             }
 
-            let nowStamp = MeetDatabase.timestamp(database.syncClock())
+            let nowStamp = AppDatabase.timestamp(database.syncClock())
             var nextBaseline = effectiveBaseline ?? ItemSyncBaseline(accepted: nil)
             nextBaseline.pendingUpload = prepared.pending
             let nextState = SyncItemState(
@@ -640,7 +640,7 @@ public struct ItemSyncStore: Sendable {
                 }
             }
 
-            let nowStamp = MeetDatabase.timestamp(database.syncClock())
+            let nowStamp = AppDatabase.timestamp(database.syncClock())
             let nextState = SyncItemState(
                 kind: uploaded.kind,
                 id: uploaded.id,
@@ -671,12 +671,12 @@ public struct ItemSyncStore: Sendable {
         return try database.writer.write { db in
             try db.execute(
                 sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-                arguments: [MeetDatabase.syncItemsApplyingKey, Data([1])]
+                arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
             )
             defer {
                 try? db.execute(
                     sql: "DELETE FROM syncState WHERE key = ?",
-                    arguments: [MeetDatabase.syncItemsApplyingKey]
+                    arguments: [AppDatabase.syncItemsApplyingKey]
                 )
             }
 
@@ -688,7 +688,7 @@ public struct ItemSyncStore: Sendable {
             }
             let effectiveBaseline: ItemSyncBaseline? = state?.baseline
             let existingStamps = state?.fieldStamps ?? [:]
-            let nowStamp = MeetDatabase.timestamp(database.syncClock())
+            let nowStamp = AppDatabase.timestamp(database.syncClock())
 
             // Unknown item kinds are stored verbatim in `syncItems` and never applied (U1).
             guard ItemSyncKind.supportedKinds.contains(server.kind) else {
@@ -822,10 +822,10 @@ public struct ItemSyncStore: Sendable {
     }
 
     private static func saveState(_ state: SyncItemState, in db: Database) throws {
-        let acceptedJSON = try state.baseline?.accepted.map(MeetDatabase.encodeSyncJSON)
-        let lastLiveJSON = try state.baseline?.lastLiveContent.map(MeetDatabase.encodeSyncJSON)
-        let pendingJSON = try state.baseline?.pendingUpload.map(MeetDatabase.encodeSyncJSON)
-        let stampsJSON = try MeetDatabase.encodeSyncJSON(state.fieldStamps)
+        let acceptedJSON = try state.baseline?.accepted.map(AppDatabase.encodeSyncJSON)
+        let lastLiveJSON = try state.baseline?.lastLiveContent.map(AppDatabase.encodeSyncJSON)
+        let pendingJSON = try state.baseline?.pendingUpload.map(AppDatabase.encodeSyncJSON)
+        let stampsJSON = try AppDatabase.encodeSyncJSON(state.fieldStamps)
 
         try db.execute(sql: """
             INSERT INTO syncItems(
@@ -943,7 +943,7 @@ public struct ItemSyncStore: Sendable {
         )
 
         // Never export an empty person card whose email belongs to the owner (U12).
-        let owners = try MeetDatabase.ownerEmails(in: db)
+        let owners = try AppDatabase.ownerEmails(in: db)
         if owners.contains(email),
            Self.isEmptyOwnerPerson(
                role: role,
@@ -958,8 +958,8 @@ public struct ItemSyncStore: Sendable {
 
         let accepted = baseline?.accepted
         let editedAfterCreate = updatedAt != createdAt
-        let rowMicros = editedAfterCreate ? MeetDatabase.syncMicroseconds(timestamp: updatedAt) : nil
-        let photoMicros = photoUpdatedAt.flatMap(MeetDatabase.syncMicroseconds(timestamp:)) ?? rowMicros
+        let rowMicros = editedAfterCreate ? AppDatabase.syncMicroseconds(timestamp: updatedAt) : nil
+        let photoMicros = photoUpdatedAt.flatMap(AppDatabase.syncMicroseconds(timestamp:)) ?? rowMicros
 
         var content = Self.preservedUnknownContent(
             from: accepted?.content,
@@ -998,7 +998,7 @@ public struct ItemSyncStore: Sendable {
 
         set("email", .string(email), fallback: ownerFallback)
         set("createdAt", .string(createdAt), fallback: {
-            .preSync(source: .automaticOrFactory, updatedAt: MeetDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
+            .preSync(source: .automaticOrFactory, updatedAt: AppDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
         })
         set("name", .string(name), fallback: name.isEmpty ? { .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer) } : autoFallback)
         set("role", .string(role), fallback: emptyOrOwnerFallback(.string(role)))
@@ -1057,8 +1057,8 @@ public struct ItemSyncStore: Sendable {
 
         let accepted = baseline?.accepted
         let editedAfterCreate = updatedAt != createdAt
-        let rowMicros = editedAfterCreate ? MeetDatabase.syncMicroseconds(timestamp: updatedAt) : nil
-        let logoMicros = logoUpdatedAt.flatMap(MeetDatabase.syncMicroseconds(timestamp:)) ?? rowMicros
+        let rowMicros = editedAfterCreate ? AppDatabase.syncMicroseconds(timestamp: updatedAt) : nil
+        let logoMicros = logoUpdatedAt.flatMap(AppDatabase.syncMicroseconds(timestamp:)) ?? rowMicros
         let baseSource: ItemFieldSource = auto ? .automaticOrFactory : .owner
 
         var content = Self.preservedUnknownContent(
@@ -1088,7 +1088,7 @@ public struct ItemSyncStore: Sendable {
         set("description", .string(description), fallback: description.isEmpty ? { .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer) } : defaultFallback)
         set("auto", .bool(auto), fallback: defaultFallback)
         set("createdAt", .string(createdAt), fallback: {
-            .preSync(source: .automaticOrFactory, updatedAt: MeetDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
+            .preSync(source: .automaticOrFactory, updatedAt: AppDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
         })
         set("logo", logoData.map(ItemSyncValue.blob) ?? .null, fallback: {
             if logoData == nil {
@@ -1141,8 +1141,8 @@ public struct ItemSyncStore: Sendable {
 
     private static let labelKnownFields: Set<String> = ["name", "icon", "color", "position", "createdAt"]
     private static let defaultLabelIDs: Set<String> = Set(
-        MeetDatabase.defaultLabels.map {
-            MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: $0.type).uuidString
+        AppDatabase.defaultLabels.map {
+            AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: $0.type).uuidString
         }
     )
 
@@ -1165,7 +1165,7 @@ public struct ItemSyncStore: Sendable {
 
         let accepted = baseline?.accepted
         let isFactoryUntouched = Self.defaultLabelIDs.contains(id) && updatedAt == createdAt
-        let rowMicros = updatedAt == createdAt ? nil : MeetDatabase.syncMicroseconds(timestamp: updatedAt)
+        let rowMicros = updatedAt == createdAt ? nil : AppDatabase.syncMicroseconds(timestamp: updatedAt)
         let source: ItemFieldSource = isFactoryUntouched ? .automaticOrFactory : .owner
 
         var content = Self.preservedUnknownContent(
@@ -1196,7 +1196,7 @@ public struct ItemSyncStore: Sendable {
         set("color", .string(color), fallback: fallback)
         set("position", .int(Int64(position)), fallback: fallback)
         set("createdAt", .string(createdAt), fallback: {
-            .preSync(source: .automaticOrFactory, updatedAt: isFactoryUntouched ? nil : MeetDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
+            .preSync(source: .automaticOrFactory, updatedAt: isFactoryUntouched ? nil : AppDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
         })
 
         return ItemRecord(
@@ -1239,8 +1239,8 @@ public struct ItemSyncStore: Sendable {
         )
 
         let accepted = baseline?.accepted
-        let isFactoryPersonal = id == MeetDatabase.personalSpaceID.uuidString && updatedAt == createdAt
-        let rowMicros = updatedAt == createdAt ? nil : MeetDatabase.syncMicroseconds(timestamp: updatedAt)
+        let isFactoryPersonal = id == AppDatabase.personalSpaceID.uuidString && updatedAt == createdAt
+        let rowMicros = updatedAt == createdAt ? nil : AppDatabase.syncMicroseconds(timestamp: updatedAt)
         let source: ItemFieldSource = isFactoryPersonal ? .automaticOrFactory : .owner
 
         var content = Self.preservedUnknownContent(
@@ -1282,7 +1282,7 @@ public struct ItemSyncStore: Sendable {
         set("context", .string(context), fallback: emptyAwareFallback(context))
         set("position", .int(Int64(position)), fallback: fallback)
         set("createdAt", .string(createdAt), fallback: {
-            .preSync(source: .automaticOrFactory, updatedAt: isFactoryPersonal ? nil : MeetDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
+            .preSync(source: .automaticOrFactory, updatedAt: isFactoryPersonal ? nil : AppDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
         })
 
         var children: [String: ItemChildRow] = [:]
@@ -1469,7 +1469,7 @@ public struct ItemSyncStore: Sendable {
         }
 
         // Never materialize an empty person card for any of the owner's addresses (U12, AC3).
-        let owners = try MeetDatabase.ownerEmails(in: db)
+        let owners = try AppDatabase.ownerEmails(in: db)
         if owners.contains(email),
            Self.isEmptyOwnerPerson(
                role: role,
@@ -1483,7 +1483,7 @@ public struct ItemSyncStore: Sendable {
             return true
         }
 
-        let nowStamp = MeetDatabase.timestamp(database.syncClock())
+        let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
 
@@ -1529,7 +1529,7 @@ public struct ItemSyncStore: Sendable {
         let auto = Self.boolValue(fields["auto"]) ?? false
         let logoData = Self.blobValue(fields["logo"])
 
-        let nowStamp = MeetDatabase.timestamp(database.syncClock())
+        let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
 
@@ -1641,7 +1641,7 @@ public struct ItemSyncStore: Sendable {
         let color = Self.nonEmptyStringValue(fields["color"]) ?? "gray"
         let position = Int(Self.intValue(fields["position"]) ?? 0)
 
-        let nowStamp = MeetDatabase.timestamp(database.syncClock())
+        let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
 
@@ -1684,7 +1684,7 @@ public struct ItemSyncStore: Sendable {
         let context = Self.stringValue(fields["context"]) ?? ""
         let position = Int(Self.intValue(fields["position"]) ?? 0)
 
-        let nowStamp = MeetDatabase.timestamp(database.syncClock())
+        let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
 
@@ -1743,9 +1743,9 @@ public struct ItemSyncStore: Sendable {
 
         // Remove any empty person rows matching newly-learned owner addresses so owner cards
         // never appear and disappear in a loop across Macs (U12, AC3).
-        let allOwners = try MeetDatabase.ownerEmails(in: db)
+        let allOwners = try AppDatabase.ownerEmails(in: db)
         for email in allOwners {
-            let personID = MeetDatabase.personID(for: email).uuidString
+            let personID = AppDatabase.personID(for: email).uuidString
             guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [personID]) else {
                 continue
             }
@@ -1782,7 +1782,7 @@ public struct ItemSyncStore: Sendable {
         hasPhoto: Bool,
         spaceID: String?
     ) -> Bool {
-        MeetDatabase.isEmptyOwnerPerson(
+        AppDatabase.isEmptyOwnerPerson(
             labelID: labelID,
             role: role,
             companyManual: companyManual,
@@ -1921,14 +1921,14 @@ public struct ItemSyncStore: Sendable {
                 for field in row.fields.values { consider(field.stamp) }
             }
         }
-        return maxMicros.map(MeetDatabase.syncTimestamp(microseconds:)) ?? fallback
+        return maxMicros.map(AppDatabase.syncTimestamp(microseconds:)) ?? fallback
     }
 
     private static func fieldTimestamp(_ field: ItemField?) -> String? {
         guard let field else { return nil }
         switch field.stamp {
-        case .edited(let t, _): return MeetDatabase.syncTimestamp(microseconds: t)
-        case .preSync(_, let t?, _): return MeetDatabase.syncTimestamp(microseconds: t)
+        case .edited(let t, _): return AppDatabase.syncTimestamp(microseconds: t)
+        case .preSync(_, let t?, _): return AppDatabase.syncTimestamp(microseconds: t)
         case .preSync(_, .none, _): return nil
         }
     }

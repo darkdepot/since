@@ -4,14 +4,14 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprCapture
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceCapture
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 struct ReviewFixture {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    var directory: LocalCallsDirectory {
+    var directory: EngineDirectory {
         get throws { try TestCatalog.directory(at: root) }
     }
 

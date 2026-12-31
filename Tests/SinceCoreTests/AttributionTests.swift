@@ -1,5 +1,5 @@
 import Testing
-import WhisprCore
+import SinceCore
 
 private let word = Span(0, 100)!
 private func voice(_ group: Int, _ a: Int64, _ b: Int64) -> Activity {

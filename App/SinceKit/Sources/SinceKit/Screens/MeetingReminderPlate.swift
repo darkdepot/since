@@ -1,10 +1,10 @@
 import SwiftUI
 
 struct MeetingReminderPlate: View {
-    private typealias Metrics = MeetRecordingMetrics
+    private typealias Metrics = DSRecordingMetrics
     let event: CalendarEvent
     let timeZone: TimeZone
-    let timeFormat: MeetTimeFormat
+    let timeFormat: TimeFormat
     let recordingTitle: String?
     let canRecord: Bool
     let record: () -> Void
@@ -17,22 +17,22 @@ struct MeetingReminderPlate: View {
     }
 
     var body: some View {
-        HStack(spacing: MeetSpace.s150) {
-            MeetCalendarBar(color: .forIdentifier(event.calendarID))
-                .frame(height: recordingTitle == nil ? MeetSize.controlMd : Metrics.recordingStripe)
+        HStack(spacing: DSSpace.s150) {
+            DSCalendarBar(color: .forIdentifier(event.calendarID))
+                .frame(height: recordingTitle == nil ? DSSize.controlMd : Metrics.recordingStripe)
             Button(action: open) {
                 VStack(alignment: .leading, spacing: .zero) {
-                    Text(event.title).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
-                    Text(timeRange).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    Text(event.title).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
+                    Text(timeRange).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                     if let recordingTitle {
-                        HStack(spacing: MeetSpace.s075) {
-                            Circle().fill(MeetColor.statusError.color)
-                                .frame(width: MeetSize.statusDot, height: MeetSize.statusDot)
+                        HStack(spacing: DSSpace.s075) {
+                            Circle().fill(DSColor.statusError.color)
+                                .frame(width: DSSize.statusDot, height: DSSize.statusDot)
                             HStack(spacing: .zero) {
                                 Text(recordingTitle).allowsTightening(true).minimumScaleFactor(0.9)
                                 Text(" is recording").fixedSize()
-                            }.meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
-                        }.padding(.top, MeetSpace.s025)
+                            }.dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
+                        }.padding(.top, DSSpace.s025)
                     }
                 }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint("Opens in Since")

@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 public enum ReviewTarget: Hashable, Sendable {
     case group(Int)

@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// One recognized word with both current-timeline and original-timeline positions.
 public struct RecordingWord: Equatable, Sendable {

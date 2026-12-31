@@ -1,19 +1,19 @@
 import XCTest
 import Combine
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryObservationTests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
-    func model(_ db: MeetDatabase) -> MeetModel {
-        MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { self.now })
+    func model(_ db: AppDatabase) -> AppModel {
+        AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { self.now })
     }
     func eventually(_ condition: @escaping () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
         for _ in 0..<200 { if condition() { return }; try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition(), file: file, line: line)
     }
     func testObservationDeliversExistingImmediatelyThenAppWriteAndReplacementWithoutDuplicates() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("summary-observer", "2026-11-10T08:00:00")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
         var values: [NoteSummary?] = []
@@ -36,7 +36,7 @@ import GRDB
         withExtendedLifetime((observer, loaded)) {}
     }
     func testInitialTabOnOpeningAndReselectionButNotOnSummaryArrivalOrClockTick() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try XCTUnwrap(db.save(recording: syntheticRecord("summary-a", "2026-11-10T08:00:00"), transcript: "A"))
         let b = try XCTUnwrap(db.save(recording: syntheticRecord("summary-b", "2026-11-10T09:00:00"), transcript: "B"))
         _ = try await db.setSummary(id: a.id, markdown: "A summary")
@@ -60,8 +60,8 @@ import GRDB
         XCTAssertEqual(model.selectedTab, .summary)
     }
     func testLocalRecordingKeepsOpenCalendarSummaryUntilFeedFollowsTheNewNote() async throws {
-        let db = try MeetDatabase(url: nil)
-        let meeting = MeetMeeting(event: meetingEvent("Lake", now.addingTimeInterval(-7200)))
+        let db = try AppDatabase(url: nil)
+        let meeting = CalendarMeeting(event: meetingEvent("Lake", now.addingTimeInterval(-7200)))
         let recording = UUID(), note = RecordingNote.id(recording)
         try await db.beginRecording(recording, for: meeting, at: now)
         _ = try await db.setSummary(id: meeting.id, markdown: "Blue harbor")
@@ -79,8 +79,8 @@ import GRDB
     }
 
     func testCalendarSummaryFollowsOnlyOneRecordingAndStillReflectsRemoval() async throws {
-        let db = try MeetDatabase(url: nil)
-        let meeting = MeetMeeting(event: meetingEvent("Harbor", now))
+        let db = try AppDatabase(url: nil)
+        let meeting = CalendarMeeting(event: meetingEvent("Harbor", now))
         let first = UUID(), second = UUID()
         try await db.beginRecording(first, for: meeting, at: now)
         try await db.attachRecording(first)
@@ -105,7 +105,7 @@ import GRDB
 
     func testRefreshFeedAndAttachRecordingRetainOpenSummaryAtMigratedCardID() async throws {
         for usePicker in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let record = try syntheticRecord("attached-\(usePicker)", "2026-11-10T08:00:00")
             let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
             let event = meetingEvent("Meeting", now.addingTimeInterval(-7200))
@@ -113,7 +113,7 @@ import GRDB
             try await db.link(noteID: note.id, to: event)
             let other = meetingEvent("Other", now.addingTimeInterval(-14400))
             try await db.link(noteID: note.id, to: other)
-            let meetingID = MeetMeeting(event: event).id
+            let meetingID = CalendarMeeting(event: event).id
             _ = try await db.setSummary(id: meetingID, markdown: "Kept summary")
             let model = model(db)
             model.selectedID = meetingID
@@ -136,7 +136,7 @@ import GRDB
         }
     }
     func testSummaryReadFailureIsVisibleAndRetryRecoversExistingValue() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("read-failure", "2026-11-10T08:00:00"), transcript: "T"))
         let saved = try await db.setSummary(id: note.id, markdown: "Retained")
         let model = model(db); model.selectedID = note.id
@@ -149,14 +149,14 @@ import GRDB
         XCTAssertTrue(model.canRetryDatabaseObservation)
         try await db.writer.write { db in
             try db.execute(sql: "CREATE TABLE noteSummaries(id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL, writtenAt TEXT NOT NULL)")
-            try MeetDatabase.store(saved, in: db)
+            try AppDatabase.store(saved, in: db)
         }
         model.retryDatabaseObservation()
         XCTAssertNil(model.summaryError); XCTAssertEqual(model.selectedSummary?.body, "Retained")
         XCTAssertEqual(model.selectedTab, .summary)
     }
     func testMeetingEndCrossingDoesNotResetTheUserSelectedTabOnAnOpenRecordedCard() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let recording = try syntheticRecord("ongoing-recorded", "2026-11-10T11:30:00")
         let note = try XCTUnwrap(db.save(recording: recording, transcript: "Transcript"))
         let event = meetingEvent("Ongoing with recording", now.addingTimeInterval(-1800))

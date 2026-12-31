@@ -1,7 +1,7 @@
 import CryptoKit
 import Darwin
 import Foundation
-import WhisprCore
+import SinceCore
 
 struct ModelFiles {
     let root: URL

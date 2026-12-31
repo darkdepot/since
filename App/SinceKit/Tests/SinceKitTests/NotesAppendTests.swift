@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AppendTestClock {
     private struct Job { let id: UUID; let due: Double; let action: @MainActor () -> Void }
@@ -22,14 +22,14 @@ import GRDB
 }
 
 @MainActor final class NotesAppendTests: XCTestCase {
-    private func fixture() throws -> (MeetDatabase, NotesModel, MeetNote, AppendTestClock) {
-        let db = try MeetDatabase(url: nil), clock = AppendTestClock()
+    private func fixture() throws -> (AppDatabase, NotesModel, NoteRecord, AppendTestClock) {
+        let db = try AppDatabase(url: nil), clock = AppendTestClock()
         let model = NotesModel(database: db, now: Date.init, schedule: clock.schedule)
         db.notesModel = model
         let note = try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "original"))
         return (db, model, note, clock)
     }
-    private func stored(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func stored(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
     private func append(_ model: NotesModel, _ id: UUID, _ text: String, _ expected: AppendNotesResult,
@@ -61,7 +61,7 @@ import GRDB
         try await append(model, missing, "Agent", .noSuchMeeting)
         XCTAssertNil(try stored(db, missing))
         do { _ = try await model.appendNotes(missing, text: " \n\t"); XCTFail("Empty input must be rejected") }
-        catch { guard case MeetReadError.invalid = error else { return XCTFail("Unexpected error: \(error)") } }
+        catch { guard case CardReadError.invalid = error else { return XCTFail("Unexpected error: \(error)") } }
         XCTAssertNil(try stored(db, missing))
     }
     func testNativeAppendAfterCarriageReturnKeepsEverySeparatorAndRemainsIdempotent() async throws {

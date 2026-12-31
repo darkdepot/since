@@ -1,6 +1,6 @@
 import Darwin
 import Foundation
-import WhisprCapture
+import SinceCapture
 
 struct MicrophoneApplication: Hashable, Sendable {
     let bundleID: String

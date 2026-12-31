@@ -2,12 +2,12 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteWonderTests: XCTestCase {
     func testNoteTopBarControlsHaveWonderGeometry() throws {
         let transcript = TranscriptCopy(transcript: .ready("Text"))
-        let frames = try measured(MeetWindowTopBar(back: {}, copyTranscript: transcript,
+        let frames = try measured(DSWindowTopBar(back: {}, copyTranscript: transcript,
             copy: NoteCopy(noteID: UUID(), tab: .transcript, transcript: transcript)).frame(width: 960))
         XCTAssertEqual(try XCTUnwrap(frames["note-more"]).height, 32)
         let copy = try XCTUnwrap(frames["note-copy"])
@@ -21,7 +21,7 @@ import PDFKit
     func testLongTitleAndDescriptionWrapWithoutLosingTheLastWords() throws {
         let title = String(repeating: "Long meeting title ", count: 12) + "TITLE END"
         let description = String(repeating: "Full description with details ", count: 30) + "DESCRIPTION END"
-        let header = MeetNoteHeader(title: title, date: "Oct 28", description: description).frame(width: 700)
+        let header = DSNoteHeader(title: title, date: "Oct 28", description: description).frame(width: 700)
         let frames = try measured(header)
         XCTAssertGreaterThan(try XCTUnwrap(frames["note-title"]).height, 64)
         XCTAssertGreaterThan(try XCTUnwrap(frames["note-description"]).height, 48)
@@ -31,7 +31,7 @@ import PDFKit
     }
 
     func testShortHeaderHasWonderTitleLineHeightAndLinksGap() throws {
-        let frames = try measured(MeetNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: "Description").frame(width: 700))
+        let frames = try measured(DSNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: "Description").frame(width: 700))
         let title = try XCTUnwrap(frames["note-title"])
         XCTAssertEqual(title.height, 32)
         XCTAssertEqual(title.minY - (try XCTUnwrap(frames["note-icon"])).maxY, 16)
@@ -39,7 +39,7 @@ import PDFKit
     }
 
     func testUtteranceBodyUsesTwentyFourPointLineHeight() throws {
-        let frames = try measured(MeetTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "00:00", text: "Single line").frame(width: 700))
+        let frames = try measured(DSTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "00:00", text: "Single line").frame(width: 700))
         let text = try XCTUnwrap(frames["utterance-text"])
         let speaker = try XCTUnwrap(frames["utterance-speaker"])
         let avatar = try XCTUnwrap(frames["utterance-avatar"])
@@ -52,9 +52,9 @@ import PDFKit
     func testTabsKeepSurfaceAndActiveFillAtThirtyTwoPointsInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             for selected in [false, true] {
-                let image = NSBitmapImageRep(cgImage: try bitmap(MeetTab(title: "Transcript", selected: selected).environment(\.colorScheme, scheme)))
+                let image = NSBitmapImageRep(cgImage: try bitmap(DSTab(title: "Transcript", selected: selected).environment(\.colorScheme, scheme)))
                 XCTAssertEqual(image.pixelsHigh, 32)
-                let swatch = NSBitmapImageRep(cgImage: try bitmap((selected ? MeetColor.bgActive : .bgSurface).color
+                let swatch = NSBitmapImageRep(cgImage: try bitmap((selected ? DSColor.bgActive : .bgSurface).color
                     .frame(width: 8, height: 8).environment(\.colorScheme, scheme)))
                 let actual = try XCTUnwrap(image.colorAt(x: image.pixelsWide / 2, y: 3)?.usingColorSpace(.sRGB))
                 let expected = try XCTUnwrap(swatch.colorAt(x: 4, y: 4)?.usingColorSpace(.sRGB))
@@ -68,8 +68,8 @@ import PDFKit
     func testRenamingLongTitleKeepsTheRestingHeaderHeight() throws {
         let title = String(repeating: "Long meeting title ", count: 12) + "TITLE END"
         for native in [false, true] {
-            let resting = try measured(MeetNoteHeader(title: title, date: "Oct 28").frame(width: 700), nativeControls: native)
-            let editing = try measured(MeetNoteHeader(title: title, date: "Oct 28", renaming: true,
+            let resting = try measured(DSNoteHeader(title: title, date: "Oct 28").frame(width: 700), nativeControls: native)
+            let editing = try measured(DSNoteHeader(title: title, date: "Oct 28", renaming: true,
                 titleDraft: .constant(title)).frame(width: 700), nativeControls: native)
             XCTAssertEqual(try XCTUnwrap(editing["note-title"]).height, try XCTUnwrap(resting["note-title"]).height)
             XCTAssertEqual(try XCTUnwrap(editing["note-links"]).minY, try XCTUnwrap(resting["note-links"]).minY)
@@ -79,9 +79,9 @@ import PDFKit
     func testEditingLongDescriptionKeepsTheRestingHeaderHeight() throws {
         let description = String(repeating: "Full meeting description with details ", count: 12)
         for native in [false, true] {
-            let resting = try measured(MeetNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: description)
+            let resting = try measured(DSNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: description)
                 .frame(width: 700), nativeControls: native)
-            let editing = try measured(MeetNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: description,
+            let editing = try measured(DSNoteHeader(title: "Встреча Quarry", date: "Oct 28", description: description,
                 editingDescription: true, descriptionDraft: .constant(description)).frame(width: 700), nativeControls: native)
             XCTAssertEqual(try XCTUnwrap(editing["note-description"]).height, try XCTUnwrap(resting["note-description"]).height)
             XCTAssertEqual(try XCTUnwrap(editing["note-links"]).minY, try XCTUnwrap(resting["note-links"]).minY)
@@ -90,8 +90,8 @@ import PDFKit
 
     private func measured<V: View>(_ view: V, nativeControls: Bool = false) throws -> [String: CGRect] {
         var frames: [String: CGRect] = [:]
-        _ = try bitmap(view.environment(\.meetNativeControls, nativeControls).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        _ = try bitmap(view.environment(\.dsNativeControls, nativeControls).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear

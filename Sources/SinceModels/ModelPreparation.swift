@@ -1,5 +1,5 @@
 import Foundation
-import WhisprCore
+import SinceCore
 
 public enum ModelSource: Sendable {
     /// The pinned Hugging Face mirror repository, or the upstream FluidInference files before publication.

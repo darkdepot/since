@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 extension MeetingStore {
     /// Undoes a split: appends `second` after the end of `first` with the restore operation,
@@ -73,7 +73,7 @@ extension MeetingStore {
                                    arguments: [try JSONEncoder().encode(merge.people), try JSONEncoder().encode(runs),
                                                try JSONEncoder().encode(pins), operation.uuidString])
                     return PendingSplit(kind: .merge, operation: operation, source: first, meetingID: second,
-                                        cutUS: merge.firstDuration, people: merge.people, meetRejected: false)
+                                        cutUS: merge.firstDuration, people: merge.people, appRejected: false)
                 }
             } catch {
                 try disk.db.writeWithoutTransaction {

@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class RecordingPanelTests: XCTestCase {
     func testReminderShowsCalendarTimeAndKeepsTheActionAndRecordingSuffixReadable() throws {
@@ -30,7 +30,7 @@ import XCTest
     func testMeetingAndCallPlatesWithACrossLookTheSameInLightAndDarkThemes() throws {
         _ = NSApplication.shared
         let event = peopleEvent("Weekly sync", calendarDate("2026-12-18T14:00:00Z"), participants: [person("reed@example.test")])
-        let controller = MeetingRecording(database: try MeetDatabase(url: nil), settings: RecordingSettings(
+        let controller = MeetingRecording(database: try AppDatabase(url: nil), settings: RecordingSettings(
             root: FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString),
             preferences: RecordingPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!),
             models: SpeechModels(inspect: { [] }, prepare: { _ in })))

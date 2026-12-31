@@ -4,7 +4,7 @@ import SwiftUI
 /// Settings › Storage: what is stored, how big it is and where, with Show in Finder;
 /// a database that failed to open says so with Try again instead of «0 recordings».
 struct StorageScreen: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     @State private var size = "Measuring…"
     private var recordingsDirectory: URL? { (model.recordings?.settings ?? model.recordingSettings)?.directory }
     private struct SizeKey: Equatable {
@@ -15,36 +15,36 @@ struct StorageScreen: View {
     }
     var body: some View {
         let location = model.databaseLocation
-        VStack(alignment: .leading, spacing: MeetSpace.s300) {
-            MeetSettingsPageHeader(title: "Storage")
+        VStack(alignment: .leading, spacing: DSSpace.s300) {
+            DSSettingsPageHeader(title: "Storage")
             if let error = model.databaseError {
-                MeetErrorBanner(title: "Cannot open the database", detail: error, retry: model.retryDatabaseObservation)
+                DSErrorBanner(title: "Cannot open the database", detail: error, retry: model.retryDatabaseObservation)
             }
-            MeetSettingsCard {
-                MeetSettingsRow(title: "Recordings", detail: model.databaseError == nil ? MeetCount.phrase(model.noteCount, "recording") : "Unavailable") { EmptyView() }
+            DSSettingsCard {
+                DSSettingsRow(title: "Recordings", detail: model.databaseError == nil ? CountFormat.phrase(model.noteCount, "recording") : "Unavailable") { EmptyView() }
                 if let location {
-                    MeetCardDivider()
-                    MeetSettingsRow(title: "Size", detail: size) { EmptyView() }
-                    MeetCardDivider()
-                    MeetSettingsRow(title: "Location", detail: StorageUsage.displayPath(location)) {
-                        MeetButton(title: "Show in Finder", variant: .secondary) { StorageUsage.reveal(location) }
-                            .meetShellMeasurement("storage-reveal")
+                    DSCardDivider()
+                    DSSettingsRow(title: "Size", detail: size) { EmptyView() }
+                    DSCardDivider()
+                    DSSettingsRow(title: "Location", detail: StorageUsage.displayPath(location)) {
+                        DSButton(title: "Show in Finder", variant: .secondary) { StorageUsage.reveal(location) }
+                            .dsShellMeasurement("storage-reveal")
                     }
                 }
                 if let controller = model.recordings {
-                    MeetCardDivider()
-                    MeetSettingsRow(title: "Meeting data") {
+                    DSCardDivider()
+                    DSSettingsRow(title: "Meeting data") {
                         if controller.resetting {
-                            Text(controller.activeID == nil ? "Resetting…" : "Waiting for Stop…").meetText(.footnote)
+                            Text(controller.activeID == nil ? "Resetting…" : "Waiting for Stop…").dsText(.footnote)
                         } else {
-                            MeetButton(title: "Reset…", variant: .secondary) { model.pendingRecordingDeletion = .reset }
+                            DSButton(title: "Reset…", variant: .secondary) { model.pendingRecordingDeletion = .reset }
                                 .disabled(model.busy || controller.store == nil)
                         }
                     }
                 }
             }
         }
-        .padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop)
+        .padding(.top, DSSettingsMetrics.top - DSLayout.pageTop)
         .task(id: SizeKey(count: model.noteCount, location: location, recordings: recordingsDirectory,
                           resetting: model.recordings?.resetting ?? false)) {
             guard let location else { size = "Measuring…"; return }

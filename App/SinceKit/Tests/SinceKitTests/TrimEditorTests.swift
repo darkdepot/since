@@ -3,9 +3,9 @@ import Foundation
 import GRDB
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 private func span(_ start: Int64, _ end: Int64) -> Span { Span(start, end)! }
 
@@ -16,9 +16,9 @@ extension TrimEditorModel {
 
 /// Rules of the «Trim or split» entries and window on fictional data.
 @MainActor final class TrimEditorRulesTests: XCTestCase {
-    private func summary(_ status: TranscriptStatus = .ready, recording: UUID? = UUID()) -> MeetNoteSummary {
+    private func summary(_ status: TranscriptStatus = .ready, recording: UUID? = UUID()) -> NoteRow {
         let source = recording.map(RecordingNote.source) ?? "plaud-file-7"
-        return MeetNoteSummary(id: UUID(), plaudID: source, title: "Weekly Sync", plaudTitle: "Weekly Sync", manualTitle: nil,
+        return NoteRow(id: UUID(), plaudID: source, title: "Weekly Sync", plaudTitle: "Weekly Sync", manualTitle: nil,
                                start: "2026-12-17T11:30:00Z", durationSeconds: 5086, transcriptStatus: status)
     }
 
@@ -28,7 +28,7 @@ extension TrimEditorModel {
                             voiceReference: voiceReference, ready: ready, audioOnDisk: audio)
     }
 
-    private func availability(_ note: MeetNoteSummary?, _ source: TrimSourceState? = nil, now: Bool = false,
+    private func availability(_ note: NoteRow?, _ source: TrimSourceState? = nil, now: Bool = false,
                               continuing: String? = nil, library: Bool = true, editing: Bool = false) -> TrimAvailability {
         let id = note.flatMap { RecordingNote.recordingID($0.plaudID) }
         return TrimRules.availability(recording: note, recordingID: id, source: source ?? .loaded(facts()),
@@ -50,7 +50,7 @@ extension TrimEditorModel {
         XCTAssertEqual(availability(summary(), .missing), .unavailable(TrimRules.audioMissingReason))
         XCTAssertEqual(availability(summary(), .loaded(facts(audio: false))), .unavailable(TrimRules.audioMissingReason))
         XCTAssertEqual(availability(summary(), library: false), .unavailable(TrimRules.libraryReason))
-        XCTAssertEqual(availability(summary(), editing: true), .unavailable(MeetDatabase.editInProgress))
+        XCTAssertEqual(availability(summary(), editing: true), .unavailable(AppDatabase.editInProgress))
         XCTAssertTrue(TrimAvailability.unavailable("x").shown)
         XCTAssertFalse(TrimAvailability.unavailable("x").enabled)
         XCTAssertEqual(TrimAvailability.unavailable("x").reason, "x")
@@ -63,7 +63,7 @@ extension TrimEditorModel {
     }
 
     func testReceivedSyncRecordingHasNoTrimOrSplitEntryEvenBeforeFactsLoad() {
-        let received = MeetNoteSummary(
+        let received = NoteRow(
             id: UUID(),
             plaudID: RecordingNote.source(UUID()),
             title: "Synced Call",
@@ -537,8 +537,8 @@ extension TrimEditorModel {
 
 /// Trim and split through the real engine and recording controller on a fictional recording.
 extension PromiseQuoteSourcesTests {
-    private func trimModel(_ rig: Rig) async throws -> (MeetModel, NoteFeedItem, RecordingTranscript) {
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
+    private func trimModel(_ rig: Rig) async throws -> (AppModel, NoteFeedItem, RecordingTranscript) {
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
                               preferences: MemoryFeedPreferences(Self.baseStart.addingTimeInterval(-86400)),
                               timeZone: .gmt, now: { Self.baseStart.addingTimeInterval(3600) }, recordings: rig.controller)
         model.selectedID = rig.cardID
@@ -555,7 +555,7 @@ extension PromiseQuoteSourcesTests {
             + phrase("Charlie words here", startingAtUS: 42_000_000, speaker: 7)
     }
 
-    private func recordingCards(_ model: MeetModel) -> [NoteFeedItem] {
+    private func recordingCards(_ model: AppModel) -> [NoteFeedItem] {
         model.feedItems.filter { $0.recording?.recordingID != nil }
     }
 
@@ -575,7 +575,7 @@ extension PromiseQuoteSourcesTests {
         XCTAssertEqual(item.title, "Trim or split…")
         XCTAssertEqual(item.lucide, "scissors")
         XCTAssertTrue(item.enabled)
-        let bar = MeetWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {},
+        let bar = DSWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {},
                                    deleteRecording: {}, editActions: [item] + model.recordingEditActions(for: note))
         XCTAssertEqual(bar.noteActions.map(\.title), ["Rename", "Copy transcript", "Trim or split…", "Delete recording"])
         XCTAssertEqual(bar.noteActions.map(\.separated), [false, false, true, true])
@@ -765,7 +765,7 @@ extension PromiseQuoteSourcesTests {
         XCTAssertFalse(fresh === stale)
         XCTAssertEqual(fresh.source.durationUS, 60_000_000)
         XCTAssertEqual(fresh.lines.last?.endUS, 43_100_000)
-        XCTAssertEqual(fresh.notice, MeetDatabase.recordingChanged)
+        XCTAssertEqual(fresh.notice, AppDatabase.recordingChanged)
         XCTAssertEqual(fresh.phase, .editing)
 
         // On the version it shows, Confirm works.
@@ -781,8 +781,8 @@ extension PromiseQuoteSourcesTests {
         do {
             try await rig.db.markRecordingEdit(UUID(), source: rig.recordingID, second: nil, revision: transcript.revision)
             XCTFail("A stale revision must be refused")
-        } catch MeetReadError.invalid(let reason) {
-            XCTAssertEqual(reason, MeetDatabase.recordingChanged)
+        } catch CardReadError.invalid(let reason) {
+            XCTAssertEqual(reason, AppDatabase.recordingChanged)
         }
         let locks = try await count("recordingEditLocks")
         XCTAssertEqual(locks, 0)
@@ -931,8 +931,8 @@ extension PromiseQuoteSourcesTests {
     }
 
     func testAgentGetsNoTrimOrSplitOperation() throws {
-        let db = try MeetDatabase(url: nil)
-        let server = MeetMCPServer(database: db)
+        let db = try AppDatabase(url: nil)
+        let server = MCPServer(database: db)
         let wire = try XCTUnwrap(server.handle(MCPJSON.string(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])))
         let object = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
         let tools = try XCTUnwrap((object["result"] as? [String: Any])?["tools"] as? [[String: Any]])
@@ -953,7 +953,7 @@ extension PromiseQuoteSourcesTests {
     init<V: View>(_ view: V) {
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
-        window.contentView = NSHostingView(rootView: view.environment(\.meetNativeControls, false).environment(\.colorScheme, .light))
+        window.contentView = NSHostingView(rootView: view.environment(\.dsNativeControls, false).environment(\.colorScheme, .light))
     }
     func settle() {
         for _ in 0..<8 { window.contentView?.layoutSubtreeIfNeeded(); RunLoop.main.run(until: Date().addingTimeInterval(0.02)) }

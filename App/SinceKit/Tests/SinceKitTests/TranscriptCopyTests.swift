@@ -2,17 +2,17 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class TranscriptCopyTests: XCTestCase {
     func testUtteranceDefaultHidesTimeAndHoverRevealsItWithoutMovingText() throws {
-        let row = MeetTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "Synthetic content")
+        let row = DSTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "Synthetic content")
         let normal = try document(row.frame(width: 700))
-        let hover = try document(row.environment(\.meetPreviewState, .hover).frame(width: 700))
-        let time = try XCTUnwrap(document(Text("01:41").meetText(.captionTabular)).string).trimmingCharacters(in: .whitespacesAndNewlines)
+        let hover = try document(row.environment(\.dsPreviewState, .hover).frame(width: 700))
+        let time = try XCTUnwrap(document(Text("01:41").dsText(.captionTabular)).string).trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertFalse((normal.string ?? "").contains(time))
         XCTAssertTrue((hover.string ?? "").contains(time))
-        let focus = try document(row.environment(\.meetPreviewState, .focus).frame(width: 700))
+        let focus = try document(row.environment(\.dsPreviewState, .focus).frame(width: 700))
         XCTAssertTrue((focus.string ?? "").contains(time))
         let normalText = try XCTUnwrap(normal.findString("Synthetic content", withOptions: []).first)
         let hoverText = try XCTUnwrap(hover.findString("Synthetic content", withOptions: []).first)
@@ -22,10 +22,10 @@ import PDFKit
     func testMenuAndUtteranceWriteTheSameSpeakerTimeAndBodyWithoutBoldMarkup() throws {
         _ = NSApplication.shared
         let source = "**Speaker 1** · 01:41\nFirst line.\n\nSecond paragraph.\n"
-        let row = MeetTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "First line.\n\nSecond paragraph.")
+        let row = DSTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "First line.\n\nSecond paragraph.")
         var copied: [String] = []
         row.copyAction.perform { copied.append($0) }
-        let menu = MeetActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready(source))) { copied.append($0) }
+        let menu = DSActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready(source))) { copied.append($0) }
         menu.menu.performActionForItem(at: 0)
         XCTAssertEqual(copied, Array(repeating: "Speaker 1 · 01:41\nFirst line.\n\nSecond paragraph.", count: 2))
     }
@@ -40,7 +40,7 @@ import PDFKit
     func testUnparsedTranscriptIncludingMissingSpeakerOrTimeIsCopiedVerbatim() {
         for source in ["  Plain text\r\n\r\nKeep **bold** and trailing spaces.  \n", "**Speaker 1**\nNo time.\n", "01:41\nNo speaker.\n", "Preface\n**Speaker 1** · 01:41\nText."] {
             var copied = ""
-            let menu = MeetActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready(source))) { copied = $0 }
+            let menu = DSActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready(source))) { copied = $0 }
             menu.performAction()
             XCTAssertEqual(copied, source)
         }
@@ -49,7 +49,7 @@ import PDFKit
     func testMenuContainsOnlyCopyTranscriptWithShiftCommandCAndDisablesUnavailableText() throws {
         for (transcript, error, enabled) in [(NoteTranscript.ready("Text"), nil, true), (.processing, nil, false), (.ready(""), nil, false), (.ready("Cached text"), "Read failed", false)] as [(NoteTranscript, String?, Bool)] {
             var copied: [String] = []
-            let menu = MeetActionsMenu(copyTranscript: TranscriptCopy(transcript: transcript, error: error)) { copied.append($0) }
+            let menu = DSActionsMenu(copyTranscript: TranscriptCopy(transcript: transcript, error: error)) { copied.append($0) }
             XCTAssertEqual(menu.menu.items.map(\.title), ["Copy transcript"])
             let item = try XCTUnwrap(menu.menu.items.first)
             XCTAssertEqual(item.keyEquivalent, "c")
@@ -64,12 +64,12 @@ import PDFKit
     }
 
     func testMenuUsesAnIndependentTemplateImageWithoutMutatingTheCachedSource() throws {
-        let source = try XCTUnwrap(MeetIcon.bundle.image(forResource: MeetIcon.copy.rawValue))
+        let source = try XCTUnwrap(DSIcon.bundle.image(forResource: DSIcon.copy.rawValue))
         let originalTemplate = source.isTemplate
         defer { source.isTemplate = originalTemplate }
         source.isTemplate = false
 
-        let menu = MeetActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready("Text")))
+        let menu = DSActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready("Text")))
         let image = try XCTUnwrap(menu.menu.items.first?.image)
         XCTAssertFalse(image === source)
         XCTAssertTrue(image.isTemplate)
@@ -78,9 +78,9 @@ import PDFKit
 
     func testCopyAndMoreUseApprovedGeometryAndCopyIsIconOnlyGhost() throws {
         var frames: [String: CGRect] = [:]
-        let row = MeetTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "Synthetic content")
-        _ = try bitmap(row.environment(\.meetPreviewState, .hover).frame(width: 700).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        let row = DSTranscriptUtterance(speaker: "Speaker 1", initials: "S1", timecode: "01:41", text: "Synthetic content")
+        _ = try bitmap(row.environment(\.dsPreviewState, .hover).frame(width: 700).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -108,8 +108,8 @@ import PDFKit
         let commands = try String(contentsOf: sources.appendingPathComponent("MeetWindowCommands.swift"))
         XCTAssertTrue(commands.contains(".keyboardShortcut(\"c\", modifiers: [.command, .shift])"))
         XCTAssertTrue(commands.contains("!model.selectedTranscriptCopy.isAvailable"))
-        let normal = try bitmap(row.environment(\.meetPreviewState, .normal).frame(width: 700))
-        let hover = try bitmap(row.environment(\.meetPreviewState, .hover).frame(width: 700))
+        let normal = try bitmap(row.environment(\.dsPreviewState, .normal).frame(width: 700))
+        let hover = try bitmap(row.environment(\.dsPreviewState, .hover).frame(width: 700))
         XCTAssertEqual(normal.pixelsHigh, hover.pixelsHigh)
         var changed = 0
         for y in 0..<normal.pixelsHigh { for x in 0..<700 {
@@ -148,12 +148,12 @@ import PDFKit
             return "Formatted only on invocation"
         })
         XCTAssertTrue(copy.isAvailable)
-        let menu = MeetActionsMenu(copyTranscript: copy) { copied.append($0) }
+        let menu = DSActionsMenu(copyTranscript: copy) { copied.append($0) }
         XCTAssertTrue(try XCTUnwrap(menu.menu.items.first).isEnabled)
-        _ = try document(MeetNotePage(back: {}, copyTranscript: copy) {
+        _ = try document(DSNotePage(back: {}, copyTranscript: copy) {
             Text("Synthetic note")
         }.frame(width: 960, height: 640))
-        _ = try bitmap(MeetWindowTopBar(back: {}, copyTranscript: copy).frame(width: 960))
+        _ = try bitmap(DSWindowTopBar(back: {}, copyTranscript: copy).frame(width: 960))
         XCTAssertTrue(formattedSources.isEmpty, "Rendering, availability and menu creation must not parse or format the transcript")
         XCTAssertTrue(copied.isEmpty)
         menu.performAction()
@@ -173,7 +173,7 @@ import PDFKit
                 return text
             })
             XCTAssertFalse(copy.isAvailable)
-            let menu = MeetActionsMenu(copyTranscript: copy) { writes.append($0) }
+            let menu = DSActionsMenu(copyTranscript: copy) { writes.append($0) }
             XCTAssertFalse(menu.menu.items[0].isEnabled)
             menu.performAction()
             copy.perform { writes.append($0) }
@@ -184,9 +184,9 @@ import PDFKit
 
     func testMoreTriggerIs32SquareAtTheRightEdgeOnlyOnNotePages() throws {
         var frames: [String: CGRect] = [:]
-        _ = try bitmap(MeetWindowTopBar(back: {}, copyTranscript: TranscriptCopy(transcript: .ready("Text")))
-            .frame(width: 1440).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        _ = try bitmap(DSWindowTopBar(back: {}, copyTranscript: TranscriptCopy(transcript: .ready("Text")))
+            .frame(width: 1440).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear

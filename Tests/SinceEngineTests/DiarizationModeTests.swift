@@ -1,8 +1,8 @@
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+import SinceMeetings
 
 @Test func speechPaddingClipsBothOverlappingSpeakersAndKeepsShortSpeech() {
     let voice = [Activity(group: 2, span: Span(0, 2_000_000)!),

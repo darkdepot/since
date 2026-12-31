@@ -9,7 +9,7 @@ public struct NoteSummary: Equatable, Hashable, Sendable {
     public var writtenDate: Date? { PlaudTime.parseUTC(writtenAt) }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     public func summary(_ id: UUID) throws -> NoteSummary? { try writer.read { try Self.summary(id, in: $0) } }
     public func summaries() throws -> [UUID: NoteSummary] {
         try writer.read { db in
@@ -89,14 +89,14 @@ extension MeetDatabase {
 
 extension CardTextTable {
     static let summaries = CardTextTable(name: "noteSummaries", move: { db, from, to in
-        guard let source = try MeetDatabase.summary(from, in: db) else { return }
+        guard let source = try AppDatabase.summary(from, in: db) else { return }
         var result = NoteSummary(id: to, body: source.body, writtenAt: source.writtenAt)
-        if let target = try MeetDatabase.summary(to, in: db) {
+        if let target = try AppDatabase.summary(to, in: db) {
             let sourceNewer = (PlaudTime.parseUTC(source.writtenAt) ?? .distantPast) > (PlaudTime.parseUTC(target.writtenAt) ?? .distantPast)
             let newer = sourceNewer ? source : target, older = sourceNewer ? target : source
             result = NoteSummary(id: to, body: newer.body + "\n\n---\n\nEarlier summary (\(older.writtenAt))\n\n" + older.body, writtenAt: newer.writtenAt)
         }
-        try MeetDatabase.store(result, in: db)
+        try AppDatabase.store(result, in: db)
         try db.execute(sql: "DELETE FROM noteSummaries WHERE id = ?", arguments: [from.uuidString])
     }, erase: { db, id in
         try db.execute(sql: "DELETE FROM noteSummaries WHERE id = ?", arguments: [id.uuidString])

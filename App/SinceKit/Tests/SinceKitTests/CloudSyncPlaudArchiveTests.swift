@@ -4,10 +4,10 @@ import GRDB
 import PDFKit
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// End-to-end tests for audio-less PLAUD card archive migration:
 /// - AC1: PLAUD card appears on the second Mac with text, date, and speaker/participant names
@@ -30,7 +30,7 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let defaults: UserDefaults
         let suiteName: String
@@ -44,8 +44,8 @@ import WhisprCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         let suite = "cloud-sync-plaud-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -122,7 +122,7 @@ import WhisprCore
         )
         try await rig.db.beginRecording(
             recordingID,
-            for: MeetMeeting(event: event),
+            for: CalendarMeeting(event: event),
             at: startedAt,
             callApp: "Zoom",
             syncEligible: syncEligible,
@@ -130,7 +130,7 @@ import WhisprCore
         )
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: 2, text: transcript)
         return RecordingNote.id(recordingID)
@@ -169,8 +169,8 @@ import WhisprCore
 
     private func mountView<V: View>(_ view: V, width: CGFloat = 1150, height: CGFloat = 650) -> (NSWindow, NSHostingView<AnyView>) {
         enableAccessibilityBridge()
-        return MeetUITestHelpers.makeWindow(
-            rootView: AnyView(view.frame(width: width, height: height).environment(\.meetNativeControls, false)),
+        return UITestHelpers.makeWindow(
+            rootView: AnyView(view.frame(width: width, height: height).environment(\.dsNativeControls, false)),
             width: width,
             height: height
         )
@@ -232,8 +232,8 @@ import WhisprCore
         let dirB = root.appending(path: "two-db-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -259,7 +259,7 @@ import WhisprCore
                 CalendarParticipant(email: "liam.brooks@example.test", name: "Liam Brooks", declined: false, organizer: false)
             ]
         )
-        let meetingOnlyA = MeetMeeting(event: eventOnlyA)
+        let meetingOnlyA = CalendarMeeting(event: eventOnlyA)
         try await dbA.link(noteID: onlyA.id, to: eventOnlyA)
 
         // 2. Distinct card only on Mac B.
@@ -306,10 +306,10 @@ import WhisprCore
 
         let sharedFetchB = try XCTUnwrap(try dbB.save(recording: sharedPlaud1, transcript: nil, empty: .notTranscribed))
         XCTAssertEqual(sharedFetchA.id, sharedFetchB.id)
-        XCTAssertEqual(sharedFetchA.id, MeetDatabase.noteID(for: "plaud-shared-fetch"))
+        XCTAssertEqual(sharedFetchA.id, AppDatabase.noteID(for: "plaud-shared-fetch"))
         _ = try await dbB.setSummary(id: sharedFetchB.id, markdown: "Mac B local summary must stay")
         // Seed participant on Mac B with an empty display name so incoming name fills it.
-        let claraID = MeetDatabase.personID(for: "clara.reed@example.test")
+        let claraID = AppDatabase.personID(for: "clara.reed@example.test")
         try await dbB.writer.write { db in
             try db.execute(sql: """
                 INSERT INTO people(id, email, name, createdAt, updatedAt)
@@ -369,7 +369,7 @@ import WhisprCore
 
         // AC1: Distinct cards appear on the opposite Mac with text, date, and names.
         let onlyAOnB = try XCTUnwrap(try dbB.note(onlyA.id))
-        XCTAssertEqual(onlyAOnB.id, MeetDatabase.noteID(for: "plaud-only-a"))
+        XCTAssertEqual(onlyAOnB.id, AppDatabase.noteID(for: "plaud-only-a"))
         XCTAssertEqual(onlyAOnB.title, "Onboarding Steps Review")
         XCTAssertEqual(onlyAOnB.start, onlyA.start)
         XCTAssertEqual(onlyAOnB.transcript, onlyA.transcript)
@@ -448,8 +448,8 @@ import WhisprCore
             let dirB = root.appending(path: "conflict-\(suffix)-b")
             try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-            let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-            let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+            let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+            let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
 
             let server = ArchiveFakeCloudServer()
             let transportA = ArchiveFakeCloudTransport(server: server, clientID: "a-\(suffix)", enforceConflicts: true)
@@ -528,8 +528,8 @@ import WhisprCore
         let dirB = root.appending(path: "del-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -723,7 +723,7 @@ import WhisprCore
 
         // Seed BOTH a Whispr recording (positive control with playback button) and a PLAUD card on Mac A.
         let controlStart = Date(timeIntervalSince1970: 1_798_558_000)
-        let whisprNoteID = try await recordAndProcessTone(
+        let localNoteID = try await recordAndProcessTone(
             in: macA, title: "Control Whispr Call", startedAt: controlStart, syncEligible: true
         )
 
@@ -776,7 +776,7 @@ import WhisprCore
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNotNil(controller.store)
-        let model = MeetModel(
+        let model = AppModel(
             source: PlaudArchiveStubSource(),
             databaseResult: .success(macB.db),
             preferences: PlaudArchiveStubPreferences(),
@@ -787,18 +787,18 @@ import WhisprCore
 
         // Positive control: mount NotePageScreen for the received Whispr recording and verify the accessibility
         // tree exposes its per-line playback button.
-        model.selectedID = whisprNoteID
+        model.selectedID = localNoteID
         model.selectedTab = .transcript
-        for _ in 0..<200 where model.selectedNote?.id != whisprNoteID {
+        for _ in 0..<200 where model.selectedNote?.id != localNoteID {
             try await Task.sleep(for: .milliseconds(10))
         }
-        let whisprItem = try XCTUnwrap(model.selectedNote)
-        let (controlWindow, controlHost) = mountView(NotePageScreen(model: model, note: whisprItem))
-        defer { MeetUITestHelpers.tearDownWindow(controlWindow) }
+        let localItem = try XCTUnwrap(model.selectedNote)
+        let (controlWindow, controlHost) = mountView(NotePageScreen(model: model, note: localItem))
+        defer { UITestHelpers.tearDownWindow(controlWindow) }
         var controlFoundPlay = false
         for _ in 0..<80 {
             controlHost.layoutSubtreeIfNeeded()
-            MeetUITestHelpers.drain(0.02)
+            UITestHelpers.drain(0.02)
             if hasPlaybackAccessibilityControl(in: controlHost) {
                 controlFoundPlay = true
                 break
@@ -824,10 +824,10 @@ import WhisprCore
         XCTAssertNil(model.transcriptError)
 
         let (plaudWindow, plaudHost) = mountView(NotePageScreen(model: model, note: item))
-        defer { MeetUITestHelpers.tearDownWindow(plaudWindow) }
+        defer { UITestHelpers.tearDownWindow(plaudWindow) }
         for _ in 0..<10 {
             plaudHost.layoutSubtreeIfNeeded()
-            MeetUITestHelpers.drain(0.02)
+            UITestHelpers.drain(0.02)
             try await Task.sleep(for: .milliseconds(15))
         }
         let plaudAX = accessibilityStrings(in: plaudHost)
@@ -840,13 +840,13 @@ import WhisprCore
             NoteScreen(model: model, note: item)
                 .frame(width: 720)
                 .fixedSize(horizontal: false, vertical: true)
-                .environment(\.meetNativeControls, false)
+                .environment(\.dsNativeControls, false)
         )
         let sidebarText = try renderedPDFText(
             NotePageScreen(model: model, note: item).sidebar
                 .frame(width: 320)
                 .fixedSize(horizontal: false, vertical: true)
-                .environment(\.meetNativeControls, false)
+                .environment(\.dsNativeControls, false)
         )
 
         XCTAssertTrue(screenText.contains("We shipped the calendar update."), screenText)
@@ -938,7 +938,7 @@ import WhisprCore
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertNotNil(controller.store)
-        let model = MeetModel(
+        let model = AppModel(
             source: PlaudArchiveStubSource(),
             databaseResult: .success(macA.db),
             preferences: PlaudArchiveStubPreferences(),
@@ -998,8 +998,8 @@ import WhisprCore
         let dirB = root.appending(path: "late-plaud-b")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
 
         let server = ArchiveFakeCloudServer()
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
@@ -1084,7 +1084,7 @@ import WhisprCore
     func testPlaudArchiveHandlesFutureMinReaderOwnCrashRecoveryAndAccountSwitch() async throws {
         let dirA = root.appending(path: "u9-edge-a")
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
 
         let hashA = CloudSyncAccountIdentity.hash(recordName: "_plaud-acct-a")
         let hashB = CloudSyncAccountIdentity.hash(recordName: "_plaud-acct-b")

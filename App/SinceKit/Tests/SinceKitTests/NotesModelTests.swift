@@ -4,7 +4,7 @@ import SwiftUI
 import GRDB
 import MarkdownEngine
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor private final class NotesTestClock {
     var time: TimeInterval = 0
@@ -24,8 +24,8 @@ import Combine
 }
 
 @MainActor final class NotesModelTests: XCTestCase {
-    private func fixture() throws -> (MeetDatabase, NotesModel, NSTextView, NotesTestClock, UUID) {
-        let db = try MeetDatabase(url: nil), clock = NotesTestClock(), id = UUID()
+    private func fixture() throws -> (AppDatabase, NotesModel, NSTextView, NotesTestClock, UUID) {
+        let db = try AppDatabase(url: nil), clock = NotesTestClock(), id = UUID()
         let model = NotesModel(database: db, now: { Date(timeIntervalSince1970: clock.time) }, schedule: clock.schedule)
         db.notesModel = model
         let editor = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 500))
@@ -33,7 +33,7 @@ import Combine
         try model.mountTestEditor(editor, to: id)
         return (db, model, editor, clock, id)
     }
-    private func stored(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func stored(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
     private func waitForSave(_ model: NotesModel) async throws {
@@ -121,10 +121,10 @@ import Combine
         }
     }
     func testMeetModelSelectionFlushesPendingEditorBeforeChangingCard() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try XCTUnwrap(db.save(recording: syntheticRecord("first-notes", "2026-11-03T08:00:00"), transcript: "first"))
         let second = try XCTUnwrap(db.save(recording: syntheticRecord("second-notes", "2026-11-03T09:00:00"), transcript: "second"))
-        let meet = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let meet = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         meet.selectedID = first.id
         let notes = try XCTUnwrap(meet.notesModel), editor = NSTextView()
         try notes.mountTestEditor(editor, to: first.id)
@@ -202,19 +202,19 @@ final class NotesDatabaseTests: XCTestCase {
             let path = folder.appendingPathComponent("meet.sqlite")
             do {
                 let writer = try DatabaseQueue(path: path.path)
-                try MeetDatabase.migrator.migrate(writer, upTo: version)
+                try AppDatabase.migrator.migrate(writer, upTo: version)
                 try writer.write { try $0.execute(sql: "INSERT INTO notes(id, title, transcript) VALUES (?, 'Title', 'Сначала transcript')", arguments: [UUID().uuidString]) }
             }
-            let db = try MeetDatabase(url: path)
+            let db = try AppDatabase(url: path)
             try checkSchema(db)
             try db.writer.write {
                 XCTAssertEqual(try Int.fetchOne($0, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'transcript'"), 1)
                 try $0.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)")
             }
         }
-        try checkSchema(MeetDatabase(url: nil))
+        try checkSchema(AppDatabase(url: nil))
     }
-    private func checkSchema(_ database: MeetDatabase) throws {
+    private func checkSchema(_ database: AppDatabase) throws {
         try database.writer.read {
             XCTAssertEqual(try Int.fetchOne($0, sql: "SELECT strict FROM pragma_table_list WHERE name = 'noteBodies'"), 1)
             let columns = try Row.fetchAll($0, sql: "PRAGMA table_info(noteBodies)")

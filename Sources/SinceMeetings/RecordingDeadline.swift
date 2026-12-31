@@ -1,4 +1,4 @@
-import WhisprCore
+import SinceCore
 
 package enum RecordingDeadline: Hashable, Sendable {
     case part(Channel), checkpoint(Channel), close, database(Channel?), drain, expiryRetry, deviceFlush, playbackCompletion

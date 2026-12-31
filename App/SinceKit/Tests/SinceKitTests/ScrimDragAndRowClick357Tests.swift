@@ -1,14 +1,14 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Only a click on the scrim closes its window; dragging Meet by its top does not. A promise
 /// row and a group header answer a click wherever they light, except their own buttons.
 @MainActor final class ScrimDragAndRowClick357Tests: XCTestCase {
     private var windows: [NSWindow] = []
     override func tearDown() {
-        windows.forEach { MeetUITestHelpers.tearDownWindow($0) }
+        windows.forEach { UITestHelpers.tearDownWindow($0) }
         windows.removeAll()
         super.tearDown()
     }
@@ -18,7 +18,7 @@ import XCTest
         _ = NSApplication.shared
         var closed = 0
         // The app window: content under a transparent titlebar.
-        let host = NSHostingView(rootView: ZStack { Color.white; MeetScrim { closed += 1 } })
+        let host = NSHostingView(rootView: ZStack { Color.white; DSScrim { closed += 1 } })
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 800, height: 500),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -61,15 +61,15 @@ import XCTest
         var frames: [String: CGRect] = [:]
         let promise = Promise(title: "Send the deck", direction: .owe, personName: "Robin", createdAt: PeoplePreview.now)
         let root = VStack(spacing: 0) {
-            MeetPromiseGroupHeader(direction: .owe, count: 1, toggle: { toggled += 1 }, add: { added += 1 })
-            MeetPromiseRow(promise: promise, due: "Fri", counterpart: .init(person: nil, name: "Robin"), open: { opened += 1 })
-                .meetShellMeasurement("full-row")
-            MeetPromiseRow(promise: promise, counterpart: .init(person: nil, name: "Robin"), showsMeeting: false, compact: true, open: { opened += 1 })
-                .meetShellMeasurement("compact-row")
+            DSPromiseGroupHeader(direction: .owe, count: 1, toggle: { toggled += 1 }, add: { added += 1 })
+            DSPromiseRow(promise: promise, due: "Fri", counterpart: .init(person: nil, name: "Robin"), open: { opened += 1 })
+                .dsShellMeasurement("full-row")
+            DSPromiseRow(promise: promise, counterpart: .init(person: nil, name: "Robin"), showsMeeting: false, compact: true, open: { opened += 1 })
+                .dsShellMeasurement("compact-row")
         }.frame(width: 700).padding(20)
-            .frame(width: 760, height: 220, alignment: .topLeading).environment(\.meetNativeControls, true).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: root, width: 760, height: 220)
+            .frame(width: 760, height: 220, alignment: .topLeading).environment(\.dsNativeControls, true).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
+        let (window, host) = UITestHelpers.makeWindow(rootView: root, width: 760, height: 220)
         windows.append(window)
         window.makeKeyAndOrderFront(nil)
         await settle(host)
@@ -87,11 +87,11 @@ import XCTest
         opened = 0
         try await click(CGPoint(x: status.midX, y: status.midY), window, host)
         XCTAssertEqual(opened, 0, "The status glyph does not open the promise")
-        XCTAssertTrue(MeetOpenPopovers.hasOpenPopover(in: window), "The status glyph opens its menu")
+        XCTAssertTrue(DSOpenPopovers.hasOpenPopover(in: window), "The status glyph opens its menu")
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
         await settle(host)
-        XCTAssertFalse(MeetOpenPopovers.hasOpenPopover(in: window))
+        XCTAssertFalse(DSOpenPopovers.hasOpenPopover(in: window))
 
         let header = try XCTUnwrap(frames["promise-group-header"])
         for point in edgePoints(header) {
@@ -109,15 +109,15 @@ import XCTest
     func testResourceRowAnswersItsWholeHighlight() async throws {
         var opened = 0, removed = 0
         var frames: [String: CGRect] = [:]
-        let root = MeetResourceRow(resource: SpacesPreview.resources[0], remove: { removed += 1 }, open: { _ in opened += 1 })
-            .frame(width: 388).padding(20).environment(\.meetPreviewState, .hover)
-            .frame(width: 460, height: 100, alignment: .topLeading).environment(\.meetNativeControls, true).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: root, width: 460, height: 100)
+        let root = DSResourceRow(resource: SpacesPreview.resources[0], remove: { removed += 1 }, open: { _ in opened += 1 })
+            .frame(width: 388).padding(20).environment(\.dsPreviewState, .hover)
+            .frame(width: 460, height: 100, alignment: .topLeading).environment(\.dsNativeControls, true).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
+        let (window, host) = UITestHelpers.makeWindow(rootView: root, width: 460, height: 100)
         windows.append(window)
         window.makeKeyAndOrderFront(nil)
         await settle(host)
-        let row = try XCTUnwrap(frames["space-resource-row"]).insetBy(dx: MeetSpace.s050, dy: 0)
+        let row = try XCTUnwrap(frames["space-resource-row"]).insetBy(dx: DSSpace.s050, dy: 0)
         let remove = try XCTUnwrap(frames["space-resource-remove"])
         for point in edgePoints(row) where !remove.contains(point) {
             opened = 0

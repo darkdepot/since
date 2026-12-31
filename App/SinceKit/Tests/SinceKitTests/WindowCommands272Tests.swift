@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class WindowCommands272Tests: XCTestCase {
     func testSettingsAndSearchUseOneModelAndSettingsBlocksEverySearchEntry() async throws {
@@ -81,7 +81,7 @@ import GRDB
         let first = window(), second = window()
         defer { first.close(); second.close() }
         var values: [Bool] = []
-        let view = MeetWindowStateReader.WindowStateView { values.append($0) }
+        let view = DSWindowStateReader.WindowStateView { values.append($0) }
         first.contentView?.addSubview(view)
         await drain()
         XCTAssertEqual(values, [false])
@@ -107,8 +107,8 @@ import GRDB
         let (_, model, id) = try fixture()
         model.selectedID = id; model.selectedTab = .notes
         let navigation = SidebarCoordinator(route: .note(id.uuidString)) { false }
-        let host = NSHostingView(rootView: MeetView(model: model, navigation: navigation)
-            .environment(\.meetNativeControls, false).frame(width: 960, height: 640))
+        let host = NSHostingView(rootView: AppView(model: model, navigation: navigation)
+            .environment(\.dsNativeControls, false).frame(width: 960, height: 640))
         let nativeWindow = window()
         nativeWindow.contentView = host
         defer { nativeWindow.close() }
@@ -142,19 +142,19 @@ import GRDB
         model.selectedID = id
         let promises = PromisesPreview.model(), spaces = SpacesPreview.model()
         enum Overlay: String, CaseIterable { case settings, dialog, promiseModal, newPromise, newSpace }
-        let (win, host) = MeetUITestHelpers.makeWindow(
-            rootView: MeetView(model: model, people: promises.people, promises: promises, spaces: spaces).frame(width: 960, height: 640),
+        let (win, host) = UITestHelpers.makeWindow(
+            rootView: AppView(model: model, people: promises.people, promises: promises, spaces: spaces).frame(width: 960, height: 640),
             width: 960, height: 640
         )
-        defer { MeetUITestHelpers.tearDownWindow(win) }
-        await MeetUITestHelpers.settle(host)
+        defer { UITestHelpers.tearDownWindow(win) }
+        await UITestHelpers.settle(host)
 
         func sendCmd(_ code: UInt16, _ char: String, mods: NSEvent.ModifierFlags = .command) throws {
             let ev = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
                 characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code))
-            if MeetOpenDialogs.handleKeyDown(ev) != nil { _ = win.performKeyEquivalent(with: ev) }
-            MeetUITestHelpers.drain(0.03)
+            if DSOpenDialogs.handleKeyDown(ev) != nil { _ = win.performKeyEquivalent(with: ev) }
+            UITestHelpers.drain(0.03)
         }
 
         for overlay in Overlay.allCases {
@@ -165,14 +165,14 @@ import GRDB
             case .newPromise: promises.startNew()
             case .newSpace: spaces.startNewSpace()
             }
-            host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain()
+            host.layoutSubtreeIfNeeded(); UITestHelpers.drain()
             XCTAssertFalse(model.meetingPageCommandsEnabled, "⌘R/⇧⌘C under \(overlay.rawValue)")
             XCTAssertFalse(model.canSearch, "⌘K under \(overlay.rawValue)")
             model.toggleSearch(); await drain()
             XCTAssertFalse(model.searchPresented, "Search under \(overlay.rawValue)")
             try sendCmd(2, "d"); try sendCmd(37, "l")
             XCTAssertNil(model.documentPage, "⌘D under \(overlay.rawValue)")
-            XCTAssertTrue(MeetOpenPopovers.open.isEmpty, "⌘L under \(overlay.rawValue)")
+            XCTAssertTrue(DSOpenPopovers.open.isEmpty, "⌘L under \(overlay.rawValue)")
             switch overlay {
             case .settings: model.closeSettings()
             case .dialog: model.pendingRecordingDeletion = nil
@@ -180,15 +180,15 @@ import GRDB
             case .newPromise: promises.cancelNew()
             case .newSpace: spaces.cancelNewSpace()
             }
-            host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain()
+            host.layoutSubtreeIfNeeded(); UITestHelpers.drain()
         }
 
         XCTAssertTrue(model.meetingPageCommandsEnabled); XCTAssertTrue(model.canSearch)
         model.toggleSearch(); await drain(); XCTAssertTrue(model.searchPresented)
         model.toggleSearch(); await drain(); XCTAssertFalse(model.searchPresented)
-        try sendCmd(37, "l"); XCTAssertFalse(MeetOpenPopovers.open.isEmpty)
-        MeetOpenPopovers.open.forEach { $0.dismiss() }
-        host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain()
+        try sendCmd(37, "l"); XCTAssertFalse(DSOpenPopovers.open.isEmpty)
+        DSOpenPopovers.open.forEach { $0.dismiss() }
+        host.layoutSubtreeIfNeeded(); UITestHelpers.drain()
         try sendCmd(2, "d"); XCTAssertNotNil(model.documentPage)
     }
 
@@ -198,17 +198,17 @@ import GRDB
         struct Harness: View {
             @Bindable var promises: PromisesModel
             var body: some View {
-                VStack(spacing: 0) { MeetPromisesToolbar { promises.startNew() }; Spacer() }
+                VStack(spacing: 0) { DSPromisesToolbar { promises.startNew() }; Spacer() }
                     .overlay { if promises.draft != nil { NewPromiseSheet(promises: promises) } }.frame(width: 960, height: 640)
             }
         }
-        let (win, host) = MeetUITestHelpers.makeWindow(rootView: Harness(promises: promises), width: 960, height: 640)
-        defer { MeetUITestHelpers.tearDownWindow(win) }
-        host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain()
+        let (win, host) = UITestHelpers.makeWindow(rootView: Harness(promises: promises), width: 960, height: 640)
+        defer { UITestHelpers.tearDownWindow(win) }
+        host.layoutSubtreeIfNeeded(); UITestHelpers.drain()
         let ev = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [.command, .shift],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: win.windowNumber, context: nil,
             characters: "N", charactersIgnoringModifiers: "n", isARepeat: false, keyCode: 45))
-        _ = win.performKeyEquivalent(with: ev); MeetUITestHelpers.drain(0.03)
+        _ = win.performKeyEquivalent(with: ev); UITestHelpers.drain(0.03)
         XCTAssertEqual(promises.draft?.title, "Keep this draft")
     }
 
@@ -217,52 +217,52 @@ import GRDB
         model.selectedID = id; model.selectedTab = .notes
         let spaces = SpacesPreview.model(), companies = CompaniesModel(store: CompaniesPreview.store(), people: PeoplePreview.model())
         let general = GeneralSettingsModel.preview(); general.summaryPrompt = "Keep this prompt"
-        let (win, host) = MeetUITestHelpers.makeWindow(rootView: MeetView(model: model, companies: companies, spaces: spaces).frame(width: 1120, height: 760), width: 1120, height: 760)
-        defer { MeetUITestHelpers.tearDownWindow(win) }
-        win.makeKeyAndOrderFront(nil); await MeetUITestHelpers.settle(host)
+        let (win, host) = UITestHelpers.makeWindow(rootView: AppView(model: model, companies: companies, spaces: spaces).frame(width: 1120, height: 760), width: 1120, height: 760)
+        defer { UITestHelpers.tearDownWindow(win) }
+        win.makeKeyAndOrderFront(nil); await UITestHelpers.settle(host)
 
         func sendEsc(repeat isRepeat: Bool = false, in target: NSWindow? = nil) throws {
             let w = target ?? win
             NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: w.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: isRepeat, keyCode: 53)))
-            MeetUITestHelpers.drain(0.05)
+            UITestHelpers.drain(0.05)
         }
         let notesEditor = try XCTUnwrap(NotesEditorTests().findEditor(host))
-        win.makeFirstResponder(notesEditor); MeetUITestHelpers.drain(0.03)
-        XCTAssertTrue(model.openSettings()); host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
+        win.makeFirstResponder(notesEditor); UITestHelpers.drain(0.03)
+        XCTAssertTrue(model.openSettings()); host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
 
         for layer in ["popover", "dialog", "newSpace"] {
-            let presenter = MeetPopoverPresenter(); var open = true
+            let presenter = DSPopoverPresenter(); var open = true
             switch layer {
-            case "popover": presenter.update(anchor: host, isPresented: Binding(get: { open }, set: { open = $0; if !$0 { presenter.close() } }), content: AnyView(MeetGlassMenu(width: 180, items: [.init(id: "a", title: "Item", icon: .link) {}], dismiss: { open = false; presenter.close() })))
+            case "popover": presenter.update(anchor: host, isPresented: Binding(get: { open }, set: { open = $0; if !$0 { presenter.close() } }), content: AnyView(DSGlassMenu(width: 180, items: [.init(id: "a", title: "Item", icon: .link) {}], dismiss: { open = false; presenter.close() })))
             case "dialog": model.pendingRecordingDeletion = .reset
             default: spaces.startNewSpaceInSettings()
             }
-            host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
-            try sendEsc(in: layer == "popover" ? presenter.panel : nil); MeetUITestHelpers.drain(0.08)
+            host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
+            try sendEsc(in: layer == "popover" ? presenter.panel : nil); UITestHelpers.drain(0.08)
             XCTAssertTrue(model.settingsPresented, layer)
-            XCTAssertFalse(layer == "popover" ? MeetOpenPopovers.hasOpenPopover(in: win) : layer == "dialog" ? model.pendingRecordingDeletion != nil : spaces.draft != nil, layer)
+            XCTAssertFalse(layer == "popover" ? DSOpenPopovers.hasOpenPopover(in: win) : layer == "dialog" ? model.pendingRecordingDeletion != nil : spaces.draft != nil, layer)
             try sendEsc(repeat: true); XCTAssertTrue(model.settingsPresented, "repeat " + layer)
         }
-        try sendEsc(); host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
+        try sendEsc(); host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
         XCTAssertFalse(model.settingsPresented)
         if NSApp.keyWindow === win { XCTAssertTrue(win.firstResponder === notesEditor) }
 
-        for section in [MeetSettingsSection.labels, .summary] {
+        for section in [DSSettingsSection.labels, .summary] {
             let (_, sModel, _) = try fixture(); var frames: [String: CGRect] = [:]
-            let root = MeetView(model: sModel, initialSettings: section, general: general, companies: companies, spaces: spaces).frame(width: 1120, height: 760)
-                .environment(\.meetMeasureToolbarGlyphs, true).overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
-            let (sWin, sHost) = MeetUITestHelpers.makeWindow(rootView: root, width: 1120, height: 760)
-            defer { MeetUITestHelpers.tearDownWindow(sWin) }
-            sWin.makeKeyAndOrderFront(nil); await MeetUITestHelpers.settle(sHost)
+            let root = AppView(model: sModel, initialSettings: section, general: general, companies: companies, spaces: spaces).frame(width: 1120, height: 760)
+                .environment(\.dsMeasureToolbarGlyphs, true).overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } }
+            let (sWin, sHost) = UITestHelpers.makeWindow(rootView: root, width: 1120, height: 760)
+            defer { UITestHelpers.tearDownWindow(sWin) }
+            sWin.makeKeyAndOrderFront(nil); await UITestHelpers.settle(sHost)
             let editor: NSTextView
             if section == .labels {
                 let r = try XCTUnwrap(frames["labels-add"]), pt = NSPoint(x: r.midX, y: sHost.bounds.height - r.midY)
                 for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] { sWin.sendEvent(try XCTUnwrap(NSEvent.mouseEvent(with: t, location: pt, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sWin.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseDown ? 1 : 0))) }
-                sHost.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(sHost)
+                sHost.layoutSubtreeIfNeeded(); await UITestHelpers.settle(sHost)
                 editor = try XCTUnwrap(sWin.firstResponder as? NSTextView)
             } else {
-                let prompt = try XCTUnwrap(MeetUITestHelpers.findSubview(of: SummaryPromptField.TextView.self, in: sHost))
-                sWin.makeFirstResponder(prompt); MeetUITestHelpers.drain(0.03); editor = prompt
+                let prompt = try XCTUnwrap(UITestHelpers.findSubview(of: SummaryPromptField.TextView.self, in: sHost))
+                sWin.makeFirstResponder(prompt); UITestHelpers.drain(0.03); editor = prompt
             }
             editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
             try sendEsc(in: sWin); XCTAssertTrue(sModel.settingsPresented && sWin.firstResponder === editor, "\(section) IME")
@@ -278,17 +278,17 @@ import GRDB
         let (db, model, id) = try fixture()
         model.selectedID = id; model.selectedTab = .notes
         var frames: [String: CGRect] = [:]
-        let (win, host) = makeMeasuredWindow(MeetView(model: model), width: 960, height: 640) { frames = $0 }
-        defer { MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }; MeetUITestHelpers.tearDownWindow(win) }
-        win.makeKeyAndOrderFront(nil); await MeetUITestHelpers.settle(host)
+        let (win, host) = makeMeasuredWindow(AppView(model: model), width: 960, height: 640) { frames = $0 }
+        defer { DSOpenPopovers.open.reversed().forEach { $0.dismiss() }; UITestHelpers.tearDownWindow(win) }
+        win.makeKeyAndOrderFront(nil); await UITestHelpers.settle(host)
 
         func sendCmd(_ code: UInt16, _ char: String) throws {
-            let target = MeetOpenPopovers.open.last?.panel ?? NSApp.keyWindow ?? win
+            let target = DSOpenPopovers.open.last?.panel ?? NSApp.keyWindow ?? win
             let ev = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: target.windowNumber, context: nil,
                 characters: char, charactersIgnoringModifiers: char, isARepeat: false, keyCode: code))
-            if MeetOpenDialogs.handleKeyDown(ev) != nil { _ = target.performKeyEquivalent(with: ev) }
-            MeetUITestHelpers.drain(0.05)
+            if DSOpenDialogs.handleKeyDown(ev) != nil { _ = target.performKeyEquivalent(with: ev) }
+            UITestHelpers.drain(0.05)
         }
         func openAddResourceMenu() throws {
             let r = try XCTUnwrap(frames["note-links-add"])
@@ -298,41 +298,41 @@ import GRDB
 
         enum OpenSurface: String, CaseIterable { case addResourceMenu, linkEditor }
         for surface in OpenSurface.allCases {
-            win.makeFirstResponder(notesEditor); MeetUITestHelpers.drain(0.03)
+            win.makeFirstResponder(notesEditor); UITestHelpers.drain(0.03)
             switch surface {
             case .addResourceMenu:
                 try openAddResourceMenu()
-                XCTAssertFalse(MeetOpenPopovers.open.isEmpty, "menu opened")
+                XCTAssertFalse(DSOpenPopovers.open.isEmpty, "menu opened")
             case .linkEditor:
                 try sendCmd(37, "l")
-                let field = try XCTUnwrap(MeetUITestHelpers.findSubview(of: NSTextField.self, in: MeetOpenPopovers.open.last?.panel?.contentView))
+                let field = try XCTUnwrap(UITestHelpers.findSubview(of: NSTextField.self, in: DSOpenPopovers.open.last?.panel?.contentView))
                 replaceText(in: field, with: "https://example.com/settings-draft")
             }
             XCTAssertTrue(model.openSettings(), surface.rawValue)
-            host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
-            XCTAssertTrue(MeetOpenPopovers.open.isEmpty, "popovers closed for \(surface.rawValue)")
+            host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
+            XCTAssertTrue(DSOpenPopovers.open.isEmpty, "popovers closed for \(surface.rawValue)")
             try sendCmd(2, "d")
             XCTAssertNil(model.documentPage, "⌘D blocked under Settings for \(surface.rawValue)")
             model.closeSettings()
-            host.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(host)
+            host.layoutSubtreeIfNeeded(); await UITestHelpers.settle(host)
             if NSApp.keyWindow === win { XCTAssertTrue(win.firstResponder === notesEditor, "focus restored (\(surface.rawValue))") }
             if surface == .linkEditor {
                 try sendCmd(37, "l")
-                let reopened = try XCTUnwrap(MeetUITestHelpers.findSubview(of: NSTextField.self, in: MeetOpenPopovers.open.last?.panel?.contentView))
+                let reopened = try XCTUnwrap(UITestHelpers.findSubview(of: NSTextField.self, in: DSOpenPopovers.open.last?.panel?.contentView))
                 XCTAssertEqual(reopened.stringValue, "https://example.com/settings-draft")
-                MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }
-                host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain(0.05)
+                DSOpenPopovers.open.reversed().forEach { $0.dismiss() }
+                host.layoutSubtreeIfNeeded(); UITestHelpers.drain(0.05)
             }
         }
 
         notesEditor.insertText("unsaved before settings", replacementRange: notesEditor.selectedRange())
         try await db.writer.write { try $0.execute(sql: "CREATE TRIGGER reject_body BEFORE INSERT ON noteBodies BEGIN SELECT RAISE(ABORT, 'synthetic write failure'); END") }
         try openAddResourceMenu()
-        XCTAssertFalse(MeetOpenPopovers.open.isEmpty)
+        XCTAssertFalse(DSOpenPopovers.open.isEmpty)
         XCTAssertFalse(model.openSettings())
         XCTAssertFalse(model.settingsPresented)
-        XCTAssertFalse(MeetOpenPopovers.open.isEmpty, "menu stays open when Settings fails to open")
-        MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }
+        XCTAssertFalse(DSOpenPopovers.open.isEmpty, "menu stays open when Settings fails to open")
+        DSOpenPopovers.open.reversed().forEach { $0.dismiss() }
         try await db.writer.write { try $0.execute(sql: "DROP TRIGGER reject_body") }
         try model.notesModel?.flush()
     }
@@ -345,16 +345,16 @@ import GRDB
             let companies = CompaniesModel(store: CompaniesPreview.store(), people: PeoplePreview.model())
             var frames: [String: CGRect] = [:]
             let (sWin, sHost) = makeMeasuredWindow(
-                MeetView(model: sModel, initialSettings: kind == .status ? .promiseStatuses : .labels, promises: promises, companies: companies),
+                AppView(model: sModel, initialSettings: kind == .status ? .promiseStatuses : .labels, promises: promises, companies: companies),
                 width: 1120, height: 760) { frames = $0 }
-            defer { MeetOpenPopovers.open.reversed().forEach { $0.dismiss() }; MeetUITestHelpers.tearDownWindow(sWin) }
-            sWin.makeKeyAndOrderFront(nil); await MeetUITestHelpers.settle(sHost)
+            defer { DSOpenPopovers.open.reversed().forEach { $0.dismiss() }; UITestHelpers.tearDownWindow(sWin) }
+            sWin.makeKeyAndOrderFront(nil); await UITestHelpers.settle(sHost)
 
             func sendEsc() throws {
                 NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
                     timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: sWin.windowNumber, context: nil,
                     characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
-                MeetUITestHelpers.drain(0.08)
+                UITestHelpers.drain(0.08)
             }
             func triggerRename() throws {
                 if kind == .label {
@@ -364,25 +364,25 @@ import GRDB
                 }
                 let r = try XCTUnwrap(frames["status-row-todo"])
                 try click(NSPoint(x: r.maxX - 24, y: sHost.bounds.height - r.midY), in: sWin, host: sHost)
-                let menuPanel = try XCTUnwrap(MeetOpenPopovers.open.last?.panel)
-                let inset = MeetLayout.shadowRadius + MeetLayout.shadowY
+                let menuPanel = try XCTUnwrap(DSOpenPopovers.open.last?.panel)
+                let inset = DSLayout.shadowRadius + DSLayout.shadowY
                 try click(NSPoint(x: menuPanel.frame.width / 2, y: menuPanel.frame.height - inset - 24), in: menuPanel, host: sHost)
             }
             func rejectRename() async throws {
-                let field = try XCTUnwrap(MeetUITestHelpers.findSubview(of: MeetInPlaceTextView.TextView.self, in: sHost))
+                let field = try XCTUnwrap(UITestHelpers.findSubview(of: DSInPlaceTextView.TextView.self, in: sHost))
                 replaceText(in: field, with: kind == .status ? "Backlog" : "Team")
                 sWin.makeFirstResponder(nil)
-                await MeetUITestHelpers.settle(sHost)
+                await UITestHelpers.settle(sHost)
             }
             func hasError() -> Bool { kind == .status ? promises.statusRenameErrorID != nil : companies.labelRenameErrorID != nil }
 
-            try triggerRename(); await MeetUITestHelpers.settle(sHost); try await rejectRename()
+            try triggerRename(); await UITestHelpers.settle(sHost); try await rejectRename()
             XCTAssertFalse(sWin.firstResponder is NSText, "caret is outside field (\(kind.rawValue))")
             XCTAssertTrue(hasError(), "error recorded (\(kind.rawValue))")
 
             if kind == .status {
-                try triggerRename(); await MeetUITestHelpers.settle(sHost)
-                let restarted = try XCTUnwrap(MeetUITestHelpers.findSubview(of: MeetInPlaceTextView.TextView.self, in: sHost))
+                try triggerRename(); await UITestHelpers.settle(sHost)
+                let restarted = try XCTUnwrap(UITestHelpers.findSubview(of: DSInPlaceTextView.TextView.self, in: sHost))
                 XCTAssertEqual(restarted.string, "Todo")
                 XCTAssertFalse(hasError())
                 try await rejectRename()
@@ -390,22 +390,22 @@ import GRDB
             }
 
             try sendEsc()
-            sHost.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(sHost)
+            sHost.layoutSubtreeIfNeeded(); await UITestHelpers.settle(sHost)
             XCTAssertTrue(sModel.settingsPresented, "Settings stay open after first Esc (\(kind.rawValue))")
             XCTAssertFalse(hasError(), "error cleared (\(kind.rawValue))")
-            XCTAssertNil(MeetUITestHelpers.findSubview(of: MeetInPlaceTextView.TextView.self, in: sHost), "rename ended (\(kind.rawValue))")
+            XCTAssertNil(UITestHelpers.findSubview(of: DSInPlaceTextView.TextView.self, in: sHost), "rename ended (\(kind.rawValue))")
             XCTAssertTrue(kind == .status ? promises.statuses.first { $0.id == "todo" }?.name == "Todo" : companies.labels.contains { $0.name == "New label" })
 
             try sendEsc()
-            sHost.layoutSubtreeIfNeeded(); await MeetUITestHelpers.settle(sHost)
+            sHost.layoutSubtreeIfNeeded(); await UITestHelpers.settle(sHost)
             XCTAssertFalse(sModel.settingsPresented, "Settings close after second Esc (\(kind.rawValue))")
         }
     }
 
     private func makeMeasuredWindow<V: View>(_ view: V, width: CGFloat, height: CGFloat, onFrames: @escaping ([String: CGRect]) -> Void) -> (NSWindow, NSHostingView<AnyView>) {
-        let root = AnyView(view.frame(width: width, height: height).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { onFrames(a.mapValues { p[$0] }) }(); Color.clear } })
-        return MeetUITestHelpers.makeWindow(rootView: root, width: width, height: height)
+        let root = AnyView(view.frame(width: width, height: height).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { onFrames(a.mapValues { p[$0] }) }(); Color.clear } })
+        return UITestHelpers.makeWindow(rootView: root, width: width, height: height)
     }
     private func click(_ point: NSPoint, in window: NSWindow, host: NSView) throws {
         for t in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -413,16 +413,16 @@ import GRDB
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
                 context: nil, eventNumber: 0, clickCount: 1, pressure: t == .leftMouseDown ? 1 : 0)))
         }
-        host.layoutSubtreeIfNeeded(); MeetUITestHelpers.drain(0.08)
+        host.layoutSubtreeIfNeeded(); UITestHelpers.drain(0.08)
     }
     private func replaceText(in view: NSTextView, with text: String) {
-        view.window?.makeFirstResponder(view); MeetUITestHelpers.drain(0.03)
+        view.window?.makeFirstResponder(view); UITestHelpers.drain(0.03)
         view.setSelectedRange(NSRange(location: 0, length: (view.string as NSString).length))
         view.insertText(text, replacementRange: view.selectedRange())
-        MeetUITestHelpers.drain(0.05)
+        UITestHelpers.drain(0.05)
     }
     private func replaceText(in field: NSTextField, with text: String) {
-        field.window?.makeFirstResponder(field); MeetUITestHelpers.drain(0.03)
+        field.window?.makeFirstResponder(field); UITestHelpers.drain(0.03)
         if let editor = field.currentEditor() as? NSTextView {
             editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
             editor.insertText(text, replacementRange: editor.selectedRange())
@@ -430,13 +430,13 @@ import GRDB
             field.stringValue = text
             NotificationCenter.default.post(name: NSControl.textDidChangeNotification, object: field)
         }
-        MeetUITestHelpers.drain(0.05)
+        UITestHelpers.drain(0.05)
     }
 
-    private func fixture() throws -> (MeetDatabase, MeetModel, UUID) {
-        let db = try MeetDatabase(url: nil)
+    private func fixture() throws -> (AppDatabase, AppModel, UUID) {
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("shell-272", "2026-11-17T08:00:00"), transcript: "Synthetic transcript"))
-        return (db, MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date())), note.id)
+        return (db, AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date())), note.id)
     }
     private func window() -> NSWindow {
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),

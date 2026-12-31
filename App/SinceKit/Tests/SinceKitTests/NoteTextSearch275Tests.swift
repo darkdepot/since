@@ -2,11 +2,11 @@ import XCTest
 import GRDB
 import AppKit
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteTextSearch275Tests: XCTestCase {
     func testFindsNotesAndDescriptionWhileBothMCPPathsStayUnchanged() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("text-search", "2026-11-03T08:00:00", title: "Card review"), transcript: "legacy transcript"))
         try db.notesModel.setBody("# Заголовок заметки\n**текст**", for: note.id)
         try db.updateCard(note.id, description: "Rivet")
@@ -26,7 +26,7 @@ import Combine
     }
 
     func testEveryWordCanComeFromEitherIndexAndLegacyMatchesKeepRankBeforeChronologicalExtras() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let legacy = try XCTUnwrap(db.save(recording: syntheticRecord("legacy", "2026-11-01T08:00:00", title: "Café card"), transcript: "fees fees"))
         let older = try XCTUnwrap(db.save(recording: syntheticRecord("older", "2026-11-02T08:00:00", title: "Café card"), transcript: "unrelated"))
         let newer = try XCTUnwrap(db.save(recording: syntheticRecord("newer", "2026-11-03T08:00:00", title: "Café card"), transcript: "unrelated"))
@@ -62,7 +62,7 @@ import Combine
     }
 
     func testAutosaveUpsertDescriptionClearsAndDeletesRefreshBothColumnsAtomically() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("autosave-index", "2026-11-03T08:00:00"), transcript: "unchanged transcript"))
         let model = NotesModel(database: db, now: { Date() }, schedule: { _, _ in {} })
         db.notesModel = model
@@ -114,9 +114,9 @@ import Combine
     }
 
     func testIndexWaitsForNoteAndCalendarBodyDescriptionMoveOnLink() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Calendar-only", Date(timeIntervalSince1970: 1_793_686_400))
-        try db.updateCard(event.meetingID, description: "Rivet", materializing: MeetMeeting(event: event))
+        try db.updateCard(event.meetingID, description: "Rivet", materializing: CalendarMeeting(event: event))
         try db.notesModel.setBody("Заголовок заметки", for: event.meetingID)
         let absent = await appResults(db, "Rivet")
         XCTAssertTrue(absent.isEmpty)
@@ -129,7 +129,7 @@ import Combine
             XCTAssertEqual(result.map(\.id), [note.id])
         }
         // Another body arrives before its recording (import/sync ordering).
-        let laterID = MeetDatabase.noteID(for: "later-note")
+        let laterID = AppDatabase.noteID(for: "later-note")
         try db.notesModel.setBody("earlierbody", for: laterID)
         _ = try db.save(recording: syntheticRecord("later-note", "2026-11-04T08:00:00"), transcript: nil)
         let later = await appResults(db, "earlierbody")
@@ -137,7 +137,7 @@ import Combine
     }
 
     func testDeletedNoteHasNoOrphanIndexRowAndSummaryTombstoneAndEmptyPlaudStayExcluded() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("deleted-text", "2026-11-03T08:00:00"), transcript: "recording"))
         try db.notesModel.setBody("indexedword", for: note.id)
         try db.updateCard(note.id, description: "indexeddescription")
@@ -163,7 +163,7 @@ import Combine
 
     func testRawNotesDeleteLeavesNoIndexRowInEitherProfileCascadeTriggerOrder() async throws {
         for recreateCascade in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: syntheticRecord("raw-delete", "2026-11-03T08:00:00"), transcript: "recording"))
             try db.notesModel.setBody("bodyword", for: note.id)
             try db.updateCard(note.id, description: "descriptionword")
@@ -183,9 +183,9 @@ import Combine
     }
 
     func testOpenSearchUpdatesOnBodyAndDescriptionChangesWithoutEditingQuery() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("live-text", "2026-11-03T08:00:00"), transcript: "recording"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "needle"
         await wait(model) { $0.isEmpty }
         try db.notesModel.setBody("needle", for: note.id)
@@ -199,13 +199,13 @@ import Combine
         model.closeSearch()
     }
 
-    private func wait(_ model: MeetModel, _ predicate: @escaping ([NoteSearchResult]) -> Bool) async {
+    private func wait(_ model: AppModel, _ predicate: @escaping ([NoteSearchResult]) -> Bool) async {
         let delivered = expectation(description: "live text search") { predicate(model.searchResults) }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertTrue(predicate(model.searchResults))
     }
 
-    private func appResults(_ db: MeetDatabase, _ query: String) async -> [NoteSearchResult] {
+    private func appResults(_ db: AppDatabase, _ query: String) async -> [NoteSearchResult] {
         let delivered = expectation(description: "app search: \(query)")
         var results: [NoteSearchResult] = []
         let observation = db.observeSearch(query, onError: { XCTFail("\($0)"); delivered.fulfill() },

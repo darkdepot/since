@@ -21,7 +21,7 @@ import GRDB
         var quotes: [String: String] = [:]
     }
 
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private let feed: @MainActor () -> [NoteFeedItem]
     private let card: @MainActor (UUID) -> MeetingCard?
     private let feedItem: @MainActor (UUID) -> NoteFeedItem?
@@ -43,7 +43,7 @@ import GRDB
     /// `card`: a stored card by id; the app passes `MeetModel`'s resolved cards. Without
     /// it (tests, previews) a chip reads its card from the database. `feedItem`: a feed
     /// card by id (the app looks it up in the feed's index); without it the feed is scanned.
-    public init(database: MeetDatabase, feed: @escaping @MainActor () -> [NoteFeedItem] = { [] },
+    public init(database: AppDatabase, feed: @escaping @MainActor () -> [NoteFeedItem] = { [] },
                 card: (@MainActor (UUID) -> MeetingCard?)? = nil, feedItem: (@MainActor (UUID) -> NoteFeedItem?)? = nil,
                 now: @escaping () -> Date = Date.init) {
         self.database = database; self.feed = feed; self.now = now
@@ -66,8 +66,8 @@ import GRDB
 
     nonisolated static func fetch(_ db: Database) throws -> Snapshot {
         var snapshot = Snapshot()
-        snapshot.records = try Row.fetchAll(db, sql: MeetDatabase.promiseSelect).compactMap(MeetDatabase.promiseRecord)
-        snapshot.statuses = try MeetDatabase.promiseStatuses(in: db)
+        snapshot.records = try Row.fetchAll(db, sql: AppDatabase.promiseSelect).compactMap(AppDatabase.promiseRecord)
+        snapshot.statuses = try AppDatabase.promiseStatuses(in: db)
         for record in snapshot.records { snapshot.counts[record.status.id, default: 0] += 1 }
         for row in try Row.fetchAll(db, sql: "SELECT * FROM promiseLinks ORDER BY createdAt, rowid") {
             guard let id = UUID(uuidString: row["id"]), let promiseID = UUID(uuidString: row["promiseID"]) else { continue }
@@ -160,7 +160,7 @@ import GRDB
     }
     public func apply(_ edit: PromiseEdit, to promiseID: UUID) throws {
         var changes = PromiseChanges()
-        var live: MeetMeeting?
+        var live: CalendarMeeting?
         switch edit {
         case .status(let status):
             let record = try owner { try database.setPromiseStatus(promiseID, status) }
@@ -275,7 +275,7 @@ import GRDB
         try owner { try database.deletePromiseComment(id) }
         if let promiseID { refreshComments(promiseID) }
     }
-    public func deleteCommentRestorably(id: UUID) throws -> MeetRestore? {
+    public func deleteCommentRestorably(id: UUID) throws -> UndoRestore? {
         let promiseID = commentRows.first { $0.value.contains { $0.id == id } }?.key
         let restore = try owner { try database.deletePromiseCommentRestorably(id) }
         if let promiseID { refreshComments(promiseID) }
@@ -292,7 +292,7 @@ import GRDB
     }
 
     /// A live calendar event of the feed, for a card that may not be stored yet.
-    private func live(_ cardID: UUID?) -> MeetMeeting? {
+    private func live(_ cardID: UUID?) -> CalendarMeeting? {
         guard let cardID, card(cardID) == nil else { return nil }
         return feedItem(cardID).flatMap { $0.recording == nil ? $0.meeting : nil }
     }
@@ -315,10 +315,10 @@ import GRDB
         do { return try write() }
         catch PromiseError.notFound { throw PromisesStoreError.promiseNotFound }
         catch PersonError.notFound { throw PromisesStoreError.rejected("This person no longer exists. Choose another person or type a name.") }
-        catch MeetReadError.notFound { throw PromisesStoreError.rejected("This meeting is no longer in Since. Choose another meeting.") }
+        catch CardReadError.notFound { throw PromisesStoreError.rejected("This meeting is no longer in Since. Choose another meeting.") }
         catch PromiseError.invalid(let raw) { throw PromisesStoreError.rejected(Self.invalidMessage(raw)) }
         // AgentInput: control or invisible characters (agent wording never reaches the owner).
-        catch MeetReadError.invalid(let raw) { throw PromisesStoreError.rejected(Self.invalidMessage(raw)) }
+        catch CardReadError.invalid(let raw) { throw PromisesStoreError.rejected(Self.invalidMessage(raw)) }
         catch let error as NoteLinkError { throw PromisesStoreError.rejected(NoteLinkEditor.message(for: error)) }
         catch PromiseCommentError.notFound { throw PromisesStoreError.commentNotFound }
         catch PromiseCommentError.notOwn { throw PromisesStoreError.rejected("Only your own comments can be edited.") }

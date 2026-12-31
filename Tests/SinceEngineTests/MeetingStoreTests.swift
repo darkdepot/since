@@ -3,12 +3,12 @@ import Foundation
 import os
 import GRDB
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 private struct Fixture {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-    var dir: LocalCallsDirectory { get throws { try TestCatalog.directory(at: root) } }
+    var dir: EngineDirectory { get throws { try TestCatalog.directory(at: root) } }
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 

@@ -1,18 +1,18 @@
 import AppKit
 import XCTest
 import GRDB
-import WhisprMeetings
-@testable import MeetKit
+import SinceMeetings
+@testable import SinceKit
 
 final class RecordingDatabaseTests: XCTestCase {
     func testPlaudNeverRequestsReservedIDsFromHistoryOrRemotePages() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Synthetic", Date())
         let own = "whispr:" + UUID().uuidString
-        let id = MeetDatabase.noteID(for: own)
+        let id = AppDatabase.noteID(for: own)
         try await db.writer.write {
             try $0.execute(sql: "INSERT INTO notes(id,plaudID,start) VALUES (?,?,?)",
-                           arguments: [id.uuidString, own, MeetDatabase.timestamp(event.start)])
+                           arguments: [id.uuidString, own, AppDatabase.timestamp(event.start)])
         }
         let collision = try PlaudRecording(id: own, name: "Collision", start: event.start, duration: 30)
         let source = ImportSource([[collision]])
@@ -34,7 +34,7 @@ extension RecordingDatabaseTests {
     func testRollbackRejectsNewSchemaAndRestoresCommittedWALWithoutChangingEngineAudio() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: directory.appending(path: "Whispr")))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: directory.appending(path: "Whispr")))
         let recorder = try await store.createRecording()
         _ = try await recorder.accept([45, 67, 89], channel: .mic, startUS: 0)
         _ = try await recorder.close(endUS: 125)
@@ -52,23 +52,23 @@ extension RecordingDatabaseTests {
         // A valid database name, but the final backup name exceeds NAME_MAX.
         let url = folder.appending(path: String(repeating: "x", count: 214))
         let old = try DatabasePool(path: url.path)
-        try MeetDatabase.migrator.migrate(old, upTo: "v20-spaces")
-        XCTAssertThrowsError(try MeetDatabase(url: url))
+        try AppDatabase.migrator.migrate(old, upTo: "v20-spaces")
+        XCTAssertThrowsError(try AppDatabase(url: url))
         XCTAssertFalse(try old.read { try $0.tableExists("recordingIntents") })
         try old.close()
 
         let other = folder.appending(path: "newer.sqlite")
-        let future = try MeetDatabase(url: other)
+        let future = try AppDatabase(url: other)
         try future.writer.write { try $0.execute(sql: "INSERT INTO grdb_migrations VALUES ('v99-later')") }
-        XCTAssertThrowsError(try MeetDatabase(url: other)) { error in
-            guard case MeetReadError.updateHelper = error else { return XCTFail("Unexpected refusal: \(error)") }
+        XCTAssertThrowsError(try AppDatabase(url: other)) { error in
+            guard case CardReadError.updateHelper = error else { return XCTFail("Unexpected refusal: \(error)") }
         }
         try future.writer.close()
     }
 
     private static func checkRollback(_ url: URL) throws {
         let previous = try DatabasePool(path: url.path)
-        try MeetDatabase.migrator.migrate(previous, upTo: "v20-spaces")
+        try AppDatabase.migrator.migrate(previous, upTo: "v20-spaces")
         // The v21 writer ignores unknown identifiers and runs any missing step.
         var old = DatabaseMigrator()
         old.registerMigration("v21-database-markers") { db in
@@ -79,13 +79,13 @@ extension RecordingDatabaseTests {
             try db.execute(sql: "INSERT INTO notes(id, plaudID, title) VALUES (?, 'prior', 'Cobalt')", arguments: [UUID().uuidString])
             try db.execute(sql: "INSERT INTO databaseMarkers VALUES ('fixture','before')")
         }
-        let upgraded = try MeetDatabase(url: url)
+        let upgraded = try AppDatabase(url: url)
         XCTAssertThrowsError(try old.migrate(previous))
         XCTAssertTrue(try upgraded.writer.read { try $0.tableExists("recordingIntents") })
-        XCTAssertTrue(try upgraded.writer.read { try MeetDatabase.hasMarker("fixture", in: $0) })
+        XCTAssertTrue(try upgraded.writer.read { try AppDatabase.hasMarker("fixture", in: $0) })
         try previous.close()
         try upgraded.writer.close()
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         try reopened.writer.close()
         let folder = url.deletingLastPathComponent()
         let backups = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
@@ -105,16 +105,16 @@ extension RecordingDatabaseTests {
 
 extension RecordingDatabaseTests {
     @MainActor func testInterruptedBindingRollsBackAndRecoversExactlyOnceAlongsidePlaud() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Synthetic coast", Date().addingTimeInterval(-7200))
         let plaud = try PlaudRecording(id: "field", name: "Field", start: event.start, duration: 30)
         let source = ImportSource([[plaud]])
         await source.setTranscript(plaud.id, [syntheticTranscript()])
         let importer = PlaudImporter(source: source, database: db)
         try await importer.importPeriod(from: event.start, through: event.start, timeZone: .gmt)
-        try await db.link(noteID: MeetDatabase.noteID(for: plaud.id), to: event)
+        try await db.link(noteID: AppDatabase.noteID(for: plaud.id), to: event)
         let id = UUID(), note = RecordingNote.id(id)
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         try await db.writer.write {
             try $0.execute(sql: "CREATE TRIGGER refuseLink BEFORE INSERT ON noteMeetings BEGIN SELECT RAISE(ABORT,'fixture'); END")
         }
@@ -124,7 +124,7 @@ extension RecordingDatabaseTests {
         try await db.attachRecording(id)
         try await db.attachRecording(id)
         let later = UUID()
-        try await db.beginRecording(later, for: MeetMeeting(event: event), at: event.start.addingTimeInterval(300))
+        try await db.beginRecording(later, for: CalendarMeeting(event: event), at: event.start.addingTimeInterval(300))
         try await db.attachRecording(later)
         try await importer.importPeriod(from: event.start, through: event.start, timeZone: .gmt)
         let all = try db.meetingSnapshot()
@@ -139,10 +139,10 @@ extension RecordingDatabaseTests {
     }
 
     @MainActor func testTranscriptReplacesStaleHashAndReachesSearchMCPAndSummary() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Synthetic plan", Date().addingTimeInterval(-7200))
         let id = UUID(), note = RecordingNote.id(id)
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(id)
         XCTAssertEqual(try db.note(note)?.transcriptStatus, .recording)
         try await db.updateRecording(id, status: .processing, seconds: 84)
@@ -159,10 +159,10 @@ extension RecordingDatabaseTests {
         try await db.updateRecording(id, status: .ready, seconds: 84, text: text)
         let stored = try XCTUnwrap(db.note(note))
         XCTAssertEqual(stored.transcript, text)
-        XCTAssertEqual(stored.transcriptSHA256, MeetDatabase.hash(text))
+        XCTAssertEqual(stored.transcriptSHA256, AppDatabase.hash(text))
         XCTAssertEqual(try db.appSearch("Cobalt").map(\.id), [note])
         XCTAssertTrue(try db.search("stale").isEmpty)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(.distantPast))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(.distantPast))
         let card = try XCTUnwrap(ResolvedMeetings(snapshot: db.meetingSnapshot()).cardsByID[note])
         let prompt = model.summaryPrompt(for: card)
         XCTAssertTrue(prompt.contains(note.uuidString))
@@ -177,7 +177,7 @@ extension RecordingDatabaseTests {
         let lease = try AgentInstanceLock(directory: socketDirectory)
         let socket = try AgentSocketServer(lease: lease) { try await service.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { Date() }, timeZone: .gmt, socketDirectory: socketDirectory)
+        let server = MCPServer(database: db, now: { Date() }, timeZone: .gmt, socketDirectory: socketDirectory)
         let args = ["meeting": note.uuidString]
         let page = try server.call("get_transcript", args)
         XCTAssertEqual(page["text"] as? String, text)
@@ -199,7 +199,7 @@ extension RecordingDatabaseTests {
 
 extension RecordingDatabaseTests {
     @MainActor func testPlaudAccountChangeKeepsLocalCardsPendingIntentsAndTombstones() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Cobalt", Date())
         let pending = meetingEvent("Sky", Date().addingTimeInterval(3600))
         let first = UUID(), second = UUID(), deleted = UUID()
@@ -207,14 +207,14 @@ extension RecordingDatabaseTests {
         let remote = try PlaudRecording(id: "old", name: "Old", start: event.start, duration: 15)
         let old = try XCTUnwrap(db.save(recording: remote, transcript: "Imported"))
         try await db.link(noteID: old.id, to: event)
-        try await db.beginRecording(first, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(first, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(first)
         try await db.updateRecording(first, status: .ready, seconds: 15, text: "Cobalt")
         try await db.setSummary(id: note, markdown: "Kept")
-        try await db.beginRecording(deleted, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(deleted, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(deleted)
         try await db.commitNoteDeletion(XCTUnwrap(db.note(RecordingNote.id(deleted))), at: Date())
-        try await db.beginRecording(second, for: MeetMeeting(event: pending), at: pending.start)
+        try await db.beginRecording(second, for: CalendarMeeting(event: pending), at: pending.start)
         try await db.deleteLocalData()
         XCTAssertNil(try db.note(old.id))
         XCTAssertTrue(try db.search("Imported").isEmpty)
@@ -230,13 +230,13 @@ extension RecordingDatabaseTests {
 
 extension RecordingDatabaseTests {
     @MainActor func testDeletingLocalRecordingWithoutNotesKeepsPlaudAsOnlyCard() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Amber", Date())
         let remote = try PlaudRecording(id: "field", name: "Field", start: event.start, duration: 15)
         let imported = try XCTUnwrap(db.save(recording: remote, transcript: "Imported"))
         try await db.link(noteID: imported.id, to: event)
         let id = UUID()
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(id)
         try db.notesModel.setBody("Draft", for: RecordingNote.id(id))
         try db.notesModel.setBody("", for: RecordingNote.id(id))
@@ -246,7 +246,7 @@ extension RecordingDatabaseTests {
     }
 
     @MainActor func testDeletingLastLocalRecordingReturnsSearchableCalendarNotesEvenWithNewerPlaud() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Amber", Date().addingTimeInterval(-3600))
         let remote = try PlaudRecording(id: "field", name: "Field", start: event.start.addingTimeInterval(120), duration: 15)
         let imported = try XCTUnwrap(db.save(recording: remote, transcript: "Imported"))
@@ -254,7 +254,7 @@ extension RecordingDatabaseTests {
         try db.notesModel.setBody("Paper", for: imported.id)
         let first = UUID(), last = UUID()
         for (id, offset, body) in [(first, 0.0, "Cedar"), (last, 60, "Basil")] {
-            try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start.addingTimeInterval(offset))
+            try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start.addingTimeInterval(offset))
             try await db.attachRecording(id)
             try db.notesModel.setBody(body, for: RecordingNote.id(id))
         }
@@ -274,8 +274,8 @@ extension RecordingDatabaseTests {
     }
 
     @MainActor func testDeleteAppendsOnlyOwnerNotesToNewestRemainingRecordingThenCalendar() async throws {
-        let db = try MeetDatabase(url: nil)
-        let meeting = MeetMeeting(event: meetingEvent("Amber", Date()))
+        let db = try AppDatabase(url: nil)
+        let meeting = CalendarMeeting(event: meetingEvent("Amber", Date()))
         let first = UUID(), last = UUID(), middle = UUID()
         for (id, offset, text) in [(first, 0.0, "First"), (last, 120, "Last"), (middle, 60, "Middle")] {
             try await db.beginRecording(id, for: meeting, at: Date().addingTimeInterval(offset))
@@ -310,12 +310,12 @@ extension RecordingDatabaseTests {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "meet.sqlite")
-        let meeting = MeetMeeting(event: meetingEvent("Harbor", calendarDate("2026-11-10T14:00:00Z")))
+        let meeting = CalendarMeeting(event: meetingEvent("Harbor", calendarDate("2026-11-10T14:00:00Z")))
         let prior = UUID(), pending = UUID()
         let old = try DatabasePool(path: file.path)
-        try MeetDatabase.migrator.migrate(old, upTo: "v22-recording-intents")
+        try AppDatabase.migrator.migrate(old, upTo: "v22-recording-intents")
         try await old.write { db in
-            try MeetDatabase.store(meeting, in: db, profileColor: .gray)
+            try AppDatabase.store(meeting, in: db, profileColor: .gray)
             try db.execute(sql: """
                 INSERT INTO notes(id, plaudID, title, transcript) VALUES (?, ?, 'Coast', 'Saved text');
                 INSERT INTO recordingIntents VALUES (?, ?, ?);
@@ -324,9 +324,9 @@ extension RecordingDatabaseTests {
         }
         try old.close()
 
-        let db = try MeetDatabase(url: file)
+        let db = try AppDatabase(url: file)
         let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestMeetMigrationID)-") })
+            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestAppMigrationID)-") })
         let copy = try DatabaseQueue(path: backup.path)
         try await copy.read {
             XCTAssertEqual(try String.fetchOne($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid DESC LIMIT 1"), "v22-recording-intents")
@@ -353,7 +353,7 @@ extension RecordingDatabaseTests {
         let file = folder.appending(path: "meet.sqlite")
         let id = UUID(), note = RecordingNote.id(id)
         let start = calendarDate("2026-11-10T14:50:00Z")
-        let db = try MeetDatabase(url: file)
+        let db = try AppDatabase(url: file)
         try await db.beginRecording(id, for: nil, at: start, callApp: "Telegram")
         try await db.writer.write { db in
             try db.execute(sql: """
@@ -371,7 +371,7 @@ extension RecordingDatabaseTests {
         try await db.updateRecording(id, status: .ready, seconds: 12, text: "Coast")
         try db.writer.close()
 
-        let reopened = try MeetDatabase(url: file)
+        let reopened = try AppDatabase(url: file)
         try await reopened.attachRecording(id, recoveredStart: .distantPast)
         let stored = try XCTUnwrap(reopened.note(note))
         XCTAssertEqual(stored.title, "Telegram call")
@@ -387,13 +387,13 @@ extension RecordingDatabaseTests {
     }
 
     @MainActor func testUnlinkedIntentDoesNotBreakReconcileOrPlaudCleanup() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = calendarDate("2026-11-10T14:50:00Z")
         let pending = meetingEvent("Pending", now)
         let obsolete = meetingEvent("Obsolete", now)
         let imported = meetingEvent("Imported", now)
         let call = UUID(), calendar = UUID()
-        try await db.beginRecording(calendar, for: MeetMeeting(event: pending), at: now)
+        try await db.beginRecording(calendar, for: CalendarMeeting(event: pending), at: now)
         try await db.beginRecording(call, for: nil, at: now)
         _ = try db.openMeeting(obsolete)
         let reconciler = MeetingReconciler(source: MeetingTestSource([]), database: db)
@@ -426,18 +426,18 @@ extension RecordingDatabaseTests {
         defer { try? FileManager.default.removeItem(at: folder) }
         let file = folder.appending(path: "meet.sqlite")
         let old = try DatabasePool(path: file.path)
-        try MeetDatabase.migrator.migrate(old, upTo: "v23-call-notes")
+        try AppDatabase.migrator.migrate(old, upTo: "v23-call-notes")
         let first = UUID()
         try await old.write { db in
             try db.execute(sql: """
                 INSERT INTO recordingIntents(recordingID,startedAt,callTitle,callApp)
                 VALUES (?,?,'Fixture call','Fixture')
-                """, arguments: [first.uuidString, MeetDatabase.timestamp(Date())])
+                """, arguments: [first.uuidString, AppDatabase.timestamp(Date())])
         }
         try old.close()
-        let db = try MeetDatabase(url: file)
+        let db = try AppDatabase(url: file)
         let copy = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestMeetMigrationID)-") })
+            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestAppMigrationID)-") })
         let backup = try DatabaseQueue(path: copy.path)
         try await backup.read { db in
             XCTAssertFalse(try db.tableExists("recordingContinuations"))

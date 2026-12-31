@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// A 1 MB note must open in the Notes tab without blocking the main thread
 /// for seconds, and switching tabs must not rebuild the editor. Times the real
@@ -12,7 +12,7 @@ import AppKit
 /// Run: swift test --package-path MeetKit --filter NotesLargeDocumentTests
 /// Prints open and tab-switch timings for diagnostics.
 @MainActor final class NotesLargeDocumentTests: XCTestCase {
-    private var databases: [MeetDatabase] = []
+    private var databases: [AppDatabase] = []
     private final class KeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
 
     /// The QA note shape: 28 lines written by agent appends, about 40 KB each,
@@ -79,7 +79,7 @@ import AppKit
                     }
                     if !showsNotes { Text("Summary").frame(height: 400) }
                 }.frame(width: 805)
-            }.environment(\.meetReadingWidth, 709)
+            }.environment(\.dsReadingWidth, 709)
         }
     }
 
@@ -100,7 +100,7 @@ import AppKit
     /// another tab and back `switches` times and keeps the worst switch-back.
     private func measure(_ text: String, keepsEditor: Bool, switches: Int = 3) async throws -> Measurement {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil); databases.append(db)
+        let db = try AppDatabase(url: nil); databases.append(db)
         let model = db.notesModel, id = UUID()
         try model.setBody(text, for: id)
         let host = NSHostingView(rootView: Page(model: model, id: id, showsNotes: false, keepsEditor: false))
@@ -198,7 +198,7 @@ import AppKit
     /// the whole document, never just the laid-out prefix (which would cut the page).
     func testHeightIsEstimatedWhileProgressive() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil); databases.append(db)
+        let db = try AppDatabase(url: nil); databases.append(db)
         let model = db.notesModel, id = UUID()
         try model.setBody(Self.shortLineNote(bytes: 600_000), for: id)
         let host = NSHostingView(rootView: Page(model: model, id: id, showsNotes: true, keepsEditor: true))
@@ -254,10 +254,10 @@ import AppKit
     /// The real meeting page: leaving Notes saves without closing the editor, and
     /// coming back shows the same NSTextView with the typed text and caret.
     func testMeetingPageKeepsNotesEditorAcrossTabs() async throws {
-        let db = try MeetDatabase(url: nil); databases.append(db)
+        let db = try AppDatabase(url: nil); databases.append(db)
         let record = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00", title: "Notes")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Transcript"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
         model.selectedID = note.id; model.selectedTab = .notes
         let item = try XCTUnwrap(model.selectedNote)
         let host = NSHostingView(rootView: NotePageScreen(model: model, note: item))

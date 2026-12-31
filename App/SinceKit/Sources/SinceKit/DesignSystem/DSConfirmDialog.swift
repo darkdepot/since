@@ -7,16 +7,16 @@ import SwiftUI
 // NSAlert because it uses the design system's tokens, buttons and light/dark palette.
 // Esc and Cancel close it; Return never deletes; ⌘⌫ confirms.
 
-enum MeetConfirmMetrics {
+enum DSConfirmMetrics {
     static let width: CGFloat = 380
 }
 
 /// Shared Meet in-window modal dialog frame: scrim, Esc dismiss, card surface, and title/message header.
-struct MeetDialog<Content: View>: View {
+struct DSDialog<Content: View>: View {
     let title: String
     let message: String
     var label: String
-    var width: CGFloat = MeetConfirmMetrics.width
+    var width: CGFloat = DSConfirmMetrics.width
     var identifier: String
     /// False draws the card alone (component gallery or standalone panel).
     var showsScrim = true
@@ -28,53 +28,53 @@ struct MeetDialog<Content: View>: View {
     var destructiveAction: (() -> Void)? = nil
     var dismiss: () -> Void = {}
     @ViewBuilder var content: Content
-    @Environment(\.meetDialogFocus) private var parentFocusTracker
-    @State private var localFocusTracker = MeetDialogFocusTracker()
-    private var focusTracker: MeetDialogFocusTracker { parentFocusTracker ?? localFocusTracker }
+    @Environment(\.dsDialogFocus) private var parentFocusTracker
+    @State private var localFocusTracker = DSDialogFocusTracker()
+    private var focusTracker: DSDialogFocusTracker { parentFocusTracker ?? localFocusTracker }
 
     var body: some View {
         if showsScrim {
             ZStack {
-                MeetScrim(action: dismiss)
+                DSScrim(action: dismiss)
                 card
             }
             .background {
-                MeetDialogHost(dismiss: dismiss, primaryAction: primaryAction,
+                DSDialogHost(dismiss: dismiss, primaryAction: primaryAction,
                                destructiveAction: destructiveAction, focusTracker: focusTracker)
                     .allowsHitTesting(false)
             }
-            .meetModalExit(dismiss)
+            .dsModalExit(dismiss)
         } else { card }
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s200) {
-            VStack(alignment: .leading, spacing: MeetSpace.s075) {
-                Text(title).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
+        VStack(alignment: .leading, spacing: DSSpace.s200) {
+            VStack(alignment: .leading, spacing: DSSpace.s075) {
+                Text(title).dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
                     .fixedSize(horizontal: false, vertical: true)
                 if !message.isEmpty {
-                    Text(message).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+                    Text(message).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
             content
         }
-        .environment(\.meetDialogFocus, focusTracker)
-        .padding(MeetSpace.s250).frame(width: width, alignment: .leading)
-        .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-        .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+        .environment(\.dsDialogFocus, focusTracker)
+        .padding(DSSpace.s250).frame(width: width, alignment: .leading)
+        .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
         .compositingGroup()
-        .shadow(color: showsShadow ? MeetColor.shadowPopover.color : .clear,
-                radius: showsShadow ? MeetLayout.shadowRadius : 0,
-                y: showsShadow ? MeetLayout.shadowY : 0)
+        .shadow(color: showsShadow ? DSColor.shadowPopover.color : .clear,
+                radius: showsShadow ? DSLayout.shadowRadius : 0,
+                y: showsShadow ? DSLayout.shadowY : 0)
         .accessibilityElement(children: .contain).accessibilityLabel(label)
         .accessibilityIdentifier(identifier)
     }
 }
 
-struct MeetConfirmDialog<Extra: View>: View {
+struct DSConfirmDialog<Extra: View>: View {
     /// The action button is always destructive red, never the indigo primary.
-    static var confirmVariant: MeetButtonVariant { .destructive }
+    static var confirmVariant: DSButtonVariant { .destructive }
     /// Return does not confirm a delete: only a click or ⌘⌫ does.
     static var returnConfirms: Bool { false }
 
@@ -82,7 +82,7 @@ struct MeetConfirmDialog<Extra: View>: View {
     let message: String
     let confirmTitle: String
     var label: String
-    var width: CGFloat = MeetConfirmMetrics.width
+    var width: CGFloat = DSConfirmMetrics.width
     var identifier: String? = nil
     /// False draws the card alone (component gallery or standalone panel).
     var showsScrim = true
@@ -95,26 +95,26 @@ struct MeetConfirmDialog<Extra: View>: View {
     @ViewBuilder var extra: Extra
 
     var body: some View {
-        MeetDialog(title: title, message: message, label: label, width: width,
+        DSDialog(title: title, message: message, label: label, width: width,
                    identifier: identifier ?? "confirm-dialog", showsScrim: showsScrim,
                    showsShadow: showsShadow,
                    destructiveAction: confirmShortcut == KeyboardShortcut(.delete, modifiers: .command) ? confirm : nil,
                    dismiss: cancel) {
             extra
-            HStack(spacing: MeetSpace.s100) {
+            HStack(spacing: DSSpace.s100) {
                 Spacer(minLength: 0)
-                MeetButton(title: "Cancel", variant: .secondary, action: cancel).meetModalShortcut(.cancelAction)
+                DSButton(title: "Cancel", variant: .secondary, action: cancel).dsModalShortcut(.cancelAction)
                     .accessibilityIdentifier((identifier ?? "confirm") + "-cancel")
-                MeetButton(title: confirmTitle, variant: Self.confirmVariant, action: confirm)
-                    .meetModalShortcut(confirmShortcut)
+                DSButton(title: confirmTitle, variant: Self.confirmVariant, action: confirm)
+                    .dsModalShortcut(confirmShortcut)
                     .accessibilityIdentifier((identifier ?? "confirm") + "-confirm")
             }
         }
     }
 }
 
-extension MeetConfirmDialog where Extra == EmptyView {
-    init(title: String, message: String, confirmTitle: String, label: String, width: CGFloat = MeetConfirmMetrics.width,
+extension DSConfirmDialog where Extra == EmptyView {
+    init(title: String, message: String, confirmTitle: String, label: String, width: CGFloat = DSConfirmMetrics.width,
          identifier: String? = nil, showsScrim: Bool = true, showsShadow: Bool = true,
          confirmShortcut: KeyboardShortcut? = KeyboardShortcut(.delete, modifiers: .command),
          cancel: @escaping () -> Void = {}, confirm: @escaping () -> Void = {}) {
@@ -124,7 +124,7 @@ extension MeetConfirmDialog where Extra == EmptyView {
     }
 }
 
-@MainActor final class MeetDialogFocusTracker {
+@MainActor final class DSDialogFocusTracker {
     private var focusedControls: Set<UUID> = []
     var hasFocusedControl: Bool { !focusedControls.isEmpty }
     func setFocused(_ focused: Bool, id: UUID) {
@@ -132,21 +132,21 @@ extension MeetConfirmDialog where Extra == EmptyView {
     }
 }
 
-private struct MeetDialogFocusKey: EnvironmentKey {
-    static let defaultValue: MeetDialogFocusTracker? = nil
+private struct DSDialogFocusKey: EnvironmentKey {
+    static let defaultValue: DSDialogFocusTracker? = nil
 }
 
 extension EnvironmentValues {
-    var meetDialogFocus: MeetDialogFocusTracker? {
-        get { self[MeetDialogFocusKey.self] }
-        set { self[MeetDialogFocusKey.self] = newValue }
+    var dsDialogFocus: DSDialogFocusTracker? {
+        get { self[DSDialogFocusKey.self] }
+        set { self[DSDialogFocusKey.self] = newValue }
     }
 }
 
-private struct MeetDialogFocusModifier: ViewModifier {
+private struct DSDialogFocusModifier: ViewModifier {
     let focused: Bool
     @State private var id = UUID()
-    @Environment(\.meetDialogFocus) private var dialogFocus
+    @Environment(\.dsDialogFocus) private var dialogFocus
     func body(content: Content) -> some View {
         content
             .onChange(of: focused, initial: true) { _, value in dialogFocus?.setFocused(value, id: id) }
@@ -155,18 +155,18 @@ private struct MeetDialogFocusModifier: ViewModifier {
 }
 
 extension View {
-    func meetDialogFocusable(_ focused: Bool) -> some View { modifier(MeetDialogFocusModifier(focused: focused)) }
+    func dsDialogFocusable(_ focused: Bool) -> some View { modifier(DSDialogFocusModifier(focused: focused)) }
 }
 
-enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, page }
+enum DSTopLayer: Equatable { case popover, dialog, search, sheet, settings, page }
 
-@MainActor @Observable fileprivate final class MeetOpenDialogsState {
+@MainActor @Observable fileprivate final class DSOpenDialogsState {
     var revision = 0
 }
 
 /// Tracks open modal `MeetDialog` and `MeetPromiseSheet` overlays per window and resolves
 /// the single topmost layer (`popover > dialog > search > sheet > settings > page`).
-@MainActor enum MeetOpenDialogs {
+@MainActor enum DSOpenDialogs {
     enum Kind: Equatable { case dialog, sheet, settings }
 
     private final class Entry {
@@ -176,7 +176,7 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
         var dismiss: () -> Void
         var primaryAction: (() -> Void)?
         var destructiveAction: (() -> Void)?
-        weak var focusTracker: MeetDialogFocusTracker?
+        weak var focusTracker: DSDialogFocusTracker?
         var escapeDismisses: Bool
         var canDismiss: (NSWindow) -> Bool
         /// Keys the dialog handles itself (the trim window's arrows); true consumes the event.
@@ -184,7 +184,7 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
         var restoreFocus = true
         init(owner: AnyObject, window: NSWindow, kind: Kind, dismiss: @escaping () -> Void,
              primaryAction: (() -> Void)?, destructiveAction: (() -> Void)?,
-             focusTracker: MeetDialogFocusTracker?, escapeDismisses: Bool = false,
+             focusTracker: DSDialogFocusTracker?, escapeDismisses: Bool = false,
              canDismiss: @escaping (NSWindow) -> Bool = { _ in true }) {
             self.owner = owner; self.window = window; self.kind = kind; self.dismiss = dismiss
             self.primaryAction = primaryAction; self.destructiveAction = destructiveAction
@@ -193,7 +193,7 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
         }
     }
 
-    private static let state = MeetOpenDialogsState()
+    private static let state = DSOpenDialogsState()
     private static var entries: [Entry] = []
     private static var keyMonitor: Any?
 
@@ -202,9 +202,9 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
         return hasOpen(.dialog)
     }
 
-    static func topLayer(searchPresented: Bool = false, settingsPresented: Bool = false, in window: NSWindow? = nil) -> MeetTopLayer {
+    static func topLayer(searchPresented: Bool = false, settingsPresented: Bool = false, in window: NSWindow? = nil) -> DSTopLayer {
         _ = state.revision
-        if MeetOpenPopovers.hasOpenPopover(in: window) { return .popover }
+        if DSOpenPopovers.hasOpenPopover(in: window) { return .popover }
         if hasOpen(.dialog, in: window) { return .dialog }
         if searchPresented { return .search }
         if hasOpen(.sheet, in: window) { return .sheet }
@@ -224,7 +224,7 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
 
     static func register(owner: AnyObject, in window: NSWindow, kind: Kind = .dialog, dismiss: @escaping () -> Void = {},
                          primaryAction: (() -> Void)? = nil, destructiveAction: (() -> Void)? = nil,
-                         focusTracker: MeetDialogFocusTracker? = nil, escapeDismisses: Bool = false,
+                         focusTracker: DSDialogFocusTracker? = nil, escapeDismisses: Bool = false,
                          canDismiss: @escaping (NSWindow) -> Bool = { _ in true },
                          keyAction: ((NSEvent) -> Bool)? = nil) {
         prune()
@@ -289,7 +289,7 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
     static func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         prune()
         guard let window = event.window,
-              !MeetOpenPopovers.hasOpenPopover(in: window) else { return event }
+              !DSOpenPopovers.hasOpenPopover(in: window) else { return event }
         let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let keyCode = event.keyCode
         let isEscape = keyCode == 53
@@ -416,12 +416,12 @@ enum MeetTopLayer: Equatable { case popover, dialog, search, sheet, settings, pa
     }
 }
 
-struct MeetDialogHost: NSViewRepresentable {
-    var kind: MeetOpenDialogs.Kind = .dialog
+struct DSDialogHost: NSViewRepresentable {
+    var kind: DSOpenDialogs.Kind = .dialog
     var dismiss: () -> Void
     var primaryAction: (() -> Void)? = nil
     var destructiveAction: (() -> Void)? = nil
-    var focusTracker: MeetDialogFocusTracker? = nil
+    var focusTracker: DSDialogFocusTracker? = nil
     var escapeDismisses = false
     var focusFirstField = false
     var canDismiss: (NSWindow) -> Bool = { _ in true }
@@ -433,13 +433,13 @@ struct MeetDialogHost: NSViewRepresentable {
                             escapeDismisses: escapeDismisses, focusFirstField: focusFirstField,
                             canDismiss: canDismiss)
         view.keyAction = keyAction
-        view.presented = context.environment.meetModalPresented
+        view.presented = context.environment.dsModalPresented
         return view
     }
 
     func updateNSView(_ view: HostView, context: Context) {
         // A leaving window (`MeetModal`) gives Esc, ⌘⌫ and Return back to the page at once.
-        view.presented = context.environment.meetModalPresented
+        view.presented = context.environment.dsModalPresented
         view.kind = kind
         view.dismiss = dismiss
         view.primaryAction = primaryAction
@@ -457,11 +457,11 @@ struct MeetDialogHost: NSViewRepresentable {
     }
 
     final class HostView: NSView {
-        var kind: MeetOpenDialogs.Kind
+        var kind: DSOpenDialogs.Kind
         var dismiss: () -> Void
         var primaryAction: (() -> Void)?
         var destructiveAction: (() -> Void)?
-        weak var focusTracker: MeetDialogFocusTracker?
+        weak var focusTracker: DSDialogFocusTracker?
         var escapeDismisses: Bool
         var focusFirstField: Bool
         var canDismiss: (NSWindow) -> Bool
@@ -471,8 +471,8 @@ struct MeetDialogHost: NSViewRepresentable {
         private weak var previousResponder: NSResponder?
         private weak var previousWindow: NSWindow?
 
-        init(kind: MeetOpenDialogs.Kind, dismiss: @escaping () -> Void, primaryAction: (() -> Void)?,
-             destructiveAction: (() -> Void)?, focusTracker: MeetDialogFocusTracker?,
+        init(kind: DSOpenDialogs.Kind, dismiss: @escaping () -> Void, primaryAction: (() -> Void)?,
+             destructiveAction: (() -> Void)?, focusTracker: DSDialogFocusTracker?,
              escapeDismisses: Bool, focusFirstField: Bool, canDismiss: @escaping (NSWindow) -> Bool) {
             self.kind = kind; self.dismiss = dismiss; self.primaryAction = primaryAction
             self.destructiveAction = destructiveAction; self.focusTracker = focusTracker
@@ -492,7 +492,7 @@ struct MeetDialogHost: NSViewRepresentable {
             if let window, presented {
                 let firstMount = !registered
                 registered = true
-                MeetOpenDialogs.register(owner: self, in: window, kind: kind, dismiss: dismiss,
+                DSOpenDialogs.register(owner: self, in: window, kind: kind, dismiss: dismiss,
                                          primaryAction: primaryAction,
                                          destructiveAction: destructiveAction,
                                          focusTracker: focusTracker,
@@ -516,7 +516,7 @@ struct MeetDialogHost: NSViewRepresentable {
 
         private func focusFirstEditableField(in window: NSWindow) {
             guard self.window === window, registered,
-                  !MeetOpenPopovers.hasOpenPopover(in: window), !MeetOpenDialogs.isPresented(in: window),
+                  !DSOpenPopovers.hasOpenPopover(in: window), !DSOpenDialogs.isPresented(in: window),
                   let root = window.contentView else { return }
             root.layoutSubtreeIfNeeded()
             let cardRect = convert(bounds, to: nil)
@@ -554,11 +554,11 @@ struct MeetDialogHost: NSViewRepresentable {
                field.convert(field.bounds, to: nil).intersects(convert(bounds, to: nil)) {
                 window.makeFirstResponder(nil)
             }
-            let shouldRestore = MeetOpenDialogs.unregister(owner: self)
+            let shouldRestore = DSOpenDialogs.unregister(owner: self)
             if kind == .sheet {
                 let (responder, window) = (previousResponder, previousWindow)
                 previousResponder = nil; previousWindow = nil
-                if shouldRestore, let window, let responder { MeetOpenDialogs.restoreFocus(responder, in: window) }
+                if shouldRestore, let window, let responder { DSOpenDialogs.restoreFocus(responder, in: window) }
             }
         }
     }

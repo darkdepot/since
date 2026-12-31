@@ -2,7 +2,7 @@ import CryptoKit
 import Darwin
 import Foundation
 import os
-import WhisprCore
+import SinceCore
 
 package enum PartFile {
     static let maxSamples = 3 * PCMClock.rate

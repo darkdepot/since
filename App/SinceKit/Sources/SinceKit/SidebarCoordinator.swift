@@ -10,7 +10,7 @@ extension SidebarCollapsing {
     func follow(_ progress: CGFloat) {}
 }
 
-enum MeetRoute: Hashable {
+enum AppRoute: Hashable {
     case home, note(String), settings, people, person(String), promises, promise(String), companies, company(String), inbox, space(String)
     var isNote: Bool { if case .note = self { return true }; return false }
     /// Pages beside the app sidebar that share the Meetings collapse state.
@@ -22,17 +22,17 @@ enum MeetRoute: Hashable {
 /// Navigation policy is independent of AppKit; only the adapter performs motion.
 @MainActor final class SidebarCoordinator: ObservableObject {
     @Published private(set) var isCollapsed: Bool
-    private(set) var route: MeetRoute
+    private(set) var route: AppRoute
     private(set) var homeCollapsed = false
     /// The slide the sidebar column and its neighbours share.
-    let motion: MeetSidebarMotion
+    let motion: DSSidebarMotion
     private weak var sidebar: (any SidebarCollapsing)?
     private let reduceMotion: () -> Bool
 
-    init(route: MeetRoute = .home, reduceMotion: @escaping () -> Bool) {
+    init(route: AppRoute = .home, reduceMotion: @escaping () -> Bool) {
         self.route = route
         self.isCollapsed = route.isNote
-        self.motion = MeetSidebarMotion(collapsed: route.isNote)
+        self.motion = DSSidebarMotion(collapsed: route.isNote)
         self.reduceMotion = reduceMotion
     }
 
@@ -42,7 +42,7 @@ enum MeetRoute: Hashable {
         sidebar.setCollapsed(isCollapsed, animated: false)
     }
 
-    func navigate(to next: MeetRoute) {
+    func navigate(to next: AppRoute) {
         guard next != route else { return }
         route = next
         switch next {

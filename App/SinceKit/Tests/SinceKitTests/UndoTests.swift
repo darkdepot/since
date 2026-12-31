@@ -3,18 +3,18 @@ import SwiftUI
 import XCTest
 import GRDB
 import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// Linear-style undo, Inbox keyboard shortcuts, and spoken row labels.
 /// Neutral fixtures only.
 @MainActor final class UndoTests: XCTestCase {
     private func undoManager() -> UndoManager { let manager = UndoManager(); manager.groupsByEvent = false; return manager }
 
-    private func spacesWithPromises() -> (SpacesModel, PromisesModel, MeetUndo) {
+    private func spacesWithPromises() -> (SpacesModel, PromisesModel, AppUndo) {
         let spaces = SpacesPreview.model()
         let store = InMemoryPromisesStore(promises: SpacesPreview.promises.map { Promise(record: $0.promise) })
         let promises = PromisesModel(store: store, timeZone: .gmt, now: { SpacesPreview.now })
-        let undo = MeetUndo(manager: undoManager())
+        let undo = AppUndo(manager: undoManager())
         undo.lifetime = nil
         spaces.promises = promises; spaces.undo = undo; promises.undo = undo
         return (spaces, promises, undo)
@@ -139,7 +139,7 @@ import MarkdownEngine
         let id = UUID()
         let store = InMemoryPromisesStore(promises: [Promise(id: id, title: "T", direction: .owe, personName: "Alex", createdAt: PromisesPreview.now)])
         let promises = PromisesModel(store: store, timeZone: .gmt, now: { PromisesPreview.now })
-        let undo = MeetUndo(manager: undoManager()); undo.lifetime = nil
+        let undo = AppUndo(manager: undoManager()); undo.lifetime = nil
         promises.undo = undo
         let before = try XCTUnwrap(store.promise(id: id)?.status)
         promises.setStatus(.done, for: id)
@@ -157,10 +157,10 @@ import MarkdownEngine
     }
 
     func testMeetingLinkDeleteUndoesRedoesAcrossPagesAndHandlesDuplicatesAndErrors() async throws {
-        let db = try MeetDatabase(url: nil), now = Date(timeIntervalSince1970: 1_800_000_000)
+        let db = try AppDatabase(url: nil), now = Date(timeIntervalSince1970: 1_800_000_000)
         let noteA = try XCTUnwrap(db.save(recording: PlaudRecording(id: "link-a", name: "A", start: now, duration: 60), transcript: "A"))
         let noteB = try XCTUnwrap(db.save(recording: PlaudRecording(id: "link-b", name: "B", start: now.addingTimeInterval(60), duration: 60), transcript: "B"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { now })
         model.undo.manager = undoManager(); model.undo.lifetime = nil; model.selectedID = noteA.id
         let first = try await db.addLink(meeting: noteA.id.uuidString, url: "https://example.test/1", title: "One").link
         let middle = try await db.addLink(meeting: noteA.id.uuidString, url: "https://example.test/2", title: "Two").link
@@ -200,9 +200,9 @@ import MarkdownEngine
             ("duplicateOnTarget", 1, false, true, .duplicateOnFirst),
         ]
         for (name, recordings, keepNotes, duplicateURL, target) in cases {
-            let db = try MeetDatabase(url: nil), now = Date(timeIntervalSince1970: 1_800_000_000)
-            let meeting = MeetMeeting(event: meetingEvent("link-undo-\(name)", now)), meetingID = try db.openMeeting(meeting)
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { now })
+            let db = try AppDatabase(url: nil), now = Date(timeIntervalSince1970: 1_800_000_000)
+            let meeting = CalendarMeeting(event: meetingEvent("link-undo-\(name)", now)), meetingID = try db.openMeeting(meeting)
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), timeZone: .gmt, now: { now })
             model.undo.manager = undoManager(); model.undo.lifetime = nil; model.selectedID = meetingID
             let first = try await db.addLink(meeting: meetingID.uuidString, url: "https://example.test/1", title: "One").link
             let second = try await db.addLink(meeting: meetingID.uuidString, url: "https://example.test/2", title: "Two").link
@@ -262,7 +262,7 @@ import MarkdownEngine
     }
 
     func testDatabaseRestoresASpaceWithTheSameRows() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Temp", context: "notes", resources: [SpaceResourceInput(url: "example.test/team", title: "Team")])
         try db.setCalendarSpace(space.id, calendarID: "a")
         let person = try db.savePerson(email: "member@example.test").person
@@ -288,7 +288,7 @@ import MarkdownEngine
         let id = UUID()
         let store = InMemoryPromisesStore(promises: [Promise(id: id, title: "T", direction: .owe, personName: "Alex", createdAt: clock)])
         let promises = PromisesModel(store: store, timeZone: .gmt, now: { clock })
-        let undo = MeetUndo(manager: undoManager()); undo.lifetime = nil
+        let undo = AppUndo(manager: undoManager()); undo.lifetime = nil
         promises.undo = undo
         let promise = try XCTUnwrap(store.promise(id: id))
         XCTAssertTrue(promises.addComment("First", to: id))
@@ -303,7 +303,7 @@ import MarkdownEngine
     }
 
     func testDatabaseRestoresACommentAndItsReplies() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let promise = try db.createPromise(PromiseDraft(title: "Send deck", direction: .owe, personName: "Member")).promise
         let first = try db.addPromiseComment(promise.id, body: "First")
         let reply = try db.addPromiseComment(promise.id, body: "Reply", replyTo: first.id)
@@ -314,7 +314,7 @@ import MarkdownEngine
     }
 
     func testDatabaseRestoresACardRowAndProposal() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let card = try XCTUnwrap(db.save(recording: PlaudRecording(id: "rec", name: "rec", start: Date(timeIntervalSince1970: 1_800_000_000), duration: 600),
                                          transcript: "text")).id
         let space = try db.createSpace(name: "Temp")
@@ -330,7 +330,7 @@ import MarkdownEngine
     // MARK: Toast
 
     func testToastStaysWhileThePointerIsOnItAndLeavesAfterwards() async throws {
-        let undo = MeetUndo(manager: undoManager())
+        let undo = AppUndo(manager: undoManager())
         undo.lifetime = .milliseconds(40)
         undo.record("Moved to Personal", name: "Move to Space") {}
         undo.hold(true)
@@ -343,7 +343,7 @@ import MarkdownEngine
 
     func testToastUndoesOnlyItsOwnActionAndExpires() async throws {
         let manager = undoManager()
-        let undo = MeetUndo(manager: manager)
+        let undo = AppUndo(manager: manager)
         undo.lifetime = .milliseconds(30)
         var undone = 0
         var foreignUndone = 0
@@ -364,7 +364,7 @@ import MarkdownEngine
     }
 
     func testToastStaysHeldWhenReplacedUnderPointerAndLeavesAfterRelease() async throws {
-        let undo = MeetUndo(manager: undoManager())
+        let undo = AppUndo(manager: undoManager())
         undo.lifetime = .milliseconds(40)
         undo.record("First", name: "First") {}
         undo.hold(true)
@@ -400,18 +400,18 @@ import MarkdownEngine
     }
 
     func testToastSwapsInPlaceReplacesLeavingAndFitsWidthInBothThemes() throws {
-        MeetTextRendering.configure(); _ = NSApplication.shared
+        TextRendering.configure(); _ = NSApplication.shared
         let long = "Moved “Quarterly Architecture Review and Planning Notes” to Platform"
         for scheme in [ColorScheme.light, .dark] {
-            let undo = MeetUndo(manager: undoManager()); undo.lifetime = nil
+            let undo = AppUndo(manager: undoManager()); undo.lifetime = nil
             let appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
-            let root = AnyView(MeetUndoToast(undo: undo).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                .background(MeetColor.bgWindow.color).environment(\.colorScheme, scheme))
+            let root = AnyView(DSUndoToast(undo: undo).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+                .background(DSColor.bgWindow.color).environment(\.colorScheme, scheme))
             let host = NSHostingView(rootView: root)
             host.appearance = appearance; host.frame = NSRect(x: 0, y: 0, width: 640, height: 140)
             let window = NSWindow(contentRect: host.frame, styleMask: [.borderless], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false; window.appearance = appearance; window.contentView = host; window.orderFront(nil)
-            defer { MeetUITestHelpers.tearDownWindow(window) }
+            defer { UITestHelpers.tearDownWindow(window) }
 
             // 1. Replace while shown: mid-swap matches the single settled card (no second card).
             undo.record("Very wide first toast message here", name: "First") {}
@@ -437,8 +437,8 @@ import MarkdownEngine
             undo.record(long, name: "Move to Space") {}
             let capped = try snapshot(window, host, after: 0.45)
             let cappedWidth = CGFloat(capped.maxX - capped.minX + 1)
-            XCTAssertTrue(cappedWidth > shortWidth + 60 && cappedWidth <= MeetUndoToastMetrics.maxWidth + 4, "\(scheme): \(cappedWidth)")
-            let rendered = try renderedScreenText(MeetUndoToastCard(message: long).frame(width: 640).environment(\.colorScheme, scheme))
+            XCTAssertTrue(cappedWidth > shortWidth + 60 && cappedWidth <= DSUndoToastMetrics.maxWidth + 4, "\(scheme): \(cappedWidth)")
+            let rendered = try renderedScreenText(DSUndoToastCard(message: long).frame(width: 640).environment(\.colorScheme, scheme))
             for expected in ["Moved", "Platform", "Undo", "⌘Z"] { XCTAssertTrue(rendered.contains(expected), rendered) }
             XCTAssertFalse(rendered.contains("Architecture"), "long text truncates in the middle: \(rendered)")
         }
@@ -446,7 +446,7 @@ import MarkdownEngine
 
     func testToastSurvivesEventGroupedCloseAndNotesTypingButHidesOnWindowUndo() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil), notes = db.notesModel, id = UUID(), owner = UUID()
+        let db = try AppDatabase(url: nil), notes = db.notesModel, id = UUID(), owner = UUID()
         try notes.setBody("", for: id); try notes.mountPage(owner: owner, id: id)
         let page = try XCTUnwrap(notes.page)
         let host = NSHostingView(rootView: NotesEditor(model: notes, owner: owner, id: page.id, document: page.document, text: try XCTUnwrap(page.editorText)))
@@ -456,24 +456,24 @@ import MarkdownEngine
         var editor: NSTextView?
         for _ in 0..<15 {
             host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10))
-            if notes.cardID == id, let found = MeetUITestHelpers.findSubview(of: NSTextView.self, in: host),
+            if notes.cardID == id, let found = UITestHelpers.findSubview(of: NSTextView.self, in: host),
                found.delegate is NativeTextViewCoordinator { editor = found; break }
         }
         let textView = try XCTUnwrap(editor), windowUndo = try XCTUnwrap(window.undoManager)
         XCTAssertTrue(windowUndo.groupsByEvent)
-        let undo = MeetUndo(manager: windowUndo); undo.lifetime = nil
+        let undo = AppUndo(manager: windowUndo); undo.lifetime = nil
         var undone = 0, foreignUndone = 0
         undo.record("Link removed", name: "Remove Link") { undone += 1 }
-        MeetUITestHelpers.drain(0.05)
+        UITestHelpers.drain(0.05)
         XCTAssertEqual(windowUndo.groupingLevel, 0); XCTAssertEqual(undo.toast?.message, "Link removed")
         XCTAssertTrue(window.makeFirstResponder(textView))
         textView.insertText("Meeting note", replacementRange: NSRange(location: 0, length: 0))
-        textView.breakUndoCoalescing(); MeetUITestHelpers.drain(0.05)
+        textView.breakUndoCoalescing(); UITestHelpers.drain(0.05)
         XCTAssertTrue(textView.undoManager !== windowUndo); XCTAssertEqual(undo.toast?.message, "Link removed")
         undo.undoToast()
         XCTAssertEqual(undone, 1); XCTAssertNil(undo.toast); XCTAssertEqual(textView.string, "Meeting note")
         undo.record("Status set to Done", name: "Change Status") { undone += 1 }
-        MeetUITestHelpers.drain(0.05)
+        UITestHelpers.drain(0.05)
         windowUndo.registerUndo(withTarget: self) { _ in foreignUndone += 1 }; windowUndo.setActionName("Typing")
         XCTAssertNil(undo.toast); undo.undoToast()
         XCTAssertEqual(undone, 1); XCTAssertEqual(foreignUndone, 0)
@@ -483,10 +483,10 @@ import MarkdownEngine
 
     func testRenameAndCopyTranscriptAreMenuCommandsOfTheMeetingPageOnly() throws {
         let now = Date(timeIntervalSince1970: 1_800_000_000)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "menu", name: "menu", start: now.addingTimeInterval(-3600), duration: 600),
                                          transcript: "text")).id
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)),
                               timeZone: .gmt, now: { now })
         model.refreshFeed(now: now, timeZone: .gmt)
         XCTAssertFalse(model.meetingPageCommandsEnabled, "no meeting page, no Rename Meeting")
@@ -499,8 +499,8 @@ import MarkdownEngine
     // MARK: Spoken labels
 
     func testFeedRowSpokenLabelHasNoStraySpaces() {
-        XCTAssertEqual(MeetNoteRow.spokenLabel(title: "Weekly sync / Platform ", space: "Platform", time: "15:00 – 16:00"),
+        XCTAssertEqual(DSNoteRow.spokenLabel(title: "Weekly sync / Platform ", space: "Platform", time: "15:00 – 16:00"),
                        "Weekly sync / Platform, Platform, 15:00 – 16:00")
-        XCTAssertEqual(MeetNoteRow.spokenLabel(title: "Call", detail: " ", space: nil, time: "10:00"), "Call, 10:00")
+        XCTAssertEqual(DSNoteRow.spokenLabel(title: "Call", detail: " ", space: nil, time: "10:00"), "Call, 10:00")
     }
 }

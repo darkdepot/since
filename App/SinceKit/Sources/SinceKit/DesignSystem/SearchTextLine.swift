@@ -9,12 +9,12 @@ struct SearchTextLine {
     let value: SearchText
     var title = false
     var dark = false
-    private func color(_ role: MeetColor) -> CGColor {
-        MeetColor.nsColor(hex: role.hex(dark: dark) ?? "#00000000").cgColor
+    private func color(_ role: DSColor) -> CGColor {
+        DSColor.nsColor(hex: role.hex(dark: dark) ?? "#00000000").cgColor
     }
     private func attributes(matched: Bool) -> [NSAttributedString.Key: Any] {
-        let type: MeetType = title ? .bodyStrong : matched ? .footnoteStrong : .footnote
-        return [.font: MeetTypography.font(size: type.size, weight: type.weight), .kern: type.tracking,
+        let type: DSType = title ? .bodyStrong : matched ? .footnoteStrong : .footnote
+        return [.font: DSTypography.font(size: type.size, weight: type.weight), .kern: type.tracking,
                 NSAttributedString.Key(kCTForegroundColorAttributeName as String): color(title || matched ? .textPrimary : .textSecondary),
                 Self.match: matched]
     }
@@ -120,8 +120,8 @@ struct SearchTextLine {
             CTRunGetPositions(run, CFRange(location: 0, length: 1), &position)
             let width = CTRunGetTypographicBounds(run, CFRange(location: 0, length: 0), nil, nil, nil)
             let rect = CGRect(x: position.x - 2, y: 0, width: width + 4, height: size.height)
-            highlights.addPath(CGPath(roundedRect: rect, cornerWidth: MeetSearchMetrics.highlightRadius,
-                                   cornerHeight: MeetSearchMetrics.highlightRadius, transform: nil))
+            highlights.addPath(CGPath(roundedRect: rect, cornerWidth: DSSearchMetrics.highlightRadius,
+                                   cornerHeight: DSSearchMetrics.highlightRadius, transform: nil))
         }
         // Font fallback can split one match into overlapping glyph runs. Fill
         // their combined path once so the 40% accent never composites twice.

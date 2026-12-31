@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NativeLucideCollectionTests: XCTestCase {
     func testEveryLucideAssetHasASmallTintableMaskAndTheCacheReusesIt() throws {

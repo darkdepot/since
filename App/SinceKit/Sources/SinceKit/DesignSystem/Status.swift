@@ -1,60 +1,60 @@
 import SwiftUI
 
-struct MeetSpinner: View {
-    var icon: MeetIcon = .statusLoader
-    var size: CGFloat = MeetSize.iconMd
+struct DSSpinner: View {
+    var icon: DSIcon = .statusLoader
+    var size: CGFloat = DSSize.iconMd
     var onPrimary = false
-    var color: MeetColor = .textSecondary
+    var color: DSColor = .textSecondary
     @State private var rotating = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        MeetIconView(icon: icon, size: size)
-            .foregroundStyle((onPrimary ? MeetColor.buttonPrimaryFg : color).color)
+        DSIconView(icon: icon, size: size)
+            .foregroundStyle((onPrimary ? DSColor.buttonPrimaryFg : color).color)
             .rotationEffect(.degrees(rotating && !reduceMotion ? 360 : 0))
             // Scoped to the rotation: withAnimation in onAppear made the appearing
             // transaction repeat forever, so layout around a spinner kept animating.
-            .animation(reduceMotion ? nil : .linear(duration: MeetMotion.spin).repeatForever(autoreverses: false), value: rotating)
+            .animation(reduceMotion ? nil : .linear(duration: DSMotion.spin).repeatForever(autoreverses: false), value: rotating)
             .onAppear { if !reduceMotion { rotating = true } }
     }
 }
-enum MeetConnectionStatus: String, CaseIterable {
+enum DSConnectionStatus: String, CaseIterable {
     case connected = "Connected", syncing = "Syncing", failed = "Sync failed", disconnected = "Not connected"
-    var color: MeetColor { switch self { case .connected: .statusSuccess; case .syncing: .textSecondary; case .failed: .statusError; case .disconnected: .textTertiary } }
+    var color: DSColor { switch self { case .connected: .statusSuccess; case .syncing: .textSecondary; case .failed: .statusError; case .disconnected: .textTertiary } }
 }
-struct MeetStatusIndicator: View {
-    let status: MeetConnectionStatus
+struct DSStatusIndicator: View {
+    let status: DSConnectionStatus
     var title: String? = nil
     var body: some View {
-        HStack(spacing: MeetSpace.s100) {
-            if status == .syncing { MeetSpinner(size: MeetSize.iconSm) }
-            else { Circle().fill(status.color.color).frame(width: MeetSize.statusDot, height: MeetSize.statusDot) }
-            Text(title ?? status.rawValue).meetText(.body).foregroundStyle(MeetColor.textPrimary.color)
+        HStack(spacing: DSSpace.s100) {
+            if status == .syncing { DSSpinner(size: DSSize.iconSm) }
+            else { Circle().fill(status.color.color).frame(width: DSSize.statusDot, height: DSSize.statusDot) }
+            Text(title ?? status.rawValue).dsText(.body).foregroundStyle(DSColor.textPrimary.color)
         }
     }
 }
-struct MeetProgressBar: View {
+struct DSProgressBar: View {
     let completed: Int
     let total: Int
     var period: String = ""
     var body: some View {
-        VStack(spacing: MeetSpace.s100) {
-            HStack(spacing: MeetSpace.s100) {
-                Text("Importing \(completed) of \(total) recordings").meetText(.footnoteStrong).lineLimit(1)
+        VStack(spacing: DSSpace.s100) {
+            HStack(spacing: DSSpace.s100) {
+                Text("Importing \(completed) of \(total) recordings").dsText(.footnoteStrong).lineLimit(1)
                 Spacer(minLength: 0)
-                Text(period).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color).fixedSize()
+                Text(period).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color).fixedSize()
             }
             GeometryReader { proxy in
-                Capsule().fill(MeetColor.bgHover.color).overlay(alignment: .leading) {
-                    Capsule().fill(MeetColor.textPrimary.color)
+                Capsule().fill(DSColor.bgHover.color).overlay(alignment: .leading) {
+                    Capsule().fill(DSColor.textPrimary.color)
                         .frame(width: proxy.size.width * min(1, max(0, Double(completed) / Double(max(1, total)))))
                 }
-            }.frame(height: MeetSize.progress)
-        }.foregroundStyle(MeetColor.textPrimary.color)
+            }.frame(height: DSSize.progress)
+        }.foregroundStyle(DSColor.textPrimary.color)
             .accessibilityElement(children: .combine)
             .accessibilityValue("\(completed) of \(total)")
     }
 }
-enum MeetEmptyMetrics {
+enum DSEmptyMetrics {
     static let stackedGlyph: CGFloat = 44
     static let stackedTextWidth: CGFloat = 360
 }
@@ -63,7 +63,7 @@ enum MeetEmptyMetrics {
 /// `.inline` puts the glyph beside the title (whole-page states: feed, transcript, summary);
 /// `.stacked` puts a larger glyph above (lists and panes: Inbox, a space, Promises, a person
 /// or company with no meetings), the approved Inbox look.
-struct MeetEmptyState: View {
+struct DSEmptyState: View {
     enum Layout { case inline, stacked }
     static func emptyMeetingsDetail(plaudEnabled: Bool) -> String {
         plaudEnabled
@@ -72,12 +72,12 @@ struct MeetEmptyState: View {
     }
     var title = "No meetings yet"
     var detail = Self.emptyMeetingsDetail(plaudEnabled: true)
-    var icon: MeetIcon = .objectWaveform
+    var icon: DSIcon = .objectWaveform
     /// A Lucide glyph instead of `icon` (People `users`, Companies `building-2`).
     var lucide: String? = nil
     var spinning = false
     var button: String? = nil
-    var buttonIcon: MeetIcon? = nil
+    var buttonIcon: DSIcon? = nil
     /// Set for a copy action: the button confirms the copy in place (MeetCopyButton).
     var copied: Bool? = nil
     var layout: Layout = .inline
@@ -110,40 +110,40 @@ struct MeetEmptyState: View {
         }
     }
     private var stacked: some View {
-        VStack(spacing: MeetSpace.s150) {
+        VStack(spacing: DSSpace.s150) {
             Group {
                 if let glyph { glyph }
-                else if let lucide { MeetLucideIcon(name: lucide, size: MeetEmptyMetrics.stackedGlyph) }
-                else { MeetIconView(icon: icon, size: MeetEmptyMetrics.stackedGlyph) }
-            }.foregroundStyle(MeetColor.textTertiary.color)
-            Text(title).meetText(quiet ? .footnoteStrong : .bodyStrong).foregroundStyle((quiet ? MeetColor.textSecondary : .textPrimary).color)
+                else if let lucide { DSLucideIcon(name: lucide, size: DSEmptyMetrics.stackedGlyph) }
+                else { DSIconView(icon: icon, size: DSEmptyMetrics.stackedGlyph) }
+            }.foregroundStyle(DSColor.textTertiary.color)
+            Text(title).dsText(quiet ? .footnoteStrong : .bodyStrong).foregroundStyle((quiet ? DSColor.textSecondary : .textPrimary).color)
             if !detail.isEmpty {
-                Text(detail).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
-                    .multilineTextAlignment(.center).frame(maxWidth: MeetEmptyMetrics.stackedTextWidth)
+                Text(detail).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
+                    .multilineTextAlignment(.center).frame(maxWidth: DSEmptyMetrics.stackedTextWidth)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let accessory { accessory }
             if let button {
-                MeetButton(title: button, variant: .secondary, icon: buttonIcon, action: action).padding(.top, MeetSpace.s050)
+                DSButton(title: button, variant: .secondary, icon: buttonIcon, action: action).padding(.top, DSSpace.s050)
             }
         }.frame(maxWidth: .infinity)
     }
     private var inline: some View {
-        VStack(spacing: MeetSpace.s125) {
-            HStack(spacing: MeetSpace.s100) {
-                if spinning { MeetSpinner(color: .textPrimary) }
-                else if let lucide { MeetLucideIcon(name: lucide).foregroundStyle(MeetColor.textPrimary.color) }
-                else { MeetIconView(icon: icon).foregroundStyle(MeetColor.textPrimary.color) }
-                Text(title).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
+        VStack(spacing: DSSpace.s125) {
+            HStack(spacing: DSSpace.s100) {
+                if spinning { DSSpinner(color: .textPrimary) }
+                else if let lucide { DSLucideIcon(name: lucide).foregroundStyle(DSColor.textPrimary.color) }
+                else { DSIconView(icon: icon).foregroundStyle(DSColor.textPrimary.color) }
+                Text(title).dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
             }
             if !detail.isEmpty {
-                Text(detail).meetText(.body).foregroundStyle(MeetColor.textSecondary.color)
-                    .multilineTextAlignment(.center).frame(maxWidth: MeetLayout.bodyWidth)
+                Text(detail).dsText(.body).foregroundStyle(DSColor.textSecondary.color)
+                    .multilineTextAlignment(.center).frame(maxWidth: DSLayout.bodyWidth)
             }
             if let button, let copied {
-                MeetCopyButton(title: button, copied: copied, action: action).padding(.top, MeetSpace.s075)
+                DSCopyButton(title: button, copied: copied, action: action).padding(.top, DSSpace.s075)
             } else if let button {
-                MeetButton(title: button, variant: .secondary, icon: buttonIcon, action: action).padding(.top, MeetSpace.s075)
+                DSButton(title: button, variant: .secondary, icon: buttonIcon, action: action).padding(.top, DSSpace.s075)
             }
         }.frame(maxWidth: .infinity)
     }

@@ -2,10 +2,10 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-import WhisprCapture
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCapture
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class IntegrationsSettingsTests: XCTestCase {
     private let now = calendarDate("2026-12-29T12:00:00Z")
@@ -21,8 +21,8 @@ import WhisprCore
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
         ImageRenderer(content: view
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetPreviewState, .normal)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsPreviewState, .normal)
             .environment(\.colorScheme, scheme)
         ).render { size, draw in
             var bounds = CGRect(origin: .zero, size: size)
@@ -41,11 +41,11 @@ import WhisprCore
         var frames: [String: CGRect] = [:]
         let measured = view
             .frame(width: width)
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetPreviewState, .normal)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsPreviewState, .normal)
             .environment(\.colorScheme, scheme)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -68,19 +68,19 @@ import WhisprCore
 
     func testIntegrationsSectionAndScreenLayoutInLightAndDarkForBothToggleStates() async throws {
         // Section renamed from Plaud to Integrations, in the Meetings group after Calendars, no Plaud section.
-        let names = MeetSettingsSection.allCases.map(\.rawValue)
+        let names = DSSettingsSection.allCases.map(\.rawValue)
         XCTAssertEqual(names[4], "Integrations")
-        XCTAssertEqual(MeetSettingsGroup.meetings.sections(showsRecording: true).map(\.rawValue),
+        XCTAssertEqual(DSSettingsGroup.meetings.sections(showsRecording: true).map(\.rawValue),
                        ["Calendars", "Integrations", "Recording", "Summary"])
         XCTAssertFalse(names.contains("Plaud"))
-        XCTAssertEqual(MeetSettingsSection.integrations.icon, .objectWaveform)
-        XCTAssertNil(MeetSettingsSection.integrations.lucide)
+        XCTAssertEqual(DSSettingsSection.integrations.icon, .objectWaveform)
+        XCTAssertNil(DSSettingsSection.integrations.lucide)
 
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let source = CountingPlaudSource(auth: .signedIn)
         let defaults = suite()
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: now.addingTimeInterval(-86_400))
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
         XCTAssertFalse(model.plaudEnabled)
 
         for enabled in [false, true] {
@@ -128,7 +128,7 @@ import WhisprCore
                 XCTAssertEqual(granolaBox.midY, soonBox.midY, accuracy: 6, "Soon must sit on the Granola row")
 
                 // Full window with Settings › Integrations shows Integrations (not Plaud) in the sidebar.
-                let windowText = try renderText(MeetView(model: model, initialSettings: .integrations).frame(width: 1200, height: 800), scheme: scheme)
+                let windowText = try renderText(AppView(model: model, initialSettings: .integrations).frame(width: 1200, height: 800), scheme: scheme)
                 XCTAssertTrue(windowText.contains("Integrations"), windowText)
                 XCTAssertFalse(windowText.contains("Plaud"), "Settings sidebar must not list Plaud: \(windowText)")
             }
@@ -152,15 +152,15 @@ import WhisprCore
             let defaults = suite()
             XCTAssertNil(defaults.object(forKey: "meetPlaudEnabled"))
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
-            let db = try MeetDatabase(url: nil)
-            let model = MeetModel(source: CountingPlaudSource(), database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let db = try AppDatabase(url: nil)
+            let model = AppModel(source: CountingPlaudSource(), database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             XCTAssertFalse(model.plaudEnabled)
             XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, false, "Initial choice must be saved immediately")
 
             // User enables Plaud without connecting yet -> survives relaunch.
             model.plaudEnabled = true
             XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, true)
-            let relaunched = MeetModel(source: CountingPlaudSource(), database: db,
+            let relaunched = AppModel(source: CountingPlaudSource(), database: db,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
             XCTAssertTrue(relaunched.plaudEnabled)
@@ -170,8 +170,8 @@ import WhisprCore
         do {
             let defaults = suite()
             defaults.set(true, forKey: "plaudHasConnected")
-            let db = try MeetDatabase(url: nil)
-            let model = MeetModel(source: CountingPlaudSource(), database: db,
+            let db = try AppDatabase(url: nil)
+            let model = AppModel(source: CountingPlaudSource(), database: db,
                                   preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                   timeZone: .gmt, now: { self.now })
             XCTAssertTrue(model.plaudEnabled)
@@ -181,7 +181,7 @@ import WhisprCore
             XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, false)
             XCTAssertTrue(defaults.bool(forKey: "plaudHasConnected"), "Disabling must not clear Plaud sign-in flag")
 
-            let relaunched = MeetModel(source: CountingPlaudSource(), database: db,
+            let relaunched = AppModel(source: CountingPlaudSource(), database: db,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
             XCTAssertFalse(relaunched.plaudEnabled)
@@ -196,10 +196,10 @@ import WhisprCore
 
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("test-integrations-newdb-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: dir) }
-            let newDB = try MeetDatabase(url: dir.appendingPathComponent("meet.sqlite"))
+            let newDB = try AppDatabase(url: dir.appendingPathComponent("meet.sqlite"))
             XCTAssertTrue(newDB.wasCreated, "Test precondition: database must be newly created")
 
-            let model = MeetModel(source: CountingPlaudSource(), database: newDB,
+            let model = AppModel(source: CountingPlaudSource(), database: newDB,
                                   preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                   timeZone: .gmt, now: { self.now })
             XCTAssertTrue(model.plaudEnabled, "Must read prior connection from \(key) before new DB clears sync dates")
@@ -208,8 +208,8 @@ import WhisprCore
             XCTAssertNil(defaults.object(forKey: "meetLastFullScan"), "New DB still clears lastFullScan")
 
             // Next relaunch still remembers plaudEnabled == true even with cleared dates.
-            let reopenedDB = try MeetDatabase(url: dir.appendingPathComponent("meet.sqlite"))
-            let relaunched = MeetModel(source: CountingPlaudSource(), database: reopenedDB,
+            let reopenedDB = try AppDatabase(url: dir.appendingPathComponent("meet.sqlite"))
+            let relaunched = AppModel(source: CountingPlaudSource(), database: reopenedDB,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
             XCTAssertTrue(relaunched.plaudEnabled)
@@ -220,12 +220,12 @@ import WhisprCore
 
     func testDisabledPlaudMakesZeroSourceCallsOnStartTimerAndAllManualCommands() async throws {
         let source = CountingPlaudSource(auth: .signedIn)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.plaudEnabled = false
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
         XCTAssertFalse(model.plaudEnabled)
 
         await model.start()
@@ -257,7 +257,7 @@ import WhisprCore
 
     func testDisablingPlaudMidImportSavesAlreadyImportedStopsWorkAndIgnoresLateErrorOrSuccess() async throws {
         for lateOutcome in [LateResponsePlaudSource.LateOutcome.failure(.network), .successTranscript("Late transcript text")] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let defaults = suite()
             let first = calendarDate("2026-12-20T00:00:00Z")
             let rec1 = try syntheticRecord("rec-cancel-1", "2026-12-28T09:00:00", title: "Alpha Standup")
@@ -267,7 +267,7 @@ import WhisprCore
             let source = LateResponsePlaudSource(records: [rec1, rec2, rec3], pauseOnTranscriptID: rec2.id)
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
             prefs.hasConnected = true
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             XCTAssertTrue(model.plaudEnabled)
 
             model.importPeriod(from: first, through: now)
@@ -275,7 +275,7 @@ import WhisprCore
             let importTask = try XCTUnwrap(model.operation)
 
             // First recording is already imported and saved before we turn Plaud off.
-            let savedBefore = try db.note(MeetDatabase.noteID(for: rec1.id))
+            let savedBefore = try db.note(AppDatabase.noteID(for: rec1.id))
             XCTAssertNotNil(savedBefore)
             XCTAssertEqual(savedBefore?.transcriptStatus, .ready)
 
@@ -290,14 +290,14 @@ import WhisprCore
             await importTask.value
 
             // Already imported recording 1 remains intact.
-            let savedAfter = try db.note(MeetDatabase.noteID(for: rec1.id))
+            let savedAfter = try db.note(AppDatabase.noteID(for: rec1.id))
             XCTAssertEqual(savedAfter?.title, "Alpha Standup")
             XCTAssertEqual(savedAfter?.transcriptStatus, .ready)
 
             // Recording 2's late transcript was NOT saved; recording 3 was never fetched.
-            let rec2Saved = try db.note(MeetDatabase.noteID(for: rec2.id))
+            let rec2Saved = try db.note(AppDatabase.noteID(for: rec2.id))
             XCTAssertNotEqual(rec2Saved?.transcriptStatus, .ready)
-            XCTAssertNil(try db.note(MeetDatabase.noteID(for: rec3.id)))
+            XCTAssertNil(try db.note(AppDatabase.noteID(for: rec3.id)))
 
             // No error persisted or shown anywhere.
             XCTAssertNil(model.plaudFailure)
@@ -305,14 +305,14 @@ import WhisprCore
             XCTAssertNil(model.syncError)
             XCTAssertNil(model.importMessage)
             XCTAssertEqual(model.plaudSyncState, .notConnected)
-            XCTAssertNil(MeetSyncSources(model: model, calendars: CalendarModel.preview()).issue)
+            XCTAssertNil(DSSyncSources(model: model, calendars: CalendarModel.preview()).issue)
             XCTAssertFalse(model.busy)
             XCTAssertNil(model.progress)
         }
     }
 
     func testDisablingPlaudMidSyncAndMidSignInIgnoresLateErrors() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = calendarDate("2026-12-20T00:00:00Z")
 
         // 1) Mid-sync cancellation + late network error.
@@ -321,7 +321,7 @@ import WhisprCore
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
             prefs.hasConnected = true
             let source = LateResponsePlaudSource(records: [], pauseOnList: true)
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
             model.syncNow()
             await source.waitUntilPaused()
@@ -343,7 +343,7 @@ import WhisprCore
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
             prefs.plaudEnabled = true
             let source = LateResponsePlaudSource(records: [], pauseOnSignIn: true)
-            let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
             model.signIn()
             await source.waitUntilPaused()
@@ -361,14 +361,14 @@ import WhisprCore
     }
 
     func testReenablingImmediatelyAfterMidImportDisableSyncsCleanly() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = calendarDate("2026-12-20T00:00:00Z")
         let rec = try syntheticRecord("rec-reopen-1", "2026-12-28T09:00:00", title: "Immediate Reenable Sync")
         let source = LateResponsePlaudSource(records: [rec], pauseOnList: true)
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.hasConnected = true
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
         model.syncNow()
         await source.waitUntilPaused()
@@ -393,7 +393,7 @@ import WhisprCore
     // MARK: AC5 & AC6 — Existing notes stay readable & searchable when off; re-enable catches up with no duplicates or resurrects
 
     func testDisableKeepsNotesSearchableAndSignInIntactAndReenableCatchesUpWithoutDuplicatesOrResurrectingDeleted() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = calendarDate("2026-12-20T00:00:00Z")
         let recA = try syntheticRecord("rec-keep-a", "2026-12-28T09:00:00", title: "Beacon Architecture Review")
@@ -407,7 +407,7 @@ import WhisprCore
 
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.plaudEnabled = true
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
         // Initial sync imports A and B.
         await model.start()
@@ -415,7 +415,7 @@ import WhisprCore
         XCTAssertTrue(prefs.hasConnected)
 
         // Delete B (writes tombstone).
-        let noteB = try XCTUnwrap(db.note(MeetDatabase.noteID(for: recB.id)))
+        let noteB = try XCTUnwrap(db.note(AppDatabase.noteID(for: recB.id)))
         try await db.delete(noteB)
         await model.waitForNotes { $0.count == 1 }
 
@@ -425,7 +425,7 @@ import WhisprCore
         XCTAssertTrue(prefs.hasConnected, "Disabling must not reset Plaud sign-in")
 
         // Relaunch with Plaud disabled: imported meeting A opens and is found by search.
-        let relaunched = MeetModel(source: source, database: db,
+        let relaunched = AppModel(source: source, database: db,
                                    preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                    timeZone: .gmt, now: { self.now })
         XCTAssertFalse(relaunched.plaudEnabled)
@@ -433,7 +433,7 @@ import WhisprCore
         await relaunched.start()
         await relaunched.waitForNotes { $0.count == 1 }
 
-        let noteAID = MeetDatabase.noteID(for: recA.id)
+        let noteAID = AppDatabase.noteID(for: recA.id)
         relaunched.selectedID = noteAID
         await relaunched.waitForTranscript(.ready("**Speaker 1** · 00:42\nWe finalized the Orion telemetry protocol.\n"))
 
@@ -457,7 +457,7 @@ import WhisprCore
         XCTAssertEqual(relaunched.notes.count, 2)
         XCTAssertEqual(plaudIDs, [recA.id, recC.id])
         XCTAssertFalse(plaudIDs.contains(recB.id), "Deleted recording must not reappear")
-        let noteC = try XCTUnwrap(db.note(MeetDatabase.noteID(for: recC.id)))
+        let noteC = try XCTUnwrap(db.note(AppDatabase.noteID(for: recC.id)))
         XCTAssertEqual(noteC.transcriptStatus, .ready)
         XCTAssertTrue(noteC.transcript.contains("Roadmap milestones"))
     }
@@ -465,14 +465,14 @@ import WhisprCore
     // MARK: AC7 — Disabled Plaud hides "Plaud error" in sidebar while Calendar & Agent errors stay visible
 
     func testDisabledPlaudSuppressesSidebarPlaudErrorWhileKeepingCalendarAndAgentErrors() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
         let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
         prefs.hasConnected = true
         let source = ImportSource([[]])
         await source.setFailure(.network)
-        let model = MeetModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
 
         let calSource = MeetingTestSource([])
         let calendars = CalendarModel(source: calSource, preferences: CalendarPreferences(defaults: suite()), clock: FakeCalendarClock(now))
@@ -481,17 +481,17 @@ import WhisprCore
         // While enabled: Plaud failure appears in sidebar.
         await model.sync(manual: true)
         XCTAssertNotNil(model.plaudFailure)
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: calendars).issue, .plaud)
+        XCTAssertEqual(DSSyncSources(model: model, calendars: calendars).issue, .plaud)
 
         // Disable Plaud: sidebar no longer shows "Plaud error", sync button has no error.
         model.plaudEnabled = false
-        XCTAssertNil(MeetSyncSources(model: model, calendars: calendars).issue)
+        XCTAssertNil(DSSyncSources(model: model, calendars: calendars).issue)
         XCTAssertEqual(model.plaudSyncState, .notConnected)
-        XCTAssertFalse(MeetMeetingsSyncButton(model: model).hasError)
+        XCTAssertFalse(DSMeetingsSyncButton(model: model).hasError)
         for scheme in [ColorScheme.light, .dark] {
             let sidebar = try renderText(
-                MeetAppSidebar(settings: .constant(false), section: .constant(.general),
-                               syncIssue: MeetSyncSources(model: model, calendars: calendars).issue).frame(height: 700),
+                DSAppSidebar(settings: .constant(false), section: .constant(.general),
+                               syncIssue: DSSyncSources(model: model, calendars: calendars).issue).frame(height: 700),
                 scheme: scheme
             )
             XCTAssertFalse(sidebar.contains("Plaud error"), "Sidebar must not show Plaud error in \(scheme): \(sidebar)")
@@ -500,10 +500,10 @@ import WhisprCore
         // Calendar error still shows in sidebar when Plaud is off.
         await calSource.setFailure(true)
         await model.reconcileMeetings()
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: calendars).issue, .calendar)
+        XCTAssertEqual(DSSyncSources(model: model, calendars: calendars).issue, .calendar)
         let calSidebar = try renderText(
-            MeetAppSidebar(settings: .constant(false), section: .constant(.general),
-                           syncIssue: MeetSyncSources(model: model, calendars: calendars).issue).frame(height: 700)
+            DSAppSidebar(settings: .constant(false), section: .constant(.general),
+                           syncIssue: DSSyncSources(model: model, calendars: calendars).issue).frame(height: 700)
         )
         XCTAssertTrue(calSidebar.contains("Calendar error"), calSidebar)
 
@@ -514,10 +514,10 @@ import WhisprCore
         try FileManager.default.createDirectory(at: agentDir.appendingPathComponent("agent.sock"), withIntermediateDirectories: false)
         let agent = AgentConnection(lease: lease)
         defer { agent.stop() }
-        XCTAssertEqual(MeetSyncSources(model: model, calendars: calendars, agent: agent).issue, .agent)
+        XCTAssertEqual(DSSyncSources(model: model, calendars: calendars, agent: agent).issue, .agent)
         let agentSidebar = try renderText(
-            MeetAppSidebar(settings: .constant(false), section: .constant(.general),
-                           syncIssue: MeetSyncSources(model: model, calendars: calendars, agent: agent).issue).frame(height: 700)
+            DSAppSidebar(settings: .constant(false), section: .constant(.general),
+                           syncIssue: DSSyncSources(model: model, calendars: calendars, agent: agent).issue).frame(height: 700)
         )
         XCTAssertTrue(agentSidebar.contains("Agent offline"), agentSidebar)
     }
@@ -529,7 +529,7 @@ import WhisprCore
         let event = meetingEvent("Design Sync", meetingTime)
 
         for enabled in [true, false] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let defaults = suite()
             let first = now.addingTimeInterval(-86_400)
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
@@ -537,7 +537,7 @@ import WhisprCore
             let plaud = CountingPlaudSource(auth: .signedIn)
             let calSource = MeetingTestSource([event])
             let calendars = CalendarModel(source: calSource, preferences: CalendarPreferences(defaults: suite()), clock: FakeCalendarClock(now))
-            let model = MeetModel(source: plaud, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: plaud, database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             model.configureMeetings(calendars)
 
             await model.start()
@@ -582,8 +582,8 @@ import WhisprCore
         do {
             let root = FileManager.default.temporaryDirectory.appending(path: "test-plaud-reset-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
-            let db = try MeetDatabase(url: nil)
-            let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+            let db = try AppDatabase(url: nil)
+            let store = try await MeetingStore.open(in: EngineDirectory(root: root))
             let settings = RecordingSettings(
                 root: root,
                 preferences: .init(defaults: suite()),
@@ -609,7 +609,7 @@ import WhisprCore
             let source = CountingPlaudSource(auth: .signedIn)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
             prefs.plaudEnabled = false
-            let model = MeetModel(
+            let model = AppModel(
                 source: source,
                 databaseResult: .success(db),
                 preferences: prefs,
@@ -619,7 +619,7 @@ import WhisprCore
             )
             XCTAssertFalse(model.plaudEnabled)
 
-            let started = await controller.start(MeetMeeting(event: meetingEvent("Reset Sync", now)))
+            let started = await controller.start(CalendarMeeting(event: meetingEvent("Reset Sync", now)))
             XCTAssertNotNil(started)
 
             model.pendingRecordingDeletion = .reset
@@ -664,8 +664,8 @@ import WhisprCore
         do {
             let root = FileManager.default.temporaryDirectory.appending(path: "test-plaud-reset-cancel-\(UUID().uuidString)")
             defer { try? FileManager.default.removeItem(at: root) }
-            let db = try MeetDatabase(url: nil)
-            let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+            let db = try AppDatabase(url: nil)
+            let store = try await MeetingStore.open(in: EngineDirectory(root: root))
             let settings = RecordingSettings(
                 root: root,
                 preferences: .init(defaults: suite()),
@@ -691,7 +691,7 @@ import WhisprCore
             let source = CountingPlaudSource(auth: .signedIn)
             let prefs = DefaultsFeedPreferences(defaults: suite(), now: now.addingTimeInterval(-86_400))
             prefs.plaudEnabled = false
-            let model = MeetModel(
+            let model = AppModel(
                 source: source,
                 databaseResult: .success(db),
                 preferences: prefs,
@@ -700,7 +700,7 @@ import WhisprCore
                 recordings: controller
             )
 
-            let started = await controller.start(MeetMeeting(event: meetingEvent("Reset Sync", now)))
+            let started = await controller.start(CalendarMeeting(event: meetingEvent("Reset Sync", now)))
             XCTAssertNotNil(started)
 
             model.pendingRecordingDeletion = .reset
@@ -734,8 +734,8 @@ import WhisprCore
         XCTAssertEqual(PlaudError.toolSyncFailureMessage, expected)
         for legacy in [legacySince, legacyMeet] {
             XCTAssertTrue(PlaudError.isUnconnectedFailureMessage(legacy), legacy)
-            XCTAssertEqual(MeetSyncSources.plaudFailureReason(legacy), expected, legacy)
-            let rendered = MeetSyncSources.plaudFailureText(SyncFailure(message: legacy, date: now), now: now)
+            XCTAssertEqual(DSSyncSources.plaudFailureReason(legacy), expected, legacy)
+            let rendered = DSSyncSources.plaudFailureText(SyncFailure(message: legacy, date: now), now: now)
             XCTAssertTrue(rendered.contains(expected), rendered)
             XCTAssertFalse(rendered.contains("Settings › Plaud"), rendered)
         }

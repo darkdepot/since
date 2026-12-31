@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// The «Continue» gaps of a recording follow their audio through a split, a cut, a restore and
 /// an undo split. A gap sits right before the audio at its offset, so it goes wherever that audio
@@ -35,7 +35,7 @@ struct RecordingGapPlan: Sendable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     private struct StoredGap: Sendable {
         let continuation: String
         let card: String
@@ -74,13 +74,13 @@ extension MeetDatabase {
         let sourceCard = RecordingNote.id(source).uuidString
         guard let before = try await store.recordingTimeline(source, original: true),
               let after = try await store.recordingTimeline(source, original: false) else {
-            throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+            throw CardReadError.invalid(MeetingRecording.rejectedEdit)
         }
         var mergedBefore: RecordingTimeline?
         if let merged {
             // The engine keeps the second part's rows until cleanup, as for quotes.
             guard let timeline = try await store.recordingTimeline(merged, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             mergedBefore = timeline
         }
@@ -89,12 +89,12 @@ extension MeetDatabase {
         switch edit.kind {
         case .split:
             guard let second = try await store.recordingTimeline(edit.meetingID, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             places.append((edit.meetingID, nil, second))
         case .before, .after:
             guard let piece = try await store.recordingTimeline(source, piece: edit.meetingID, original: false) else {
-                throw MeetReadError.invalid(MeetingRecording.rejectedEdit)
+                throw CardReadError.invalid(MeetingRecording.rejectedEdit)
             }
             places.append((source, edit.meetingID, piece))
         case .restore, .merge, .expire:

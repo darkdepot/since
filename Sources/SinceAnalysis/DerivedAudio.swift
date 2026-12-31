@@ -1,7 +1,7 @@
 import AudioToolbox
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// ExtAudioFile keeps a single sample-rate converter across part and gap boundaries.
 actor WAVWriter {

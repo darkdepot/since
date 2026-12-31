@@ -1,12 +1,12 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 final class AgentReadTests: XCTestCase {
     func testMissingDatabaseGivesActionWithoutCreatingAnything() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertThrowsError(try MeetDatabase(readOnlyAt: root.appendingPathComponent("meet.sqlite"))) {
+        XCTAssertThrowsError(try AppDatabase(readOnlyAt: root.appendingPathComponent("meet.sqlite"))) {
             XCTAssertTrue($0.localizedDescription.contains("Open Since"))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
@@ -21,7 +21,7 @@ extension AgentReadTests {
         let id = try seedFile(url)
         let before = try storage(root)
         do {
-            let reader = try MeetDatabase(readOnlyAt: url)
+            let reader = try AppDatabase(readOnlyAt: url)
             XCTAssertFalse(reader.wasCreated)
             XCTAssertEqual(try reader.note(id)?.transcript, "Сохранённый текст")
             XCTAssertEqual(try reader.search("сохран").count, 1)
@@ -48,7 +48,7 @@ extension AgentReadTests {
                 }
             }
             let before = try storage(root)
-            XCTAssertThrowsError(try MeetDatabase(readOnlyAt: url)) {
+            XCTAssertThrowsError(try AppDatabase(readOnlyAt: url)) {
                 XCTAssertTrue($0.localizedDescription.contains(version == "new" ? "Update the helper" : "Open Since"))
             }
             try assertUnchangedData(before, at: root)
@@ -59,7 +59,7 @@ extension AgentReadTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("meet.sqlite")
-        let app = try MeetDatabase(url: url)
+        let app = try AppDatabase(url: url)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("closed", "2026-11-03T08:00:00"), transcript: "Текст закрытого Meet"))
         try app.writer.writeWithoutTransaction { try $0.checkpoint(.truncate) }
         try app.writer.close()
@@ -70,14 +70,14 @@ extension AgentReadTests {
         }
         let before = try storage(root)
         XCTAssertEqual(Set(before.keys), ["meet.sqlite"])
-        let server = MeetMCPServer(url: url)
+        let server = MCPServer(url: url)
         for name in ["list_meetings", "get_meeting", "get_transcript"] {
             let args: [String: Any] = name == "list_meetings" ? [:] : ["meeting": note.id.uuidString]
             let result = try server.call(name, args)
             if name == "get_transcript" { XCTAssertEqual(result["text"] as? String, note.transcript) }
         }
         try assertUnchangedData(before, at: root)
-        let reopenedApp = try MeetDatabase(url: url)
+        let reopenedApp = try AppDatabase(url: url)
         try reopenedApp.rename(note.id, to: "After helper")
         XCTAssertEqual(try reopenedApp.note(note.id)?.title, "After helper")
     }
@@ -86,7 +86,7 @@ extension AgentReadTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let source = root.appendingPathComponent("source/meet.sqlite")
-        let app = try MeetDatabase(url: source)
+        let app = try AppDatabase(url: source)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("surviving", "2026-11-03T08:00:00"), transcript: "Before WAL"))
         try app.writer.writeWithoutTransaction { try $0.checkpoint(.truncate) }
         try app.writer.write { try $0.execute(sql: "UPDATE notes SET transcript='Текст только в WAL' WHERE id=?", arguments: [note.id.uuidString]) }
@@ -101,7 +101,7 @@ extension AgentReadTests {
         XCTAssertEqual(Set(before.keys), ["meet.sqlite", "meet.sqlite-wal"])
         XCTAssertGreaterThan(try XCTUnwrap(before["meet.sqlite-wal"]).count, 0)
         do {
-            let reader = try MeetDatabase(readOnlyAt: url)
+            let reader = try AppDatabase(readOnlyAt: url)
             XCTAssertEqual(try reader.note(note.id)?.transcript, "Текст только в WAL")
             XCTAssertEqual(try reader.search("текст").count, 1)
         }
@@ -112,9 +112,9 @@ extension AgentReadTests {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("meet.sqlite")
-        let writer = try MeetDatabase(url: url)
+        let writer = try AppDatabase(url: url)
         let note = try XCTUnwrap(writer.save(recording: syntheticRecord("wal", "2026-11-03T08:00:00"), transcript: "Встречи"))
-        let reader = try MeetDatabase(readOnlyAt: url)
+        let reader = try AppDatabase(readOnlyAt: url)
         let committed = DispatchSemaphore(value: 0), read = DispatchSemaphore(value: 0)
         let finished = expectation(description: "concurrent WAL writer")
         DispatchQueue.global().async {
@@ -123,7 +123,7 @@ extension AgentReadTests {
                 for i in 0..<25 {
                     try writer.writer.write { try $0.execute(sql: "UPDATE notes SET title=?", arguments: ["Update \(i)"]) }
                     committed.signal()
-                    guard read.wait(timeout: .now() + 10) == .success else { throw MeetReadError.invalid("Test reader did not finish") }
+                    guard read.wait(timeout: .now() + 10) == .success else { throw CardReadError.invalid("Test reader did not finish") }
                 }
             } catch { XCTFail("WAL writer failed: \(error)") }
         }
@@ -143,7 +143,7 @@ extension AgentReadTests {
     }
 
     private func seedFile(_ url: URL) throws -> UUID {
-        let db = try MeetDatabase(url: url)
+        let db = try AppDatabase(url: url)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("read", "2026-11-03T08:00:00", title: "Original"), transcript: "Сохранённый текст"))
         return note.id
     }

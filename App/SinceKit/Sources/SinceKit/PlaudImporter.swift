@@ -28,7 +28,7 @@ public struct RecordingImportFailure: Sendable {
 /// Caller owns scheduling and operation cancellation. This actor rejects concurrent imports.
 public actor PlaudImporter {
     private let source: any PlaudSource
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private let matchRecording: @Sendable (PlaudRecording) async -> Void
     private var busy = false
     private var failedRecords: [String: PlaudRecording] = [:]
@@ -48,7 +48,7 @@ public actor PlaudImporter {
     static let transcriptionGrace: TimeInterval = 86_400
     /// `restored`: the unreadable recordings of the last launch. They are listed
     /// again at once and retried by the next sync, like failures of this launch.
-    public init(source: any PlaudSource, database: MeetDatabase, recordingTimeout: TimeInterval = 180,
+    public init(source: any PlaudSource, database: AppDatabase, recordingTimeout: TimeInterval = 180,
                 restored: [StoredUnreadableRecording] = [],
                 matchRecording: @escaping @Sendable (PlaudRecording) async -> Void = { _ in }) {
         self.source = source; self.database = database; self.matchRecording = matchRecording

@@ -1,7 +1,7 @@
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
+@testable import SinceAnalysis
+import SinceCore
 
 private func scratchDirectory() throws -> URL {
     let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)

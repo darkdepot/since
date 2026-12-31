@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct CallPlate: View {
-    private typealias Metrics = MeetRecordingMetrics
+    private typealias Metrics = DSRecordingMetrics
 
     enum Action {
         case hint(record: () -> Void, dismiss: () -> Void)
@@ -29,23 +29,23 @@ struct CallPlate: View {
         }
     }
 
-    var stripe: MeetColor {
+    var stripe: DSColor {
         calendarID.map { CalendarTone.forIdentifier($0).token } ?? .borderStrong
     }
 
     var body: some View {
-        HStack(spacing: MeetSpace.s150) {
-            RoundedRectangle(cornerRadius: MeetRadius.xs)
+        HStack(spacing: DSSpace.s150) {
+            RoundedRectangle(cornerRadius: DSRadius.xs)
                 .fill(stripe.color)
-                .frame(width: MeetCalendarMetrics.barWidth, height: countdown ? Metrics.questionStripe : MeetSize.controlMd)
+                .frame(width: DSCalendarMetrics.barWidth, height: countdown ? Metrics.questionStripe : DSSize.controlMd)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: .zero) {
-                Text(title).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+                Text(title).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                 Text(subtitle)
-                    .meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    .dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                 if countdown {
                     Text("Stopping in \(controller.secondsRemaining) s")
-                        .meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+                        .dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
                 }
             }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             actions
@@ -56,16 +56,16 @@ struct CallPlate: View {
     }
 
     private var actions: some View {
-        HStack(spacing: MeetSpace.s075) {
+        HStack(spacing: DSSpace.s075) {
             switch action {
             case .hint(let record, let dismiss):
                 PlateRecordCapsule(canRecord: controller.canRequestRecording, record: record, dismiss: dismiss)
             case .question(let id):
                 Button { controller.keepRecording(id) } label: {
-                    Text("Keep").meetText(.footnoteStrong)
-                        .frame(width: Metrics.keepWidth, height: MeetSize.controlSm)
-                        .foregroundStyle(MeetColor.textPrimary.color)
-                        .background(MeetColor.bgActive.color, in: Capsule())
+                    Text("Keep").dsText(.footnoteStrong)
+                        .frame(width: Metrics.keepWidth, height: DSSize.controlSm)
+                        .foregroundStyle(DSColor.textPrimary.color)
+                        .background(DSColor.bgActive.color, in: Capsule())
                         .contentShape(Capsule())
                 }
                 primary("Stop", width: Metrics.stopWidth) {
@@ -80,14 +80,14 @@ struct CallPlate: View {
 
     private func primary(_ label: String, width: CGFloat, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: MeetSpace.s100) {
-                RoundedRectangle(cornerRadius: MeetSpace.s025)
-                    .frame(width: MeetSpace.s100, height: MeetSpace.s100)
-                Text(label).meetText(.footnoteStrong)
+            HStack(spacing: DSSpace.s100) {
+                RoundedRectangle(cornerRadius: DSSpace.s025)
+                    .frame(width: DSSpace.s100, height: DSSpace.s100)
+                Text(label).dsText(.footnoteStrong)
             }
-            .frame(width: width, height: MeetSize.controlSm)
-            .foregroundStyle(MeetColor.textPrimary.color)
-            .background(MeetColor.glassSheet.color, in: Capsule())
+            .frame(width: width, height: DSSize.controlSm)
+            .foregroundStyle(DSColor.textPrimary.color)
+            .background(DSColor.glassSheet.color, in: Capsule())
             .environment(\.colorScheme, .dark)
             .contentShape(Capsule())
         }
@@ -97,7 +97,7 @@ struct CallPlate: View {
 /// Record and a cross in one capsule, shared by the meeting and call plates.
 struct PlateRecordCapsule: View {
     var title = "Record"
-    var width = MeetRecordingMetrics.recordWidth
+    var width = DSRecordingMetrics.recordWidth
     let canRecord: Bool
     let record: () -> Void
     let dismiss: () -> Void
@@ -105,23 +105,23 @@ struct PlateRecordCapsule: View {
     var body: some View {
         HStack(spacing: .zero) {
             Button(action: record) {
-                HStack(spacing: MeetSpace.s100) {
-                    Circle().frame(width: MeetSpace.s100, height: MeetSpace.s100)
-                    Text(title).meetText(.footnoteStrong)
+                HStack(spacing: DSSpace.s100) {
+                    Circle().frame(width: DSSpace.s100, height: DSSpace.s100)
+                    Text(title).dsText(.footnoteStrong)
                 }
-                .frame(width: width, height: MeetSize.controlSm)
+                .frame(width: width, height: DSSize.controlSm)
                 .contentShape(Rectangle())
             }.disabled(!canRecord)
-            Rectangle().frame(width: MeetBorder.thin, height: MeetSize.controlSm)
+            Rectangle().frame(width: DSBorder.thin, height: DSSize.controlSm)
             Button(action: dismiss) {
-                MeetIconView(icon: .actionClose, size: MeetSize.iconSm)
-                    .frame(width: MeetSize.controlSm, height: MeetSize.controlSm)
+                DSIconView(icon: .actionClose, size: DSSize.iconSm)
+                    .frame(width: DSSize.controlSm, height: DSSize.controlSm)
                     .contentShape(Rectangle())
             }.accessibilityLabel("Dismiss")
         }
         .buttonStyle(.plain)
-        .foregroundStyle(MeetColor.textPrimary.color)
-        .background(MeetColor.glassSheet.color, in: Capsule())
+        .foregroundStyle(DSColor.textPrimary.color)
+        .background(DSColor.glassSheet.color, in: Capsule())
         .environment(\.colorScheme, .dark)
         .fixedSize()
     }

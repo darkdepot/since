@@ -4,7 +4,7 @@ import GRDB
 import Darwin
 
 /// Line-delimited JSON-RPC over stdio. Reads locally; authenticated app channel owns writes/calendar.
-public final class MeetMCPServer {
+public final class MCPServer {
     public static let instructions = """
         Use list_meetings to find meetings, get_meeting for details, get_transcript for text. Reading stored data works even when Since is closed. save_notes, save_summary, every other write and when=upcoming require running Since. Notes are append-only; save_notes never replaces owner text; repeating the final block returns already_added. Summary is replaced entirely.
         On outcome_unknown never retry blindly: read first (get_meeting for notes, summary, writtenAt, links and card fields; get_document, get_person, get_company or get_promise/list_promises for the rest). Use returned ids; follow cursor or nextCursor to the end.
@@ -17,7 +17,7 @@ public final class MeetMCPServer {
         Errors carry a snake_case code and a recovery hint; *_taken and link_exists return the existing id.
         Spaces: read get_meeting space first.
         """
-    let database: () throws -> MeetDatabase
+    let database: () throws -> AppDatabase
     let now: () -> Date
     let timeZone: TimeZone
     /// The app's feed settings, read on every call: counts follow the People screen.
@@ -39,14 +39,14 @@ public final class MeetMCPServer {
     private var upcomingSnapshots: [UUID: [[String: Any]]] = [:]
     private var upcomingSnapshotOrder: [UUID] = []
 
-    public init(url: URL = MeetDatabase.defaultURL, socketDirectory: URL = AgentChannel.directory, appIdentifier: String? = nil,
+    public init(url: URL = AppDatabase.defaultURL, socketDirectory: URL = AgentChannel.directory, appIdentifier: String? = nil,
                 agentName: String? = nil) {
         channel = AgentSocketClient(directory: socketDirectory); agentOverride = agentName
         let shared = SharedReadOnlyDatabase(url: url)
         database = { try shared.get() }; now = Date.init; timeZone = .current
         feed = { appIdentifier.flatMap(UserDefaults.init(suiteName:)).map(PersonFeedSettings.init(defaults:)) ?? PersonFeedSettings() }
     }
-    init(database: MeetDatabase, now: @escaping () -> Date = Date.init, timeZone: TimeZone = .current, socketDirectory: URL = URL(fileURLWithPath: "/nonexistent-meet-test"),
+    init(database: AppDatabase, now: @escaping () -> Date = Date.init, timeZone: TimeZone = .current, socketDirectory: URL = URL(fileURLWithPath: "/nonexistent-meet-test"),
          feed: @escaping () -> PersonFeedSettings = { PersonFeedSettings() }, agentName: String? = nil) {
         channel = AgentSocketClient(directory: socketDirectory); agentOverride = agentName
         self.database = { database }; self.now = now; self.timeZone = timeZone; self.feed = feed
@@ -54,7 +54,7 @@ public final class MeetMCPServer {
 
     public static func run() {
         let executable = Bundle.main.executableURL ?? URL(fileURLWithPath: CommandLine.arguments[0])
-        let directory = MeetApplication.dataDirectory(forExecutable: executable)
+        let directory = AppIdentity.dataDirectory(forExecutable: executable)
         if CommandLine.arguments.dropFirst() == ["--ping-app"] {
             let response: [String: Any]
             do { response = try AgentSocketClient(directory: directory).request(["operation": "ping"]) }
@@ -62,8 +62,8 @@ public final class MeetMCPServer {
             if let line = try? MCPJSON.string(response) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
             exit(response["ok"] as? Bool == true ? 0 : 1)
         }
-        let server = MeetMCPServer(url: directory.appendingPathComponent("meet.sqlite"), socketDirectory: directory,
-                                   appIdentifier: MeetApplication.bundleIdentifier(forExecutable: executable),
+        let server = MCPServer(url: directory.appendingPathComponent("meet.sqlite"), socketDirectory: directory,
+                                   appIdentifier: AppIdentity.bundleIdentifier(forExecutable: executable),
                                    agentName: agentArgument(CommandLine.arguments))
         var input = BoundedLineReader(limit: AgentInput.frameBytes) { Darwin.read(STDIN_FILENO, $0, $1) }
         while let next = input.next() {
@@ -146,7 +146,7 @@ public final class MeetMCPServer {
         guard !unknown.isEmpty else { return }
         let names = unknown.joined(separator: ", ")
         let accepted = allowed.isEmpty ? "it takes no arguments" : "it accepts " + allowed.sorted().joined(separator: ", ")
-        throw MeetReadError.invalid("Unknown argument\(unknown.count == 1 ? "" : "s") \(names) for \(tool): \(accepted).")
+        throw CardReadError.invalid("Unknown argument\(unknown.count == 1 ? "" : "s") \(names) for \(tool): \(accepted).")
     }
     /// The id of a line JSONSerialization refused (a lone surrogate, a number like 1e400),
     /// so the client can still match the parse error to its request.
@@ -341,7 +341,7 @@ public final class MeetMCPServer {
             if let result = try callCompanies(name, args) { return result }
             if let result = try callProfile(name, args) { return result }
             if let result = try callSpaces(name, args) { return result }
-            throw MeetReadError.invalid("Unknown tool \(name). Call tools/list for the available tools.")
+            throw CardReadError.invalid("Unknown tool \(name). Call tools/list for the available tools.")
         }
         if name == "save_person", args["type"] != nil { _ = try PersonSave(args) }
         if name == "list_people", args["type"] != nil {
@@ -351,7 +351,7 @@ public final class MeetMCPServer {
         if name == "save_notes" {
             guard let meeting = try string(args, "meeting"), !meeting.isEmpty,
                   let text = try string(args, "text"), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw MeetReadError.invalid("Pass meeting and a non-empty text, both as strings.")
+                throw CardReadError.invalid("Pass meeting and a non-empty text, both as strings.")
             }
             try AgentInput.checkNotes(text.trimmingCharacters(in: .whitespacesAndNewlines))
             return try channel.appendNotes(meeting: meeting, text: text)
@@ -359,16 +359,16 @@ public final class MeetMCPServer {
         if name == "save_link" || name == "delete_link" {
             let rawID = try string(args, "id")
             let id = try rawID.map { value -> UUID in
-                guard let id = UUID(uuidString: value) else { throw MeetReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
+                guard let id = UUID(uuidString: value) else { throw CardReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
                 return id
             }
             if name == "delete_link" {
-                guard let id else { throw MeetReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
+                guard let id else { throw CardReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
                 return try channel.deleteLink(id: id)
             }
             let meeting = try string(args, "meeting"), url = try string(args, "url"), title = try string(args, "title")
             guard id == nil ? (meeting?.isEmpty == false && url != nil) : (meeting == nil && (url != nil || title != nil)) else {
-                throw MeetReadError.invalid("To add a link pass meeting and url; to edit one pass id with url and/or title, without meeting.")
+                throw CardReadError.invalid("To add a link pass meeting and url; to edit one pass id with url and/or title, without meeting.")
             }
             return try channel.saveLink(meeting: meeting, id: id, url: url, title: title)
         }
@@ -402,13 +402,13 @@ public final class MeetMCPServer {
         }
         if name == "save_summary" {
             guard let meeting = try string(args, "meeting"), !meeting.isEmpty, let content = try string(args, "content") else {
-                throw MeetReadError.invalid("Pass meeting and content, both as strings.")
+                throw CardReadError.invalid("Pass meeting and content, both as strings.")
             }
             try AgentInput.checkSummary(content)
             return try channel.setSummary(meeting: meeting, content: content)
         }
         if name == "list_meetings", (try string(args, "when")) == "upcoming" {
-            guard args["space"] == nil else { throw MeetReadError.invalid("space filters past meetings only (when past); upcoming meetings have no space yet.") }
+            guard args["space"] == nil else { throw CardReadError.invalid("space filters past meetings only (when past); upcoming meetings have no space yet.") }
             return try upcoming(args)
         }
         let db = try database()
@@ -430,8 +430,8 @@ public final class MeetMCPServer {
             let id = try Self.reference(args, invalid: PromiseError.invalid("Pass either id (a promise UUID from list_promises) or an exact title, not both."),
                                         string: string) { title in
                 try db.writer.read { db -> UUID in
-                    let matches = try Row.fetchAll(db, sql: MeetDatabase.promiseSelect).compactMap(MeetDatabase.promiseRecord)
-                        .filter { Self.sameTitle($0.title, title) }.sorted(by: MeetDatabase.listOrder)
+                    let matches = try Row.fetchAll(db, sql: AppDatabase.promiseSelect).compactMap(AppDatabase.promiseRecord)
+                        .filter { Self.sameTitle($0.title, title) }.sorted(by: AppDatabase.listOrder)
                     guard let first = matches.first else { throw PromiseError.notFound }
                     guard matches.count == 1 else { throw PromiseError.ambiguous(matches) }
                     return first.id
@@ -444,23 +444,23 @@ public final class MeetMCPServer {
             return try getPerson(db, reference)
         }
         if name == "get_document" {
-            let id = try Self.reference(args, invalid: MeetReadError.invalid("Pass either id (a document UUID from list_documents or get_meeting documents) or an exact title, not both."),
+            let id = try Self.reference(args, invalid: CardReadError.invalid("Pass either id (a document UUID from list_documents or get_meeting documents) or an exact title, not both."),
                                         string: string) { title in
                 try db.writer.read { db -> UUID in
-                    let matches = try MeetDatabase.allDocuments(in: db).filter { Self.sameTitle($0.title, title) }
+                    let matches = try AppDatabase.allDocuments(in: db).filter { Self.sameTitle($0.title, title) }
                     guard let first = matches.first else { throw DocumentError.notFound }
                     guard matches.count == 1 else { throw DocumentError.ambiguous(matches) }
                     return first.id
                 }
             }
-            let (document, titles) = try db.writer.read { db -> (MeetDocument, [UUID: String]) in
-                guard let document = try MeetDatabase.document(id, in: db) else { throw DocumentError.notFound }
+            let (document, titles) = try db.writer.read { db -> (MeetingDocument, [UUID: String]) in
+                guard let document = try AppDatabase.document(id, in: db) else { throw DocumentError.notFound }
                 return (document, try Self.cardTitles(document.meetings, in: db))
             }
             return try documentJSON(document, cardTitles: titles, content: true)
         }
         guard let reference = try string(args, "meeting"), !reference.isEmpty else {
-            throw MeetReadError.invalid("Pass meeting: an id from list_meetings or the exact meeting title.")
+            throw CardReadError.invalid("Pass meeting: an id from list_meetings or the exact meeting title.")
         }
         let date = try string(args, "date"), zone = timeZone
         if name == "get_meeting" {
@@ -471,11 +471,11 @@ public final class MeetMCPServer {
                     let card = try MeetingCardResolver.resolve(reference, date: date, timeZone: zone, in: db)
                     let id = card.id
                     let spaces = try SpaceDirectory.load(in: db)
-                    var details = MeetingJSON.details(card, hasTranscript: try MeetDatabase.transcriptAvailability(for: [id], in: db)[id] ?? false,
-                                               summary: try MeetDatabase.summary(id, in: db), notes: try MeetDatabase.noteBodies(for: [id], in: db)[id],
-                                               links: try MeetDatabase.links(for: id, in: db), documents: try MeetDatabase.documents(forCard: id, in: db),
-                                               promises: try MeetDatabase.promiseItems(.meeting(id), in: db, cards: [id: card]).map(\.promise),
-                                               participants: try MeetDatabase.participants(forCards: [id], in: db)[id] ?? [],
+                    var details = MeetingJSON.details(card, hasTranscript: try AppDatabase.transcriptAvailability(for: [id], in: db)[id] ?? false,
+                                               summary: try AppDatabase.summary(id, in: db), notes: try AppDatabase.noteBodies(for: [id], in: db)[id],
+                                               links: try AppDatabase.links(for: id, in: db), documents: try AppDatabase.documents(forCard: id, in: db),
+                                               promises: try AppDatabase.promiseItems(.meeting(id), in: db, cards: [id: card]).map(\.promise),
+                                               participants: try AppDatabase.participants(forCards: [id], in: db)[id] ?? [],
                                                directory: try PeopleDirectory.load(in: db))
                     details["space"] = MeetingJSON.spaceBlock(spaces.cardSpaces[id], directory: spaces)
                     if spaces.cardSpaces[id] == nil, let proposal = MeetingJSON.proposalBlock(spaces.proposals[id], directory: spaces) {
@@ -483,23 +483,23 @@ public final class MeetMCPServer {
                     }
                     return details
                 }
-            } catch MeetReadError.notFound {
+            } catch CardReadError.notFound {
                 return try liveMeeting(reference, date: date, fields: args["fields"])
             }
             return try project(details, fields: args["fields"], allowed: Self.detailFields)
         }
         let cursor = try string(args, "cursor") ?? "0"
         guard !cursor.isEmpty, cursor.allSatisfy({ $0.isASCII && $0.isNumber }), let offset = Int(cursor) else {
-            throw MeetReadError.invalid("Pass cursor: the nextCursor of the previous transcript page, or omit it for the first page.")
+            throw CardReadError.invalid("Pass cursor: the nextCursor of the previous transcript page, or omit it for the first page.")
         }
         let transcript: String
         do {
             transcript = try db.writer.read { db -> String in
                 let card = try MeetingCardResolver.resolve(reference, date: date, timeZone: zone, recordingsOnly: true, in: db)
-                guard let recording = card.recording, let note = try MeetDatabase.fetchNote(recording.id.uuidString, in: db) else { throw MeetReadError.notFound }
+                guard let recording = card.recording, let note = try AppDatabase.fetchNote(recording.id.uuidString, in: db) else { throw CardReadError.notFound }
                 return note.transcript
             }
-        } catch MeetReadError.notFound {
+        } catch CardReadError.notFound {
             // A meeting get_meeting knows (stored without a recording, or a live
             // event) has no transcript yet: an empty page, as the description says.
             try requireKnownMeeting(db, reference, date: date)
@@ -519,14 +519,14 @@ public final class MeetMCPServer {
         var company: String?
         var space: String?
     }
-    private func list(_ db: MeetDatabase, _ args: [String: Any]) throws -> [String: Any] {
+    private func list(_ db: AppDatabase, _ args: [String: Any]) throws -> [String: Any] {
         guard (try string(args, "when") ?? "past") == "past" else {
-            throw MeetReadError.invalid("Pass when: past or upcoming.")
+            throw CardReadError.invalid("Pass when: past or upcoming.")
         }
         let query = try string(args, "query") ?? ""
         let fromInput = try string(args, "from"), toInput = try string(args, "to")
         let personInput = try string(args, "person"), companyInput = try string(args, "company"), spaceInput = try string(args, "space")
-        guard personInput == nil || companyInput == nil else { throw MeetReadError.invalid("Pass person or company, not both.") }
+        guard personInput == nil || companyInput == nil else { throw CardReadError.invalid("Pass person or company, not both.") }
         let clock = now()
         var from = try fromInput.map { try bound($0, now: clock, upper: false, field: "from") }
         var to = min(try toInput.map { try bound($0, now: clock, upper: true, field: "to") } ?? clock, clock)
@@ -535,44 +535,44 @@ public final class MeetMCPServer {
             guard let data = Data(base64Encoded: cursor), let saved = try? JSONDecoder().decode(ListCursor.self, from: data),
                   saved.query == query, saved.fromInput == fromInput, saved.toInput == toInput, saved.person == personInput,
                   saved.company == companyInput, saved.space == spaceInput else {
-                throw MeetReadError.invalid("This cursor belongs to other filters: keep query, from, to, person, company and space as on the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to other filters: keep query, from, to, person, company and space as on the previous page, or repeat without cursor.")
             }
             from = saved.from; to = saved.to; after = saved.after
         }
-        guard from.map({ $0 < to }) ?? true else { throw MeetReadError.invalid("from must be earlier than to. For past meetings to defaults to now; for future dates use when upcoming.") }
+        guard from.map({ $0 < to }) ?? true else { throw CardReadError.invalid("from must be earlier than to. For past meetings to defaults to now; for future dates use when upcoming.") }
         var limit = 20
         if let value = args["limit"] {
             guard isNumber(value), let number = value as? NSNumber, number.doubleValue.rounded(.towardZero) == number.doubleValue,
                   number.doubleValue >= 1, number.doubleValue <= 100 else {
-                throw MeetReadError.invalid("Pass limit: a whole number from 1 to 100.")
+                throw CardReadError.invalid("Pass limit: a whole number from 1 to 100.")
             }
             limit = number.intValue
         }
         let settings = feed(), zone = timeZone
         let searchFrom = from, searchTo = to, searchAfter = after, searchLimit = limit
         let (page, participants, directory, spaces, availability, summaryIDs, bodyIDs) = try db.writer.read { db in
-            let person = try personInput.map { try MeetDatabase.resolvePerson($0, in: db) }
+            let person = try personInput.map { try AppDatabase.resolvePerson($0, in: db) }
             // A company's meetings: those of its people, the unit of get_company.meetingsCount.
             let companyPeople = try companyInput.map { reference in
-                Set(try MeetDatabase.companyPeopleIDs(try MeetDatabase.resolveCompanyReference(reference, in: db).id, in: db))
+                Set(try AppDatabase.companyPeopleIDs(try AppDatabase.resolveCompanyReference(reference, in: db).id, in: db))
             }
             let space = try spaceInput.map { reference -> SpaceFilter in
                 let value = reference.trimmingCharacters(in: .whitespacesAndNewlines)
                 if value.isEmpty || value.lowercased() == "none" { return .inbox }
-                return .space(try MeetDatabase.resolveSpace(value, in: db).id)
+                return .space(try AppDatabase.resolveSpace(value, in: db).id)
             }
-            let page = try MeetDatabase.search(query, from: searchFrom, to: searchTo, after: searchAfter, limit: searchLimit,
+            let page = try AppDatabase.search(query, from: searchFrom, to: searchTo, after: searchAfter, limit: searchLimit,
                                                includeSummaries: true, includeNotes: true, includeDocuments: true,
                                                person: person.map { ($0.id, clock) }, people: companyPeople.map { ($0, clock) },
                                                space: space.map { ($0, clock) }, feed: settings, timeZone: zone, in: db)
             let ids = page.results.map(\.id)
             return (page,
-                    try MeetDatabase.participants(forCards: ids, in: db),
+                    try AppDatabase.participants(forCards: ids, in: db),
                     try PeopleDirectory.load(in: db),
                     try SpaceDirectory.load(in: db),
-                    try MeetDatabase.transcriptAvailability(for: ids, in: db),
-                    try MeetDatabase.summaryIDs(for: ids, in: db),
-                    try MeetDatabase.noteBodyIDs(for: ids, in: db))
+                    try AppDatabase.transcriptAvailability(for: ids, in: db),
+                    try AppDatabase.summaryIDs(for: ids, in: db),
+                    try AppDatabase.noteBodyIDs(for: ids, in: db))
         }
         let rows = try page.results.map { result -> [String: Any] in
             var row: [String: Any] = ["id": result.id.uuidString, "title": result.title.text, "date": result.start,
@@ -600,32 +600,32 @@ public final class MeetMCPServer {
     }
     /// Global lists use (updatedAt desc, id) keyset paging; a meeting list keeps
     /// display order and continues after the last returned id.
-    private func listDocuments(_ db: MeetDatabase, _ args: [String: Any]) throws -> [String: Any] {
+    private func listDocuments(_ db: AppDatabase, _ args: [String: Any]) throws -> [String: Any] {
         let query = try string(args, "query") ?? "", meeting = try string(args, "meeting")
         let limit = try pageLimit(args)
-        if let meeting, meeting.isEmpty { throw MeetReadError.invalid("Pass meeting as an id from list_meetings or the exact meeting title, or omit it to search all documents.") }
+        if let meeting, meeting.isEmpty { throw CardReadError.invalid("Pass meeting as an id from list_meetings or the exact meeting title, or omit it to search all documents.") }
         var cursor: DocumentCursor?
         if let raw = try string(args, "cursor") {
             guard let data = Data(base64Encoded: raw), let saved = try? JSONDecoder().decode(DocumentCursor.self, from: data),
                   saved.query == query, saved.meeting == meeting else {
-                throw MeetReadError.invalid("This cursor belongs to other filters: keep meeting and query as on the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to other filters: keep meeting and query as on the previous page, or repeat without cursor.")
             }
             cursor = saved
         }
         let zone = timeZone
         // One read: the meeting's card (narrow for a UUID), the page and its meeting titles.
-        let read = { try db.writer.read { db -> ([MeetDocument], [MeetDocument], [UUID: String]) in
-            var documents: [MeetDocument]
+        let read = { try db.writer.read { db -> ([MeetingDocument], [MeetingDocument], [UUID: String]) in
+            var documents: [MeetingDocument]
             if let meeting {
-                documents = try MeetDatabase.documents(forCard: MeetingCardResolver.resolve(meeting, timeZone: zone, in: db).id, in: db)
+                documents = try AppDatabase.documents(forCard: MeetingCardResolver.resolve(meeting, timeZone: zone, in: db).id, in: db)
             } else {
-                documents = try MeetDatabase.allDocuments(in: db)
+                documents = try AppDatabase.allDocuments(in: db)
             }
             documents = documents.filter { Self.titleMatches($0.title, query: query) }
             if let cursor {
                 if meeting != nil {
                     guard let index = documents.firstIndex(where: { $0.id == cursor.id }) else {
-                        throw MeetReadError.invalid("The cursor's document is no longer linked to this meeting. Repeat list_documents without cursor.")
+                        throw CardReadError.invalid("The cursor's document is no longer linked to this meeting. Repeat list_documents without cursor.")
                     }
                     documents = Array(documents[(index + 1)...])
                 } else {
@@ -635,9 +635,9 @@ public final class MeetMCPServer {
             let page = Array(documents.prefix(limit))
             return (documents, page, try Self.cardTitles(page.flatMap(\.meetings), in: db))
         } }
-        let documents: [MeetDocument], page: [MeetDocument], titles: [UUID: String]
+        let documents: [MeetingDocument], page: [MeetingDocument], titles: [UUID: String]
         do { (documents, page, titles) = try read() }
-        catch MeetReadError.notFound where meeting != nil {
+        catch CardReadError.notFound where meeting != nil {
             // A live event get_meeting knows has no documents yet.
             try requireKnownMeeting(db, meeting!, date: nil)
             (documents, page, titles) = ([], [], [:])
@@ -661,12 +661,12 @@ public final class MeetMCPServer {
     }
     /// Keyset paging over (lowercased name or email, id), or (lastMeetingAt newest first,
     /// never met last, name, id) with sort lastMeetingAt; counts share PersonMeetings.
-    private func listPeople(_ db: MeetDatabase, _ args: [String: Any]) throws -> [String: Any] {
+    private func listPeople(_ db: AppDatabase, _ args: [String: Any]) throws -> [String: Any] {
         let query = try string(args, "query") ?? ""
         let limit = try pageLimit(args)
         let settings = feed(), clock = now(), zone = timeZone
         let (all, directory) = try db.writer.read { db in
-            (try MeetDatabase.peopleSummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch, timeZone: zone),
+            (try AppDatabase.peopleSummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch, timeZone: zone),
              try PeopleDirectory.load(in: db))
         }
         let label = try string(args, "label").map { raw -> String in
@@ -677,13 +677,13 @@ public final class MeetMCPServer {
             return label.id.uuidString
         }
         let company = try string(args, "company").map { reference in
-            try db.writer.read { try MeetDatabase.resolveCompanyReference(reference, in: $0) }.id.uuidString
+            try db.writer.read { try AppDatabase.resolveCompanyReference(reference, in: $0) }.id.uuidString
         }
         let sort = try string(args, "sort") ?? "name"
-        guard ["name", "lastMeetingAt"].contains(sort) else { throw MeetReadError.invalid("Pass sort: name or lastMeetingAt.") }
+        guard ["name", "lastMeetingAt"].contains(sort) else { throw CardReadError.invalid("Pass sort: name or lastMeetingAt.") }
         typealias Key = (last: Date?, key: String, id: String)
         func key(_ summary: PersonSummary) -> Key {
-            (summary.lastMeetingAt.flatMap(PlaudTime.parseUTC), MeetDatabase.sortKey(summary.person), summary.person.id.uuidString)
+            (summary.lastMeetingAt.flatMap(PlaudTime.parseUTC), AppDatabase.sortKey(summary.person), summary.person.id.uuidString)
         }
         func precedes(_ a: Key, _ b: Key) -> Bool {
             if sort == "lastMeetingAt" {
@@ -704,7 +704,7 @@ public final class MeetMCPServer {
         if let raw = try string(args, "cursor") {
             guard let data = Data(base64Encoded: raw), let cursor = try? JSONDecoder().decode(PeopleCursor.self, from: data),
                   cursor.query == query, cursor.label == label, cursor.company == company, (cursor.sort ?? "name") == sort else {
-                throw MeetReadError.invalid("This cursor belongs to other filters: keep query, label, company and sort as on the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to other filters: keep query, label, company and sort as on the previous page, or repeat without cursor.")
             }
             let after: Key = (cursor.last.flatMap(PlaudTime.parseUTC), cursor.key, cursor.id.uuidString)
             people = people.filter { precedes(after, key($0)) }
@@ -712,25 +712,25 @@ public final class MeetMCPServer {
         let page = Array(people.prefix(limit))
         var result: [String: Any] = ["people": page.map { MeetingJSON.summary($0, directory: directory) }, "hasNextPage": people.count > page.count]
         if people.count > page.count, let last = page.last {
-            let cursor = PeopleCursor(query: query, label: label, company: company, sort: sort, key: MeetDatabase.sortKey(last.person),
+            let cursor = PeopleCursor(query: query, label: label, company: company, sort: sort, key: AppDatabase.sortKey(last.person),
                                       last: last.lastMeetingAt, id: last.person.id)
             result["cursor"] = try JSONEncoder().encode(cursor).base64EncodedString()
         }
         return result
     }
-    private func getPerson(_ db: MeetDatabase, _ reference: String) throws -> [String: Any] {
+    private func getPerson(_ db: AppDatabase, _ reference: String) throws -> [String: Any] {
         let clock = now(), zone = timeZone, settings = feed()
         let (summary, cards, directory) = try db.writer.read { db -> (PersonSummary, [MeetingCard], PeopleDirectory) in
-            let person = try MeetDatabase.resolvePerson(reference, in: db)
-            let summary = try MeetDatabase.peopleSummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch,
+            let person = try AppDatabase.resolvePerson(reference, in: db)
+            let summary = try AppDatabase.peopleSummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch,
                                                            timeZone: zone).first { $0.person.id == person.id }
             return (summary ?? PersonSummary(person: person, meetingsCount: 0, firstMeetingAt: nil, lastMeetingAt: nil),
-                    try MeetDatabase.personCards(person.id, in: db, now: clock, disabledIDs: settings.disabledIDs,
+                    try AppDatabase.personCards(person.id, in: db, now: clock, disabledIDs: settings.disabledIDs,
                                                  firstLaunch: settings.firstLaunch, timeZone: zone),
                     try PeopleDirectory.load(in: db))
         }
         var result = MeetingJSON.summary(summary, directory: directory)
-        let (space, spaces) = try db.writer.read { db in (try MeetDatabase.personSpace(summary.person.id, in: db), try SpaceDirectory.load(in: db)) }
+        let (space, spaces) = try db.writer.read { db in (try AppDatabase.personSpace(summary.person.id, in: db), try SpaceDirectory.load(in: db)) }
         if let block = MeetingJSON.personSpace(space, directory: spaces) { result["space"] = block }
         result["meetings"] = cards.prefix(20).map { ["id": $0.id.uuidString, "title": $0.title, "date": $0.meeting?.start ?? $0.start] as [String: Any] }
         return result
@@ -740,7 +740,7 @@ public final class MeetMCPServer {
         let key: PromiseListKey
     }
     /// Keyset paging over the list order: due date (undated last), newest first, id.
-    private func listPromises(_ db: MeetDatabase, _ args: [String: Any]) throws -> [String: Any] {
+    private func listPromises(_ db: AppDatabase, _ args: [String: Any]) throws -> [String: Any] {
         let query = try string(args, "query") ?? "", directionInput = try string(args, "direction"), statusInput = try string(args, "status")
         let personInput = try string(args, "person"), meetingInput = try string(args, "meeting")
         var overdue = false
@@ -791,7 +791,7 @@ public final class MeetMCPServer {
         var party: PromisePartyMatch?
         if let personInput, !personInput.isEmpty {
             do {
-                let person = try db.writer.read { try MeetDatabase.resolvePerson(personInput, in: $0) }
+                let person = try db.writer.read { try AppDatabase.resolvePerson(personInput, in: $0) }
                 party = PromisePartyMatch(personID: person.id, name: person.name)
             } catch PersonError.notFound where !personInput.contains("@") && UUID(uuidString: personInput) == nil {
                 party = PromisePartyMatch(personID: nil, name: personInput)
@@ -801,12 +801,12 @@ public final class MeetMCPServer {
         var items: [PromiseListItem]
         do {
             items = try db.writer.read { db -> [PromiseListItem] in
-                let resolver = MeetingCardResolver(snapshot: try MeetDatabase.fetchMeetingSnapshot(db))
+                let resolver = MeetingCardResolver(snapshot: try AppDatabase.fetchMeetingSnapshot(db))
                 var filter = base
                 if let meetingInput, !meetingInput.isEmpty { filter.cardID = try resolver.resolve(meetingInput, timeZone: zone).id }
-                return try MeetDatabase.promiseItems(filter, in: db, cards: Dictionary(resolver.cards.map { ($0.id, $0) }) { first, _ in first })
+                return try AppDatabase.promiseItems(filter, in: db, cards: Dictionary(resolver.cards.map { ($0.id, $0) }) { first, _ in first })
             }
-        } catch MeetReadError.notFound where meetingInput?.isEmpty == false {
+        } catch CardReadError.notFound where meetingInput?.isEmpty == false {
             // A live event get_meeting knows has no promises yet.
             try requireKnownMeeting(db, meetingInput!, date: nil)
             items = []
@@ -830,24 +830,24 @@ public final class MeetMCPServer {
                        today ?? "", dueBefore ?? "", dueAfter ?? ""]
         if let raw = try string(args, "cursor") {
             guard let data = Data(base64Encoded: raw), let cursor = try? JSONDecoder().decode(PromiseCursor.self, from: data), cursor.filters == filters else {
-                throw MeetReadError.invalid("This cursor belongs to other filters: keep the filters of the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to other filters: keep the filters of the previous page, or repeat without cursor.")
             }
-            items = items.filter { cursor.key < MeetDatabase.listKey($0.promise) }
+            items = items.filter { cursor.key < AppDatabase.listKey($0.promise) }
         }
         let page = Array(items.prefix(limit))
         var result: [String: Any] = ["promises": page.map(MeetingJSON.promise), "hasNextPage": items.count > page.count]
         if items.count > page.count, let last = page.last {
-            result["cursor"] = try JSONEncoder().encode(PromiseCursor(filters: filters, key: MeetDatabase.listKey(last.promise))).base64EncodedString()
+            result["cursor"] = try JSONEncoder().encode(PromiseCursor(filters: filters, key: AppDatabase.listKey(last.promise))).base64EncodedString()
         }
         return result
     }
-    private func getPromise(_ db: MeetDatabase, _ id: UUID) throws -> [String: Any] {
+    private func getPromise(_ db: AppDatabase, _ id: UUID) throws -> [String: Any] {
         let (detail, anchor, titles, comments, statuses) = try db.writer.read { db -> (PromiseDetail, PromiseAnchor?, [UUID: String], [PromiseComment], [PromiseStatus]) in
-            let cards = try MeetDatabase.promiseCards(id, in: db)
-            guard let detail = try MeetDatabase.promiseDetail(id, in: db, cards: cards) else { throw PromiseError.notFound }
+            let cards = try AppDatabase.promiseCards(id, in: db)
+            guard let detail = try AppDatabase.promiseDetail(id, in: db, cards: cards) else { throw PromiseError.notFound }
             let promise = detail.promise
-            let anchor = try promise.quoteState.isVisible ? promise.quoteAt.flatMap { try MeetDatabase.anchor(cardID: promise.cardID, at: $0, quote: promise.quote, in: db) } : nil
-            return (detail, anchor, cards.mapValues(\.title), try MeetDatabase.promiseComments(id, in: db), try MeetDatabase.promiseStatuses(in: db))
+            let anchor = try promise.quoteState.isVisible ? promise.quoteAt.flatMap { try AppDatabase.anchor(cardID: promise.cardID, at: $0, quote: promise.quote, in: db) } : nil
+            return (detail, anchor, cards.mapValues(\.title), try AppDatabase.promiseComments(id, in: db), try AppDatabase.promiseStatuses(in: db))
         }
         var row = MeetingJSON.promise(detail, anchor: anchor, cardTitles: titles, events: true, statuses: statuses)
         row["comments"] = MeetingJSON.promiseComments(comments)
@@ -874,20 +874,20 @@ public final class MeetMCPServer {
     static func cardTitles(_ ids: [UUID], in db: Database) throws -> [UUID: String] {
         try MeetingCardResolver.cards(ids, in: db).mapValues(\.title)
     }
-    private func documentJSON(_ document: MeetDocument, cardTitles: [UUID: String], content: Bool) throws -> [String: Any] {
+    private func documentJSON(_ document: MeetingDocument, cardTitles: [UUID: String], content: Bool) throws -> [String: Any] {
         MeetingJSON.document(document, cardTitles: cardTitles, content: content)
     }
     private func upcoming(_ args: [String: Any]) throws -> [String: Any] {
         let query = try string(args, "query") ?? ""
         let personInput = try string(args, "person"), companyInput = try string(args, "company")
-        guard personInput == nil || companyInput == nil else { throw MeetReadError.invalid("Pass person or company, not both.") }
+        guard personInput == nil || companyInput == nil else { throw CardReadError.invalid("Pass person or company, not both.") }
         let person = try personInput.map { reference -> PersonRecord in
             let db = try database()
-            return try db.writer.read { try MeetDatabase.resolvePerson(reference, in: $0) }
+            return try db.writer.read { try AppDatabase.resolvePerson(reference, in: $0) }
         }
         let company = try companyInput.map { reference -> String in
             let db = try database()
-            return try db.writer.read { try MeetDatabase.resolveCompanyReference(reference, in: $0) }.id.uuidString
+            return try db.writer.read { try AppDatabase.resolveCompanyReference(reference, in: $0) }.id.uuidString
         }
         let from = try string(args, "from"), to = try string(args, "to")
         let limit = try pageLimit(args)
@@ -898,10 +898,10 @@ public final class MeetMCPServer {
         var after: UpcomingCursor?
         if let cursor = try string(args, "cursor") {
             guard let data = Data(base64Encoded: cursor), let saved = try? JSONDecoder().decode(UpcomingCursor.self, from: data) else {
-                throw MeetReadError.invalid("This is not a list_meetings cursor. Repeat list_meetings without cursor.")
+                throw CardReadError.invalid("This is not a list_meetings cursor. Repeat list_meetings without cursor.")
             }
             guard saved.query == query, saved.from == from, saved.to == to, saved.person == personInput, saved.company == companyInput else {
-                throw MeetReadError.invalid("This cursor belongs to other filters: keep query, from, to, person and company as on the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to other filters: keep query, from, to, person and company as on the previous page, or repeat without cursor.")
             }
             start = saved.start; end = saved.end; after = saved
         } else {
@@ -909,11 +909,11 @@ public final class MeetMCPServer {
             end = try to.map { try bound($0, now: clock, upper: true, field: "to") } ?? clock.addingTimeInterval(7 * 86400)
             let maximum = clock.addingTimeInterval(30 * 86400)
             guard end > clock else {
-                throw MeetReadError.invalid("The upcoming window ends before now: to must be later than now. For past meetings use when past.")
+                throw CardReadError.invalid("The upcoming window ends before now: to must be later than now. For past meetings use when past.")
             }
-            guard start < end else { throw MeetReadError.invalid("from must be earlier than to.") }
+            guard start < end else { throw CardReadError.invalid("from must be earlier than to.") }
             guard end <= maximum else {
-                throw MeetReadError.invalid("Upcoming covers at most 30 days from now: to must not be later than \(MeetDatabase.timestamp(maximum)).")
+                throw CardReadError.invalid("Upcoming covers at most 30 days from now: to must not be later than \(AppDatabase.timestamp(maximum)).")
             }
         }
         var rows: [[String: Any]] = []
@@ -924,7 +924,7 @@ public final class MeetMCPServer {
             rows = saved
         } else if end > clock {
             // A window that has passed by the next page simply ends the list.
-            let response = try channel.request(["operation": "upcoming", "from": MeetDatabase.timestamp(max(start, clock)), "to": MeetDatabase.timestamp(end)])
+            let response = try channel.request(["operation": "upcoming", "from": AppDatabase.timestamp(max(start, clock)), "to": AppDatabase.timestamp(end)])
             let all = response["meetings"] as? [[String: Any]] ?? []
             rows = all.filter { row in
                 Self.titleMatches(row["title"] as? String ?? "", query: query) && person.map { person in
@@ -959,29 +959,29 @@ public final class MeetMCPServer {
     /// get_transcript, list_documents and list_promises know the meetings
     /// get_meeting knows. A stored card or a live event passes; anything else throws
     /// meeting_not_found (or asks to open Meet when only the live calendar could tell).
-    private func requireKnownMeeting(_ db: MeetDatabase, _ reference: String, date: String?) throws {
+    private func requireKnownMeeting(_ db: AppDatabase, _ reference: String, date: String?) throws {
         let zone = timeZone
         do { _ = try db.writer.read { try MeetingCardResolver.resolve(reference, date: date, timeZone: zone, in: $0) } }
-        catch MeetReadError.notFound { _ = try liveMeeting(reference, date: date, fields: nil) }
+        catch CardReadError.notFound { _ = try liveMeeting(reference, date: date, fields: nil) }
     }
     private func liveMeeting(_ reference: String, date: String?, fields: Any?) throws -> [String: Any] {
         let response: [String: Any]
         do { response = try channel.request(["operation": "upcoming", "days": 30]) }
         catch let error as AgentChannelError where error.code == "open_since" {
-            throw MeetReadError.invalid("This meeting is not stored, and live calendar events are read only while \(channel.appName) runs. Open \(channel.appName) and try again.")
+            throw CardReadError.invalid("This meeting is not stored, and live calendar events are read only while \(channel.appName) runs. Open \(channel.appName) and try again.")
         }
         let rows = response["meetings"] as? [[String: Any]] ?? []
-        let meetings = rows.compactMap { row -> MeetMeeting? in
+        let meetings = rows.compactMap { row -> CalendarMeeting? in
             guard let raw = row["id"] as? String, let id = UUID(uuidString: raw), let start = row["date"] as? String, let end = row["end"] as? String else { return nil }
-            return MeetMeeting(id: id, calendarItemExternalID: "", occurrenceStart: "", calendarID: "", calendarTitle: row["calendar"] as? String ?? "", title: row["title"] as? String ?? "", start: start, end: end, attendees: row["attendees"] as? [String] ?? [])
+            return CalendarMeeting(id: id, calendarItemExternalID: "", occurrenceStart: "", calendarID: "", calendarTitle: row["calendar"] as? String ?? "", title: row["title"] as? String ?? "", start: start, end: end, attendees: row["attendees"] as? [String] ?? [])
         }
         let card = try MeetingCardResolver(snapshot: MeetingSnapshot(notes: [], meetings: meetings, links: [])).resolve(reference, date: date, timeZone: timeZone)
-        guard let row = rows.first(where: { $0["id"] as? String == card.id.uuidString }) else { throw MeetReadError.notFound }
+        guard let row = rows.first(where: { $0["id"] as? String == card.id.uuidString }) else { throw CardReadError.notFound }
         return try project(row, fields: fields, allowed: Self.detailFields)
     }
     func pageLimit(_ args: [String: Any]) throws -> Int {
         guard let raw = args["limit"] else { return 20 }
-        guard isNumber(raw), let n = raw as? NSNumber, n.doubleValue.rounded(.towardZero) == n.doubleValue, (1...100).contains(n.doubleValue) else { throw MeetReadError.invalid("Pass limit: a whole number from 1 to 100.") }
+        guard isNumber(raw), let n = raw as? NSNumber, n.doubleValue.rounded(.towardZero) == n.doubleValue, (1...100).contains(n.doubleValue) else { throw CardReadError.invalid("Pass limit: a whole number from 1 to 100.") }
         return n.intValue
     }
     static func titleMatches(_ title: String, query: String) -> Bool {
@@ -994,13 +994,13 @@ public final class MeetMCPServer {
     func project(_ row: [String: Any], fields: Any?, allowed: [String]) throws -> [String: Any] {
         guard let fields else { return row }
         guard let fields = fields as? [String], Set(fields).isSubset(of: Set(allowed)) else {
-            throw MeetReadError.invalid("Pass fields as an array of field names from tools/list.")
+            throw CardReadError.invalid("Pass fields as an array of field names from tools/list.")
         }
         return row.filter { fields.contains($0.key) }
     }
     func string(_ args: [String: Any], _ key: String) throws -> String? {
         guard let value = args[key] else { return nil }
-        guard let value = value as? String else { throw MeetReadError.invalid("Pass \(key) as a string.") }
+        guard let value = value as? String else { throw CardReadError.invalid("Pass \(key) as a string.") }
         return value
     }
     private func bound(_ input: String, now: Date, upper: Bool, field: String) throws -> Date {
@@ -1010,11 +1010,11 @@ public final class MeetMCPServer {
         }
         if input.count == 10 { let day = try MeetingDay(input, timeZone: timeZone, field: field); return upper ? day.end : day.start }
         if let date = PlaudTime.parseUTC(input) { return date }
-        throw MeetReadError.invalid("Pass \(field) as a local day YYYY-MM-DD, an ISO timestamp (UTC without an offset), or whole days back from now like -P7D. Hours (-PT5H) and positive durations (P7D) are not supported.")
+        throw CardReadError.invalid("Pass \(field) as a local day YYYY-MM-DD, an ISO timestamp (UTC without an offset), or whole days back from now like -P7D. Hours (-PT5H) and positive durations (P7D) are not supported.")
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Agent-only projection: app feed/sync summaries must never read transcript text.
     /// Batch the current page rather than loading every transcript or issuing N+1 reads.
     func transcriptAvailability(for ids: [UUID]) throws -> [UUID: Bool] {
@@ -1037,16 +1037,16 @@ extension MeetDatabase {
 /// refilled it) opens a new pool; every call re-checks the migration level.
 final class SharedReadOnlyDatabase {
     private let url: URL
-    private var cached: (database: MeetDatabase, device: dev_t, inode: ino_t)?
+    private var cached: (database: AppDatabase, device: dev_t, inode: ino_t)?
     init(url: URL) { self.url = url }
-    func get() throws -> MeetDatabase {
+    func get() throws -> AppDatabase {
         var info = stat()
         if let cached, stat(url.path, &info) == 0, cached.device == info.st_dev, cached.inode == info.st_ino {
             try cached.database.checkMigrations()
             return cached.database
         }
         cached = nil
-        let database = try MeetDatabase(readOnlyAt: url)
+        let database = try AppDatabase(readOnlyAt: url)
         if stat(url.path, &info) == 0 { cached = (database, info.st_dev, info.st_ino) }
         return database
     }

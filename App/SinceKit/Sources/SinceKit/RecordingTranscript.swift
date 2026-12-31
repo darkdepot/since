@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// One projection for the page, search, promises and the text-only MCP.
 struct RecordingTranscript: Sendable {
@@ -114,7 +114,7 @@ struct RecordingTranscript: Sendable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     struct RecordingPeople: Equatable, Sendable {
         var names = [UUID: String]()
         var removed = Set<UUID>()

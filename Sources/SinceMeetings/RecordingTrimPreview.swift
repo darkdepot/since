@@ -1,7 +1,7 @@
 import Accelerate
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// What the «Trim or split» window and its entries need to know about one recording.
 public struct RecordingEditSource: Equatable, Sendable {

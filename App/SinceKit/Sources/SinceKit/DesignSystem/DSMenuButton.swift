@@ -2,12 +2,12 @@ import AppKit
 import SwiftUI
 
 /// A shared trigger can present locally or use a bar-wide anchor (note actions).
-struct MeetMenuButton: View {
+struct DSMenuButton: View {
     var title = "Sample action"
     var label: String = "Meeting actions"
     var copyTranscript: TranscriptCopy? = nil
     var rename: (() -> Void)? = nil
-    var size: MeetButtonSize = .md
+    var size: DSButtonSize = .md
     var presentation: Binding<Bool>? = nil
     var triggerView: NSView? = nil
     let action: () -> Void
@@ -15,35 +15,35 @@ struct MeetMenuButton: View {
     private var open: Binding<Bool> { presentation ?? $localOpen }
 
     var body: some View {
-        let button = MeetButton(variant: .ghost, size: size, icon: .actionMore, active: open.wrappedValue) {
+        let button = DSButton(variant: .ghost, size: size, icon: .actionMore, active: open.wrappedValue) {
             open.wrappedValue.toggle()
         }.accessibilityLabel(label)
-            .background { if let triggerView { MeetMenuTriggerAnchor(view: triggerView).allowsHitTesting(false) } }
+            .background { if let triggerView { DSMenuTriggerAnchor(view: triggerView).allowsHitTesting(false) } }
         if presentation != nil { button }
         else {
-            button.meetGlassMenu(isPresented: open, width: MeetGlassMenuMetrics.noteWidth, items: actions.items, label: label)
+            button.dsGlassMenu(isPresented: open, width: DSGlassMenuMetrics.noteWidth, items: actions.items, label: label)
         }
     }
-    private var actions: MeetActionsMenu {
-        copyTranscript.map { MeetActionsMenu(copyTranscript: $0, rename: rename) } ?? MeetActionsMenu(title: title, action: action)
+    private var actions: DSActionsMenu {
+        copyTranscript.map { DSActionsMenu(copyTranscript: $0, rename: rename) } ?? DSActionsMenu(title: title, action: action)
     }
 }
 
-private struct MeetMenuTriggerAnchor: NSViewRepresentable {
+private struct DSMenuTriggerAnchor: NSViewRepresentable {
     let view: NSView
     func makeNSView(context: Context) -> NSView { view }
     func updateNSView(_ nsView: NSView, context: Context) {}
 }
 
-@MainActor final class MeetActionsMenu: NSObject {
+@MainActor final class DSActionsMenu: NSObject {
     let menu = NSMenu()
     private let action: () -> Void
     private var rename: (() -> Void)?
     /// The SwiftUI menu consumes these descriptors. NSMenu remains a command adapter
     /// for existing callers; the application never opens its native presentation.
-    var items: [MeetGlassMenuItem] {
+    var items: [DSGlassMenuItem] {
         menu.items.enumerated().map { index, item in
-            MeetGlassMenuItem(id: item.title, title: item.title, icon: item.action == #selector(performRename) ? .pencil : .copy,
+            DSGlassMenuItem(id: item.title, title: item.title, icon: item.action == #selector(performRename) ? .pencil : .copy,
                 shortcut: item.keyEquivalent.isEmpty ? nil : (item.keyEquivalentModifierMask.contains(.shift) ? "⇧⌘" : "⌘") + item.keyEquivalent.uppercased(),
                 key: item.keyEquivalent.first.map { KeyEquivalent($0) },
                 modifiers: item.keyEquivalentModifierMask.contains(.shift) ? [.command, .shift] : .command,
@@ -64,13 +64,13 @@ private struct MeetMenuTriggerAnchor: NSViewRepresentable {
         item.keyEquivalent = "c"
         item.keyEquivalentModifierMask = [.command, .shift]
         item.isEnabled = copyTranscript.isAvailable
-        item.image = MeetIcon.bundle.image(forResource: MeetIcon.copy.rawValue)?.copy() as? NSImage
+        item.image = DSIcon.bundle.image(forResource: DSIcon.copy.rawValue)?.copy() as? NSImage
         item.image?.isTemplate = true
         if let rename {
             self.rename = rename
             let item = NSMenuItem(title: "Rename", action: #selector(performRename), keyEquivalent: "r")
             item.target = self; item.keyEquivalentModifierMask = [.command]
-            item.image = MeetIcon.bundle.image(forResource: MeetIcon.pencil.rawValue)?.copy() as? NSImage
+            item.image = DSIcon.bundle.image(forResource: DSIcon.pencil.rawValue)?.copy() as? NSImage
             item.image?.isTemplate = true
             menu.insertItem(item, at: 0)
         }

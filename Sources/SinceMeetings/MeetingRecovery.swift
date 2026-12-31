@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 extension MeetingDatabase {
     func recover(continuations: Set<UUID>) throws -> [StoredRecording] {

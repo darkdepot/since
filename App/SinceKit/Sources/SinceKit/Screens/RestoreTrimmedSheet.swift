@@ -14,94 +14,94 @@ struct RestoreTrimmedSheet: View {
 
     let list: RestoreTrimmedModel
     let done: () -> Void
-    @State private var focusTracker = MeetDialogFocusTracker()
+    @State private var focusTracker = DSDialogFocusTracker()
     @State private var closeHover = false
 
     var body: some View {
         ZStack {
-            MeetScrim(action: done)
-            card.padding(MeetSpace.s300)
+            DSScrim(action: done)
+            card.padding(DSSpace.s300)
         }
         .background {
-            MeetDialogHost(dismiss: done, primaryAction: done, focusTracker: focusTracker).allowsHitTesting(false)
+            DSDialogHost(dismiss: done, primaryAction: done, focusTracker: focusTracker).allowsHitTesting(false)
         }
-        .meetModalExit(done)
+        .dsModalExit(done)
     }
 
     private var card: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s200) {
-            HStack(alignment: .top, spacing: MeetSpace.s150) {
-                VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                    Text(Self.title).meetText(.title3).foregroundStyle(MeetColor.textPrimary.color)
-                    Text(Self.subtitle).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+        VStack(alignment: .leading, spacing: DSSpace.s200) {
+            HStack(alignment: .top, spacing: DSSpace.s150) {
+                VStack(alignment: .leading, spacing: DSSpace.s025) {
+                    Text(Self.title).dsText(.title3).foregroundStyle(DSColor.textPrimary.color)
+                    Text(Self.subtitle).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 0)
                 Button(action: done) {
-                    MeetIconView(icon: .actionClose, size: MeetSize.iconSm)
-                        .foregroundStyle((closeHover ? MeetColor.textPrimary : .textSecondary).color)
+                    DSIconView(icon: .actionClose, size: DSSize.iconSm)
+                        .foregroundStyle((closeHover ? DSColor.textPrimary : .textSecondary).color)
                         .frame(width: RestoreTrimmedMetrics.close, height: RestoreTrimmedMetrics.close)
-                        .background((closeHover ? MeetColor.bgActive : .bgHover).color, in: Circle())
+                        .background((closeHover ? DSColor.bgActive : .bgHover).color, in: Circle())
                         .contentShape(Circle())
-                }.buttonStyle(.plain).meetHover($closeHover).help("Close").accessibilityLabel("Close")
+                }.buttonStyle(.plain).dsHover($closeHover).help("Close").accessibilityLabel("Close")
             }
             rows
-            MeetInlineError(message: list.error)
-            HStack(spacing: MeetSpace.s150) {
-                Text(Self.footer).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+            DSInlineError(message: list.error)
+            HStack(spacing: DSSpace.s150) {
+                Text(Self.footer).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                 Spacer(minLength: 0)
-                MeetButton(title: "Done", variant: .primary, action: done).meetModalShortcut(.defaultAction)
-                    .accessibilityIdentifier("restore-trimmed-done").meetShellMeasurement("restore-trimmed-done")
+                DSButton(title: "Done", variant: .primary, action: done).dsModalShortcut(.defaultAction)
+                    .accessibilityIdentifier("restore-trimmed-done").dsShellMeasurement("restore-trimmed-done")
             }
         }
-        .environment(\.meetDialogFocus, focusTracker)
-        .padding(MeetSpace.s250).frame(width: RestoreTrimmedMetrics.width, alignment: .leading)
-        .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-        .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+        .environment(\.dsDialogFocus, focusTracker)
+        .padding(DSSpace.s250).frame(width: RestoreTrimmedMetrics.width, alignment: .leading)
+        .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
         .compositingGroup()
-        .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
+        .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
         .accessibilityElement(children: .contain).accessibilityLabel(Self.title)
         .accessibilityIdentifier("restore-trimmed")
     }
 
     @ViewBuilder private var rows: some View {
         if list.loading && list.rows.isEmpty {
-            HStack { MeetSpinner(color: .textSecondary); Spacer(minLength: 0) }.frame(height: MeetSize.controlLg)
+            HStack { DSSpinner(color: .textSecondary); Spacer(minLength: 0) }.frame(height: DSSize.controlLg)
         } else if !list.rows.isEmpty {
             // Many cuts scroll inside the sheet; the header and Done stay in the window.
             ViewThatFits(in: .vertical) {
                 table
                 ScrollView { table }.scrollBounceBehavior(.basedOnSize)
             }
-            .clipShape(RoundedRectangle(cornerRadius: MeetRadius.panel))
-            .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.panel))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.panel).strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.hairline))
-            .meetShellMeasurement("restore-trimmed-rows")
+            .clipShape(RoundedRectangle(cornerRadius: DSRadius.panel))
+            .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.panel))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.panel).strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.hairline))
+            .dsShellMeasurement("restore-trimmed-rows")
         }
     }
 
     private var table: some View {
         VStack(spacing: .zero) {
             ForEach(Array(list.rows.enumerated()), id: \.element.id) { index, row in
-                if index > 0 { MeetColor.borderSubtle.color.frame(height: MeetBorder.hairline) }
-                HStack(spacing: MeetSpace.s150) {
-                    VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                        Text(row.title).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
-                        Text(row.detail).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                if index > 0 { DSColor.borderSubtle.color.frame(height: DSBorder.hairline) }
+                HStack(spacing: DSSpace.s150) {
+                    VStack(alignment: .leading, spacing: DSSpace.s025) {
+                        Text(row.title).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
+                        Text(row.detail).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                     }
                     Spacer(minLength: 0)
                     if list.restoring == row.id {
-                        MeetButton(title: list.buttonTitle(row.id), variant: .secondary, size: .sm, icon: .statusLoader,
-                                   iconSize: MeetSize.iconSm) {}
+                        DSButton(title: list.buttonTitle(row.id), variant: .secondary, size: .sm, icon: .statusLoader,
+                                   iconSize: DSSize.iconSm) {}
                             .accessibilityLabel(list.buttonTitle(row.id))
                     } else {
-                        MeetButton(title: list.buttonTitle(row.id), variant: .secondary, size: .sm) {
+                        DSButton(title: list.buttonTitle(row.id), variant: .secondary, size: .sm) {
                             Task { await list.restore(row.id) }
                         }
                         .disabled(list.restoring != nil)
                         .accessibilityLabel("Restore " + row.title)
                     }
-                }.padding(.horizontal, MeetSpace.s150).padding(.vertical, MeetSpace.s125)
+                }.padding(.horizontal, DSSpace.s150).padding(.vertical, DSSpace.s125)
             }
         }
     }

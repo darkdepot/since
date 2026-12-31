@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class SyncMeetingTransferTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "sync-transfer-\(UUID().uuidString)")
@@ -17,7 +17,7 @@ import WhisprCore
 
     private struct FolderRig {
         let root: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let transfer: SyncMeetingTransfer
 
@@ -29,14 +29,14 @@ import WhisprCore
     private func makeFolder(_ name: String) async throws -> FolderRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         return FolderRig(root: dir, db: db, store: store, transfer: SyncMeetingTransfer(database: db, store: store))
     }
 
     private func recordAndProcess(in rig: FolderRig,
                                   recordingID: UUID = UUID(),
-                                  calendarMeeting: MeetMeeting? = nil,
+                                  calendarMeeting: CalendarMeeting? = nil,
                                   startedAt: Date = Date(timeIntervalSince1970: 1_798_538_400),
                                   callApp: String? = "Zoom",
                                   lines: [(voice: Int?, startSec: Int64, endSec: Int64, text: String)]) async throws -> (recordingID: UUID, noteID: UUID, key: ReviewKey) {
@@ -77,7 +77,7 @@ import WhisprCore
         try await rig.db.beginRecording(recordingID, for: calendarMeeting, at: startedAt, callApp: callApp)
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSec), text: transcript)
         return (recordingID, RecordingNote.id(recordingID), run.key)
@@ -86,7 +86,7 @@ import WhisprCore
     private func refreshTranscript(in rig: FolderRig, recordingID: UUID) async throws {
         let run = try await rig.store.analysisRun(for: recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         let seconds = Int(try await rig.store.recording(recordingID).durationUS / sec)
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: seconds, text: transcript)
@@ -98,7 +98,7 @@ import WhisprCore
                                      participants: [CalendarParticipant] = [
                                          CalendarParticipant(email: "elena@example.test", name: "Elena Orlova", declined: false, organizer: true),
                                          CalendarParticipant(email: "viktor@example.test", name: "Viktor Petrov", declined: false, organizer: false)
-                                     ]) -> MeetMeeting {
+                                     ]) -> CalendarMeeting {
         let event = CalendarEvent(
             calendarItemExternalID: externalID,
             occurrenceStart: start,
@@ -115,7 +115,7 @@ import WhisprCore
             participants: participants,
             ownerEmails: ["owner@example.test"]
         )
-        return MeetMeeting(event: event)
+        return CalendarMeeting(event: event)
     }
 
     // MARK: - AC1: Full meeting transfer between two folders (words, names, participants, time, summary)
@@ -199,8 +199,8 @@ import WhisprCore
         XCTAssertNil(runB.step)
         let reviewA = try await folderA.store.review(key)
         let reviewB = try await folderB.store.review(runB.key)
-        let namesA = try await folderA.db.writer.read { try MeetDatabase.recordingPeople($0).names }
-        let namesB = try await folderB.db.writer.read { try MeetDatabase.recordingPeople($0).names }
+        let namesA = try await folderA.db.writer.read { try AppDatabase.recordingPeople($0).names }
+        let namesB = try await folderB.db.writer.read { try AppDatabase.recordingPeople($0).names }
         let transcriptA = try await RecordingTranscript(review: reviewA, names: namesA, showVoiceNames: true).text()
         let transcriptB = try await RecordingTranscript(review: reviewB, names: namesB, showVoiceNames: true).text()
         XCTAssertEqual(transcriptB, transcriptA)
@@ -255,7 +255,7 @@ import WhisprCore
         do {
             _ = try await controllerB.editRecording(recID, .split(at: 5 * sec))
             XCTFail("Expected received recording edit to be rejected")
-        } catch let error as MeetReadError {
+        } catch let error as CardReadError {
             if case .invalid(let reason) = error {
                 XCTAssertEqual(reason, TrimRules.foreignReason)
             } else {
@@ -265,9 +265,9 @@ import WhisprCore
     }
 
     private struct DatabaseContentSnapshot: Equatable {
-        let meetTables: [String: [[String]]]
+        let appTables: [String: [[String]]]
         let recTables: [String: [[String]]]
-        let meetChanges: Int
+        let appChanges: Int
         let recChanges: Int
     }
 
@@ -292,24 +292,24 @@ import WhisprCore
     }
 
     private func captureDatabaseSnapshot(of rig: FolderRig) async throws -> DatabaseContentSnapshot {
-        let (meetTables, meetChanges) = try await rig.db.writer.writeWithoutTransaction { db in
+        let (appTables, appChanges) = try await rig.db.writer.writeWithoutTransaction { db in
             (try Self.dumpAllTables(in: db), db.totalChangesCount)
         }
         let (recTables, recChanges) = try await rig.store.disk.db.writeWithoutTransaction { db in
             (try Self.dumpAllTables(in: db), db.totalChangesCount)
         }
         return DatabaseContentSnapshot(
-            meetTables: meetTables,
+            appTables: appTables,
             recTables: recTables,
-            meetChanges: meetChanges,
+            appChanges: appChanges,
             recChanges: recChanges
         )
     }
 
     private func detectDatabaseWrite(before: DatabaseContentSnapshot, after: DatabaseContentSnapshot) -> String? {
-        if before.meetTables != after.meetTables { return "meet.sqlite table contents changed" }
+        if before.appTables != after.appTables { return "meet.sqlite table contents changed" }
         if before.recTables != after.recTables { return "localcalls.sqlite table contents changed" }
-        if before.meetChanges != after.meetChanges { return "meet.sqlite writer totalChangesCount changed (\(before.meetChanges) -> \(after.meetChanges))" }
+        if before.appChanges != after.appChanges { return "meet.sqlite writer totalChangesCount changed (\(before.appChanges) -> \(after.appChanges))" }
         if before.recChanges != after.recChanges { return "localcalls.sqlite writer totalChangesCount changed (\(before.recChanges) -> \(after.recChanges))" }
         return nil
     }
@@ -586,8 +586,8 @@ import WhisprCore
     func testAC6PlaudCardWithoutAudioRecordingAccepted() async throws {
         let dirA = root.appending(path: "plaud-a")
         let dirB = root.appending(path: "plaud-b")
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -609,7 +609,7 @@ import WhisprCore
         XCTAssertEqual(result, .applied(noteID: saved.id))
 
         let received = try XCTUnwrap(try dbB.note(saved.id))
-        XCTAssertEqual(received.id, MeetDatabase.noteID(for: "plaud-file-42"))
+        XCTAssertEqual(received.id, AppDatabase.noteID(for: "plaud-file-42"))
         XCTAssertEqual(received.plaudID, "plaud-file-42")
         XCTAssertEqual(received.title, "Ревью главного экрана")
         XCTAssertEqual(received.transcript, saved.transcript)
@@ -747,16 +747,16 @@ import WhisprCore
     }
 
     func testPendingSyncQueueOrdersNewestFirst() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let older = UUID(), newer = UUID()
         try db.writer.write { db in
-            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+            try AppDatabase.saveSyncMeeting(SyncMeetingRecord(
                 noteID: older, accountHash: "h", origin: .own, revision: 1, writer: "w",
                 baseRevision: nil, baseWriter: nil, contentSHA256: "a", format: 1, minReader: 1,
                 stage: .pending, deletedAt: nil, lastAccepted: nil,
                 sortTime: "2026-12-20T10:00:00.000Z", updatedAt: "2026-12-20T10:00:00.000Z"
             ), in: db)
-            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+            try AppDatabase.saveSyncMeeting(SyncMeetingRecord(
                 noteID: newer, accountHash: "h", origin: .own, revision: 1, writer: "w",
                 baseRevision: nil, baseWriter: nil, contentSHA256: "b", format: 1, minReader: 1,
                 stage: .pending, deletedAt: nil, lastAccepted: nil,
@@ -907,7 +907,7 @@ import WhisprCore
         XCTAssertEqual(retry, .applied(noteID: noteID))
         let restored = try XCTUnwrap(try folderB.db.note(noteID))
         XCTAssertEqual(restored.title, "Zoom call")
-        XCTAssertEqual(restored.start, MeetDatabase.timestamp(trueStart))
+        XCTAssertEqual(restored.start, AppDatabase.timestamp(trueStart))
         XCTAssertEqual(restored.callApp, "Zoom")
     }
 
@@ -1191,8 +1191,8 @@ import WhisprCore
     func testPlaudFirstImportWithStatusNoneDoesNotOverwriteExistingLocalTranscript() async throws {
         let dirA = root.appending(path: "r2-3-a")
         let dirB = root.appending(path: "r2-3-b")
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -1220,9 +1220,9 @@ import WhisprCore
         let dirA = root.appending(path: "r2-4-a")
         let dirB = root.appending(path: "r2-4-b")
         let dirRecv = root.appending(path: "r2-4-recv")
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
-        let dbRecv = try MeetDatabase(url: dirRecv.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbRecv = try AppDatabase(url: dirRecv.appending(path: "meet.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
         let transferRecv = SyncMeetingTransfer(database: dbRecv, store: nil)
@@ -1284,7 +1284,7 @@ import WhisprCore
             attendees: ["Elena Orlova"],
             participants: [CalendarParticipant(email: "elena@example.test", name: "Elena Orlova", declined: false, organizer: true)]
         )
-        let calMeeting = MeetMeeting(event: calEvent)
+        let calMeeting = CalendarMeeting(event: calEvent)
         _ = try folderB.db.openMeeting(calMeeting)
         _ = try await folderB.db.setSummary(id: calMeeting.id, markdown: "Локальный итог календаря на Mac B")
 
@@ -1519,8 +1519,8 @@ import WhisprCore
         // Part A: PLAUD rev 2 with empty transcript must NOT overwrite existing ready transcript.
         let dirA = root.appending(path: "s430-ac3-plaud-a")
         let dirB = root.appending(path: "s430-ac3-plaud-b")
-        let dbA = try MeetDatabase(url: dirA.appending(path: "meet.sqlite"))
-        let dbB = try MeetDatabase(url: dirB.appending(path: "meet.sqlite"))
+        let dbA = try AppDatabase(url: dirA.appending(path: "meet.sqlite"))
+        let dbB = try AppDatabase(url: dirB.appending(path: "meet.sqlite"))
         let transferA = SyncMeetingTransfer(database: dbA, store: nil)
         let transferB = SyncMeetingTransfer(database: dbB, store: nil)
 
@@ -1537,7 +1537,7 @@ import WhisprCore
 
         // Another Mac sends rev 2 with empty transcript / status .none.
         let dirC = root.appending(path: "s430-ac3-plaud-c")
-        let dbC = try MeetDatabase(url: dirC.appending(path: "meet.sqlite"))
+        let dbC = try AppDatabase(url: dirC.appending(path: "meet.sqlite"))
         let transferC = SyncMeetingTransfer(database: dbC, store: nil)
         _ = try XCTUnwrap(try dbC.save(recording: plaud, transcript: nil, empty: .notTranscribed))
         let pkg2 = try await transferC.exportPackage(noteID: noteA1.id, writer: "mac-c", revision: 2,
@@ -1572,7 +1572,7 @@ import WhisprCore
             attendees: ["Elena Orlova"],
             participants: [CalendarParticipant(email: "elena@example.test", name: "Elena Orlova", declined: false, organizer: true)]
         )
-        let calMeeting = MeetMeeting(event: calEvent)
+        let calMeeting = CalendarMeeting(event: calEvent)
         _ = try folderB.db.openMeeting(calMeeting)
         try folderB.db.rename(calMeeting.id, to: "Местное название события B")
         _ = try await folderB.db.setSummary(id: calMeeting.id, markdown: "Местный итог события B")
@@ -1698,13 +1698,13 @@ import WhisprCore
         let plaudNoteB = try XCTUnwrap(try folderB.db.note(savedPlaud.id))
         try await folderB.db.delete(plaudNoteB)
 
-        let meetURLB = try XCTUnwrap(folderB.db.fileURL)
+        let appURLB = try XCTUnwrap(folderB.db.fileURL)
         let recURLB = folderB.store.disk.root.appending(path: "localcalls.sqlite")
-        let meetHitsAfterDelete = try await folderB.db.writer.read { try Self.findForbiddenText(allSecrets, in: $0) }
+        let appHitsAfterDelete = try await folderB.db.writer.read { try Self.findForbiddenText(allSecrets, in: $0) }
         let recHitsAfterDelete = try await folderB.store.disk.db.read { try Self.findForbiddenText(recSecrets, in: $0) }
-        XCTAssertEqual(meetHitsAfterDelete, [])
+        XCTAssertEqual(appHitsAfterDelete, [])
         XCTAssertEqual(recHitsAfterDelete, [])
-        XCTAssertEqual(try Self.findForbiddenBytes(allSecrets, in: meetURLB), [])
+        XCTAssertEqual(try Self.findForbiddenBytes(allSecrets, in: appURLB), [])
         XCTAssertEqual(try Self.findForbiddenBytes(recSecrets, in: recURLB), [])
 
         let recBlocked = try await folderB.transfer.importFromFile(at: recFile)
@@ -1716,11 +1716,11 @@ import WhisprCore
 
         // 2. Full data reset -> zero text anywhere -> BOTH files are accepted again!
         try await controllerB.resetMeetingData()
-        let meetHitsAfterReset = try await folderB.db.writer.read { try Self.findForbiddenText(allSecrets, in: $0) }
+        let appHitsAfterReset = try await folderB.db.writer.read { try Self.findForbiddenText(allSecrets, in: $0) }
         let recHitsAfterReset = try await folderB.store.disk.db.read { try Self.findForbiddenText(recSecrets, in: $0) }
-        XCTAssertEqual(meetHitsAfterReset, [])
+        XCTAssertEqual(appHitsAfterReset, [])
         XCTAssertEqual(recHitsAfterReset, [])
-        XCTAssertEqual(try Self.findForbiddenBytes(allSecrets, in: meetURLB), [])
+        XCTAssertEqual(try Self.findForbiddenBytes(allSecrets, in: appURLB), [])
         XCTAssertEqual(try Self.findForbiddenBytes(recSecrets, in: recURLB), [])
 
         let recReimported = try await folderB.transfer.importFromFile(at: recFile)
@@ -1734,7 +1734,7 @@ import WhisprCore
         try await folderB.db.deleteLocalData()
         let plaudHitsAfterClear = try await folderB.db.writer.read { try Self.findForbiddenText(plaudSecrets, in: $0) }
         XCTAssertEqual(plaudHitsAfterClear, [])
-        XCTAssertEqual(try Self.findForbiddenBytes(plaudSecrets, in: meetURLB), [])
+        XCTAssertEqual(try Self.findForbiddenBytes(plaudSecrets, in: appURLB), [])
         let plaudAfterClear = try await folderB.transfer.importFromFile(at: plaudFile)
         XCTAssertEqual(plaudAfterClear, .applied(noteID: savedPlaud.id))
         XCTAssertEqual(try folderB.db.note(savedPlaud.id)?.title, "РучноеНазваниеПлауд")
@@ -1805,14 +1805,14 @@ import WhisprCore
         try await folder.db.delete(try XCTUnwrap(try folder.db.note(plaudNote.id)))
         try await controller.delete(recID)
 
-        let meetURL = try XCTUnwrap(folder.db.fileURL)
+        let appURL = try XCTUnwrap(folder.db.fileURL)
         let recURL = folder.store.disk.root.appending(path: "localcalls.sqlite")
 
-        let meetHits = try await folder.db.writer.read { try Self.findForbiddenText(plaudWords + recWords, in: $0) }
+        let appHits = try await folder.db.writer.read { try Self.findForbiddenText(plaudWords + recWords, in: $0) }
         let recHits = try await folder.store.disk.db.read { try Self.findForbiddenText(recWords, in: $0) }
-        XCTAssertEqual(meetHits, [])
+        XCTAssertEqual(appHits, [])
         XCTAssertEqual(recHits, [])
-        XCTAssertEqual(try Self.findForbiddenBytes(plaudWords + recWords, in: meetURL), [])
+        XCTAssertEqual(try Self.findForbiddenBytes(plaudWords + recWords, in: appURL), [])
         XCTAssertEqual(try Self.findForbiddenBytes(recWords, in: recURL), [])
 
         // Surviving meeting remains searchable across all FTS5 indexes and passes integrity checks.
@@ -1832,8 +1832,8 @@ import WhisprCore
         try FileManager.default.createDirectory(at: upgradeDir, withIntermediateDirectories: true)
         let upgradeURL = upgradeDir.appending(path: "meet.sqlite")
 
-        let keepID = MeetDatabase.noteID(for: "main-keep-1").uuidString
-        let delID = MeetDatabase.noteID(for: "main-deleted-1").uuidString
+        let keepID = AppDatabase.noteID(for: "main-keep-1").uuidString
+        let delID = AppDatabase.noteID(for: "main-deleted-1").uuidString
         let deletedWords = [
             "LegacyDeletedTitleToken",
             "LegacyDeletedManualToken",
@@ -1848,7 +1848,7 @@ import WhisprCore
             try pool.writeWithoutTransaction { db in
                 try db.execute(sql: "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA secure_delete=ON")
             }
-            try MeetDatabase.migrator.migrate(pool, upTo: "v28-sync-meetings")
+            try AppDatabase.migrator.migrate(pool, upTo: "v28-sync-meetings")
             try pool.write { db in
                 try db.execute(sql: """
                     INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
@@ -1913,7 +1913,7 @@ import WhisprCore
         }()
 
         // Open with current MeetDatabase: runs v29-sync-reset + v30-fts-secure-delete + WAL truncation.
-        let upgraded = try MeetDatabase(url: upgradeURL)
+        let upgraded = try AppDatabase(url: upgradeURL)
         try upgraded.writer.read { db in
             for table in ["notes_fts", "noteText_fts", "noteBodies_fts"] {
                 XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT v FROM \(table)_config WHERE k = 'secure-delete'"), 1, table)
@@ -1960,8 +1960,8 @@ import WhisprCore
             try pool.writeWithoutTransaction { db in
                 try db.execute(sql: "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA secure_delete=ON")
             }
-            try MeetDatabase.migrator.migrate(pool, upTo: "v28-sync-meetings")
-            let onlyID = MeetDatabase.noteID(for: "single-seg-only").uuidString
+            try AppDatabase.migrator.migrate(pool, upTo: "v28-sync-meetings")
+            let onlyID = AppDatabase.noteID(for: "single-seg-only").uuidString
             // Insert and delete inside one transaction so FTS5 flushes a single segment containing the tombstone.
             try pool.write { db in
                 try db.execute(sql: """
@@ -1982,7 +1982,7 @@ import WhisprCore
             try pool.close()
         }
 
-        let upgradedSingle = try MeetDatabase(url: singleSegURL)
+        let upgradedSingle = try AppDatabase(url: singleSegURL)
         let afterSingleHits = try upgradedSingle.writer.read { try Self.findForbiddenText(singleSegWords, in: $0) }
         XCTAssertEqual(afterSingleHits, [])
         XCTAssertEqual(try Self.findForbiddenBytes(singleSegWords, in: singleSegURL), [])
@@ -2481,7 +2481,7 @@ import WhisprCore
 
         // Simulate queued upload record (`origin: .own`, `stage: .pending`, `revision: 0`, `lastAccepted: nil`).
         try await folderA.db.writer.write { db in
-            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+            try AppDatabase.saveSyncMeeting(SyncMeetingRecord(
                 noteID: noteID,
                 accountHash: "",
                 origin: .own,
@@ -2496,7 +2496,7 @@ import WhisprCore
                 deletedAt: nil,
                 lastAccepted: nil,
                 sortTime: "",
-                updatedAt: MeetDatabase.timestamp(Date())
+                updatedAt: AppDatabase.timestamp(Date())
             ), in: db)
         }
 
@@ -2587,12 +2587,12 @@ import WhisprCore
         )
         let revD1 = try await folderOwnD.transfer.exportPackage(noteID: noteD, writer: "mac-a", revision: 1)
         try await folderOwnD.db.writer.write { db in
-            try MeetDatabase.saveSyncMeeting(SyncMeetingRecord(
+            try AppDatabase.saveSyncMeeting(SyncMeetingRecord(
                 noteID: noteD, accountHash: "", origin: .own, revision: 0, writer: "",
                 baseRevision: nil, baseWriter: nil, contentSHA256: "",
                 format: SyncMeetingFormat.current, minReader: SyncMeetingFormat.current,
                 stage: .pending, deletedAt: nil, lastAccepted: nil, sortTime: "",
-                updatedAt: MeetDatabase.timestamp(Date())
+                updatedAt: AppDatabase.timestamp(Date())
             ), in: db)
         }
         _ = try await folderPeerD.transfer.importPackage(revD1)
@@ -2804,13 +2804,13 @@ import WhisprCore
         try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
         try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
 
-        let cleanDB = try MeetDatabase(url: cleanDir.appending(path: "meet.sqlite"))
-        let cleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "meet.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "LocalCalls")))
         let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
                                     transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
 
-        let crashDB = try MeetDatabase(url: crashDir.appending(path: "meet.sqlite"))
-        let crashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let crashDB = try AppDatabase(url: crashDir.appending(path: "meet.sqlite"))
+        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "LocalCalls")))
         let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
                                     transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
 
@@ -2954,13 +2954,13 @@ import WhisprCore
         try FileManager.default.copyItem(at: folderSeed.root, to: cleanDir)
         try FileManager.default.copyItem(at: folderSeed.root, to: crashDir)
 
-        let cleanDB = try MeetDatabase(url: cleanDir.appending(path: "meet.sqlite"))
-        let cleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: cleanDir.appending(path: "LocalCalls")))
+        let cleanDB = try AppDatabase(url: cleanDir.appending(path: "meet.sqlite"))
+        let cleanStore = try await MeetingStore.open(in: EngineDirectory(root: cleanDir.appending(path: "LocalCalls")))
         let folderClean = FolderRig(root: cleanDir, db: cleanDB, store: cleanStore,
                                     transfer: SyncMeetingTransfer(database: cleanDB, store: cleanStore))
 
-        let crashDB = try MeetDatabase(url: crashDir.appending(path: "meet.sqlite"))
-        let crashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: crashDir.appending(path: "LocalCalls")))
+        let crashDB = try AppDatabase(url: crashDir.appending(path: "meet.sqlite"))
+        let crashStore = try await MeetingStore.open(in: EngineDirectory(root: crashDir.appending(path: "LocalCalls")))
         let folderCrash = FolderRig(root: crashDir, db: crashDB, store: crashStore,
                                     transfer: SyncMeetingTransfer(database: crashDB, store: crashStore))
 
@@ -3086,12 +3086,12 @@ import WhisprCore
         let delCrashDir = root.appending(path: "merge-voices-forget-crash")
         try FileManager.default.copyItem(at: folderDelSeed.root, to: delCleanDir)
         try FileManager.default.copyItem(at: folderDelSeed.root, to: delCrashDir)
-        let delCleanDB = try MeetDatabase(url: delCleanDir.appending(path: "meet.sqlite"))
-        let delCleanStore = try await MeetingStore.open(in: LocalCallsDirectory(root: delCleanDir.appending(path: "LocalCalls")))
+        let delCleanDB = try AppDatabase(url: delCleanDir.appending(path: "meet.sqlite"))
+        let delCleanStore = try await MeetingStore.open(in: EngineDirectory(root: delCleanDir.appending(path: "LocalCalls")))
         let folderDelClean = FolderRig(root: delCleanDir, db: delCleanDB, store: delCleanStore,
                                        transfer: SyncMeetingTransfer(database: delCleanDB, store: delCleanStore))
-        let delCrashDB = try MeetDatabase(url: delCrashDir.appending(path: "meet.sqlite"))
-        let delCrashStore = try await MeetingStore.open(in: LocalCallsDirectory(root: delCrashDir.appending(path: "LocalCalls")))
+        let delCrashDB = try AppDatabase(url: delCrashDir.appending(path: "meet.sqlite"))
+        let delCrashStore = try await MeetingStore.open(in: EngineDirectory(root: delCrashDir.appending(path: "LocalCalls")))
         let folderDelCrash = FolderRig(root: delCrashDir, db: delCrashDB, store: delCrashStore,
                                        transfer: SyncMeetingTransfer(database: delCrashDB, store: delCrashStore))
         let folderDelPeer = try await makeFolder("merge-voices-forget-peer")

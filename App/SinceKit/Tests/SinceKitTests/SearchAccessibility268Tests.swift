@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchAccessibility268Tests: XCTestCase {
     func testIgnoredSearchRowChildrenKeepExplicitButtonTraitAndDefaultOpenAction() throws {
@@ -25,7 +25,7 @@ import AppKit
             snippet: SearchText("**Clean**\n[snippet](https://example.com)").displayPlainText, start: "")
         for selected in [false, true] {
             var opened = 0
-            let row = MeetSearchResult(result: result, day: "Today", time: "11:59 PM", highlighted: selected,
+            let row = DSSearchResult(result: result, day: "Today", time: "11:59 PM", highlighted: selected,
                                        open: { opened += 1 })
             let host = NSHostingView(rootView: row.frame(width: 600, height: 66))
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 600, height: 66),

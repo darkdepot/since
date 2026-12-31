@@ -66,17 +66,17 @@ public enum DocumentPatchOperation: Equatable, Sendable {
     init(json value: Any, index: Int) throws {
         let label = "patch[\(index)]"
         guard let object = value as? [String: Any], let op = object["op"] as? String else {
-            throw MeetReadError.invalid("\(label): pass an object with op: \(Self.names.joined(separator: ", ")).")
+            throw CardReadError.invalid("\(label): pass an object with op: \(Self.names.joined(separator: ", ")).")
         }
         func string(_ key: String, empty: Bool = false) throws -> String {
-            guard let text = object[key] as? String else { throw MeetReadError.invalid("\(label): pass \(key) as a string.") }
-            guard empty || !text.isEmpty else { throw MeetReadError.invalid("\(label): \(key) can't be empty.") }
+            guard let text = object[key] as? String else { throw CardReadError.invalid("\(label): pass \(key) as a string.") }
+            guard empty || !text.isEmpty else { throw CardReadError.invalid("\(label): \(key) can't be empty.") }
             try AgentInput.check(text, field: "\(label).\(key)", multiline: true, limit: AgentInput.document)
             return text
         }
         func keys(_ allowed: Set<String>) throws {
             guard Set(object.keys) == allowed.union(["op"]) else {
-                throw MeetReadError.invalid("\(label): op \(op) takes exactly \(allowed.sorted().joined(separator: ", ")).")
+                throw CardReadError.invalid("\(label): op \(op) takes exactly \(allowed.sorted().joined(separator: ", ")).")
             }
         }
         switch op {
@@ -94,7 +94,7 @@ public enum DocumentPatchOperation: Equatable, Sendable {
         case "append":
             try keys(["text"]); self = .append(try string("text"))
         default:
-            throw MeetReadError.invalid("\(label): unknown op. Use \(Self.names.joined(separator: ", ")).")
+            throw CardReadError.invalid("\(label): unknown op. Use \(Self.names.joined(separator: ", ")).")
         }
     }
 }
@@ -123,25 +123,25 @@ struct DocumentSave: Sendable {
     init(_ args: [String: Any], isEmojiRenderable: (String) -> Bool = EmojiGlyphs.isRenderable) throws {
         func string(_ key: String) throws -> String? {
             guard let value = args[key] else { return nil }
-            guard let text = value as? String else { throw MeetReadError.invalid("Pass \(key) as a string; null is invalid.") }
+            guard let text = value as? String else { throw CardReadError.invalid("Pass \(key) as a string; null is invalid.") }
             return text
         }
         func references(_ key: String) throws -> [String] {
             guard let value = args[key] else { return [] }
             guard let items = value as? [Any], !items.isEmpty, items.count <= Self.maximumMeetings,
                   let strings = items as? [String], strings.allSatisfy({ !$0.isEmpty }) else {
-                throw MeetReadError.invalid("Pass \(key) as an array of 1 to \(Self.maximumMeetings) meeting ids or exact titles.")
+                throw CardReadError.invalid("Pass \(key) as an array of 1 to \(Self.maximumMeetings) meeting ids or exact titles.")
             }
             return strings
         }
         if let raw = try string("id") {
-            guard let id = UUID(uuidString: raw) else { throw MeetReadError.invalid("Pass id: the document id (UUID) from list_documents or get_meeting documents.") }
+            guard let id = UUID(uuidString: raw) else { throw CardReadError.invalid("Pass id: the document id (UUID) from list_documents or get_meeting documents.") }
             self.id = id
         } else { id = nil }
         meeting = try string("meeting")
         title = try string("title").map { try CardTextLimit.validate($0, field: "title") }
         if title?.isEmpty == true {
-            throw MeetReadError.invalid("title is blank. Pass a document title: one line, at most \(CardTextLimit.maximum) characters.")
+            throw CardReadError.invalid("title is blank. Pass a document title: one line, at most \(CardTextLimit.maximum) characters.")
         }
         icon = try MeetingCardUpdate.icon(try string("icon"), color: try string("iconColor"), isEmojiRenderable: isEmojiRenderable)
         let content = try string("content")
@@ -149,7 +149,7 @@ struct DocumentSave: Sendable {
         var operations: [DocumentPatchOperation]?
         if let value = args["patch"] {
             guard let items = value as? [Any], !items.isEmpty, items.count <= DocumentPatchOperation.maximumCount else {
-                throw MeetReadError.invalid("Pass patch as an array of 1 to \(DocumentPatchOperation.maximumCount) operations.")
+                throw CardReadError.invalid("Pass patch as an array of 1 to \(DocumentPatchOperation.maximumCount) operations.")
             }
             operations = try items.enumerated().map { try DocumentPatchOperation(json: $1, index: $0) }
         }
@@ -157,33 +157,33 @@ struct DocumentSave: Sendable {
             guard let number = value as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
                   number.doubleValue.rounded(.towardZero) == number.doubleValue, number.doubleValue >= 1,
                   number.doubleValue < 9e15 else {
-                throw MeetReadError.invalid("Pass revision: the whole number from get_document.")
+                throw CardReadError.invalid("Pass revision: the whole number from get_document.")
             }
             revision = number.int64Value
         } else { revision = nil }
         addMeetings = try references("addMeetings")
         removeMeetings = try references("removeMeetings")
         guard content == nil || operations == nil else {
-            throw MeetReadError.invalid("Pass content (the whole text) or patch (pieces), not both.")
+            throw CardReadError.invalid("Pass content (the whole text) or patch (pieces), not both.")
         }
         body = content.map(Body.content) ?? operations.map(Body.patch) ?? .unchanged
         if id == nil {
             guard let meeting, !meeting.isEmpty, title != nil else {
-                throw MeetReadError.invalid("To create pass meeting and title (optionally content and icon); to edit pass the document id.")
+                throw CardReadError.invalid("To create pass meeting and title (optionally content and icon); to edit pass the document id.")
             }
             guard operations == nil, revision == nil, addMeetings.isEmpty, removeMeetings.isEmpty else {
-                throw MeetReadError.invalid("A create takes no patch, revision, addMeetings or removeMeetings: create the document, then edit it by id.")
+                throw CardReadError.invalid("A create takes no patch, revision, addMeetings or removeMeetings: create the document, then edit it by id.")
             }
         } else {
-            guard meeting == nil else { throw MeetReadError.invalid("An edit by id takes no meeting: change meetings with addMeetings and removeMeetings.") }
+            guard meeting == nil else { throw CardReadError.invalid("An edit by id takes no meeting: change meetings with addMeetings and removeMeetings.") }
             if body != .unchanged, revision == nil {
-                throw MeetReadError.invalid("content and patch need the revision from get_document.")
+                throw CardReadError.invalid("content and patch need the revision from get_document.")
             }
             if body == .unchanged, revision != nil {
-                throw MeetReadError.invalid("Pass revision only with content or patch.")
+                throw CardReadError.invalid("Pass revision only with content or patch.")
             }
             guard title != nil || icon != nil || body != .unchanged || !addMeetings.isEmpty || !removeMeetings.isEmpty else {
-                throw MeetReadError.invalid("Pass at least one change: title, icon, content, patch, addMeetings or removeMeetings.")
+                throw CardReadError.invalid("Pass at least one change: title, icon, content, patch, addMeetings or removeMeetings.")
             }
         }
     }
@@ -349,18 +349,18 @@ enum DocumentPatch {
 
 /// What a save will change, computed against one stored state of the document.
 struct DocumentSavePlan {
-    let document: MeetDocument
+    let document: MeetingDocument
     /// Nil when the body stays as it is.
     let change: DocumentTextChange?
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Read-only: checks the document, revision and patch against the stored body.
     static func planDocumentSave(_ save: DocumentSave, in db: Database) throws -> DocumentSavePlan {
         guard let id = save.id, let document = try document(id, in: db) else { throw DocumentError.notFound }
         // A revision the document never had is a wrong value, not a conflict.
         if let revision = save.revision, revision > document.revision {
-            throw MeetReadError.invalid("revision \(revision) does not exist: the document is at revision \(document.revision). Pass the revision you read with get_document.")
+            throw CardReadError.invalid("revision \(revision) does not exist: the document is at revision \(document.revision). Pass the revision you read with get_document.")
         }
         switch save.body {
         case .unchanged:
@@ -388,8 +388,8 @@ extension MeetDatabase {
     /// One transaction: body (revision + 1 and a version, only when it changes),
     /// title, icon and meetings (no revision change). The plan must still match
     /// the stored document; `live` events are stored first, as for links.
-    static func commitDocumentSave(_ save: DocumentSave, plan: DocumentSavePlan, live: [MeetMeeting], profileColor: NoteTileColor,
-                                   timeZone: TimeZone, at date: Date, in db: Database) throws -> MeetDocument {
+    static func commitDocumentSave(_ save: DocumentSave, plan: DocumentSavePlan, live: [CalendarMeeting], profileColor: NoteTileColor,
+                                   timeZone: TimeZone, at date: Date, in db: Database) throws -> MeetingDocument {
         guard let id = save.id, let current = try document(id, in: db) else { throw DocumentError.notFound }
         guard current.revision == plan.document.revision, current.body == plan.document.body else { throw DocumentEditError.conflict }
         let stamp = timestamp(date)

@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-import WhisprCapture
-import WhisprMeetings
+import SinceCapture
+import SinceMeetings
 
 /// Core Audio numbers are valid only for this snapshot. Persist UIDs in the Meet domain.
 struct RecordingDevices: Sendable, Equatable {

@@ -1,6 +1,6 @@
 import Accelerate
 import Foundation
-import WhisprCore
+import SinceCore
 
 package struct EchoProbe: Sendable {
     package enum Verdict: String, Sendable { case stable = "устойчив", unstable = "неустойчив", missing = "не измерено" }

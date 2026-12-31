@@ -1,10 +1,10 @@
 import Foundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 private actor ContinueCall: MeetingCapture {
     let writer: MeetingRecorder
@@ -30,7 +30,7 @@ private actor ContinueCall: MeetingCapture {
     nonisolated private static let words = [("Alpha", "Apple"), ("Bravo", "Banana"), ("Charlie", "Cherry")]
 
     struct Rig {
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let controller: MeetingRecording
         let work: Task<Void, Never>
@@ -50,8 +50,8 @@ private actor ContinueCall: MeetingCapture {
 
     /// One recording, then a «Continue» after each of `gaps` seconds, joined and processed as in Meet.
     private func rig(gaps: [TimeInterval]) async throws -> Rig {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let settings = RecordingSettings(root: root, preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
                                          models: SpeechModels(inspect: { [] }, prepare: { _ in }))
         let devices = RecordingDevices(microphones: [.init(id: 8, uid: "fixture", name: "Fixture")], outputs: [],
@@ -314,7 +314,7 @@ private actor ContinueCall: MeetingCapture {
         do {
             _ = try await rig.controller.editRecording(rig.id, .split(at: 5_000_000))
             XCTFail("A split during the join must be refused")
-        } catch MeetReadError.invalid(let reason) {
+        } catch CardReadError.invalid(let reason) {
             XCTAssertEqual(reason, MeetingRecording.processingReason)
         }
         XCTAssertEqual(try rig.db.notes().filter { $0.plaudID.hasPrefix(RecordingNote.prefix) }.count, 1)
@@ -322,7 +322,7 @@ private actor ContinueCall: MeetingCapture {
         let locks = try await rig.db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingEditLocks") }
         XCTAssertEqual(locks, 0)
 
-        let note = MeetNoteSummary(id: rig.card, plaudID: RecordingNote.source(rig.id), title: "Call", plaudTitle: "Call",
+        let note = NoteRow(id: rig.card, plaudID: RecordingNote.source(rig.id), title: "Call", plaudTitle: "Call",
                                    manualTitle: nil, start: "2026-12-17T11:30:00Z", durationSeconds: 1, transcriptStatus: .ready)
         let facts = RecordingEditSource(durationUS: 8_000_000, firstWordUS: 0, lastWordUS: 6_000_000,
                                         voiceReference: false, ready: true, audioOnDisk: true)
@@ -335,7 +335,7 @@ private actor ContinueCall: MeetingCapture {
 
     func testWindowShowsTheRecordingTimeOfAContinuedRecording() async throws {
         let rig = try await rig(gaps: [1200])
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: rig.controller)
         model.selectedID = rig.card
         try await wait { model.selectedNote?.recording?.recordingID == rig.id }

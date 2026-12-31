@@ -16,7 +16,7 @@ import GRDB
         }
     }
 
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private let now: @Sendable () -> Date
     private var context: Context
     /// People cards (records, photo flag): cheap, always observed for feed avatars and pickers.
@@ -46,7 +46,7 @@ import GRDB
     public private(set) var observationError: String?
     public var onChange: (() -> Void)?
 
-    public init(database: MeetDatabase, context: Context = Context(), now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(database: AppDatabase, context: Context = Context(), now: @escaping @Sendable () -> Date = { Date() }) {
         self.database = database; self.context = context; self.now = now
         startObservation()
         prefetchCounts()
@@ -143,7 +143,7 @@ import GRDB
     private func startObservation() {
         // Cards only: counting meetings resolves every card, which on each database
         // write cost ~0.5 s per 130 meetings before dates were parsed once.
-        peopleObservation = ObservedRegion.observation(ObservedRegion.people) { try MeetDatabase.allPeople(in: $0) }.removeDuplicates()
+        peopleObservation = ObservedRegion.observation(ObservedRegion.people) { try AppDatabase.allPeople(in: $0) }.removeDuplicates()
             .start(in: database.writer, scheduling: .immediate, onError: { [weak self] in self?.failed($0) }) { [weak self] list in
                 self?.receive(list)
             }
@@ -191,7 +191,7 @@ import GRDB
         countsPrefetch?.cancel()
         countsPrefetch = Task { [weak self] in
             let list = try? await database.writer.read { db in
-                try MeetDatabase.peopleSummaries(in: db, now: now(), disabledIDs: context.disabledIDs,
+                try AppDatabase.peopleSummaries(in: db, now: now(), disabledIDs: context.disabledIDs,
                                                  firstLaunch: context.firstLaunch, timeZone: context.timeZone)
             }
             guard !Task.isCancelled, let self, let list, self.countsObservation == nil, self.context == context else { return }
@@ -223,7 +223,7 @@ import GRDB
     private func loadPhotos(_ stamps: [UUID: String]) {
         let database = database, ids = Array(stamps.keys)
         Task { [weak self] in
-            guard let images = try? await database.writer.read({ try MeetDatabase.personPhotos(ids, in: $0) }), let self else { return }
+            guard let images = try? await database.writer.read({ try AppDatabase.personPhotos(ids, in: $0) }), let self else { return }
             var changed = false
             for (id, image) in images where self.records[id]?.updatedAt == stamps[id] {
                 self.photos[id] = (stamps[id]!, image); changed = true

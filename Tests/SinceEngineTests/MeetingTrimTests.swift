@@ -2,9 +2,9 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 struct MeetingTrimTests {
     let files = FileManager.default
@@ -135,7 +135,7 @@ struct MeetingTrimTests {
         #expect(try await store.analysisInputs(key).1[1].span.endUS == 125_000)
         let op = UUID()
         _ = try await store.restorePiece(middle, to: id, operation: op, now: deadline)
-        try await store.finishSplit(op, meetCommitted: true)
+        try await store.finishSplit(op, appCommitted: true)
         let end: Int64 = expireTail ? 150_000 : 180_000
         #expect(try await store.analysisInputs(key).1[1].span.endUS == end)
         #expect(try await store.sourceTurns(key)[1].span.endUS == end)
@@ -218,7 +218,7 @@ struct MeetingTrimTests {
         let id = key.meetingID
         let operation = UUID()
         let trim = try await store.trimRecording(id, .before, at: 100_000, operation: operation, now: now)
-        try await store.finishSplit(operation, meetCommitted: true)
+        try await store.finishSplit(operation, appCommitted: true)
         try await check(store, key, [1, 2, 3, 4, 5])
         #expect(try await store.transcript(key).first?.span.startUS == 0)
         #expect(try await store.closedMeetingIDs() == [id])
@@ -233,7 +233,7 @@ struct MeetingTrimTests {
         #expect(pieces.map(\.id) == [trim.meetingID])
         #expect(pieces.first?.ranges == [Span(0, 100_000)!])
         let tail = try await store.trimRecording(id, .after, at: 380_000, operation: UUID(), now: now)
-        try await store.finishSplit(tail.operation, meetCommitted: true)
+        try await store.finishSplit(tail.operation, appCommitted: true)
         #expect(try await store.analysisInputs(key).1.last?.text == tokens[4])
         #expect(try await store.recording(id).durationUS == 380_000)
         try await store.close()
@@ -243,14 +243,14 @@ struct MeetingTrimTests {
 extension MeetingTrimTests {
     func trim(_ store: MeetingStore, _ id: UUID, _ edge: TrimEdge, _ us: Int64, offset: Double = 0) async throws -> UUID {
         let result = try await store.trimRecording(id, edge, at: us, operation: UUID(), now: now.addingTimeInterval(offset))
-        try await store.finishSplit(result.operation, meetCommitted: true)
+        try await store.finishSplit(result.operation, appCommitted: true)
         return result.meetingID
     }
 
     func restore(_ store: MeetingStore, _ meeting: UUID, _ piece: UUID) async throws {
         let operation = UUID()
         _ = try await store.restorePiece(piece, to: meeting, operation: operation, now: now.addingTimeInterval(100))
-        try await store.finishSplit(operation, meetCommitted: true)
+        try await store.finishSplit(operation, appCommitted: true)
     }
 
     @Test(arguments: [false, true])
@@ -501,7 +501,7 @@ extension MeetingTrimTests {
         store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         #expect(try await store.pendingSplit()?.kind == .before)
         #expect(before.allSatisfy { files.fileExists(atPath: $0.path) })
-        try await store.finishSplit(trimOp.operation, meetCommitted: false)
+        try await store.finishSplit(trimOp.operation, appCommitted: false)
         try await check(store, key, [0, 1, 2, 3, 4, 5])
         #expect(!files.fileExists(atPath: store.disk.pieceFolder(id, trimOp.meetingID).path))
         let tail = try await trim(store, id, .after, 300_000)
@@ -510,7 +510,7 @@ extension MeetingTrimTests {
         store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         #expect(try await store.pendingSplit()?.kind == .restore)
         try await check(store, key, [0, 1, 2, 3, 4, 5])
-        try await store.finishSplit(op.operation, meetCommitted: false)
+        try await store.finishSplit(op.operation, appCommitted: false)
         try await check(store, key, [0, 1, 2])
         try await restore(store, id, tail)
         try await check(store, key, [0, 1, 2, 3, 4, 5])
@@ -634,7 +634,7 @@ extension MeetingTrimTests {
         let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         let operation = try await store.trimRecording(id, .before, at: 100_000, operation: UUID(),
                                                       now: Date().addingTimeInterval(-30 * 86_400))
-        try await store.finishSplit(operation.operation, meetCommitted: true)
+        try await store.finishSplit(operation.operation, appCommitted: true)
         try await waitForTestEvent("trim deadline and WAL cleanup") {
             try await store.disk.db.read { db in
                 try Int.fetchOne(db, sql: "SELECT 1 FROM cutPieces UNION ALL SELECT 1 FROM splitJournal") == nil
@@ -763,21 +763,21 @@ extension MeetingTrimTests {
         // Other meetings can restore, reject/roll back a trim, trim, split, and append while pieceA1 is pending.
         let restoreOp = UUID()
         _ = try await store.restorePiece(pieceC1, to: idC, operation: restoreOp, now: due)
-        try await store.finishSplit(restoreOp, meetCommitted: true)
+        try await store.finishSplit(restoreOp, appCommitted: true)
         #expect(try await store.cutPieces(idC, now: due).isEmpty)
 
         let rejectedOp = UUID()
         _ = try await store.trimRecording(idC, .before, at: 100_000, operation: rejectedOp, now: due)
-        try await store.finishSplit(rejectedOp, meetCommitted: false)
+        try await store.finishSplit(rejectedOp, appCommitted: false)
 
         let trimC = try await store.trimRecording(idC, .after, at: 500_000, operation: UUID(), now: due)
-        try await store.finishSplit(trimC.operation, meetCommitted: true)
+        try await store.finishSplit(trimC.operation, appCommitted: true)
         #expect(try await store.recording(idC).durationUS == 500_000)
 
         let secondC = UUID()
         let splitOp = UUID()
         _ = try await store.splitRecording(idC, at: 200_000, into: secondC, operation: splitOp)
-        try await store.finishSplit(splitOp, meetCommitted: true)
+        try await store.finishSplit(splitOp, appCommitted: true)
         #expect(try await store.analysisInputs(keyC).1.map(\.text) == ["charlie0", "charlie1"])
         let secondCKey = try await store.analysisRun(for: secondC).key
         #expect(try await store.analysisInputs(secondCKey).1.map(\.text) == ["charlie2", "charlie3", "charlie4"])
@@ -819,7 +819,7 @@ extension MeetingTrimTests {
         // Once expiry completes, meetingA is unblocked and its surviving sibling piece restores cleanly.
         let restoreA2 = UUID()
         _ = try await store.restorePiece(pieceA2, to: idA, operation: restoreA2, now: due)
-        try await store.finishSplit(restoreA2, meetCommitted: true)
+        try await store.finishSplit(restoreA2, appCommitted: true)
         #expect(try await store.analysisInputs(keyA).1.map(\.text) == ["alpha1", "alpha2", "alpha3", "alpha4", "alpha5"])
         try await store.close()
     }
@@ -937,11 +937,11 @@ extension MeetingTrimTests {
         _ = try await store.splitRecording(idC, at: 300_000, into: idD, operation: splitOp)
         failSplitCleanup.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(splitOp, meetCommitted: true)
+            try await store.finishSplit(splitOp, appCommitted: true)
         }
 
         let pending = try #require(try await store.pendingSplit())
-        #expect(pending.kind == .split && pending.operation == splitOp && pending.source == idC && pending.meetingID == idD && pending.meetCommitted)
+        #expect(pending.kind == .split && pending.operation == splitOp && pending.source == idC && pending.meetingID == idD && pending.appCommitted)
 
         // While C->D cleanup fails, library-wide and meeting checks see the 'done' conflict.
         await #expect(throws: MeetingAudioError.busy) { try await store.requireNoPendingSplit() }
@@ -971,7 +971,7 @@ extension MeetingTrimTests {
 
         let splitOp2 = UUID()
         _ = try await store.splitRecording(idD, at: 150_000, into: idD2, operation: splitOp2)
-        try await store.finishSplit(splitOp2, meetCommitted: true)
+        try await store.finishSplit(splitOp2, appCommitted: true)
         try await store.deleteMeeting(idC)
         try await store.deleteMeeting(idD)
         try await store.deleteMeeting(idD2)
@@ -999,33 +999,33 @@ extension MeetingTrimTests {
         let trimBeforeOp = UUID()
         let trimBefore = try await store.trimRecording(id, .before, at: 100_000, operation: trimBeforeOp, now: now)
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
-        try await store.finishSplit(trimBeforeOp, meetCommitted: true)
+        try await store.finishSplit(trimBeforeOp, appCommitted: true)
         let pieceBefore = trimBefore.meetingID
 
         // Unfinished trim (.after) on the same meeting rejects backup reads.
         let trimAfterOp = UUID()
         _ = try await store.trimRecording(id, .after, at: 400_000, operation: trimAfterOp, now: now)
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
-        try await store.finishSplit(trimAfterOp, meetCommitted: false)
+        try await store.finishSplit(trimAfterOp, appCommitted: false)
 
         // Unfinished restore on the same meeting rejects backup reads.
         let restoreOp = UUID()
         _ = try await store.restorePiece(pieceBefore, to: id, operation: restoreOp, now: now)
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
-        try await store.finishSplit(restoreOp, meetCommitted: true)
+        try await store.finishSplit(restoreOp, appCommitted: true)
 
         // Unfinished split on the same meeting rejects backup reads.
         let second = UUID(), splitOp = UUID()
         let splitEdit = try await store.splitRecording(id, at: 300_000, into: second, operation: splitOp)
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(second, now: now) }
-        try await store.finishSplit(splitOp, meetCommitted: true)
+        try await store.finishSplit(splitOp, appCommitted: true)
 
         // Unfinished merge on the same meeting rejects backup reads.
         let mergeOp = UUID()
         _ = try await store.mergeRecording(id, second, people: splitEdit.people, operation: mergeOp, now: now)
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(id, now: now) }
-        try await store.finishSplit(mergeOp, meetCommitted: true)
+        try await store.finishSplit(mergeOp, appCommitted: true)
 
         let backup = try #require(try await store.backupTranscriptEntries(id, now: now))
         let backupText = backup.entries.map(\.turn.text).joined(separator: " ")

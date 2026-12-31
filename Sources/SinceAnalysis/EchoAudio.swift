@@ -1,8 +1,8 @@
 @preconcurrency import AVFoundation
 @preconcurrency import FluidAudio
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// Two 16 kHz derivatives with frame zero at meeting time zero. All writes belong to the command.
 package struct EchoAudio: Sendable {

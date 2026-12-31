@@ -1,20 +1,20 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class AgentProtocolTests: XCTestCase {
-    private func response(_ server: MeetMCPServer, _ request: [String: Any]) throws -> [String: Any] {
+    private func response(_ server: MCPServer, _ request: [String: Any]) throws -> [String: Any] {
         let wire = try XCTUnwrap(server.handle(MCPJSON.string(request)))
         XCTAssertFalse(wire.contains("\n"))
         return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
     }
     func testInitializeToolsCallPingErrorsAndNotificationsOnSameServer() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("protocol", "2026-11-09T08:00:00"), transcript: "local text"))
-        let server = MeetMCPServer(database: db)
+        let server = MCPServer(database: db)
         let initialize = try response(server, ["jsonrpc": "2.0", "id": "init", "method": "initialize", "params": ["protocolVersion": "2025-03-26"]])
         let initResult = try XCTUnwrap(initialize["result"] as? [String: Any])
         XCTAssertEqual(initResult["protocolVersion"] as? String, "2025-03-26")
-        XCTAssertEqual(initResult["instructions"] as? String, MeetMCPServer.instructions)
+        XCTAssertEqual(initResult["instructions"] as? String, MCPServer.instructions)
         XCTAssertEqual(initialize["id"] as? String, "init")
         let toolsResult = try response(server, ["jsonrpc": "2.0", "id": 2, "method": "tools/list"])
         let tools = try XCTUnwrap((toolsResult["result"] as? [String: Any])?["tools"] as? [[String: Any]])
@@ -49,14 +49,14 @@ final class AgentProtocolTests: XCTestCase {
         XCTAssertNotNil(server.handle(#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#))
     }
     func testInstructionsPutRoutingAndClosedAppReadInFirst512Scalars() {
-        let instructions = MeetMCPServer.instructions
+        let instructions = MCPServer.instructions
         let first = String(String.UnicodeScalarView(instructions.unicodeScalars.prefix(512)))
         for text in ["list_meetings", "get_meeting", "get_transcript", "even when Since is closed", "save_notes", "save_summary", "upcoming require running Since", "Notes are append-only", "never replaces owner text", "already_added", "Summary is replaced entirely"] { XCTAssertTrue(first.contains(text), text) }
         XCTAssertLessThanOrEqual(instructions.unicodeScalars.count, 4096)
     }
     func testInitializationDoesNotNeedDatabaseAndMissingDatabaseToolGivesAction() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString).appendingPathComponent("meet.sqlite")
-        let server = MeetMCPServer(url: url)
+        let server = MCPServer(url: url)
         XCTAssertNotNil(try response(server, ["jsonrpc": "2.0", "id": 1, "method": "initialize"])["result"])
         let result = try response(server, ["jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": ["name": "list_meetings"]])
         let tool = try XCTUnwrap(result["result"] as? [String: Any])

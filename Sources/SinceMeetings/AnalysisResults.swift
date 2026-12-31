@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 package struct CleanedMicrophone: Sendable {
     package let words: [TimedWord]

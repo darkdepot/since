@@ -69,7 +69,7 @@ public enum OwnerNameDefault {
 
 // MARK: - Storage
 
-extension MeetDatabase {
+extension AppDatabase {
     static func registerOwnerProfileMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v18-owner-profile") { db in
             // Forward only: one row, filled at first launch from run-time sources.
@@ -150,7 +150,7 @@ extension MeetDatabase {
     public private(set) var profile: OwnerProfile
     public private(set) var image: NSImage?
     public private(set) var editError: String?
-    @ObservationIgnored private var database: MeetDatabase?
+    @ObservationIgnored private var database: AppDatabase?
     @ObservationIgnored private var observation: AnyDatabaseCancellable?
     @ObservationIgnored private var calendarName: String?
     @ObservationIgnored private let contactsName: (@Sendable () -> String?)?
@@ -170,10 +170,10 @@ extension MeetDatabase {
         let name = profile.name.trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty ? "You" : name
     }
-    public var initials: String { MeetInitials.of(displayName) }
+    public var initials: String { NameInitials.of(displayName) }
     public var hasPhoto: Bool { profile.photo != nil }
 
-    public func attachDatabase(_ database: MeetDatabase?) {
+    public func attachDatabase(_ database: AppDatabase?) {
         guard let database, self.database !== database else { return }
         self.database = database
         observation = database.observeOwnerProfile(onError: { [weak self] in self?.editError = $0.localizedDescription }) { [weak self] in
@@ -227,23 +227,23 @@ extension MeetDatabase {
     private func apply(_ next: OwnerProfile) {
         if next.photo != profile.photo || (image == nil && next.photo != nil) { image = next.photo.flatMap(NSImage.init(data:)) }
         profile = next
-        MeetOwner.setName(next.name)
+        OwnerContext.setName(next.name)
     }
 }
 
 /// The owner's name for code without the model (speaker tones in feed and transcript rows).
-enum MeetOwner {
+enum OwnerContext {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var current = ""
     static var name: String { lock.withLock { current } }
     static func setName(_ name: String) { lock.withLock { current = name } }
 }
 
-private struct MeetOwnerKey: EnvironmentKey { static let defaultValue: OwnerProfileModel? = nil }
+private struct OwnerContextKey: EnvironmentKey { static let defaultValue: OwnerProfileModel? = nil }
 extension EnvironmentValues {
     /// The window's owner profile: «You» avatars show its photo.
-    var meetOwner: OwnerProfileModel? {
-        get { self[MeetOwnerKey.self] }
-        set { self[MeetOwnerKey.self] = newValue }
+    var ownerContext: OwnerProfileModel? {
+        get { self[OwnerContextKey.self] }
+        set { self[OwnerContextKey.self] = newValue }
     }
 }

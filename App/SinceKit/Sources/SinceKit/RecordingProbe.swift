@@ -1,12 +1,12 @@
 #if DEBUG
 import Foundation
-import WhisprAnalysis
-import WhisprCapture
-import WhisprCore
-import WhisprMeetings
+import SinceAnalysis
+import SinceCapture
+import SinceCore
+import SinceMeetings
 
 /// Dev-only entry before the normal app session, calendar and Plaud sync.
-public struct MeetRecordingProbe {
+public struct RecordingProbe {
     public static let commands = ["--whispr-pair", "--whispr-reference", "--whispr-load"]
 
     enum Failure: String, Error {
@@ -33,7 +33,7 @@ public struct MeetRecordingProbe {
 
     public static func run(_ command: String, id: UUID) async -> Int32 {
         do {
-            let data = MeetApplication.dataDirectory
+            let data = AppIdentity.dataDirectory
             let root = try directory(for: id, bundleID: Bundle.main.bundleIdentifier, data: data)
             let fm = FileManager.default
             switch command {
@@ -59,7 +59,7 @@ public struct MeetRecordingProbe {
             }
             let kit = ModelKit(root: data.appending(path: "Whispr"))
             guard try await kit.readiness().allSatisfy(\.isReady) else { throw Failure.modelsUnavailable }
-            let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+            let store = try await MeetingStore.open(in: EngineDirectory(root: root))
             let probe = Self(directory: root, store: store, queue: ProcessingQueue(store: store, kit: kit))
             do {
                 if command == "--whispr-pair" {
@@ -312,7 +312,7 @@ public struct MeetRecordingProbe {
     /// Single Dev recording under external load: allows reasoned partial losses, handles
     /// closeTimedOut by waiting for background save, then reopens the catalog from disk.
     private static func runLoadProbe(in root: URL) async throws {
-        let localDir = try LocalCallsDirectory(root: root)
+        let localDir = try EngineDirectory(root: root)
         let (meetingID, stopOutcome, closeTimedOut, backgroundCompleted) = try await recordOneUnderLoad(in: root, localDir: localDir)
         let reopened = try await MeetingStore.open(in: localDir)
         do {
@@ -333,7 +333,7 @@ public struct MeetRecordingProbe {
 
     private static func recordOneUnderLoad(
         in root: URL,
-        localDir: LocalCallsDirectory
+        localDir: EngineDirectory
     ) async throws -> (UUID, String, Bool, Bool) {
         let store = try await MeetingStore.open(in: localDir)
         let recording: CallRecording

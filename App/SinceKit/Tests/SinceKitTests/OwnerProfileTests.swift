@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 import PDFKit
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 /// Owner profile (Settings › Profile): run-time default name,
 /// storage, the owner's name in promises and «You» avatars, get_profile, renders.
@@ -28,7 +28,7 @@ import SwiftUI
     }
 
     func testAccountNameIsReplacedByTheCalendarNameAndOwnerEditsStay() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let profile = OwnerProfileModel(contactsName: { nil }, accountName: { "Office" })
         profile.attachDatabase(db)
         XCTAssertEqual(profile.profile.name, "Office")
@@ -40,8 +40,8 @@ import SwiftUI
         XCTAssertEqual(profile.profile.name, "Nora Quill")
         XCTAssertEqual(promises.ownerName, "Nora Quill", "promises no longer show the Mac account name")
         XCTAssertEqual(promises.ownerInitials, "NQ")
-        XCTAssertEqual(MeetAvatarTone.speaker("Nora Quill"), .self, "own transcript lines use the profile name")
-        XCTAssertNotEqual(MeetAvatarTone.speaker("Office"), .self)
+        XCTAssertEqual(DSAvatarTone.speaker("Nora Quill"), .self, "own transcript lines use the profile name")
+        XCTAssertNotEqual(DSAvatarTone.speaker("Office"), .self)
 
         profile.setName("  Nora Q.  ")
         XCTAssertEqual(profile.profile.name, "Nora Q.")
@@ -54,22 +54,22 @@ import SwiftUI
         let next = OwnerProfileModel(contactsName: { "Contact Card" }, accountName: { "Office" })
         next.attachDatabase(db)
         XCTAssertEqual(next.profile.name, "Nora Q.")
-        MeetOwner.setName("")
+        OwnerContext.setName("")
     }
 
     func testContactsNameWinsOverTheCalendarAtFirstLaunch() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let profile = OwnerProfileModel(contactsName: { "Nora Quill" }, accountName: { "Office" })
         profile.attachDatabase(db)
         await profile.contactsLookup?.value
         XCTAssertEqual(profile.profile.name, "Nora Quill")
         profile.offerCalendar([event("1", ownerName: "N. Quill")])
         XCTAssertEqual(profile.profile.name, "Nora Quill")
-        MeetOwner.setName("")
+        OwnerContext.setName("")
     }
 
     func testPhotoAndEmailsComeFromTheDatabase() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await db.writer.write { db in
             for email in ["b@example.com", "a@example.org"] { try db.execute(sql: "INSERT INTO ownerEmails(email) VALUES (?)", arguments: [email]) }
         }
@@ -83,12 +83,12 @@ import SwiftUI
         XCTAssertEqual(try db.ownerProfile().photo.map { Array($0.prefix(2)) }, [0xFF, 0xD8], "stored as a shrunk JPEG")
         profile.setPhoto(nil)
         XCTAssertFalse(profile.hasPhoto); XCTAssertNil(profile.image)
-        MeetOwner.setName("")
+        OwnerContext.setName("")
     }
 
     func testMigrationIsForwardAndHoldsOneRow() throws {
-        XCTAssertTrue(MeetDatabase.migrator.migrations.contains("v18-owner-profile"))
-        let db = try MeetDatabase(url: nil)
+        XCTAssertTrue(AppDatabase.migrator.migrations.contains("v18-owner-profile"))
+        let db = try AppDatabase(url: nil)
         XCTAssertEqual(try db.ownerProfile(), OwnerProfile())
         try db.setOwnerName("Nora Quill")
         try db.setOwnerPhoto(nil)
@@ -99,8 +99,8 @@ import SwiftUI
     // MARK: MCP
 
     func testGetProfileIsReadOnlyAndNamesTheOwner() throws {
-        let db = try MeetDatabase(url: nil)
-        let server = MeetMCPServer(database: db, now: Date.init, timeZone: .gmt,
+        let db = try AppDatabase(url: nil)
+        let server = MCPServer(database: db, now: Date.init, timeZone: .gmt,
                                    socketDirectory: FileManager.default.temporaryDirectory.appendingPathComponent("gp-" + UUID().uuidString.prefix(8)))
         var result = try server.call("get_profile", [:])
         XCTAssertNil(result["name"]); XCTAssertEqual(result["emails"] as? [String], []); XCTAssertEqual(result["hasPhoto"] as? Bool, false)
@@ -110,11 +110,11 @@ import SwiftUI
         XCTAssertEqual(result["name"] as? String, "Nora Quill")
         XCTAssertEqual(result["emails"] as? [String], ["nora@example.com"])
         XCTAssertThrowsError(try server.call("get_profile", ["name": "Other"]))
-        let tool = try XCTUnwrap(MeetMCPServer.tools.first { $0["name"] as? String == "get_profile" })
+        let tool = try XCTUnwrap(MCPServer.tools.first { $0["name"] as? String == "get_profile" })
         XCTAssertEqual((tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, true)
-        XCTAssertFalse(MeetMCPServer.tools.contains { ($0["name"] as? String)?.contains("save_profile") == true })
-        XCTAssertTrue(MeetMCPServer.instructions.contains("get_profile"))
-        XCTAssertLessThanOrEqual(MeetMCPServer.instructions.unicodeScalars.count, 4096 - 300)
+        XCTAssertFalse(MCPServer.tools.contains { ($0["name"] as? String)?.contains("save_profile") == true })
+        XCTAssertTrue(MCPServer.instructions.contains("get_profile"))
+        XCTAssertLessThanOrEqual(MCPServer.instructions.unicodeScalars.count, 4096 - 300)
     }
 
     // MARK: Screen
@@ -122,8 +122,8 @@ import SwiftUI
     func testSettingsProfileRendersInBothThemes() throws {
         let profile = OwnerProfileModel(profile: OwnerProfile(name: "Nora Quill", emails: ["nora@example.com", "nora@example.org"]),
                                         contactsName: { nil }, accountName: { "" })
-        XCTAssertEqual(MeetSettingsSection.allCases.first, .profile)
-        XCTAssertEqual(MeetSettingsSection.profile.lucide, "user")
+        XCTAssertEqual(DSSettingsSection.allCases.first, .profile)
+        XCTAssertEqual(DSSettingsSection.profile.lucide, "user")
         let text = try renderedText(ProfileScreen(profile: profile).frame(width: 700))
         for expected in ["Profile", "Photo", "Shown next to your promises, comments and meetings", "Change photo", "Name",
                          "How Since and your agent call you", "Nora Quill", "Emails",
@@ -134,16 +134,16 @@ import SwiftUI
         XCTAssertTrue(empty.contains("Add your name") && empty.contains("None yet"), empty)
 
         // Wonder 6p: 700 pt pane, card rows 20 pt in, avatar 48, button 36 at the right edge.
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             let root = ProfileScreen(profile: profile).frame(width: 700, alignment: .topLeading)
-                .environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
+                .environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
             var frames: [String: CGRect] = [:]
-            let probe = root.overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            let probe = root.overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     Color.clear.onAppear { for (key, anchor) in anchors { frames[key] = proxy[anchor] } }
                 }
-            }.frame(width: 700, height: 420, alignment: .topLeading).background(MeetColor.bgMain.color)
+            }.frame(width: 700, height: 420, alignment: .topLeading).background(DSColor.bgMain.color)
             let host = NSHostingView(rootView: probe)
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             host.frame = NSRect(x: 0, y: 0, width: 700, height: 420)
@@ -172,8 +172,8 @@ import SwiftUI
         let profile = OwnerProfileModel(profile: OwnerProfile(name: "Nora Quill", photo: try PersonPhoto.jpeg(Self.png(color: .systemRed))),
                                         contactsName: { nil }, accountName: { "" })
         XCTAssertNotNil(profile.image)
-        for view in [AnyView(MeetPromiseSelfAvatar(initials: "NQ", size: 40)), AnyView(MeetAvatar(initials: "NQ", tone: .self, size: 40))] {
-            let host = NSHostingView(rootView: view.environment(\.meetOwner, profile).frame(width: 40, height: 40))
+        for view in [AnyView(DSPromiseSelfAvatar(initials: "NQ", size: 40)), AnyView(DSAvatar(initials: "NQ", tone: .self, size: 40))] {
+            let host = NSHostingView(rootView: view.environment(\.ownerContext, profile).frame(width: 40, height: 40))
             host.frame = NSRect(x: 0, y: 0, width: 40, height: 40); host.layoutSubtreeIfNeeded()
             let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
@@ -181,8 +181,8 @@ import SwiftUI
             XCTAssertGreaterThan(centre.redComponent, 0.7); XCTAssertLessThan(centre.greenComponent, 0.4)
         }
         // A promise comment by the owner: the 20 pt «You» avatar at the header's start.
-        let header = MeetPromiseCommentHeader(author: "You", isAgent: false, ownerInitials: "NQ", time: "now", exactTime: "", edited: false, menu: [])
-        let host = NSHostingView(rootView: header.environment(\.meetOwner, profile).environment(\.meetNativeControls, false)
+        let header = DSPromiseCommentHeader(author: "You", isAgent: false, ownerInitials: "NQ", time: "now", exactTime: "", edited: false, menu: [])
+        let host = NSHostingView(rootView: header.environment(\.ownerContext, profile).environment(\.dsNativeControls, false)
             .frame(width: 300, height: 20, alignment: .leading))
         host.frame = NSRect(x: 0, y: 0, width: 300, height: 20); host.layoutSubtreeIfNeeded()
         let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds))
@@ -199,7 +199,7 @@ import SwiftUI
     private func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

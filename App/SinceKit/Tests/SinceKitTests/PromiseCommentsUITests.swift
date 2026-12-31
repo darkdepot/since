@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// Promise comments rendered in light and dark.
 /// MEET_CAPTURE_SCREENSHOTS=1 writes PNGs to $MEET_PROMISES_RENDER_DIR (or TMPDIR/promises-renders).
@@ -11,7 +11,7 @@ import PDFKit
         let promises = PromisesPreview.commentsModel()
         let promise = try XCTUnwrap(promises.selectedPromise)
         let column = PromiseColumn(promises: promises, promise: promise).frame(width: 700).padding(.horizontal, 48).padding(.vertical, 32)
-            .background(MeetColor.bgMain.color)
+            .background(DSColor.bgMain.color)
         try capture(column, name: "promises-15-comments-pr6", width: 796, height: 1060)
         let text = try renderedText(PromiseColumn(promises: promises, promise: promise).frame(width: 700))
         for expected in ["Activity", "heard it again at Кофе с Эммой", "You", "Nov 20", "Скинул ссылку на альбом. Подписи пока не все",
@@ -32,7 +32,7 @@ import PDFKit
         let text = try renderedText(PromiseColumn(promises: empty, promise: promise).frame(width: 700))
         XCTAssertTrue(text.contains("Leave a comment…"))
         XCTAssertFalse(text.contains("Leave a reply…"))
-        try capture(PromiseColumn(promises: empty, promise: promise).frame(width: 700).padding(48).background(MeetColor.bgMain.color),
+        try capture(PromiseColumn(promises: empty, promise: promise).frame(width: 700).padding(48).background(DSColor.bgMain.color),
                     name: "promises-16-comments-empty-pr6", width: 796, height: 900, checkContent: false)
 
         let promises = PromisesPreview.commentsModel()
@@ -43,7 +43,7 @@ import PDFKit
         XCTAssertTrue(edited.contains("(edited)"), edited)
         for expected in ["README", "понедельнику", "since-mcp", "раз", "два"] { XCTAssertTrue(edited.contains(expected), "Missing \(expected)") }
         XCTAssertFalse(edited.contains("**README**"), "markdown is rendered, not shown")
-        try capture(PromiseColumn(promises: promises, promise: page).frame(width: 700).padding(48).background(MeetColor.bgMain.color),
+        try capture(PromiseColumn(promises: promises, promise: page).frame(width: 700).padding(48).background(DSColor.bgMain.color),
                     name: "promises-17-comments-markdown-pr6", width: 796, height: 1160)
     }
 
@@ -53,14 +53,14 @@ import PDFKit
         for (scheme, card) in [(NSAppearance.Name.aqua, "#ffffff"), (.darkAqua, "#1a1a1b")] {
             let thread = try XCTUnwrap(promises.threads(promise).first)
             let view = PromiseActivitySection(promises: promises, promise: promise).frame(width: 600).padding(20)
-                .background(MeetColor.bgMain.color).environment(\.meetNativeControls, false)
+                .background(DSColor.bgMain.color).environment(\.dsNativeControls, false)
             let host = NSHostingView(rootView: view)
             host.appearance = NSAppearance(named: scheme)
             host.frame = NSRect(x: 0, y: 0, width: 640, height: 900)
             host.layoutSubtreeIfNeeded()
             let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: bitmap)
-            let expected = MeetColor.nsColor(hex: card)
+            let expected = DSColor.nsColor(hex: card)
             var matching = 0
             for y in stride(from: 0, to: bitmap.pixelsHigh, by: 2) { for x in stride(from: 0, to: bitmap.pixelsWide, by: 2) {
                 guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
@@ -74,11 +74,11 @@ import PDFKit
     // MARK: Helpers
 
     private func capture<V: View>(_ view: V, name: String, width: CGFloat, height: CGFloat, checkContent: Bool = true) throws {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
-            let root = view.environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
-                .frame(width: width, height: height, alignment: .top).background(MeetColor.bgMain.color)
+            let root = view.environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
+                .frame(width: width, height: height, alignment: .top).background(DSColor.bgMain.color)
             let host = NSHostingView(rootView: root)
             host.appearance = appearance
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -86,7 +86,7 @@ import PDFKit
             let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds), name)
             host.cacheDisplay(in: host.bounds, to: bitmap)
             if checkContent {
-                let background = MeetColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
+                let background = DSColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
                 var content = 0
                 for y in stride(from: 0, to: bitmap.pixelsHigh, by: 3) { for x in stride(from: 0, to: bitmap.pixelsWide, by: 3) {
                     guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
@@ -108,7 +108,7 @@ import PDFKit
     private func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

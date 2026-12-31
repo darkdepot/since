@@ -1,31 +1,31 @@
 import XCTest
 import GRDB
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentCardUpdateTests: XCTestCase {
     private let now = calendarDate("2026-11-11T12:00:00Z")
-    private func service(_ db: MeetDatabase, events: [CalendarEvent] = []) -> AgentMeetingService {
+    private func service(_ db: AppDatabase, events: [CalendarEvent] = []) -> AgentMeetingService {
         AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
     }
     private func write(_ service: AgentMeetingService, _ args: [String: Any]) async throws -> [String: Any] {
         try await service.respond(args.merging(["operation": "update_meeting", "protocol": AgentChannel.version,
-                                               "migration": MeetDatabase.latestMigration]) { _, current in current })
+                                               "migration": AppDatabase.latestMigration]) { _, current in current })
     }
-    private func note(_ db: MeetDatabase, _ id: String = "update") throws -> MeetNote {
+    private func note(_ db: AppDatabase, _ id: String = "update") throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: id, name: "Original", start: now.addingTimeInterval(-7200), duration: 60), transcript: "transcript"))
     }
 
     func testOmittedFieldsDoNotOverwriteOwnerAndEmptyFieldsClearThroughSocket() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let note = try note(db)
         let service = service(db)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("upd-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await service.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
         func call(_ args: [String: Any]) async throws -> [String: Any] {
             try await Task.detached { try server.call("update_meeting", args) }.value
         }
@@ -57,14 +57,14 @@ import Darwin
     }
 
     func testCustomHexRoundTripsThroughSocketStorageAndGetMeeting() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let note = try note(db)
         let service = service(db)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("hex-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await service.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
         for input in ["#12ab34", "#12AB34", "#F9F9FA", "teal"] {
             let saved = try await Task.detached {
                 try server.call("update_meeting", ["meeting": note.id.uuidString, "icon": "calendar", "iconColor": input])
@@ -81,7 +81,7 @@ import Darwin
     }
 
     func testCustomHexServerValidationIsAtomicWithoutSchemaEnforcement() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try note(db)
         let service = service(db)
         let before = try db.meetingSnapshot()
@@ -105,7 +105,7 @@ import Darwin
     }
 
     func testLiveEventMaterializesAndManualTitleSurvivesAllReadPathsThenClears() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .purple })
+        let db = try AppDatabase(url: nil, profileColor: { .purple })
         let event = meetingEvent("live-update", now.addingTimeInterval(3600), title: "Calendar title")
         let source = MeetingTestSource([event])
         let clock = FakeCalendarClock(now)
@@ -115,7 +115,7 @@ import Darwin
         defer { try? FileManager.default.removeItem(at: directory) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await service.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { self.now.addingTimeInterval(7200) }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { self.now.addingTimeInterval(7200) }, timeZone: .gmt, socketDirectory: directory)
         let saved = try await Task.detached {
             try server.call("update_meeting", ["meeting": "calendar TITLE", "date": "2026-11-11", "title": "Agent agenda", "description": "Live description", "icon": "calendar"])
         }.value
@@ -147,7 +147,7 @@ import Darwin
     }
 
     func testInvalidInputsAreAtomicRussianErrorsAndDoNotMaterializeAnEvent() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("invalid-live", now.addingTimeInterval(3600))
         let service = service(db, events: [event])
         let invalid: [[String: Any]] = [[:], ["title": NSNull()], ["description": NSNull()], ["icon": NSNull()], ["iconColor": NSNull(), "icon": "calendar"],
@@ -190,14 +190,14 @@ import Darwin
     }
 
     func testCalendarOnlyCardsRemainListedForEachDecorationAndDisappearAfterClearing() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = (0..<3).map { meetingEvent("decorated-\($0)", now.addingTimeInterval(Double($0 - 3) * 3600), title: "Calendar \($0)") }
         for (index, event) in events.enumerated() {
             _ = try db.updateCard(event.meetingID, title: index == 0 ? "Custom searchable" : nil,
                                   description: index == 1 ? "Description" : nil,
-                                  icon: index == 2 ? .emoji("😀") : nil, materializing: MeetMeeting(event: event))
+                                  icon: index == 2 ? .emoji("😀") : nil, materializing: CalendarMeeting(event: event))
         }
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         XCTAssertEqual((try server.call("list_meetings", [:])["meetings"] as? [[String: Any]])?.count, 3)
         for query in ["custom", "calendar"] {
             let page = try db.search(query, from: nil, to: now, after: nil, limit: 20, includeSummaries: true)
@@ -208,12 +208,12 @@ import Darwin
     }
 
     func testAppRejectsStaleWritersButUpcomingStillWorksAndAmbiguousWritesNeedNoteID() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try note(db, "first"), second = try note(db, "second")
         let event = meetingEvent("ambiguous-update", now.addingTimeInterval(-1800))
         try await db.link(noteID: first.id, to: event); try await db.link(noteID: second.id, to: event)
         let service = service(db, events: [event])
-        for pins: [String: Any] in [[:], ["protocol": AgentChannel.version, "migration": "v7-note-links"], ["protocol": 999, "migration": MeetDatabase.latestMigration]] {
+        for pins: [String: Any] in [[:], ["protocol": AgentChannel.version, "migration": "v7-note-links"], ["protocol": 999, "migration": AppDatabase.latestMigration]] {
             do { _ = try await service.respond(pins.merging(["operation": "update_meeting", "meeting": first.id.uuidString, "title": "Wrong"]) { _, current in current }); XCTFail("Stale writer accepted") }
             catch let error as AgentChannelError { XCTAssertEqual(error.code, "version_mismatch") }
         }
@@ -221,7 +221,7 @@ import Darwin
         let upcoming = try await service.respond(["operation": "upcoming"])
         XCTAssertNotNil(upcoming["meetings"])
         do { _ = try await write(service, ["meeting": event.meetingID.uuidString, "title": "Wrong"]); XCTFail("Selected a recording") }
-        catch MeetReadError.ambiguous(let cards) { XCTAssertEqual(Set(cards.map(\.id)), [first.id, second.id]) }
+        catch CardReadError.ambiguous(let cards) { XCTAssertEqual(Set(cards.map(\.id)), [first.id, second.id]) }
         let saved = try await write(service, ["meeting": first.id.uuidString, "title": "Right"])
         XCTAssertEqual(saved["id"] as? String, first.id.uuidString)
         XCTAssertEqual(try db.note(second.id)?.title, "Original")
@@ -230,7 +230,7 @@ import Darwin
     }
 
     func testLostUpdateAcknowledgementNeverRetriesAndCanBeReadBack() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try note(db)
         let service = service(db)
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("lost-" + UUID().uuidString.prefix(8))
@@ -255,12 +255,12 @@ import Darwin
         await fulfillment(of: [finished], timeout: 4)
         let after = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT value FROM writeCounter WHERE id=1") }
         XCTAssertEqual(after, counter)
-        let reader = MeetMCPServer(database: db)
+        let reader = MCPServer(database: db)
         XCTAssertEqual(try reader.call("get_meeting", ["meeting": note.id.uuidString])["icon"] as? String, "😀")
     }
 
     func testUpdateKeepsMainActorResponsiveWhileItsWriteTransactionWaits() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try note(db)
         let service = service(db)
         let entered = expectation(description: "agent write entered")

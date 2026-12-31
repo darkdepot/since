@@ -2,8 +2,8 @@ import CoreAudio
 import Darwin
 import Foundation
 import os
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 package struct ProbeDeviceMetrics {
     var bufferFrames: Int64 = -1
@@ -40,7 +40,7 @@ package final class StabilityJournal: Sendable {
               root.lastPathComponent == "LocalCalls",
               parent.lastPathComponent.hasPrefix("Whispr-Stability-"),
               parent.deletingLastPathComponent().path == canonical(FileManager.default.temporaryDirectory).path,
-              !root.pathComponents.starts(with: canonical(LocalCallsDirectory.standardRoot).pathComponents)
+              !root.pathComponents.starts(with: canonical(EngineDirectory.standardRoot).pathComponents)
         else { throw CocoaError(.fileWriteNoPermission) }
         return parent
     }

@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 /// Host gate: deliberately skipped in the worker. Real controls, split view and window events.
 @MainActor final class ToolbarHostTests: XCTestCase {
@@ -13,15 +13,15 @@ import Combine
         _ = NSApplication.shared
         let source = ImportSource([[]])
         let now = Date()
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil),
+        let model = AppModel(source: source, database: try AppDatabase(url: nil),
                               preferences: MemoryFeedPreferences(now), now: { now })
         await model.start()
         let navigation = SidebarCoordinator { false }
         var searchCalls = 0
         let searchSubscription = ObservedValues({ model.searchPresented }, willChange: { wasPresented in if !wasPresented { searchCalls += 1 } })
         defer { withExtendedLifetime(searchSubscription) {} }
-        let host = NSHostingView(rootView: MeetView(model: model, navigation: navigation)
-            .environment(\.meetNativeControls, true).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: AppView(model: model, navigation: navigation)
+            .environment(\.dsNativeControls, true).environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 960, height: 640),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -72,14 +72,14 @@ import Combine
         }
         _ = NSApplication.shared
         let now = Date()
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil),
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil),
                               preferences: MemoryFeedPreferences(now), now: { now })
         await model.start()
         let navigation = SidebarCoordinator { false }
         let glyphs = GlyphFrames()
-        let host = NSHostingView(rootView: MeetView(model: model, navigation: navigation)
-            .environment(\.meetNativeControls, true).environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetButtonGlyphBounds.self) { anchors in
+        let host = NSHostingView(rootView: AppView(model: model, navigation: navigation)
+            .environment(\.dsNativeControls, true).environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSButtonGlyphBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { glyphs.frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -101,8 +101,8 @@ import Combine
             let sidebar = try XCTUnwrap(glyphs.frames[.sidebar]), search = try XCTUnwrap(glyphs.frames[.search])
             // The title is the first ink in the bar right of the panel edge and both glyphs (they
             // swap order on the way).
-            let start = max(split.subviews[1].frame.minX + MeetSpace.s100 + 4, search.maxX + 2, sidebar.maxX + 2)
-            return (1 - width / MeetLayout.sidebar, sidebar.minX, search.minX, try XCTUnwrap(inkX(in: host, from: start)))
+            let start = max(split.subviews[1].frame.minX + DSSpace.s100 + 4, search.maxX + 2, sidebar.maxX + 2)
+            return (1 - width / DSLayout.sidebar, sidebar.minX, search.minX, try XCTUnwrap(inkX(in: host, from: start)))
         }
         let shown = try frame()
         XCTAssertEqual(shown.hidden, 0)
@@ -113,7 +113,7 @@ import Combine
         func check(_ f: (hidden: CGFloat, sidebar: CGFloat, search: CGFloat, title: CGFloat), _ label: String) {
             let p = f.hidden
             if p > 0.02 && p < 0.98 { moving += 1 }
-            if p > 0, firstStep == nil { firstStep = p * MeetLayout.sidebar }
+            if p > 0, firstStep == nil { firstStep = p * DSLayout.sidebar }
             XCTAssertEqual(f.sidebar, 188 - 98 * p, accuracy: 1.5, "\(label): Toggle sidebar at p \(p)")
             XCTAssertEqual(f.search, 168 - 48 * p, accuracy: 1.5, "\(label): Search at p \(p)")
             XCTAssertEqual(f.title, shown.title - 80 * p, accuracy: 1.5, "\(label): title at p \(p)")
@@ -195,4 +195,4 @@ import Combine
     }
 }
 
-@MainActor private final class GlyphFrames { var frames: [MeetToolbarControl: CGRect] = [:] }
+@MainActor private final class GlyphFrames { var frames: [DSToolbarControl: CGRect] = [:] }

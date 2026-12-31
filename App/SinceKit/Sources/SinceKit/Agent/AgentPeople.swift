@@ -122,7 +122,7 @@ extension MeetingJSON {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// `person` argument: id, email (contains @) or an exact case-insensitive name.
     static func resolvePerson(_ reference: String, in db: Database) throws -> PersonRecord {
         let value = reference.trimmingCharacters(in: .whitespacesAndNewlines)

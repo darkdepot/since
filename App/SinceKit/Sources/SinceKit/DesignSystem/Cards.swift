@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum MeetSettingsMetrics {
+enum DSSettingsMetrics {
     static let top: CGFloat = 46
     static let accountTop: CGFloat = 14
     static let calendarSquare: CGFloat = 10
@@ -10,19 +10,19 @@ enum MeetSettingsMetrics {
     static let calendarRowHeight: CGFloat = 48
     static let modelProgressWidth: CGFloat = 120
 }
-struct MeetSettingsCard<Content: View>: View {
+struct DSSettingsCard<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
         VStack(alignment: .leading, spacing: 0) { content }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.hairline))
-            .environment(\.meetSurface, .bgSurface)
+            .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.hairline))
+            .environment(\.dsSurface, .bgSurface)
     }
 }
-struct MeetCardDivider: View {
-    var inset: CGFloat = MeetSpace.s250
-    var color: MeetColor = .borderSubtle
+struct DSCardDivider: View {
+    var inset: CGFloat = DSSpace.s250
+    var color: DSColor = .borderSubtle
     @Environment(\.displayScale) private var displayScale
     var body: some View {
         Rectangle().fill(color.color)
@@ -30,129 +30,129 @@ struct MeetCardDivider: View {
             .padding(.horizontal, inset)
     }
 }
-struct MeetSettingsGroupHeader<Trailing: View>: View {
+struct DSSettingsGroupHeader<Trailing: View>: View {
     let title: String
     @ViewBuilder var trailing: Trailing
     var body: some View {
-        HStack(spacing: MeetSpace.s100) {
-            Text(title).meetText(.captionStrong).foregroundStyle(MeetColor.textSecondary.color)
+        HStack(spacing: DSSpace.s100) {
+            Text(title).dsText(.captionStrong).foregroundStyle(DSColor.textSecondary.color)
                 .frame(maxWidth: .infinity, alignment: .leading)
             trailing
         }
     }
 }
-extension MeetSettingsGroupHeader where Trailing == EmptyView {
+extension DSSettingsGroupHeader where Trailing == EmptyView {
     init(title: String) { self.init(title: title) { EmptyView() } }
 }
-struct MeetRowDescription: View {
+struct DSRowDescription: View {
     let text: String
     var body: some View {
-        Text(text).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color).fixedSize(horizontal: false, vertical: true)
+        Text(text).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color).fixedSize(horizontal: false, vertical: true)
     }
 }
-struct MeetSettingsRow<Accessory: View>: View {
+struct DSSettingsRow<Accessory: View>: View {
     let title: String
     var detail: String? = nil
     var secondaryDetail: String? = nil
-    var status: MeetConnectionStatus? = nil
-    var icon: MeetIcon? = nil
+    var status: DSConnectionStatus? = nil
+    var icon: DSIcon? = nil
     @ViewBuilder var accessory: Accessory
     var body: some View {
-        HStack(spacing: MeetSpace.s200) {
-            VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                if let status { MeetStatusIndicator(status: status, title: title) }
+        HStack(spacing: DSSpace.s200) {
+            VStack(alignment: .leading, spacing: DSSpace.s025) {
+                if let status { DSStatusIndicator(status: status, title: title) }
                 else {
-                    HStack(spacing: MeetSpace.s100) {
-                        if let icon { MeetIconView(icon: icon, size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color) }
-                        Text(title).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
+                    HStack(spacing: DSSpace.s100) {
+                        if let icon { DSIconView(icon: icon, size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color) }
+                        Text(title).dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
                     }
                 }
-                if let detail { MeetRowDescription(text: detail) }
+                if let detail { DSRowDescription(text: detail) }
                 if let secondaryDetail {
-                    Text(secondaryDetail).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+                    Text(secondaryDetail).dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
             accessory
-        }.padding(.horizontal, MeetSpace.s250).padding(.vertical, MeetSpace.s200)
+        }.padding(.horizontal, DSSpace.s250).padding(.vertical, DSSpace.s200)
     }
 }
-struct MeetSettingsPageHeader: View {
+struct DSSettingsPageHeader: View {
     let title: String
     var detail: String? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s100) {
-            Text(title).meetText(.title1).foregroundStyle(MeetColor.textPrimary.color)
-                .meetShellMeasurement("settings-page-title")
-            if let detail { MeetRowDescription(text: detail) }
+        VStack(alignment: .leading, spacing: DSSpace.s100) {
+            Text(title).dsText(.title1).foregroundStyle(DSColor.textPrimary.color)
+                .dsShellMeasurement("settings-page-title")
+            if let detail { DSRowDescription(text: detail) }
         }
     }
 }
-struct MeetCardContent<Content: View>: View {
+struct DSCardContent<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s150) { content }
-            .padding(.horizontal, MeetSpace.s250).padding(.vertical, MeetSpace.s200)
+        VStack(alignment: .leading, spacing: DSSpace.s150) { content }
+            .padding(.horizontal, DSSpace.s250).padding(.vertical, DSSpace.s200)
     }
 }
-struct MeetCardHeading: View {
+struct DSCardHeading: View {
     let title: String
     let detail: String
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s025) {
-            Text(title).meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
-            MeetRowDescription(text: detail)
+        VStack(alignment: .leading, spacing: DSSpace.s025) {
+            Text(title).dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
+            DSRowDescription(text: detail)
         }
     }
 }
-struct MeetSetupError<Actions: View>: View {
+struct DSSetupError<Actions: View>: View {
     let error: String
     @ViewBuilder var actions: Actions
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s100) {
-            if !error.isEmpty { MeetRowDescription(text: error) }
+        VStack(alignment: .leading, spacing: DSSpace.s100) {
+            if !error.isEmpty { DSRowDescription(text: error) }
             actions
-        }.padding(.horizontal, MeetSpace.s250).padding(.bottom, MeetSpace.s200)
+        }.padding(.horizontal, DSSpace.s250).padding(.bottom, DSSpace.s200)
     }
 }
-struct MeetPopover<Content: View>: View {
+struct DSPopover<Content: View>: View {
     var padded = true
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s025) { content }
-            .padding(padded ? MeetSpace.s075 : 0)
-            .clipShape(RoundedRectangle(cornerRadius: MeetRadius.popover))
+        VStack(alignment: .leading, spacing: DSSpace.s025) { content }
+            .padding(padded ? DSSpace.s075 : 0)
+            .clipShape(RoundedRectangle(cornerRadius: DSRadius.popover))
             .background {
                 // Keep the shadow independent of the scrolling native views;
                 // shadowing their content requires a composite backing image.
-                RoundedRectangle(cornerRadius: MeetRadius.popover).fill(MeetColor.glassSheet.color)
-                    .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
+                RoundedRectangle(cornerRadius: DSRadius.popover).fill(DSColor.glassSheet.color)
+                    .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
             }
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
-            .environment(\.meetSurface, .glassSheet)
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
+            .environment(\.dsSurface, .glassSheet)
     }
 }
 
 /// Persistent database error, including when no cached notes are available.
-struct MeetErrorBanner: View {
+struct DSErrorBanner: View {
     let title: String
     let detail: String
     var retry: () -> Void
     var body: some View {
-        HStack(alignment: .top, spacing: MeetSpace.s150) {
-            MeetIconView(icon: .statusAlert).foregroundStyle(MeetColor.statusError.color)
-                .padding(.top, MeetSpace.s025)
-            VStack(alignment: .leading, spacing: MeetSpace.s050) {
-                Text(title).meetText(.body).foregroundStyle(MeetColor.textPrimary.color)
-                MeetRowDescription(text: detail)
+        HStack(alignment: .top, spacing: DSSpace.s150) {
+            DSIconView(icon: .statusAlert).foregroundStyle(DSColor.statusError.color)
+                .padding(.top, DSSpace.s025)
+            VStack(alignment: .leading, spacing: DSSpace.s050) {
+                Text(title).dsText(.body).foregroundStyle(DSColor.textPrimary.color)
+                DSRowDescription(text: detail)
             }.frame(maxWidth: .infinity, alignment: .leading)
-            MeetButton(title: "Try again", variant: .secondary, action: retry)
-        }.padding(.horizontal, MeetSpace.s200).padding(.vertical, MeetSpace.s150)
-            .frame(maxWidth: MeetLayout.content, alignment: .leading)
-            .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.hairline))
-            .environment(\.meetSurface, .bgSurface)
+            DSButton(title: "Try again", variant: .secondary, action: retry)
+        }.padding(.horizontal, DSSpace.s200).padding(.vertical, DSSpace.s150)
+            .frame(maxWidth: DSLayout.content, alignment: .leading)
+            .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.hairline))
+            .environment(\.dsSurface, .bgSurface)
             // Arrives with a short fade; a new failure replays it.
-            .meetArrive().id(title + detail)
+            .dsArrive().id(title + detail)
     }
 }

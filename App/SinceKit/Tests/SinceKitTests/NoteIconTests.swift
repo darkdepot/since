@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteIconTests: XCTestCase {
     func testRecentsStartEmptyStayIndependentAndPersistMostRecentSixteen() throws {
@@ -24,7 +24,7 @@ import XCTest
         XCTAssertEqual(reopened.icons, recent.icons); XCTAssertEqual(reopened.emojis, recent.emojis)
     }
     func testLetterUsesTitleAndPersistedColorAcrossRenameAndReset() throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .purple })
+        let db = try AppDatabase(url: nil, profileColor: { .purple })
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "tile", name: "Weekly sync", start: calendarDate("2026-11-14T08:00:00Z"), duration: 60), transcript: "Text"))
         func appearance() throws -> NoteIconAppearance {
             let card = try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(note.id.uuidString)
@@ -46,11 +46,11 @@ import XCTest
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-note-icon-calendar-" + UUID().uuidString))
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]), preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
         await calendars.refresh()
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         calendars.updateCardTitles(try db.meetingSnapshot())
         XCTAssertEqual(calendars.days.first?.events.first?.title, "Calendar title")
         XCTAssertTrue(try db.meetingSnapshot().meetings.isEmpty)
-        try db.updateCard(event.meetingID, title: "Manual upcoming", materializing: MeetMeeting(event: event))
+        try db.updateCard(event.meetingID, title: "Manual upcoming", materializing: CalendarMeeting(event: event))
         calendars.updateCardTitles(try db.meetingSnapshot())
         XCTAssertEqual(calendars.days.first?.events.first?.title, "Manual upcoming")
         XCTAssertEqual(calendars.liveMeeting(event.meetingID)?.title, "Calendar title")
@@ -72,7 +72,7 @@ import XCTest
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-note-icon-multiple-" + UUID().uuidString))
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]), preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
         await calendars.refresh()
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try XCTUnwrap(db.save(recording: PlaudRecording(id: "first-attached", name: "A", start: now, duration: 60), transcript: "A"))
         let b = try XCTUnwrap(db.save(recording: PlaudRecording(id: "second-attached", name: "B", start: now, duration: 60), transcript: "B"))
         // Attach in reverse UUID order so sorting cards cannot accidentally pass.
@@ -99,9 +99,9 @@ import XCTest
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-note-icon-future-draft-" + UUID().uuidString))
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]), preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
         await calendars.refresh()
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "future-draft-recording", name: "Plaud", start: now, duration: 60), transcript: "Text"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
         model.configureMeetings(calendars); model.selectedID = event.meetingID
         model.beginDescriptionEditing(); model.descriptionDraft = "Before live link"
         try await db.link(noteID: note.id, to: event)
@@ -117,8 +117,8 @@ import XCTest
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "test-note-icon-live-" + UUID().uuidString))
         let calendars = CalendarModel(source: FakeCalendarSource(events: [event]), preferences: CalendarPreferences(defaults: defaults), clock: FakeCalendarClock(now))
         await calendars.refresh()
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), now: { now })
         model.configureMeetings(calendars); model.selectedID = event.meetingID
         model.beginRenaming(); XCTAssertEqual(model.renamingNoteID, event.meetingID)
         model.titleDraft = "Owner live"; model.saveTitle()

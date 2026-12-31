@@ -1,9 +1,9 @@
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-import WhisprMeetings
+@testable import SinceAnalysis
+import SinceMeetings
 
-let installedDirectory = try? LocalCallsDirectory(root: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"])
+let installedDirectory = try? EngineDirectory(root: ProcessInfo.processInfo.environment["WHISPR_LOCAL_CALLS_ROOT"])
 let installedModelsReady = Task {
     guard let installedDirectory else { return false }
     return try await ModelKit(root: installedDirectory.root).readiness().allSatisfy(\.isReady)

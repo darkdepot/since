@@ -3,21 +3,21 @@ import SwiftUI
 
 private struct PopoverMaximumHeightKey: EnvironmentKey { static let defaultValue = CGFloat.greatestFiniteMagnitude }
 extension EnvironmentValues {
-    var meetPopoverMaximumHeight: CGFloat {
+    var dsPopoverMaximumHeight: CGFloat {
         get { self[PopoverMaximumHeightKey.self] }
         set { self[PopoverMaximumHeightKey.self] = newValue }
     }
 }
-enum MeetPopoverPlacement {
+enum DSPopoverPlacement {
     static func surfaceOrigin(size: NSSize, trigger: NSRect, bounds: NSRect) -> NSPoint {
-        var y = trigger.minY - MeetSpace.s050 - size.height
-        if y < bounds.minY { y = trigger.maxY + MeetSpace.s050 }
+        var y = trigger.minY - DSSpace.s050 - size.height
+        if y < bounds.minY { y = trigger.maxY + DSSpace.s050 }
         return NSPoint(x: min(max(trigger.minX, bounds.minX), max(bounds.minX, bounds.maxX - size.width)),
                        y: min(max(y, bounds.minY), max(bounds.minY, bounds.maxY - size.height)))
     }
 }
 
-enum MeetPopoverDismissal {
+enum DSPopoverDismissal {
     static func shouldDismiss(click: NSPoint, popover: NSRect, trigger: NSRect) -> Bool {
         !popover.contains(click) && !trigger.contains(click)
     }
@@ -26,14 +26,14 @@ enum MeetPopoverDismissal {
 extension View {
     /// A separate transparent child window lets the surface escape sidebar/scroll clipping.
     /// MeetPopover supplies all visible chrome; AppKit adds neither an arrow nor a shadow.
-    func meetPopover<Content: View>(isPresented: Binding<Bool>, alignment: HorizontalAlignment = .leading, gap: CGFloat = MeetSpace.s050, dismissalTrigger: NSView? = nil, constrainToWindow: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder content: () -> Content) -> some View {
-        background(MeetPopoverAnchor(isPresented: isPresented, alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger,
+    func dsPopover<Content: View>(isPresented: Binding<Bool>, alignment: HorizontalAlignment = .leading, gap: CGFloat = DSSpace.s050, dismissalTrigger: NSView? = nil, constrainToWindow: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder content: () -> Content) -> some View {
+        background(DSPopoverAnchor(isPresented: isPresented, alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger,
             content: isPresented.wrappedValue ? content() : nil,
             constrainToWindow: constrainToWindow, onCancel: onCancel).allowsHitTesting(false))
     }
 }
 
-private struct MeetPopoverAnchor<Content: View>: NSViewRepresentable {
+private struct DSPopoverAnchor<Content: View>: NSViewRepresentable {
     @Binding var isPresented: Bool
     var alignment: HorizontalAlignment
     var gap: CGFloat
@@ -42,45 +42,45 @@ private struct MeetPopoverAnchor<Content: View>: NSViewRepresentable {
     let constrainToWindow: Bool
     var onCancel: (() -> Void)? = nil
     @Environment(\.colorScheme) private var colorScheme
-    func makeCoordinator() -> MeetPopoverPresenter { MeetPopoverPresenter() }
-    func makeNSView(context: Context) -> MeetPopoverAnchorView {
-        let view = MeetPopoverAnchorView()
+    func makeCoordinator() -> DSPopoverPresenter { DSPopoverPresenter() }
+    func makeNSView(context: Context) -> DSPopoverAnchorView {
+        let view = DSPopoverAnchorView()
         view.windowChanged = { [weak presenter = context.coordinator, weak view] in
             guard let view else { return }
             presenter?.windowChanged(anchor: view)
         }
         return view
     }
-    func updateNSView(_ view: MeetPopoverAnchorView, context: Context) {
+    func updateNSView(_ view: DSPopoverAnchorView, context: Context) {
         context.coordinator.update(anchor: view, isPresented: $isPresented,
             content: content.map { AnyView($0.environment(\.colorScheme, colorScheme)) } ?? AnyView(EmptyView()),
             alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger, constrainToWindow: constrainToWindow,
             onCancel: onCancel)
     }
-    static func dismantleNSView(_ view: MeetPopoverAnchorView, coordinator: MeetPopoverPresenter) {
+    static func dismantleNSView(_ view: DSPopoverAnchorView, coordinator: DSPopoverPresenter) {
         view.windowChanged = nil
         coordinator.close()
     }
 }
 
-private final class MeetPopoverAnchorView: NSView {
+private final class DSPopoverAnchorView: NSView {
     var windowChanged: (() -> Void)?
     override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); windowChanged?() }
 }
 
-@MainActor protocol MeetPopoverKeyHandler: AnyObject {
+@MainActor protocol DSPopoverKeyHandler: AnyObject {
     func performKeyEquivalent(with event: NSEvent) -> Bool
     func handleKeyDown(_ event: NSEvent) -> Bool
 }
-extension MeetPopoverKeyHandler {
+extension DSPopoverKeyHandler {
     func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }
 
 /// Installs a shared key handler on the enclosing `MeetPopoverPanel`.
-struct MeetPopoverKeyBridge: NSViewRepresentable {
-    let handler: any MeetPopoverKeyHandler
+struct DSPopoverKeyBridge: NSViewRepresentable {
+    let handler: any DSPopoverKeyHandler
     var onUpdate: (() -> Void)? = nil
-    var onAttach: ((MeetPopoverPanel?) -> Void)? = nil
+    var onAttach: ((DSPopoverPanel?) -> Void)? = nil
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) {
         onUpdate?()
@@ -90,12 +90,12 @@ struct MeetPopoverKeyBridge: NSViewRepresentable {
     }
     static func dismantleNSView(_ view: Anchor, coordinator: ()) { view.detach() }
     final class Anchor: NSView {
-        weak var handler: (any MeetPopoverKeyHandler)?
-        var onAttach: ((MeetPopoverPanel?) -> Void)?
-        private weak var panel: MeetPopoverPanel?
+        weak var handler: (any DSPopoverKeyHandler)?
+        var onAttach: ((DSPopoverPanel?) -> Void)?
+        private weak var panel: DSPopoverPanel?
         override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); attach() }
         func attach() {
-            let next = window as? MeetPopoverPanel
+            let next = window as? DSPopoverPanel
             if panel !== next { detach(); panel = next }
             panel?.keyHandler = handler
             onAttach?(panel)
@@ -108,11 +108,11 @@ struct MeetPopoverKeyBridge: NSViewRepresentable {
     }
 }
 
-final class MeetPopoverPanel: NSPanel {
-    weak var keyHandler: (any MeetPopoverKeyHandler)?
-    weak var presenter: MeetPopoverPresenter?
-    var menuController: MeetGlassMenuController? {
-        get { keyHandler as? MeetGlassMenuController }
+final class DSPopoverPanel: NSPanel {
+    weak var keyHandler: (any DSPopoverKeyHandler)?
+    weak var presenter: DSPopoverPresenter?
+    var menuController: DSGlassMenuController? {
+        get { keyHandler as? DSGlassMenuController }
         set { keyHandler = newValue }
     }
     override var canBecomeKey: Bool { true }
@@ -153,7 +153,7 @@ final class MeetPopoverPanel: NSPanel {
 }
 
 /// Reports SwiftUI size changes so the panel resizes only when its content's size changes.
-final class MeetPopoverHostingView: NSHostingView<AnyView> {
+final class DSPopoverHostingView: NSHostingView<AnyView> {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
         window?.styleMask.contains(.nonactivatingPanel) == true || super.acceptsFirstMouse(for: event)
     }
@@ -166,10 +166,10 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
 
 /// The popovers open now. A popover opened from inside another one (its anchor
 /// sits in that one's panel) keeps it; every other open popover closes.
-@MainActor enum MeetOpenPopovers {
-    private final class Entry { weak var presenter: MeetPopoverPresenter?; init(_ presenter: MeetPopoverPresenter) { self.presenter = presenter } }
+@MainActor enum DSOpenPopovers {
+    private final class Entry { weak var presenter: DSPopoverPresenter?; init(_ presenter: DSPopoverPresenter) { self.presenter = presenter } }
     private static var entries: [Entry] = []
-    static var open: [MeetPopoverPresenter] { entries.compactMap(\.presenter) }
+    static var open: [DSPopoverPresenter] { entries.compactMap(\.presenter) }
     static func hasOpenPopover(in window: NSWindow? = nil) -> Bool {
         guard let window else { return !open.isEmpty }
         return open.contains { presenter in
@@ -181,7 +181,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
             return false
         }
     }
-    static func opening(_ presenter: MeetPopoverPresenter, in parent: NSWindow) {
+    static func opening(_ presenter: DSPopoverPresenter, in parent: NSWindow) {
         var hosts = Set<ObjectIdentifier>()
         var window: NSWindow? = parent
         while let current = window { hosts.insert(ObjectIdentifier(current)); window = current.parent }
@@ -191,18 +191,18 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
         }
         entries.removeAll { $0.presenter == nil || $0.presenter === presenter }
         entries.append(Entry(presenter))
-        MeetOpenDialogs.notifyLayerChanged()
+        DSOpenDialogs.notifyLayerChanged()
     }
-    static func closed(_ presenter: MeetPopoverPresenter) {
+    static func closed(_ presenter: DSPopoverPresenter) {
         let before = entries.count
         entries.removeAll { $0.presenter == nil || $0.presenter === presenter }
-        if entries.count != before { MeetOpenDialogs.notifyLayerChanged() }
+        if entries.count != before { DSOpenDialogs.notifyLayerChanged() }
     }
 }
 
-@MainActor final class MeetPopoverPresenter {
-    private(set) var panel: MeetPopoverPanel?
-    private var host: MeetPopoverHostingView?
+@MainActor final class DSPopoverPresenter {
+    private(set) var panel: DSPopoverPanel?
+    private var host: DSPopoverHostingView?
     private weak var anchor: NSView?
     private var resizeScheduled = false
     private var placedSize = NSSize.zero
@@ -218,12 +218,12 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
     private var alignment: HorizontalAlignment = .leading
     /// Where the surface grows from: its corner nearest the trigger (set by `position`).
     private var popAnchor: UnitPoint = .topLeading
-    private var gap: CGFloat = MeetSpace.s050
+    private var gap: CGFloat = DSSpace.s050
     private weak var dismissalTrigger: NSView?
     private var onCancel: (() -> Void)?
 
     func update(anchor: NSView, isPresented: Binding<Bool>, content: AnyView,
-                alignment: HorizontalAlignment = .leading, gap: CGFloat = MeetSpace.s050, dismissalTrigger: NSView? = nil,
+                alignment: HorizontalAlignment = .leading, gap: CGFloat = DSSpace.s050, dismissalTrigger: NSView? = nil,
                 constrainToWindow: Bool = false, onCancel: (() -> Void)? = nil) {
         guard isPresented.wrappedValue else { close(); return }
         self.alignment = alignment
@@ -245,24 +245,24 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
     private func show(anchor: NSView) {
         guard let parent = anchor.window else { return }
         self.anchor = anchor
-        let inset = MeetLayout.shadowRadius + MeetLayout.shadowY
+        let inset = DSLayout.shadowRadius + DSLayout.shadowY
         let screen = parent.screen?.visibleFrame ?? parent.frame
         let bounds = parent.convertToScreen(parent.contentLayoutRect).intersection(screen).insetBy(dx: 4, dy: 4)
-        let root = AnyView(content.environment(\.meetPopoverMaximumHeight,
+        let root = AnyView(content.environment(\.dsPopoverMaximumHeight,
             constrainToWindow ? max(0, bounds.height) : .greatestFiniteMagnitude)
-            .modifier(MeetPopIn(anchor: popAnchor)).padding(inset))
+            .modifier(DSPopIn(anchor: popAnchor)).padding(inset))
         if let host, let window = panel, window.parent === parent {
             contentUpdates += 1
             host.rootView = root
             position(window, anchor: anchor, parent: parent)
             return
         }
-        let host = self.host ?? MeetPopoverHostingView(rootView: root)
+        let host = self.host ?? DSPopoverHostingView(rootView: root)
         host.rootView = root
         self.host = host
         let isNew = panel == nil
         let floating = parent.styleMask.contains(.nonactivatingPanel)
-        let window = panel ?? MeetPopoverPanel(nonactivating: floating)
+        let window = panel ?? DSPopoverPanel(nonactivating: floating)
         if floating {
             window.level = parent.level
             window.collectionBehavior = parent.collectionBehavior
@@ -275,11 +275,11 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
         position(window, anchor: anchor, parent: parent)
         if isNew {
             // Grow from the trigger's edge: the corner of the surface nearest the trigger.
-            host.rootView = AnyView(content.environment(\.meetPopoverMaximumHeight,
+            host.rootView = AnyView(content.environment(\.dsPopoverMaximumHeight,
                 constrainToWindow ? max(0, bounds.height) : .greatestFiniteMagnitude)
-                .modifier(MeetPopIn(anchor: popAnchor)).padding(inset))
+                .modifier(DSPopIn(anchor: popAnchor)).padding(inset))
             // One picker at a time. Opening one closes any other, except those it opens from.
-            MeetOpenPopovers.opening(self, in: parent)
+            DSOpenPopovers.opening(self, in: parent)
             parent.addChildWindow(window, ordered: .above)
             // The content pops in from the trigger (MeetPopIn); the panel itself shows at once.
             window.alphaValue = 1
@@ -307,7 +307,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
         }
     }
     private func position(_ window: NSWindow, anchor: NSView, parent: NSWindow) {
-        let inset = MeetLayout.shadowRadius + MeetLayout.shadowY
+        let inset = DSLayout.shadowRadius + DSLayout.shadowY
         let screen = parent.screen?.visibleFrame ?? parent.frame
         let bounds = parent.convertToScreen(parent.contentLayoutRect).intersection(screen).insetBy(dx: 4, dy: 4)
         let anchorRect = parent.convertToScreen(anchor.convert(anchor.bounds, to: nil))
@@ -321,7 +321,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
                                  alignment: alignment, gap: gap, inset: inset, parentFrame: parentFrame)
         if constrainToWindow {
             let size = NSSize(width: max(0, window.frame.width - inset * 2), height: max(0, window.frame.height - inset * 2))
-            let surface = MeetPopoverPlacement.surfaceOrigin(size: size, trigger: anchorRect, bounds: bounds)
+            let surface = DSPopoverPlacement.surfaceOrigin(size: size, trigger: anchorRect, bounds: bounds)
             origin = NSPoint(x: surface.x - inset, y: surface.y - inset)
         }
         if window.frame.origin != origin { window.setFrameOrigin(origin) }
@@ -364,8 +364,8 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
             }
         } else if let panel {
             let point = event.window?.convertPoint(toScreen: event.locationInWindow) ?? event.locationInWindow
-            let inset = MeetLayout.shadowRadius + MeetLayout.shadowY
-            if MeetPopoverDismissal.shouldDismiss(click: point,
+            let inset = DSLayout.shadowRadius + DSLayout.shadowY
+            if DSPopoverDismissal.shouldDismiss(click: point,
                 popover: panel.frame.insetBy(dx: inset, dy: inset), trigger: triggerFrame) { dismiss() }
         }
         return event
@@ -407,7 +407,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
     }
     /// An AppKit/autorelease owner may keep a closed host briefly: release its SwiftUI graph now
     /// rather than waiting for the host to deallocate.
-    private static func release(_ host: MeetPopoverHostingView) {
+    private static func release(_ host: DSPopoverHostingView) {
         host.rootView = AnyView(EmptyView())
         // A detached host will not get another window layout pass. Finish
         // dismantling its native views and onDisappear work synchronously.
@@ -416,7 +416,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
         host.wantsLayer = false; host.layer = nil
     }
     func close() {
-        MeetOpenPopovers.closed(self)
+        DSOpenPopovers.closed(self)
         if let localMonitor { NSEvent.removeMonitor(localMonitor) }; localMonitor = nil
         if let globalMonitor { NSEvent.removeMonitor(globalMonitor) }; globalMonitor = nil
         observers.forEach(NotificationCenter.default.removeObserver); observers.removeAll()
@@ -447,7 +447,7 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
         closingPanel.level = .popUpMenu
         closingPanel.orderFrontRegardless()
         NSAnimationContext.runAnimationGroup({ context in
-            context.duration = MeetMotion.popOut
+            context.duration = DSMotion.popOut
             context.timingFunction = CAMediaTimingFunction(controlPoints: 0.23, 1, 0.32, 1)
             closingPanel.animator().alphaValue = 0
         }, completionHandler: {
@@ -461,15 +461,15 @@ final class MeetPopoverHostingView: NSHostingView<AnyView> {
 
 /// A popover's surface grows from the trigger's edge, 0.97 → 1 with a fade (MeetMotion.popIn).
 /// Never from scale 0; Reduce Motion keeps the fade only.
-struct MeetPopIn: ViewModifier {
+struct DSPopIn: ViewModifier {
     let anchor: UnitPoint
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func body(content: Content) -> some View {
         content
-            .animation(MeetMotion.popIn) { $0
+            .animation(DSMotion.popIn) { $0
                 .opacity(shown ? 1 : 0)
-                .scaleEffect(shown || reduceMotion ? 1 : MeetMotion.popScale, anchor: anchor) }
+                .scaleEffect(shown || reduceMotion ? 1 : DSMotion.popScale, anchor: anchor) }
             .onAppear { shown = true }
     }
 }

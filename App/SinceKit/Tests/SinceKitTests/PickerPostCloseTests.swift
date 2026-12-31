@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import Combine
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PickerPostCloseTests: XCTestCase {
     func testRealHeaderPopoverKeepsTheParentMountedAfterClose() async throws {
@@ -76,12 +76,12 @@ import Darwin
         for cycle in 1...2 {
             let calls = PostCloseCalls()
             var model: NoteIconPickerPreparation?
-            var panel: MeetPopoverPanel?
+            var panel: DSPopoverPanel?
             var host: NSHostingView<AnyView>?
             var subscription: AnyCancellable?
             weak var weakModel: NoteIconPickerPreparation?
             weak var weakHost: NSHostingView<AnyView>?
-            weak var weakPanel: MeetPopoverPanel?
+            weak var weakPanel: DSPopoverPanel?
             autoreleasepool {
                 if kind != "control" {
                     let value = NoteIconPickerPreparation(searchSource: { query in
@@ -104,19 +104,19 @@ import Darwin
                     }
                     let root: AnyView
                     if kind == "popover" {
-                        root = AnyView(MeetPopover(padded: false) {
+                        root = AnyView(DSPopover(padded: false) {
                             Text("Icon Picker").frame(width: 412, height: 640)
                         }.padding(56))
                     } else if kind == "field" {
-                        root = AnyView(MeetSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}, kind: .iconPicker)
+                        root = AnyView(DSSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}, kind: .iconPicker)
                             .frame(width: 384, height: 40))
                     } else {
-                        root = AnyView(MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), preparation: value)
-                            .environment(\.meetNativeControls, kind != "static"))
+                        root = AnyView(DSNoteIconPicker(recents: RecentIcons(defaults: defaults), preparation: value)
+                            .environment(\.dsNativeControls, kind != "static"))
                     }
                     let view = NSHostingView(rootView: root)
                     host = view; weakHost = view
-                    let window = MeetPopoverPanel()
+                    let window = DSPopoverPanel()
                     window.setFrame(NSRect(x: -10000, y: -10000, width: 412, height: 640), display: false)
                     panel = window; weakPanel = window
                     window.contentView = view
@@ -247,7 +247,7 @@ private final class OffscreenTimelineWindow: NSWindow {
         _model = StateObject(wrappedValue: factory.make())
     }
     var body: some View {
-        MeetNoteIconPicker(recents: factory.recents, close: close, preparation: model)
+        DSNoteIconPicker(recents: factory.recents, close: close, preparation: model)
             .onAppear { factory.calls.record("appear") }
             .onDisappear { factory.calls.record("disappear") }
     }
@@ -258,7 +258,7 @@ private final class OffscreenTimelineWindow: NSWindow {
     let factory: HeaderTimelineFactory
     var body: some View {
         VStack {
-            MeetNoteHeader(title: "Meeting", date: "Tuesday, Nov 17", iconPresented: $state.presented,
+            DSNoteHeader(title: "Meeting", date: "Tuesday, Nov 17", iconPresented: $state.presented,
                 iconPickerContent: AnyView(HeaderTimelinePicker(factory: factory, close: { state.presented = false })))
             Text("Meeting notes").frame(maxWidth: .infinity, maxHeight: .infinity)
         }.frame(width: 700, height: 800)

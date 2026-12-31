@@ -1,6 +1,6 @@
 import Accelerate
 import Foundation
-import WhisprCore
+import SinceCore
 
 enum EchoAlignment {
     // Two seconds at 8 kHz, zero-padded for linear rather than circular correlation.

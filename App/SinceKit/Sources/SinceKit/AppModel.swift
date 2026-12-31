@@ -6,7 +6,7 @@ import Combine
 import Observation
 import GRDB
 import OSLog
-import WhisprMeetings
+import SinceMeetings
 
 @MainActor public protocol FeedPreferences: AnyObject {
     var firstLaunch: Date { get }
@@ -60,12 +60,12 @@ extension FeedPreferences {
         }
     }
     public var plaudFailure: SyncFailure? {
-        get { defaults.meetDecoded(SyncFailure.self, forKey: "meetPlaudFailure") }
-        set { defaults.meetEncode(newValue, forKey: "meetPlaudFailure") }
+        get { defaults.defaultsDecoded(SyncFailure.self, forKey: "meetPlaudFailure") }
+        set { defaults.defaultsEncode(newValue, forKey: "meetPlaudFailure") }
     }
     public var unreadableRecordings: [StoredUnreadableRecording] {
-        get { defaults.meetDecoded([StoredUnreadableRecording].self, forKey: "meetPlaudUnreadable") ?? [] }
-        set { defaults.meetEncode(newValue.isEmpty ? nil : newValue, forKey: "meetPlaudUnreadable") }
+        get { defaults.defaultsDecoded([StoredUnreadableRecording].self, forKey: "meetPlaudUnreadable") ?? [] }
+        set { defaults.defaultsEncode(newValue.isEmpty ? nil : newValue, forKey: "meetPlaudUnreadable") }
     }
 }
 
@@ -78,9 +78,9 @@ public struct NoteDay: Identifiable, Equatable {
 /// What the Meetings feed list draws. Publishes only when one of them changes.
 @MainActor final class FeedDaysState: ObservableObject {
     @Published private(set) var days: [NoteDay] = []
-    private(set) var presentation: MeetModel.FeedPresentation?
-    private(set) var timeFormat: MeetTimeFormat = .twentyFourHour
-    func update(days: [NoteDay], presentation: MeetModel.FeedPresentation?, timeFormat: MeetTimeFormat) {
+    private(set) var presentation: AppModel.FeedPresentation?
+    private(set) var timeFormat: TimeFormat = .twentyFourHour
+    func update(days: [NoteDay], presentation: AppModel.FeedPresentation?, timeFormat: TimeFormat) {
         guard days != self.days || presentation != self.presentation || timeFormat != self.timeFormat else { return }
         self.presentation = presentation; self.timeFormat = timeFormat
         self.days = days
@@ -126,11 +126,11 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     public let noteID: UUID
 }
 
-@MainActor @Observable public final class MeetModel {
+@MainActor @Observable public final class AppModel {
     nonisolated public static let syncInterval: TimeInterval = 15 * 60
     private static let agentLogger = Logger(subsystem: "MeetKit", category: "Agent")
     private static let meetingLogger = Logger(subsystem: "MeetKit", category: "Meetings")
-    public private(set) var notes: [MeetNoteSummary] = [] { didSet { syncRecordingHighlight() } }
+    public private(set) var notes: [NoteRow] = [] { didSet { syncRecordingHighlight() } }
     /// Metadata, clock and settings each invalidate the cached combined projection.
     public private(set) var days: [NoteDay] = []
     public private(set) var feedItems: [NoteFeedItem] = [] {
@@ -150,7 +150,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// Favicon store shared with company logos and link chips.
     let faviconStore: FaviconStore
     /// The window's undo: ⌘Z and the Undo toast; every section model records into it.
-    public let undo = MeetUndo()
+    public let undo = AppUndo()
     /// In-memory drafts for unfinished link forms across meetings, promises and spaces.
     let linkDrafts = LinkDraftStore()
     /// The Inbox counter (feed cards without a space plus triage promises); the
@@ -242,7 +242,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// from `plaudFailure`; transient database/sign-in setup messages stay separate from sync health.
     public var syncError: String? {
         guard plaudEnabled else { return databaseSyncError }
-        return databaseSyncError ?? signInSetupError ?? plaudFailure.map { MeetSyncSources.plaudFailureReason($0.message) }
+        return databaseSyncError ?? signInSetupError ?? plaudFailure.map { DSSyncSources.plaudFailureReason($0.message) }
     }
     public private(set) var databaseError: String?
     public private(set) var progress: ImportProgress?
@@ -347,7 +347,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         if renameFailures[id] != nil { clearTitleEditing(); return true }
         return saveTitle()
     }
-    @discardableResult func finishTitleEditing(for id: UUID, session: UUID, kind: MeetInPlaceTextEditor.CommitKind = .blur) -> Bool {
+    @discardableResult func finishTitleEditing(for id: UUID, session: UUID, kind: DSInPlaceTextEditor.CommitKind = .blur) -> Bool {
         guard renamingNoteID == id, titleEditSession == session else { return true }
         return kind == .submit ? saveTitle() : finishTitleEditing()
     }
@@ -414,7 +414,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         if descriptionFailures[id] != nil { clearDescriptionEditing(); return true }
         return saveDescription()
     }
-    @discardableResult func finishDescriptionEditing(for id: UUID, session: UUID, kind: MeetInPlaceTextEditor.CommitKind = .blur) -> Bool {
+    @discardableResult func finishDescriptionEditing(for id: UUID, session: UUID, kind: DSInPlaceTextEditor.CommitKind = .blur) -> Bool {
         guard editingDescriptionID == id, descriptionEditSession == session else { return true }
         return kind == .submit ? saveDescription() : finishDescriptionEditing()
     }
@@ -622,7 +622,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
 
     private struct RecordingRequest {
         let date: Date
-        let meeting: MeetMeeting?
+        let meeting: CalendarMeeting?
         let callApp: String?
         var application: MicrophoneApplication?
         var continuing: MeetingRecording.StoppedCall?
@@ -630,10 +630,10 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
 
     private func wireRecordingCalendarContext() {
         recordings?.calendarContext = { [weak self] date in
-            guard let self else { return MeetDatabase.SplitCalendarContext() }
+            guard let self else { return AppDatabase.SplitCalendarContext() }
             let disabled = self.calendarModel?.preferences.disabledIDs ?? []
             let live = await self.meetingReconciler?.splitMeetings(around: date, timeZone: self.timeZone, disabledIDs: disabled)
-            return MeetDatabase.SplitCalendarContext(disabledCalendarIDs: disabled, liveEvents: live)
+            return AppDatabase.SplitCalendarContext(disabledCalendarIDs: disabled, liveEvents: live)
         }
     }
 
@@ -667,7 +667,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
 
     @ObservationIgnored private var newRecording: (note: UUID, tab: NoteTab)?
 
-    func record(_ meeting: MeetMeeting? = nil, callApp: String? = nil, application: MicrophoneApplication? = nil) {
+    func record(_ meeting: CalendarMeeting? = nil, callApp: String? = nil, application: MicrophoneApplication? = nil) {
         let manual = meeting == nil && callApp == nil && application == nil
         record(RecordingRequest(date: now(), meeting: meeting, callApp: callApp,
                                 application: manual ? recordings?.manualApplication : application))
@@ -715,14 +715,14 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
 
     /// The cross hides this meeting's plate for good.
     func dismissReminder(_ event: CalendarEvent) {
-        calendarModel?.handledReminder(for: MeetMeeting(event: event))
+        calendarModel?.handledReminder(for: CalendarMeeting(event: event))
     }
 
     /// «Continue» lives in the «…» menu of the last stopped recording until another one starts.
-    func continueMenuItem(for note: NoteFeedItem) -> MeetGlassMenuItem? {
+    func continueMenuItem(for note: NoteFeedItem) -> DSGlassMenuItem? {
         guard let controller = recordings, let stopped = controller.stoppedCall,
               note.id == RecordingNote.id(stopped.original) else { return nil }
-        var item = MeetGlassMenuItem(id: "recording-continue", title: "Continue", icon: .objectMic) { [weak self] in
+        var item = DSGlassMenuItem(id: "recording-continue", title: "Continue", icon: .objectMic) { [weak self] in
             self?.continueRecording(stopped.id)
         }
         item.enabled = controller.canRequestRecording
@@ -746,7 +746,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         guard let recordings, recordings.activeID == activeID, !recordings.busy, !recordings.resetting,
               recordings.activeMeetingID != event.meetingID, let calendarModel,
               reminders.contains(event) else { return }
-        let meeting = MeetMeeting(event: event)
+        let meeting = CalendarMeeting(event: event)
         calendarModel.handledReminder(for: meeting)
         var warning: String?
         if activeID != nil {
@@ -800,11 +800,11 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         selectedTab = tab
     }
 
-    @ObservationIgnored private var database: MeetDatabase?
-    private let databaseOpener: (() throws -> MeetDatabase)?
+    @ObservationIgnored private var database: AppDatabase?
+    private let databaseOpener: (() throws -> AppDatabase)?
     public private(set) var timeZone: TimeZone
     public private(set) var displayTimeZone: TimeZone
-    public private(set) var timeFormat: MeetTimeFormat = .twentyFourHour
+    public private(set) var timeFormat: TimeFormat = .twentyFourHour
     @ObservationIgnored private var displayZoneIdentifier = ""
     @ObservationIgnored private var timeSettingsSubscription: AnyCancellable?
     private var summaryPromptTemplate = SummaryPresentation.defaultPrompt
@@ -816,7 +816,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     @ObservationIgnored private var cloudSyncActiveAccountHash: String?
     @ObservationIgnored private var cloudSyncSettings: GeneralSettingsModel?
     @ObservationIgnored private var cloudSyncConfiguration: CloudSyncConfiguration?
-    @ObservationIgnored private var cloudSyncServiceFactory: ((CloudSyncConfiguration, MeetDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
+    @ObservationIgnored private var cloudSyncServiceFactory: ((CloudSyncConfiguration, AppDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
     let source: any PlaudSource
     @ObservationIgnored private var importer: PlaudImporter?
     private let preferences: any FeedPreferences
@@ -852,22 +852,22 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     @ObservationIgnored private var searchObservation: AnyDatabaseCancellable?
 
     /// The People store reads and writes the same database.
-    var peopleDatabase: MeetDatabase? { database }
+    var peopleDatabase: AppDatabase? { database }
     /// The Meetings feed starts on the first launch day; People counts follow it.
     var feedFirstLaunch: Date { preferences.firstLaunch }
     public convenience init() {
-        self.init(databaseOpener: { try MeetDatabase(url: ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1" ? nil : MeetDatabase.defaultURL) })
+        self.init(databaseOpener: { try AppDatabase(url: ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1" ? nil : AppDatabase.defaultURL) })
     }
-    public convenience init(databaseOpener: @escaping () throws -> MeetDatabase) {
+    public convenience init(databaseOpener: @escaping () throws -> AppDatabase) {
         let preferences = DefaultsFeedPreferences()
         self.init(source: MCPPlaudSource(previouslySignedIn: preferences.hasConnected),
             databaseResult: Result(catching: databaseOpener), preferences: preferences, databaseOpener: databaseOpener)
     }
     public func respondToAgent(_ request: [String: Any], calendars: CalendarModel) async throws -> [String: Any] {
-        guard let database else { throw MeetReadError.invalid(databaseError ?? "\(MeetApplication.displayName) could not open its database. Open \(MeetApplication.displayName) and check its window.") }
+        guard let database else { throw CardReadError.invalid(databaseError ?? "\(AppIdentity.displayName) could not open its database. Open \(AppIdentity.displayName) and check its window.") }
         return try await AgentMeetingService(database: database, calendars: calendars).respond(request)
     }
-    public convenience init(source: any PlaudSource, database: MeetDatabase, preferences: any FeedPreferences,
+    public convenience init(source: any PlaudSource, database: AppDatabase, preferences: any FeedPreferences,
                             timeZone: TimeZone = .autoupdatingCurrent, now: @escaping () -> Date = Date.init) {
         self.init(source: source, databaseResult: .success(database), preferences: preferences, timeZone: timeZone, now: now)
     }
@@ -880,9 +880,9 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         updateRelaunchCoordinator.recordingProtectionChanged()
     }
 
-    init(source: any PlaudSource, databaseResult: Result<MeetDatabase, Error>, preferences: any FeedPreferences,
+    init(source: any PlaudSource, databaseResult: Result<AppDatabase, Error>, preferences: any FeedPreferences,
                  timeZone: TimeZone = .autoupdatingCurrent, now: @escaping () -> Date = Date.init,
-                 databaseOpener: (() throws -> MeetDatabase)? = nil, recordings: MeetingRecording? = nil,
+                 databaseOpener: (() throws -> AppDatabase)? = nil, recordings: MeetingRecording? = nil,
                  recordingSettings: RecordingSettings? = nil,
                  includeLiveRecordingSettings: Bool = true,
                  defaults: UserDefaults = .standard,
@@ -932,7 +932,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         updateRelaunchCoordinator = AppUpdateRelaunchCoordinator(isRecordingProtected: { [weak self] in self?.isRecordingProtected ?? false })
         recordings?.onStopStateChanged = { [weak self] in self?.recordingStopStateChanged() }
         wireRecordingCalendarContext()
-        documentLinks = MeetDocumentLinks { [weak self] id in self?.openDocumentLink(id) }
+        documentLinks = DocumentLinks { [weak self] id in self?.openDocumentLink(id) }
         startDatabaseObservation()
     }
     private func startDatabaseObservation() {
@@ -954,7 +954,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         // the last committed snapshot and keep the affected cards locked until retry.
         if !feedLoaded, let database, recordings != nil || recordingSettings != nil,
            recordings?.store == nil, recordings?.libraryUnavailable != true,
-           (try? database.writer.read(MeetDatabase.hasRecordingEdit)) == true {
+           (try? database.writer.read(AppDatabase.hasRecordingEdit)) == true {
             withObservationTracking {
                 _ = recordings?.store
                 _ = recordings?.libraryUnavailable
@@ -1041,8 +1041,8 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         if searchPresented { refreshSearch() }
     }
     public var noteCount: Int { notes.count }
-    var topLayer: MeetTopLayer {
-        MeetOpenDialogs.topLayer(searchPresented: searchPresented, settingsPresented: settingsPresented)
+    var topLayer: DSTopLayer {
+        DSOpenDialogs.topLayer(searchPresented: searchPresented, settingsPresented: settingsPresented)
     }
     var isPageOnTop: Bool { topLayer == .page }
     /// The meeting page is in front: Rename and Copy transcript in the Edit menu apply.
@@ -1053,7 +1053,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// Settings › Storage: the database file, also when it failed to open; nil in memory.
     public var databaseLocation: URL? {
         if let database { return database.fileURL }
-        return databaseOpener == nil ? nil : MeetDatabase.defaultURL
+        return databaseOpener == nil ? nil : AppDatabase.defaultURL
     }
     public var selectedNote: NoteFeedItem? {
         // MeetView reads this several times per body: a lookup, not a scan of the feed.
@@ -1074,12 +1074,12 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         guard !settingsPresented else { return true }
         guard finishHeaderEditingForSearch() else { return false }
         do { try notesModel?.flush() } catch { return false }
-        for popover in MeetOpenPopovers.open.reversed() { popover.dismiss() }
+        for popover in DSOpenPopovers.open.reversed() { popover.dismiss() }
         let window = searchPresented ? searchWindow : NSApp?.keyWindow
         settingsWindow = window
         settingsResponder = searchPresented ? searchResponder : window?.firstResponder
         closeSearch(restoringFocus: false)
-        MeetOpenDialogs.suppressSheetFocusRestore()
+        DSOpenDialogs.suppressSheetFocusRestore()
         window?.makeFirstResponder(nil)
         settingsPresented = true
         return true
@@ -1676,7 +1676,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         let restore = try database.deleteLinkRestorably(id)
         recordLinkDeletionUndo(id: id, restore: restore)
     }
-    private func recordLinkDeletionUndo(id: UUID, restore: @escaping MeetRestore) {
+    private func recordLinkDeletionUndo(id: UUID, restore: @escaping UndoRestore) {
         undo.record("Link removed", name: "Remove Link") { [weak self] in
             guard let self else { return }
             do { try restore() } catch { return }
@@ -1719,7 +1719,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     func configureCloudSync(
         _ settings: GeneralSettingsModel,
         configuration: CloudSyncConfiguration?,
-        serviceFactory: ((CloudSyncConfiguration, MeetDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
+        serviceFactory: ((CloudSyncConfiguration, AppDatabase, @escaping @Sendable () async -> MeetingStore?, @escaping @Sendable (CloudSyncStatus) -> Void, @escaping @Sendable (UUID) -> Void) -> CloudSyncService)?
     ) {
         cloudSyncSettings = settings
         cloudSyncConfiguration = configuration
@@ -1926,7 +1926,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     private func matchImportedRecording(_ recording: PlaudRecording) async {
         guard let meetingReconciler else { return }
         do {
-            try await meetingReconciler.linkImported(noteID: MeetDatabase.noteID(for: recording.id), start: recording.start,
+            try await meetingReconciler.linkImported(noteID: AppDatabase.noteID(for: recording.id), start: recording.start,
                 timeZone: timeZone, disabledIDs: calendarModel?.preferences.disabledIDs ?? [])
         } catch { Self.meetingLogger.error("Imported recording matching failed: \(error.localizedDescription)") }
     }
@@ -2006,7 +2006,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         guard let recording = recordingOptions.first(where: { $0.id == highlightedRecordingID }) else { return }
         await attachRecording(recording.id)
     }
-    public var recordingOptions: [MeetNoteSummary] {
+    public var recordingOptions: [NoteRow] {
         guard case .recording(let id) = picker, let meeting = meetingSnapshot.meetings.first(where: { $0.id == id }) else { return [] }
         let interval = MeetingRules.nearbyDay(meeting.date, timeZone: timeZone)
         return notes.filter { $0.recordingID == nil && $0.date >= interval.start && $0.date < interval.end && MeetingRules.matches($0.title, pickerQuery) }.sorted {
@@ -2042,10 +2042,10 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     // MARK: Meeting documents
 
     /// The documents of the selected card, in chip order (first in Resources).
-    public private(set) var selectedDocuments: [MeetDocument] = []
+    public private(set) var selectedDocuments: [MeetingDocument] = []
     public private(set) var documentsError: String?
     /// Document icons and the opener for in-text document links.
-    @ObservationIgnored public private(set) var documentLinks = MeetDocumentLinks()
+    @ObservationIgnored public private(set) var documentLinks = DocumentLinks()
     @ObservationIgnored private var documentLinksObservation: AnyDatabaseCancellable?
     private func observeDocumentLinks() {
         documentLinksObservation?.cancel()
@@ -2056,7 +2056,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// The document shown in place of the tabs; `context` is the breadcrumb card.
     public private(set) var documentPage: DocumentPageState?
     /// Live row of the open document; nil after it is deleted.
-    public private(set) var currentDocument: MeetDocument?
+    public private(set) var currentDocument: MeetingDocument?
     public private(set) var documentLoaded = false
     public private(set) var renamingDocumentID: UUID?
     public var documentTitleDraft = "" {
@@ -2069,7 +2069,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
     public private(set) var documentError: String?
     /// The document waiting for the owner's answer in the delete confirmation.
-    public private(set) var pendingDocumentDeletion: MeetDocument?
+    public private(set) var pendingDocumentDeletion: MeetingDocument?
     @ObservationIgnored private var originalDocumentTitle = ""
     @ObservationIgnored private var documentTitleFailed = false
     @ObservationIgnored private(set) var documentTitleEditSession = UUID()
@@ -2105,7 +2105,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
 
     /// Titles of the document's meetings, for the delete confirmation.
-    public func documentMeetingTitles(_ document: MeetDocument) -> [String] {
+    public func documentMeetingTitles(_ document: MeetingDocument) -> [String] {
         return document.meetings.map { id in
             feedItems.first { $0.id == id }?.title ?? resolved.cardsByID[id]?.title ?? "Untitled meeting"
         }
@@ -2176,7 +2176,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
     /// Losing the breadcrumb card while the document lives moves the context to
     /// the card that took over its meeting, otherwise to the first remaining one.
-    private func keepDocumentContext(_ document: MeetDocument) {
+    private func keepDocumentContext(_ document: MeetingDocument) {
         guard let open = documentPage, !document.meetings.contains(open.context) else { return }
         let successor = open.contextMeetingID.flatMap { meeting in
             document.meetings.first { id in resolved.cardsByID[id]?.meeting?.id == meeting }
@@ -2229,7 +2229,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         }
         return saveDocumentTitle()
     }
-    @discardableResult func finishDocumentTitleEditing(for id: UUID, session: UUID, kind: MeetInPlaceTextEditor.CommitKind = .blur) -> Bool {
+    @discardableResult func finishDocumentTitleEditing(for id: UUID, session: UUID, kind: DSInPlaceTextEditor.CommitKind = .blur) -> Bool {
         guard renamingDocumentID == id, documentTitleEditSession == session else { return true }
         return kind == .submit ? saveDocumentTitle() : finishDocumentTitleEditing()
     }
@@ -2267,7 +2267,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         case .recolorLucide(let color, _):
             // The picker recolors the current Lucide; the default glyph is file-text.
             let parts = (currentDocument?.icon ?? "").split(separator: ":", maxSplits: 1).map(String.init)
-            value = .lucide(parts.count == 2 && parts[0] == "lucide" ? parts[1] : MeetDocumentIcon.defaultGlyph, color: color)
+            value = .lucide(parts.count == 2 && parts[0] == "lucide" ? parts[1] : DSDocumentIcon.defaultGlyph, color: color)
         default: value = icon
         }
         do {
@@ -2278,13 +2278,13 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         } catch { documentError = "Cannot save icon. " + error.localizedDescription; return false }
     }
     /// Chip menu › Remove from meeting (only for a document on several meetings).
-    public func removeDocumentFromMeeting(_ document: MeetDocument) async {
+    public func removeDocumentFromMeeting(_ document: MeetingDocument) async {
         guard let card = selectedID, let notesModel else { return }
         do { try await notesModel.removeDocument(document.id, fromCard: card); documentError = nil }
         catch { documentError = "Cannot remove document. " + error.localizedDescription }
     }
     /// Chip menu › Delete document…: asks first, listing its meetings.
-    public func requestDocumentDeletion(_ document: MeetDocument) {
+    public func requestDocumentDeletion(_ document: MeetingDocument) {
         closeNotePicker()
         pendingDocumentDeletion = document
     }
@@ -2303,7 +2303,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// DateFormatter creation is expensive; Home formats every row, so keep one per pattern.
     private struct FormatterKey: Hashable {
         let template: String
-        let format: MeetTimeFormat
+        let format: TimeFormat
         let zone: TimeZone
     }
     @ObservationIgnored private var formatters: [FormatterKey: DateFormatter] = [:]

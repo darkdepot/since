@@ -1,13 +1,13 @@
 import XCTest
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 final class WindowChromeProbeTests: XCTestCase {
     func testDisabledProbeDoesNotEmitOrChangeFrameNotifications() {
         let view = NSView()
         view.postsFrameChangedNotifications = false
         var lines: [String] = []
-        let probe = MeetWindowProbe(view: view, enabled: false) { lines.append($0) }
+        let probe = DSWindowProbe(view: view, enabled: false) { lines.append($0) }
         XCTAssertNil(probe)
         XCTAssertFalse(view.postsFrameChangedNotifications)
         XCTAssertTrue(lines.isEmpty)
@@ -20,7 +20,7 @@ final class WindowChromeProbeTests: XCTestCase {
         let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
         let original = zoom.frame
         var lines: [String] = []
-        let probe = try XCTUnwrap(MeetWindowProbe(view: view, enabled: true) { lines.append($0) })
+        let probe = try XCTUnwrap(DSWindowProbe(view: view, enabled: true) { lines.append($0) })
         probe.windowDidChange()
         for (name, event) in [
             (NSWindow.didResizeNotification, "didResize"),
@@ -55,7 +55,7 @@ final class WindowChromeProbeTests: XCTestCase {
         view.addSubview(replacement)
         defer { originalParent.addSubview(zoom); zoom.frame = originalFrame }
         var lines: [String] = []
-        var probe = MeetWindowProbe(view: view, enabled: true) { lines.append($0) }
+        var probe = DSWindowProbe(view: view, enabled: true) { lines.append($0) }
         probe?.windowDidChange()
         replacement.addSubview(zoom)
         probe?.record("layout:before")
@@ -76,7 +76,7 @@ final class WindowChromeProbeTests: XCTestCase {
         let zoom = try XCTUnwrap(window.standardWindowButton(.zoomButton))
         zoom.postsFrameChangedNotifications = false
         var lines: [String] = []
-        var probe = MeetWindowProbe(view: view, enabled: true) { lines.append($0) }
+        var probe = DSWindowProbe(view: view, enabled: true) { lines.append($0) }
         probe?.windowDidChange()
         var shifted = zoom.frame
         shifted.origin.y -= 10
@@ -100,7 +100,7 @@ final class WindowChromeProbeTests: XCTestCase {
         let firstZoom = try XCTUnwrap(first.standardWindowButton(.zoomButton))
         firstZoom.postsFrameChangedNotifications = false
         var lines: [String] = []
-        let probe = try XCTUnwrap(MeetWindowProbe(view: view, enabled: true) { lines.append($0) })
+        let probe = try XCTUnwrap(DSWindowProbe(view: view, enabled: true) { lines.append($0) })
         probe.windowDidChange()
         second.contentView?.addSubview(view)
         probe.windowDidChange()

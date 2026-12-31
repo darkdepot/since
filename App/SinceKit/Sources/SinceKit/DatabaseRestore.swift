@@ -11,12 +11,12 @@ struct DeletedRowsSelection {
     let arguments: StatementArguments
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Reads the selected rows, runs `delete` in the same transaction and returns what puts
     /// them back. The parent row must be free again on Undo (a conflict throws and nothing
     /// changes); a link whose place was taken meanwhile (the card moved elsewhere) stays
     /// with its newer value.
-    func deleteRestorably(_ selections: [DeletedRowsSelection], delete: (Database) throws -> Void) throws -> MeetRestore {
+    func deleteRestorably(_ selections: [DeletedRowsSelection], delete: (Database) throws -> Void) throws -> UndoRestore {
         let captured: [(table: String, rows: [Row])] = try writer.write { db in
             let rows = try selections.map { selection in
                 (selection.table, try Row.fetchAll(db, sql: "SELECT * FROM \(selection.table) WHERE \(selection.filter) ORDER BY rowid",
@@ -41,7 +41,7 @@ extension MeetDatabase {
 
     /// Deletes a space (`deleteSpace`) and returns what restores it with its resources,
     /// cards, proposals, people and calendars.
-    public func deleteSpaceRestorably(_ id: UUID) throws -> MeetRestore {
+    public func deleteSpaceRestorably(_ id: UUID) throws -> UndoRestore {
         let key: StatementArguments = [id.uuidString]
         let links = ["spaceResources", "cardSpaces", "cardSpaceProposals", "personSpaces", "calendarSpaces"]
         return try deleteRestorably([DeletedRowsSelection(table: "spaces", filter: "id = ?", arguments: key)]
@@ -72,7 +72,7 @@ extension MeetDatabase {
     }
 
     /// Deletes a promise comment with its replies (`deletePromiseComment`) and returns what restores them.
-    public func deletePromiseCommentRestorably(_ id: UUID) throws -> MeetRestore {
+    public func deletePromiseCommentRestorably(_ id: UUID) throws -> UndoRestore {
         let key: StatementArguments = [id.uuidString]
         return try deleteRestorably([DeletedRowsSelection(table: "promiseComments", filter: "id = ?", arguments: key),
                                      DeletedRowsSelection(table: "promiseComments", filter: "parentID = ?", arguments: key)]) { db in
@@ -83,7 +83,7 @@ extension MeetDatabase {
 
     /// Deletes a meeting link (`deleteLink`) and returns what restores the same row,
     /// following the meeting to its first linked recording when its own page is gone.
-    public func deleteLinkRestorably(_ id: UUID) throws -> MeetRestore {
+    public func deleteLinkRestorably(_ id: UUID) throws -> UndoRestore {
         let link = try writer.write { db -> NoteLink in
             let link = try Self.link(id, in: db)
             try db.execute(sql: "DELETE FROM noteLinks WHERE id = ? AND cardID = ?", arguments: [link.id.uuidString, link.cardID.uuidString])

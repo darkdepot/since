@@ -2,7 +2,7 @@
 import CoreML
 @preconcurrency import FluidAudio
 import Foundation
-import WhisprCore
+import SinceCore
 
 enum SpeechActivityFilter {
     /// Both inputs use the meeting clock. Intersect each voice independently so overlaps survive.

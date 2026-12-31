@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import ObjectiveC
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// `[Title](meet://document/<uuid>)` links in a document, Notes and
 /// Summary draws the link chip with the document's icon and opens the document
@@ -24,13 +24,13 @@ import ObjectiveC
     }
 
     private struct Fixture {
-        let db: MeetDatabase; let model: MeetModel; let note: MeetNote; let rates: UUID
-        let prep: MeetDocument; let reflection: MeetDocument; let other: MeetDocument
+        let db: AppDatabase; let model: AppModel; let note: NoteRecord; let rates: UUID
+        let prep: MeetingDocument; let reflection: MeetingDocument; let other: MeetingDocument
     }
     /// Встреча Quarry (recording + event) has Prep (shared with Currency rates) and
     /// Reflection; Other lives only on Currency rates.
     private func fixture() async throws -> Fixture {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let start = calendarDate("2026-10-28T14:00:00Z")
         let event = meetingEvent("quarry", start, title: "Встреча Quarry")
         let ratesEvent = meetingEvent("rates", calendarDate("2026-10-30T10:00:00Z"), title: "Меню и напитки с Анной")
@@ -41,19 +41,19 @@ import ObjectiveC
         prep = try db.attachDocument(prep.id, toMeeting: ratesEvent.meetingID.uuidString)
         let other = try db.createDocument(meeting: ratesEvent.meetingID.uuidString, title: "Rates follow-up")
         let reflection = try db.createDocument(meeting: note.id.uuidString, title: "Reflection", body: """
-        - Questions are in [Prep: Встреча Quarry](\(MeetDocumentLinks.url(for: prep.id).absoluteString)).
-        - Follow-up in [Rates follow-up](\(MeetDocumentLinks.url(for: other.id).absoluteString)).
+        - Questions are in [Prep: Встреча Quarry](\(DocumentLinks.url(for: prep.id).absoluteString)).
+        - Follow-up in [Rates follow-up](\(DocumentLinks.url(for: other.id).absoluteString)).
         """)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start.addingTimeInterval(-86400)),
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start.addingTimeInterval(-86400)),
                               timeZone: .gmt, now: { self.now })
         model.selectedID = note.id
         return Fixture(db: db, model: model, note: note, rates: ratesEvent.meetingID, prep: prep, reflection: reflection, other: other)
     }
 
-    private func mount(_ model: MeetModel, editorContaining text: String) async throws -> (NSWindow, NativeTextView) {
+    private func mount(_ model: AppModel, editorContaining text: String) async throws -> (NSWindow, NativeTextView) {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
-        let host = NSHostingView(rootView: MeetView(model: model).environment(\.meetNativeControls, false))
+        TextRendering.configure()
+        let host = NSHostingView(rootView: AppView(model: model).environment(\.dsNativeControls, false))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         return (window, try await waitForEditor(in: window, containing: text))
@@ -127,26 +127,26 @@ import ObjectiveC
 
     func testLinkFormatParsesOnlyMeetDocumentURLs() throws {
         let id = UUID()
-        XCTAssertEqual(MeetDocumentLinks.url(for: id).absoluteString, "meet://document/" + id.uuidString.lowercased())
-        XCTAssertEqual(MeetDocumentLinks.documentID(MeetDocumentLinks.url(for: id)), id)
-        XCTAssertEqual(MeetDocumentLinks.documentID(try XCTUnwrap(URL(string: "MEET://Document/" + id.uuidString))), id)
+        XCTAssertEqual(DocumentLinks.url(for: id).absoluteString, "meet://document/" + id.uuidString.lowercased())
+        XCTAssertEqual(DocumentLinks.documentID(DocumentLinks.url(for: id)), id)
+        XCTAssertEqual(DocumentLinks.documentID(try XCTUnwrap(URL(string: "MEET://Document/" + id.uuidString))), id)
         for bad in ["https://document/\(id)", "meet://note/\(id)", "meet://document/\(id)/x", "meet://document/nope", "meet://document"] {
-            XCTAssertNil(MeetDocumentLinks.documentID(try XCTUnwrap(URL(string: bad))), bad)
+            XCTAssertNil(DocumentLinks.documentID(try XCTUnwrap(URL(string: bad))), bad)
         }
-        let links = MeetDocumentLinks()
+        let links = DocumentLinks()
         XCTAssertTrue(links.claims(try XCTUnwrap(URL(string: "meet://document/nope"))), "Every meet: link stays in Meet")
         XCTAssertFalse(links.claims(try XCTUnwrap(URL(string: "https://linear.app"))))
     }
 
     func testDocumentLinkChipShowsTheDocumentsIconAndRedrawsWhenItChanges() async throws {
-        let links = MeetDocumentLinks()
-        let id = UUID(), url = MeetDocumentLinks.url(for: id)
-        let provider = MeetMarkdownLinkIcons(documents: links)
+        let links = DocumentLinks()
+        let id = UUID(), url = DocumentLinks.url(for: id)
+        let provider = DSMarkdownLinkIcons(documents: links)
         let dark = try XCTUnwrap(NSAppearance(named: .darkAqua))
         let unknown = try XCTUnwrap(provider.image(for: url, data: nil, appearance: dark, scale: 2))
         links.update([id: .init(icon: "lucide:file-text", iconColor: "green")])
         let green = try XCTUnwrap(provider.image(for: url, data: nil, appearance: dark, scale: 2))
-        XCTAssertEqual(green.size, NSSize(width: MeetSize.iconMd, height: MeetSize.iconMd))
+        XCTAssertEqual(green.size, NSSize(width: DSSize.iconMd, height: DSSize.iconMd))
         func dominant(_ image: NSImage) throws -> (r: CGFloat, g: CGFloat, b: CGFloat) {
             let bitmap = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
             var best: (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
@@ -207,8 +207,8 @@ import ObjectiveC
         let f = try await fixture()
         let doomed = try f.db.createDocument(meeting: f.note.id.uuidString, title: "Doomed")
         let notes = """
-        Conclusions in [Reflection](\(MeetDocumentLinks.url(for: f.reflection.id).absoluteString)).
-        Old [Doomed](\(MeetDocumentLinks.url(for: doomed.id).absoluteString)) and [Linear](https://linear.app/acme).
+        Conclusions in [Reflection](\(DocumentLinks.url(for: f.reflection.id).absoluteString)).
+        Old [Doomed](\(DocumentLinks.url(for: doomed.id).absoluteString)) and [Linear](https://linear.app/acme).
         """
         try XCTUnwrap(f.model.notesModel).setBody(notes, for: f.note.id)
         try f.db.deleteDocument(doomed.id)
@@ -242,7 +242,7 @@ import ObjectiveC
 
     func testLinkInSummaryOpensTheDocumentOnItsFirstMeeting() async throws {
         let f = try await fixture()
-        let summary = "## Next\n\nSee [Rates follow-up](\(MeetDocumentLinks.url(for: f.other.id).absoluteString)) before the call."
+        let summary = "## Next\n\nSee [Rates follow-up](\(DocumentLinks.url(for: f.other.id).absoluteString)) before the call."
         try await f.db.setSummary(id: f.note.id, markdown: summary)
         f.model.selectedTab = .summary
         let (window, editor) = try await mount(f.model, editorContaining: "before the call")
@@ -267,7 +267,7 @@ import ObjectiveC
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("dl-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
         defer { socket.stop(); try? FileManager.default.removeItem(at: directory) }
-        let server = MeetMCPServer(database: f.db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: f.db, now: { self.now }, timeZone: .gmt, socketDirectory: directory)
 
         f.model.openDocument(f.reflection.id)
         let (window, editor) = try await mount(f.model, editorContaining: "Questions are in")

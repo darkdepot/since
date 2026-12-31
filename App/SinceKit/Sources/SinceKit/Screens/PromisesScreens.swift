@@ -8,46 +8,46 @@ struct PromisesListScreen: View {
     var body: some View {
         // A stopped observation says so instead of freezing on old rows.
         if let error = promises.loadError {
-            MeetErrorBanner(title: "Cannot load promises", detail: error, retry: promises.retryLoad)
-                .padding(.horizontal, MeetSpace.s200).padding(.top, MeetSpace.s150)
+            DSErrorBanner(title: "Cannot load promises", detail: error, retry: promises.retryLoad)
+                .padding(.horizontal, DSSpace.s200).padding(.top, DSSpace.s150)
         }
         if !promises.isLoaded {
             // The first value is fetched off the main thread: nothing rather than an empty state.
             Color.clear
         } else if promises.isEmpty {
-            MeetPromisesEmptyState { promises.startNew() }
+            DSPromisesEmptyState { promises.startNew() }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
             ScrollView {
                 // Lazy (PERF-01): only the visible rows exist. An eager stack of 1,500 rows
                 // made every update walk all of them for accessibility focus (> 30 s hangs).
                 LazyVStack(alignment: .leading, spacing: .zero) {
-                    MeetPromisesViewBar(tab: $promises.tab, status: $promises.statusFilter)
+                    DSPromisesViewBar(tab: $promises.tab, status: $promises.statusFilter)
                     let groups = promises.groups
                     if groups.isEmpty {
                         Text(promises.statusFilter == .closed ? "No closed promises" : "No open promises")
-                            .meetText(.footnote).foregroundStyle(MeetColor.textTertiary.color)
-                            .padding(.horizontal, MeetSpace.s150).padding(.top, MeetSpace.s200)
+                            .dsText(.footnote).foregroundStyle(DSColor.textTertiary.color)
+                            .padding(.horizontal, DSSpace.s150).padding(.top, DSSpace.s200)
                     }
                     ForEach(groups) { group in
-                        MeetPromiseGroupHeader(direction: group.direction, count: group.promises.count, collapsed: collapsed.contains(group.direction),
+                        DSPromiseGroupHeader(direction: group.direction, count: group.promises.count, collapsed: collapsed.contains(group.direction),
                             toggle: { toggle(group.direction) }, add: { promises.startNew(direction: group.direction) })
                         if !collapsed.contains(group.direction) {
-                            ForEach(group.promises) { promise in row(promise).meetListRow() }
+                            ForEach(group.promises) { promise in row(promise).dsListRow() }
                         }
                         // The gap under each group (was the group stack's bottom padding).
-                        Color.clear.frame(height: MeetSpace.s050)
+                        Color.clear.frame(height: DSSpace.s050)
                     }
                 }
                 // A promise whose status changed slides to its new group.
-                .meetListChanges(promises.groups.flatMap { [$0.direction.rawValue] + $0.promises.map(\.id.uuidString) })
-                .padding(.horizontal, MeetSpace.s100).padding(.bottom, MeetSpace.s200)
+                .dsListChanges(promises.groups.flatMap { [$0.direction.rawValue] + $0.promises.map(\.id.uuidString) })
+                .padding(.horizontal, DSSpace.s100).padding(.bottom, DSSpace.s200)
             }
             .accessibilityIdentifier("promises-list")
         }
     }
     private func row(_ promise: Promise) -> some View {
-        MeetPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
+        DSPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
                        meeting: promises.meeting(promise), counterpart: promises.counterpart(promise),
                        statuses: promises.statuses, open: { promises.open(promise.id) }, setStatus: { promises.setStatus($0, for: promise.id) })
     }
@@ -63,8 +63,8 @@ struct PromisePageScreen: View {
     var collapsed = false
     var fullScreen = false
     var body: some View {
-        MeetNotePage(back: {}, scrollIdentity: promise.id, sidebar: AnyView(PromiseSidebar(promises: promises, promise: promise)),
-                     topBar: AnyView(MeetPromiseTopBar(title: promise.title, collapsed: collapsed, fullScreen: fullScreen,
+        DSNotePage(back: {}, scrollIdentity: promise.id, sidebar: AnyView(PromiseSidebar(promises: promises, promise: promise)),
+                     topBar: AnyView(DSPromiseTopBar(title: promise.title, collapsed: collapsed, fullScreen: fullScreen,
                                                        back: promises.showList, menu: PromiseMenu.items(promises, promise)))) {
             PromiseColumn(promises: promises, promise: promise)
         }
@@ -77,53 +77,53 @@ struct PromiseModalScreen: View {
     let promise: Promise
     @State private var moreOpen = false
     var body: some View {
-        MeetPromiseSheet(width: MeetPromisesMetrics.modalWidth, top: MeetPromisesMetrics.modalTop, fill: .bgMain, dismiss: promises.dismissModal) {
+        DSPromiseSheet(width: DSPromisesMetrics.modalWidth, top: DSPromisesMetrics.modalTop, fill: .bgMain, dismiss: promises.dismissModal) {
             VStack(spacing: .zero) {
                 header
                 ScrollView {
                     HStack(alignment: .top, spacing: .zero) {
                         // The modal keeps its own sidebar beside the column.
-                        PromiseColumn(promises: promises, promise: promise).environment(\.meetNarrowPanel, nil)
-                            .padding(.horizontal, MeetPromisesMetrics.modalGutter).padding(.top, MeetSpace.s300).padding(.bottom, MeetSpace.s400)
+                        PromiseColumn(promises: promises, promise: promise).environment(\.dsNarrowPanel, nil)
+                            .padding(.horizontal, DSPromisesMetrics.modalGutter).padding(.top, DSSpace.s300).padding(.bottom, DSSpace.s400)
                             .frame(maxWidth: .infinity, alignment: .topLeading)
-                        PromiseSidebar(promises: promises, promise: promise, width: MeetPromisesMetrics.modalSidebar - MeetSpace.s200)
-                            .padding(.trailing, MeetSpace.s200).padding(.vertical, MeetSpace.s300)
+                        PromiseSidebar(promises: promises, promise: promise, width: DSPromisesMetrics.modalSidebar - DSSpace.s200)
+                            .padding(.trailing, DSSpace.s200).padding(.vertical, DSSpace.s300)
                     }
                 }.scrollIndicators(.never)
             }
         }
-        .meetShellMeasurement("promise-modal")
+        .dsShellMeasurement("promise-modal")
     }
     private var header: some View {
-        HStack(spacing: MeetSpace.s050) {
+        HStack(spacing: DSSpace.s050) {
             if let meeting = promises.meeting(promise) {
-                HStack(spacing: MeetSpace.s075) {
-                    MeetBreadcrumbTile(title: meeting.title, icon: meeting.icon, tileColor: meeting.tileColor)
-                    Text(meeting.title).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color).lineLimit(1)
-                }.padding(.horizontal, MeetSpace.s075)
-                MeetIconView(icon: .chevronRight, size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
+                HStack(spacing: DSSpace.s075) {
+                    DSBreadcrumbTile(title: meeting.title, icon: meeting.icon, tileColor: meeting.tileColor)
+                    Text(meeting.title).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color).lineLimit(1)
+                }.padding(.horizontal, DSSpace.s075)
+                DSIconView(icon: .chevronRight, size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
             }
-            Text("Promises").meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color).padding(.horizontal, MeetSpace.s075)
+            Text("Promises").dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color).padding(.horizontal, DSSpace.s075)
             Spacer(minLength: 0)
-            MeetPromisesPillButton(title: "Open page", icon: .arrowUpRight, height: MeetSize.controlSm, action: promises.openModalAsPage)
-            MeetButton(variant: .ghost, size: .sm, icon: .actionMore, active: moreOpen) { moreOpen.toggle() }
+            DSPromisesPillButton(title: "Open page", icon: .arrowUpRight, height: DSSize.controlSm, action: promises.openModalAsPage)
+            DSButton(variant: .ghost, size: .sm, icon: .actionMore, active: moreOpen) { moreOpen.toggle() }
                 .accessibilityLabel("More")
-                .meetGlassMenu(isPresented: $moreOpen, width: MeetGlassMenuMetrics.noteWidth, items: PromiseMenu.items(promises, promise))
-            MeetPromiseIconButton(icon: .actionClose, size: MeetSize.controlSm, label: "Close", action: promises.dismissModal)
-                .meetModalShortcut(.cancelAction)
-        }.padding(.leading, MeetSpace.s150).padding(.trailing, MeetSpace.s125)
-            .frame(height: MeetPromisesMetrics.modalHeader)
-            .overlay(alignment: .bottom) { MeetColor.borderPanel.color.frame(height: MeetBorder.hairline) }
+                .dsGlassMenu(isPresented: $moreOpen, width: DSGlassMenuMetrics.noteWidth, items: PromiseMenu.items(promises, promise))
+            DSPromiseIconButton(icon: .actionClose, size: DSSize.controlSm, label: "Close", action: promises.dismissModal)
+                .dsModalShortcut(.cancelAction)
+        }.padding(.leading, DSSpace.s150).padding(.trailing, DSSpace.s125)
+            .frame(height: DSPromisesMetrics.modalHeader)
+            .overlay(alignment: .bottom) { DSColor.borderPanel.color.frame(height: DSBorder.hairline) }
     }
 }
 
 enum PromiseMenu {
-    @MainActor static func items(_ promises: PromisesModel, _ promise: Promise) -> [MeetGlassMenuItem] {
-        var items = [MeetGlassMenuItem(id: "promise-copy", title: "Copy title", icon: .copy) {
+    @MainActor static func items(_ promises: PromisesModel, _ promise: Promise) -> [DSGlassMenuItem] {
+        var items = [DSGlassMenuItem(id: "promise-copy", title: "Copy title", icon: .copy) {
             NSPasteboard.general.clearContents(); NSPasteboard.general.setString(promise.title, forType: .string)
         }]
         if promise.status.isClosed {
-            items.append(MeetGlassMenuItem(id: "promise-reopen", title: "Reopen", icon: .refreshCw) { promises.reopen(promise.id) })
+            items.append(DSGlassMenuItem(id: "promise-reopen", title: "Reopen", icon: .refreshCw) { promises.reopen(promise.id) })
         }
         return items
     }
@@ -143,23 +143,23 @@ struct PromiseColumn: View {
     var body: some View {
         VStack(alignment: .leading, spacing: .zero) {
             title
-            description.padding(.top, MeetSpace.s100)
+            description.padding(.top, DSSpace.s100)
             // The page's own edits; the New promise sheet over it shows its error itself.
-            MeetInlineError(message: promises.draft == nil ? promises.editError : nil).padding(.top, MeetSpace.s100)
-            MeetNarrowPanelSlot()
+            DSInlineError(message: promises.draft == nil ? promises.editError : nil).padding(.top, DSSpace.s100)
+            DSNarrowPanelSlot()
             if let closure = promises.closure(promise) {
-                closureCard(closure).padding(.top, MeetSpace.s300)
+                closureCard(closure).padding(.top, DSSpace.s300)
             }
             if let quote = promises.quote(promise) {
-                VStack(alignment: .leading, spacing: MeetSpace.s100) {
-                    Text("Said at the meeting").meetText(.captionStrong).foregroundStyle(MeetColor.textSecondary.color)
-                    MeetPromiseQuoteCard(quote: quote, ownerName: promises.ownerName, meetingDate: quote.meeting.map(promises.meetingDate),
+                VStack(alignment: .leading, spacing: DSSpace.s100) {
+                    Text("Said at the meeting").dsText(.captionStrong).foregroundStyle(DSColor.textSecondary.color)
+                    DSPromiseQuoteCard(quote: quote, ownerName: promises.ownerName, meetingDate: quote.meeting.map(promises.meetingDate),
                                          showInTranscript: promise.cardID == nil ? nil : { promises.goToQuote(promise) },
                                          onRestore: promises.restoreAction(quote.state))
-                }.padding(.top, promises.closure(promise) == nil ? MeetPromisesMetrics.sectionTop : MeetSpace.s300)
-                    .meetShellMeasurement("promise-quote")
+                }.padding(.top, promises.closure(promise) == nil ? DSPromisesMetrics.sectionTop : DSSpace.s300)
+                    .dsShellMeasurement("promise-quote")
             }
-            activity.padding(.top, MeetPromisesMetrics.activityTop)
+            activity.padding(.top, DSPromisesMetrics.activityTop)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .onChange(of: promise.id) { oldID, _ in flushOnLeave(ownerID: oldID) }
@@ -169,52 +169,52 @@ struct PromiseColumn: View {
     @ViewBuilder private var title: some View {
         if edit.field == .title {
             let ownerID = promise.id, token = edit.token
-            MeetInPlaceTextEditor(text: $titleDraft, style: MeetType.docTitle, color: .textPrimary, placeholder: "Promise title",
+            DSInPlaceTextEditor(text: $titleDraft, style: DSType.docTitle, color: .textPrimary, placeholder: "Promise title",
                                   limit: PromiseLimit.text, accessibilityName: "Promise title",
                                   tryCommit: { text, kind in commit(.title, ownerID: ownerID, token: token, text: text, kind: kind) },
                                   cancel: { cancel(.title, ownerID: ownerID, token: token) })
-                .meetShellMeasurement("promise-title")
+                .dsShellMeasurement("promise-title")
         } else {
             // No text selection here: it took the click, so the title never opened for editing.
-            Text(promise.title).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
+            Text(promise.title).dsDocumentText(DSType.docTitle).foregroundStyle(DSColor.textPrimary.color)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                .meetEditTrigger("Rename") { begin(.title, promise.title) }
-                .meetShellMeasurement("promise-title")
+                .dsEditTrigger("Rename") { begin(.title, promise.title) }
+                .dsShellMeasurement("promise-title")
         }
     }
     @ViewBuilder private var description: some View {
         if edit.field == .description {
             let ownerID = promise.id, token = edit.token
-            MeetInPlaceTextEditor(text: $descriptionDraft, style: MeetType.docBody, color: .textBody, placeholder: "Add a description…", multiline: true,
+            DSInPlaceTextEditor(text: $descriptionDraft, style: DSType.docBody, color: .textBody, placeholder: "Add a description…", multiline: true,
                                   limit: PromiseLimit.description, accessibilityName: "Promise description",
                                   tryCommit: { text, kind in commit(.description, ownerID: ownerID, token: token, text: text, kind: kind) },
                                   cancel: { cancel(.description, ownerID: ownerID, token: token) })
-                .meetShellMeasurement("promise-description")
+                .dsShellMeasurement("promise-description")
         } else {
-            Text(promise.description ?? "Add a description…").meetDocumentText(MeetType.docBody)
-                .foregroundStyle((promise.description == nil ? MeetColor.textTertiary : .textBody).color)
+            Text(promise.description ?? "Add a description…").dsDocumentText(DSType.docBody)
+                .foregroundStyle((promise.description == nil ? DSColor.textTertiary : .textBody).color)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                .meetEditTrigger("Edit description") { begin(.description, promise.description ?? "") }
-                .meetShellMeasurement("promise-description")
+                .dsEditTrigger("Edit description") { begin(.description, promise.description ?? "") }
+                .dsShellMeasurement("promise-description")
         }
     }
     @ViewBuilder private func closureCard(_ closure: PromiseCloseCard) -> some View {
-        let header = MeetPromiseClosureHeader(closure: closure) { promises.reopen(promise.id) }
+        let header = DSPromiseClosureHeader(closure: closure) { promises.reopen(promise.id) }
         if let proof = closure.proof {
-            MeetPromiseQuoteCard(quote: proof, ownerName: promises.ownerName, meetingDate: proof.meeting.map(promises.meetingDate),
+            DSPromiseQuoteCard(quote: proof, ownerName: promises.ownerName, meetingDate: proof.meeting.map(promises.meetingDate),
                                  link: closure.url, onRestore: promises.restoreAction(proof.state)) { header }
-                .meetShellMeasurement("promise-closure")
+                .dsShellMeasurement("promise-closure")
         } else {
-            VStack(alignment: .leading, spacing: MeetSpace.s100) {
+            VStack(alignment: .leading, spacing: DSSpace.s100) {
                 header
                 if let reason = closure.reason {
-                    Text(reason).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).fixedSize(horizontal: false, vertical: true)
+                    Text(reason).dsText(.footnote).foregroundStyle(DSColor.textBody.color).fixedSize(horizontal: false, vertical: true)
                 }
-                if let url = closure.url { MeetPromiseClosureLink(url: url) }
-            }.padding(MeetSpace.s150).frame(maxWidth: .infinity, alignment: .leading)
-                .background(MeetColor.bgSurface.color, in: RoundedRectangle(cornerRadius: MeetRadius.panel))
-                .overlay(RoundedRectangle(cornerRadius: MeetRadius.panel).strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.hairline))
-                .meetShellMeasurement("promise-closure")
+                if let url = closure.url { DSPromiseClosureLink(url: url) }
+            }.padding(DSSpace.s150).frame(maxWidth: .infinity, alignment: .leading)
+                .background(DSColor.bgSurface.color, in: RoundedRectangle(cornerRadius: DSRadius.panel))
+                .overlay(RoundedRectangle(cornerRadius: DSRadius.panel).strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.hairline))
+                .dsShellMeasurement("promise-closure")
         }
     }
     /// History and comments.
@@ -254,7 +254,7 @@ struct PromiseColumn: View {
             return promises.editError == nil
         }
     }
-    @discardableResult private func commit(_ field: Field, ownerID: UUID, token: UUID, text: String, kind: MeetInPlaceTextEditor.CommitKind) -> Bool {
+    @discardableResult private func commit(_ field: Field, ownerID: UUID, token: UUID, text: String, kind: DSInPlaceTextEditor.CommitKind) -> Bool {
         guard edit.matches(field, ownerID: ownerID, token: token) else { return true }
         if kind == .blur, edit.refused == field { edit.clear(); return true }
         guard save(field, ownerID: ownerID, text: text) else { edit.refused = field; return false }
@@ -266,63 +266,63 @@ struct PromiseColumn: View {
 struct PromiseSidebar: View {
     @Bindable var promises: PromisesModel
     let promise: Promise
-    var width = MeetNoteSidebarMetrics.width - MeetNoteSidebarMetrics.trailing
+    var width = DSNoteSidebarMetrics.width - DSNoteSidebarMetrics.trailing
     @State private var statusOpen = false
     @State private var selfOpen = false
     @State private var personOpen = false
     @State private var dueOpen = false
     @State private var meetingOpen = false
     @State private var linkEditor: NoteLinkEditor?
-    @Environment(\.meetLinkDrafts) private var linkDrafts
+    @Environment(\.dsLinkDrafts) private var linkDrafts
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetNoteSidebarMetrics.cardGap) {
-            MeetSidebarCard {
-                MeetSidebarCardHeader(title: "Properties")
+        VStack(alignment: .leading, spacing: DSNoteSidebarMetrics.cardGap) {
+            DSSidebarCard {
+                DSSidebarCardHeader(title: "Properties")
                 status
                 if promise.direction == .owe { selfRow(label: "From"); personRow(label: "To") }
                 else { personRow(label: "From"); selfRow(label: "To") }
                 due
                 meeting
-            }.meetShellMeasurement("promise-properties")
-            MeetSidebarCard {
-                HStack(spacing: MeetSpace.s075) {
-                    Text("Linear").meetText(.footnoteStrong).foregroundStyle(MeetColor.textSecondary.color)
+            }.dsShellMeasurement("promise-properties")
+            DSSidebarCard {
+                HStack(spacing: DSSpace.s075) {
+                    Text("Linear").dsText(.footnoteStrong).foregroundStyle(DSColor.textSecondary.color)
                     Spacer(minLength: 0)
-                    MeetIconButton(label: "Add Linear link", slot: MeetSize.iconLg, active: linkEditor != nil, action: toggleLinkEditor) {
-                        MeetLucideIcon(name: "plus")
+                    DSIconButton(label: "Add Linear link", slot: DSSize.iconLg, active: linkEditor != nil, action: toggleLinkEditor) {
+                        DSLucideIcon(name: "plus")
                     }
-                        .meetPopover(isPresented: Binding(get: { linkEditor != nil }, set: { if !$0 { linkEditor = nil } }),
+                        .dsPopover(isPresented: Binding(get: { linkEditor != nil }, set: { if !$0 { linkEditor = nil } }),
                                      alignment: .trailing, constrainToWindow: true, onCancel: cancelLink) {
                             if let editor = linkEditor {
-                                MeetLinkEditor(editor: editor, cancel: cancelLink, save: { saveLink(editor) })
+                                DSLinkEditor(editor: editor, cancel: cancelLink, save: { saveLink(editor) })
                             }
                         }
-                }.padding(.horizontal, MeetSpace.s150).frame(height: MeetNoteSidebarMetrics.row)
+                }.padding(.horizontal, DSSpace.s150).frame(height: DSNoteSidebarMetrics.row)
                 ForEach(promises.links(promise)) { link in
-                    MeetPromiseLinkRow(link: link) { promises.removeLink(link) }
+                    DSPromiseLinkRow(link: link) { promises.removeLink(link) }
                 }
-            }.meetShellMeasurement("promise-links")
+            }.dsShellMeasurement("promise-links")
         }
         .frame(width: width, alignment: .topLeading)
         .onChange(of: promise.id) { _, _ in linkEditor = nil }
     }
     private var status: some View {
-        MeetProperty(label: "Status", spokenValue: promise.status.title + (promises.closedBy(promise).map { ", by " + $0 } ?? ""), open: $statusOpen) {
-            MeetPromiseStatusGlyph(status: promise.status)
-            Text(promise.status.title).meetText(.footnote).foregroundStyle(MeetColor.textBody.color)
+        DSProperty(label: "Status", spokenValue: promise.status.title + (promises.closedBy(promise).map { ", by " + $0 } ?? ""), open: $statusOpen) {
+            DSPromiseStatusGlyph(status: promise.status)
+            Text(promise.status.title).dsText(.footnote).foregroundStyle(DSColor.textBody.color)
             if let agent = promises.closedBy(promise) {
-                Text("by " + agent).meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+                Text("by " + agent).dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
             }
         } picker: {
-            MeetPromiseStatusMenu(current: promise.status, statuses: promises.statuses) { status in statusOpen = false; promises.setStatus(status, for: promise.id) }
+            DSPromiseStatusMenu(current: promise.status, statuses: promises.statuses) { status in statusOpen = false; promises.setStatus(status, for: promise.id) }
         }
     }
     private func selfRow(label: String) -> some View {
         let owner = promises.ownerSelfLabel
-        return MeetProperty(label: label, spokenValue: [owner.name, owner.tag].compactMap { $0 }.joined(separator: ", "), open: $selfOpen) {
-            MeetPromiseSelfAvatar(initials: promises.ownerInitials)
-            Text(owner.name).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
-            if let tag = owner.tag { Text(tag).meetText(.caption).foregroundStyle(MeetColor.textTertiary.color) }
+        return DSProperty(label: label, spokenValue: [owner.name, owner.tag].compactMap { $0 }.joined(separator: ", "), open: $selfOpen) {
+            DSPromiseSelfAvatar(initials: promises.ownerInitials)
+            Text(owner.name).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
+            if let tag = owner.tag { Text(tag).dsText(.caption).foregroundStyle(DSColor.textTertiary.color) }
         } picker: {
             PromiseDirectionPicker(current: promise.direction) { direction in
                 selfOpen = false; promises.setDirection(direction, for: promise.id)
@@ -331,26 +331,26 @@ struct PromiseSidebar: View {
     }
     private func personRow(label: String) -> some View {
         let counterpart = promises.counterpart(promise)
-        return MeetProperty(label: label, spokenValue: counterpart.displayName, open: $personOpen) {
-            MeetPromiseCounterpartAvatar(counterpart: counterpart)
-            Text(counterpart.displayName).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+        return DSProperty(label: label, spokenValue: counterpart.displayName, open: $personOpen) {
+            DSPromiseCounterpartAvatar(counterpart: counterpart)
+            Text(counterpart.displayName).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
         } picker: {
-            MeetPromisePersonPicker(current: counterpart, people: promises.peopleMatching,
+            DSPromisePersonPicker(current: counterpart, people: promises.peopleMatching,
                 choosePerson: { person in personOpen = false; promises.setPerson(person, for: promise.id) },
                 chooseName: { name in personOpen = false; promises.setPersonName(name, for: promise.id) })
         }
     }
     private var due: some View {
-        MeetProperty(label: "Due", spokenValue: promises.dueLong(promise).map { long in promise.dueText.map { long + ", «" + $0 + "»" } ?? long } ?? "Not set", open: $dueOpen) {
-            MeetPromiseDueGlyph(color: promises.urgency(promise) == .overdue ? .statusError
+        DSProperty(label: "Due", spokenValue: promises.dueLong(promise).map { long in promise.dueText.map { long + ", «" + $0 + "»" } ?? long } ?? "Not set", open: $dueOpen) {
+            DSPromiseDueGlyph(color: promises.urgency(promise) == .overdue ? .statusError
                 : promises.urgency(promise) == .soon ? .statusWarning : .textSecondary)
             if let long = promises.dueLong(promise) {
-                Text(long).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                Text(long).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
                 if let said = promise.dueText {
-                    Text("«" + said + "»").meetText(.caption).foregroundStyle(MeetColor.textTertiary.color).lineLimit(1)
+                    Text("«" + said + "»").dsText(.caption).foregroundStyle(DSColor.textTertiary.color).lineLimit(1)
                 }
             } else {
-                Text("Set due date").meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+                Text("Set due date").dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
             }
         } picker: {
             PromiseDuePicker(promises: promises, current: promise.dueDate.flatMap(promises.day)) { date in
@@ -360,16 +360,16 @@ struct PromiseSidebar: View {
     }
     private var meeting: some View {
         let current = promises.meeting(promise)
-        return MeetProperty(label: "Meeting", spokenValue: current?.title ?? "No meeting", open: $meetingOpen) {
+        return DSProperty(label: "Meeting", spokenValue: current?.title ?? "No meeting", open: $meetingOpen) {
             if let current {
-                MeetBreadcrumbTile(title: current.title, icon: current.icon, tileColor: current.tileColor)
-                Text(current.title).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                DSBreadcrumbTile(title: current.title, icon: current.icon, tileColor: current.tileColor)
+                Text(current.title).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
             } else {
-                MeetIconView(icon: .objectCalendar, size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
-                Text("No meeting").meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+                DSIconView(icon: .objectCalendar, size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
+                Text("No meeting").dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
             }
         } picker: {
-            MeetPromiseMeetingPicker(current: promise.cardID, meetings: promises.recentMeetings, date: promises.meetingDate) { id in
+            DSPromiseMeetingPicker(current: promise.cardID, meetings: promises.recentMeetings, date: promises.meetingDate) { id in
                 meetingOpen = false; promises.setMeeting(id, for: promise.id)
             }
         }
@@ -405,93 +405,93 @@ struct NewPromiseSheet: View {
     @State private var meetingOpen = false
     @State private var linkEditor: NoteLinkEditor?
     @FocusState private var focus: Field?
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     private enum Field { case title, description }
     var body: some View {
-        MeetCreateModal(width: MeetPromisesMetrics.composerWidth, label: "New promise", primaryTitle: "Create promise",
+        DSCreateModal(width: DSPromisesMetrics.composerWidth, label: "New promise", primaryTitle: "Create promise",
                         canSubmit: draft.missing == nil, submitHelp: draft.missing ?? "",
                         dismiss: promises.cancelNew, submit: { promises.createDraft() }) {
-            MeetPromiseDirectionSwitch(direction: binding(\.direction))
+            DSPromiseDirectionSwitch(direction: binding(\.direction))
         } fields: {
-            field(binding(\.title), placeholder: "Promise title", style: MeetPromisesMetrics.composerTitle, focus: .title)
-            MeetLimitCaption(count: draft.title.count, limit: PromiseLimit.text)
-            VStack(alignment: .leading, spacing: MeetSpace.s100) {
-                field(binding(\.description), placeholder: "Add a description…", style: MeetType.docBody, focus: .description, multiline: true)
-                MeetLimitCaption(count: draft.description.count, limit: PromiseLimit.description)
-            }.padding(.bottom, MeetSpace.s300)
+            field(binding(\.title), placeholder: "Promise title", style: DSPromisesMetrics.composerTitle, focus: .title)
+            DSLimitCaption(count: draft.title.count, limit: PromiseLimit.text)
+            VStack(alignment: .leading, spacing: DSSpace.s100) {
+                field(binding(\.description), placeholder: "Add a description…", style: DSType.docBody, focus: .description, multiline: true)
+                DSLimitCaption(count: draft.description.count, limit: PromiseLimit.description)
+            }.padding(.bottom, DSSpace.s300)
             chips
-            MeetInlineError(message: promises.editError, style: .caption)
+            DSInlineError(message: promises.editError, style: .caption)
         } options: {
             footerOptions
         }
-        .meetShellMeasurement("new-promise")
+        .dsShellMeasurement("new-promise")
     }
     private var draft: PromiseDraft { promises.draft ?? last ?? PromiseDraft(direction: .owe) }
     private func binding<Value>(_ path: WritableKeyPath<PromiseDraft, Value>) -> Binding<Value> {
         // Through the model: a stale error goes as soon as something changes.
         Binding(get: { draft[keyPath: path] }, set: { value in promises.editDraft { $0[keyPath: path] = value } })
     }
-    @ViewBuilder private func field(_ text: Binding<String>, placeholder: String, style: MeetDocumentType, focus field: Field, multiline: Bool = false) -> some View {
+    @ViewBuilder private func field(_ text: Binding<String>, placeholder: String, style: DSDocumentType, focus field: Field, multiline: Bool = false) -> some View {
         if nativeControls {
-            TextField("", text: text, prompt: Text(placeholder).foregroundStyle(MeetColor.textTertiary.color), axis: multiline ? .vertical : .horizontal)
-                .textFieldStyle(.plain).meetDocumentText(style)
-                .foregroundStyle((field == .title ? MeetColor.textPrimary : .textBody).color)
+            TextField("", text: text, prompt: Text(placeholder).foregroundStyle(DSColor.textTertiary.color), axis: multiline ? .vertical : .horizontal)
+                .textFieldStyle(.plain).dsDocumentText(style)
+                .foregroundStyle((field == .title ? DSColor.textPrimary : .textBody).color)
                 .focused($focus, equals: field).accessibilityLabel(placeholder)
                 .onSubmit { if field == .title { focus = .description } }
         } else {
-            Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue).meetDocumentText(style)
-                .foregroundStyle((text.wrappedValue.isEmpty ? MeetColor.textTertiary : field == .title ? .textPrimary : .textBody).color)
+            Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue).dsDocumentText(style)
+                .foregroundStyle((text.wrappedValue.isEmpty ? DSColor.textTertiary : field == .title ? .textPrimary : .textBody).color)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
     private var chips: some View {
         let current = draft
         let counterpart = PromiseCounterpart(person: current.personID.flatMap { promises.people?.store.person(id: $0) }, name: current.personName)
-        return MeetPromiseFlow(spacing: MeetSpace.s075) {
-            MeetPromiseComposerChip(title: current.status.title, open: statusOpen, action: { statusOpen.toggle() }) {
-                MeetPromiseStatusGlyph(status: current.status)
-            }.meetPopover(isPresented: $statusOpen, constrainToWindow: true) {
-                MeetPromiseStatusMenu(current: current.status, statuses: promises.statuses) { status in statusOpen = false; promises.draft?.status = status }
+        return DSPromiseFlow(spacing: DSSpace.s075) {
+            DSPromiseComposerChip(title: current.status.title, open: statusOpen, action: { statusOpen.toggle() }) {
+                DSPromiseStatusGlyph(status: current.status)
+            }.dsPopover(isPresented: $statusOpen, constrainToWindow: true) {
+                DSPromiseStatusMenu(current: current.status, statuses: promises.statuses) { status in statusOpen = false; promises.draft?.status = status }
             }
-            MeetPromiseComposerChip(title: personTitle(current, counterpart), placeholder: current.trimmedPerson.isEmpty, open: personOpen,
+            DSPromiseComposerChip(title: personTitle(current, counterpart), placeholder: current.trimmedPerson.isEmpty, open: personOpen,
                                     action: { personOpen.toggle() }) {
                 if current.trimmedPerson.isEmpty {
-                    MeetLucideIcon(name: "user", size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color)
+                    DSLucideIcon(name: "user", size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color)
                 } else {
-                    MeetPromiseCounterpartAvatar(counterpart: counterpart, size: MeetSize.iconMd)
+                    DSPromiseCounterpartAvatar(counterpart: counterpart, size: DSSize.iconMd)
                 }
-            }.meetPopover(isPresented: $personOpen, constrainToWindow: true) {
-                MeetPromisePersonPicker(current: counterpart, people: promises.peopleMatching,
+            }.dsPopover(isPresented: $personOpen, constrainToWindow: true) {
+                DSPromisePersonPicker(current: counterpart, people: promises.peopleMatching,
                     choosePerson: { person in personOpen = false; promises.draft?.personID = person.id; promises.draft?.personName = person.displayName },
                     chooseName: { name in personOpen = false; promises.draft?.personID = nil; promises.draft?.personName = name })
             }
-            MeetPromiseComposerChip(title: promises.day(current.dueDate).map { promises.format($0, "EEE, MMM d") } ?? "Due date",
+            DSPromiseComposerChip(title: promises.day(current.dueDate).map { promises.format($0, "EEE, MMM d") } ?? "Due date",
                                     placeholder: current.dueDate.isEmpty, open: dueOpen, action: { dueOpen.toggle() }) {
-                MeetPromiseDueGlyph()
-            }.meetPopover(isPresented: $dueOpen, constrainToWindow: true) {
+                DSPromiseDueGlyph()
+            }.dsPopover(isPresented: $dueOpen, constrainToWindow: true) {
                 PromiseDuePicker(promises: promises, current: promises.day(current.dueDate)) { date in
                     dueOpen = false; promises.draft?.dueDate = date.map(promises.dayString) ?? ""
                 }
             }
             let meeting = current.cardID.flatMap(promises.meeting(cardID:))
-            MeetPromiseComposerChip(title: meeting?.title ?? "Meeting", placeholder: meeting == nil, open: meetingOpen, action: { meetingOpen.toggle() }) {
-                if let meeting { MeetBreadcrumbTile(title: meeting.title, icon: meeting.icon, tileColor: meeting.tileColor) }
-                else { MeetIconView(icon: .objectCalendar, size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color) }
-            }.meetPopover(isPresented: $meetingOpen, constrainToWindow: true) {
-                MeetPromiseMeetingPicker(current: current.cardID, meetings: promises.recentMeetings, date: promises.meetingDate) { id in
+            DSPromiseComposerChip(title: meeting?.title ?? "Meeting", placeholder: meeting == nil, open: meetingOpen, action: { meetingOpen.toggle() }) {
+                if let meeting { DSBreadcrumbTile(title: meeting.title, icon: meeting.icon, tileColor: meeting.tileColor) }
+                else { DSIconView(icon: .objectCalendar, size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color) }
+            }.dsPopover(isPresented: $meetingOpen, constrainToWindow: true) {
+                DSPromiseMeetingPicker(current: current.cardID, meetings: promises.recentMeetings, date: promises.meetingDate) { id in
                     meetingOpen = false; promises.draft?.cardID = id
                 }
             }
             let linkTitle = current.url.map { url in PromiseLink(promiseID: UUID(), url: url, title: current.urlTitle) }
-            MeetPromiseComposerChip(title: linkTitle.map { $0.linearIdentifier ?? $0.shownTitle ?? "Linear" } ?? "Linear",
+            DSPromiseComposerChip(title: linkTitle.map { $0.linearIdentifier ?? $0.shownTitle ?? "Linear" } ?? "Linear",
                                     placeholder: linkTitle == nil, open: linkEditor != nil, action: toggleLinkEditor) {
-                Image("brand-linear", bundle: MeetIcon.bundle).renderingMode(.template).resizable().scaledToFit()
-                    .frame(width: MeetSize.iconSm, height: MeetSize.iconSm)
-                    .foregroundStyle((linkTitle == nil ? MeetColor.textSecondary : .accentDefault).color)
-            }.meetPopover(isPresented: Binding(get: { linkEditor != nil }, set: { if !$0 { linkEditor = nil } }),
+                Image("brand-linear", bundle: DSIcon.bundle).renderingMode(.template).resizable().scaledToFit()
+                    .frame(width: DSSize.iconSm, height: DSSize.iconSm)
+                    .foregroundStyle((linkTitle == nil ? DSColor.textSecondary : .accentDefault).color)
+            }.dsPopover(isPresented: Binding(get: { linkEditor != nil }, set: { if !$0 { linkEditor = nil } }),
                           constrainToWindow: true, onCancel: cancelLink) {
                 if let editor = linkEditor {
-                    MeetLinkEditor(editor: editor, cancel: cancelLink, save: { saveLink(editor) })
+                    DSLinkEditor(editor: editor, cancel: cancelLink, save: { saveLink(editor) })
                 }
             }
         }
@@ -538,16 +538,16 @@ struct NewPromiseSheet: View {
         return draft.direction == .owe ? "You → " + name : name + " → You"
     }
     private var footerOptions: some View {
-        HStack(spacing: MeetSpace.s150) {
+        HStack(spacing: DSSpace.s150) {
             // A promise is always with someone: once there is a title, say what is missing.
             if !draft.trimmedTitle.isEmpty, draft.trimmedPerson.isEmpty {
-                Text("Choose who the promise is with").meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
-                    .meetShellMeasurement("new-promise-person-hint")
+                Text("Choose who the promise is with").dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
+                    .dsShellMeasurement("new-promise-person-hint")
             }
             Spacer(minLength: 0)
-            HStack(spacing: MeetSpace.s100) {
-                MeetToggle(label: "Create more", isOn: $promises.createMore, size: .small)
-                Text("Create more").meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
+            HStack(spacing: DSSpace.s100) {
+                DSToggle(label: "Create more", isOn: $promises.createMore, size: .small)
+                Text("Create more").dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
             }
         }
     }
@@ -556,19 +556,19 @@ struct NewPromiseSheet: View {
 struct PromiseDirectionPicker: View {
     let current: PromiseDirection
     var choose: (PromiseDirection) -> Void
-    @StateObject private var picker = MeetPickerController()
+    @StateObject private var picker = DSPickerController()
     var body: some View {
-        let entries = PromiseDirection.allCases.map { direction in MeetPickerEntry(direction) { choose(direction) } }
+        let entries = PromiseDirection.allCases.map { direction in DSPickerEntry(direction) { choose(direction) } }
         let active = picker.activeHighlight(in: entries.map(\.id), initial: current, filter: "")
-        MeetPickerSurface(label: "Direction") {
+        DSPickerSurface(label: "Direction") {
             ForEach(PromiseDirection.allCases) { direction in
-                MeetPickerRow(title: direction.title, selected: direction == current,
+                DSPickerRow(title: direction.title, selected: direction == current,
                               highlighted: active == AnyHashable(direction),
                               onHighlight: { picker.hover(direction) }) {
-                    MeetLucideIcon(name: direction == .owe ? "user" : "users", size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color)
+                    DSLucideIcon(name: direction == .owe ? "user" : "users", size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color)
                 } action: { choose(direction) }
             }
-        }.meetPicker(picker, entries: entries, initial: current)
+        }.dsPicker(picker, entries: entries, initial: current)
     }
 }
 
@@ -581,7 +581,7 @@ struct PromiseDuePicker: View {
     var body: some View {
         var calendar = environmentCalendar
         calendar.timeZone = promises.timeZone
-        return MeetPromiseDuePicker(current: current, presets: promises.duePresets(),
+        return DSPromiseDuePicker(current: current, presets: promises.duePresets(),
                                     detail: { promises.format($0, "EEE, MMM d") }, choose: choose)
             .environment(\.timeZone, promises.timeZone)
             .environment(\.calendar, calendar)
@@ -590,17 +590,17 @@ struct PromiseDuePicker: View {
 
 // MARK: - Meeting
 
-private struct MeetPromisesKey: EnvironmentKey { static let defaultValue: PromisesModel? = nil }
+private struct PromisesKey: EnvironmentKey { static let defaultValue: PromisesModel? = nil }
 extension EnvironmentValues {
     /// The window's Promises model, for the meeting page's Promises tab and transcript lines.
-    var meetPromises: PromisesModel? {
-        get { self[MeetPromisesKey.self] }
-        set { self[MeetPromisesKey.self] = newValue }
+    var appPromises: PromisesModel? {
+        get { self[PromisesKey.self] }
+        set { self[PromisesKey.self] = newValue }
     }
 }
 
 /// Re-renders its content on every Promises change (an agent write included).
-struct MeetPromisesReader<Content: View>: View {
+struct PromisesReader<Content: View>: View {
     @Bindable var promises: PromisesModel
     @ViewBuilder var content: (PromisesModel) -> Content
     var body: some View { content(promises) }
@@ -614,26 +614,26 @@ struct MeetingPromisesTab: View {
     var body: some View {
         let groups = promises.meetingGroups(cardID: cardID)
         if groups.isEmpty {
-            MeetEmptyPlacement {
+            DSEmptyPlacement {
                 // The Promises section's own empty state: glyph above the title.
-                MeetPromisesEmptyState(detail: "Promises made at this meeting will appear here.",
+                DSPromisesEmptyState(detail: "Promises made at this meeting will appear here.",
                                        measurement: "meeting-promises-empty") { promises.startNew(cardID: cardID) }
                     .frame(maxWidth: .infinity)
-            }.padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop - MeetSpace.s250)
+            }.padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop - DSSpace.s250)
         } else {
-            VStack(alignment: .leading, spacing: MeetSpace.s050) {
+            VStack(alignment: .leading, spacing: DSSpace.s050) {
                 ForEach(groups) { group in
                     VStack(alignment: .leading, spacing: .zero) {
-                        MeetPromiseGroupHeader(direction: group.direction, count: group.promises.count, showsChevron: false,
+                        DSPromiseGroupHeader(direction: group.direction, count: group.promises.count, showsChevron: false,
                                                add: { promises.startNew(direction: group.direction, cardID: cardID) })
                         ForEach(group.promises) { promise in
-                            MeetPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
+                            DSPromiseRow(promise: promise, due: promises.dueChip(promise), urgency: promises.urgency(promise),
                                            counterpart: promises.counterpart(promise), showsMeeting: false, compact: true,
                                            statuses: promises.statuses, open: { promises.present(promise.id) }, setStatus: { promises.setStatus($0, for: promise.id) })
                         }
                     }
                 }
-            }.meetShellMeasurement("meeting-promises")
+            }.dsShellMeasurement("meeting-promises")
         }
     }
 }

@@ -18,7 +18,7 @@ public enum PromisesPreview {
     public static let pagePromise = UUID(uuidString: "00000000-0000-0000-0000-00000000c100")!
     /// «Отправить Нолану список площадок» on Встреча Quarry.
     public static let meetingPromise = UUID(uuidString: "00000000-0000-0000-0000-00000000c200")!
-    public static let quarryMeet = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+    public static let quarryCall = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
 
     @MainActor public static func people() -> PeopleModel {
         PeopleModel(store: InMemoryPeopleStore(people: [
@@ -106,12 +106,12 @@ public enum PromisesPreview {
         let promise = Promise(id: meetingPromise, title: "Отправить Нолану список площадок",
                               description: "Нолану нужен список площадок, чтобы забронировать выезд команды.",
                               status: .new, direction: .owe, personID: PeoplePreview.nolan, personName: "Nolan Vance",
-                              dueDate: "2026-10-30", dueText: "до пятницы", cardID: quarryMeet,
+                              dueDate: "2026-10-30", dueText: "до пятницы", cardID: quarryCall,
                               quote: "Нолан, список площадок я тебе пришлю до пятницы, сверишь со своими.",
                               quoteAt: 384, quoteSpeaker: "Robin", createdAt: created)
         let store = InMemoryPromisesStore(promises: [promise], events: [
-            PromiseEvent(id: 1, promiseID: meetingPromise, kind: .created, agent: "Dot", cardID: quarryMeet, createdAt: created),
-        ], meetings: [PromiseMeeting(id: quarryMeet, title: "Встреча Quarry", date: date("2026-10-28T14:00:00Z"), tileColor: .purple)],
+            PromiseEvent(id: 1, promiseID: meetingPromise, kind: .created, agent: "Dot", cardID: quarryCall, createdAt: created),
+        ], meetings: [PromiseMeeting(id: quarryCall, title: "Встреча Quarry", date: date("2026-10-28T14:00:00Z"), tileColor: .purple)],
            now: { PeoplePreview.now })
         let model = PromisesModel(store: store, people: people(), ownerName: "Robin Montgomery", timeZone: .gmt, now: { PeoplePreview.now })
         model.present(meetingPromise)
@@ -128,13 +128,13 @@ public enum PromisesPreview {
                     createdAt: date(created))
         }
         let promises = [
-            promise(1, "Отправить Нолану список площадок", .new, .owe, due: "2026-10-30", card: quarryMeet, created: "2026-10-28T15:05:00Z"),
-            promise(2, "Прислать Нолану смету по питанию", .new, .owe, due: nil, card: quarryMeet, created: "2026-10-28T15:04:00Z"),
-            promise(3, "Прислать ещё 4 варианта площадок", .todo, .owed, due: "2026-11-04", card: quarryMeet, created: "2026-10-21T15:00:00Z"),
+            promise(1, "Отправить Нолану список площадок", .new, .owe, due: "2026-10-30", card: quarryCall, created: "2026-10-28T15:05:00Z"),
+            promise(2, "Прислать Нолану смету по питанию", .new, .owe, due: nil, card: quarryCall, created: "2026-10-28T15:04:00Z"),
+            promise(3, "Прислать ещё 4 варианта площадок", .todo, .owed, due: "2026-11-04", card: quarryCall, created: "2026-10-21T15:00:00Z"),
             promise(4, "Дать доступ к общей таблице бюджета", .inProgress, .owed, due: nil, card: api, created: "2026-09-30T12:00:00Z"),
         ]
         let store = InMemoryPromisesStore(promises: promises, meetings: [
-            PromiseMeeting(id: quarryMeet, title: "Встреча Quarry", date: date("2026-10-28T14:00:00Z"), tileColor: .purple),
+            PromiseMeeting(id: quarryCall, title: "Встреча Quarry", date: date("2026-10-28T14:00:00Z"), tileColor: .purple),
             PromiseMeeting(id: api, title: "Бюджет выезда: обзор", date: date("2026-09-30T11:30:00Z")),
         ], now: { PeoplePreview.now })
         return PromisesModel(store: store, people: people(), ownerName: "Robin Montgomery", timeZone: .gmt, now: { PeoplePreview.now })

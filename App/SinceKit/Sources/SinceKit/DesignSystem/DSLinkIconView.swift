@@ -3,10 +3,10 @@ import AppKit
 
 /// A link's 16pt slot. This intentionally does not use MeetIconView, which makes
 /// every resource a template and would discard the original PNG brand colors.
-struct MeetLinkIconView: View {
+struct DSLinkIconView: View {
     let url: URL
     var store: FaviconStore? = nil
-    @Environment(\.meetFaviconStore) private var environmentStore
+    @Environment(\.dsFaviconStore) private var environmentStore
     @Environment(\.colorScheme) private var scheme
     /// Decoded once per favicon, not on every body (it redraws on hover and theme changes).
     @State private var image: NSImage?
@@ -19,7 +19,7 @@ struct MeetLinkIconView: View {
                 Group {
                     if let hex = brand.hex {
                         Image(brand.assetName, bundle: .module).renderingMode(.template)
-                            .resizable().scaledToFit().foregroundStyle(Color(nsColor: MeetColor.nsColor(hex: hex)))
+                            .resizable().scaledToFit().foregroundStyle(Color(nsColor: DSColor.nsColor(hex: hex)))
                     } else {
                         Image(brand.assetName, bundle: .module).renderingMode(.original).resizable().scaledToFit()
                     }
@@ -27,12 +27,12 @@ struct MeetLinkIconView: View {
                 .frame(width: backed ? 12 : 16, height: backed ? 12 : 16)
                 .frame(width: 16, height: 16)
                 .background {
-                    if backed { RoundedRectangle(cornerRadius: 4).fill(MeetColor.textBody.color) }
+                    if backed { RoundedRectangle(cornerRadius: 4).fill(DSColor.textBody.color) }
                 }
             } else if let image {
                 Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
             } else {
-                Image(systemName: "link").resizable().scaledToFit().foregroundStyle(MeetColor.textSecondary.color)
+                Image(systemName: "link").resizable().scaledToFit().foregroundStyle(DSColor.textSecondary.color)
             }
         }
         .frame(width: 16, height: 16).accessibilityHidden(true)

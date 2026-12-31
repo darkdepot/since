@@ -1,7 +1,7 @@
 import AppKit
 import Observation
 import SwiftUI
-import WhisprMeetings
+import SinceMeetings
 
 @MainActor protocol RecordingQuitPresenter: AnyObject {
     func present(onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void)
@@ -170,7 +170,7 @@ struct RecordingQuitDialog: View {
     let confirm: () -> Void
 
     var body: some View {
-        let dialog = MeetConfirmDialog(
+        let dialog = DSConfirmDialog(
             title: RecordingQuitCoordinator.promptTitle,
             message: "",
             confirmTitle: RecordingQuitCoordinator.confirmTitle,
@@ -236,7 +236,7 @@ final class RecordingQuitPanel: NSPanel {
     private(set) var panel: RecordingQuitPanel?
     private(set) var showsScrim = false
     private var dismissing = false
-    private var standaloneFocusTracker: MeetDialogFocusTracker?
+    private var standaloneFocusTracker: DSDialogFocusTracker?
 
     init(mainWindow: @escaping @MainActor () -> NSWindow?,
          visibleFrame: @escaping @MainActor () -> NSRect? = { (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame },
@@ -247,7 +247,7 @@ final class RecordingQuitPanel: NSPanel {
     }
 
     func present(onCancel: @escaping () -> Void, onConfirm: @escaping () -> Void) {
-        _ = MeetTypography.registered
+        _ = DSTypography.registered
         let overlay = panel ?? RecordingQuitPanel()
         panel = overlay
         overlay.delegate = self
@@ -257,29 +257,29 @@ final class RecordingQuitPanel: NSPanel {
         if let hostWindow = mainWindow() {
             standaloneFocusTracker = nil
             showsScrim = true
-            let radius: CGFloat = hostWindow.styleMask.contains(.fullScreen) ? 0 : MeetRadius.window
+            let radius: CGFloat = hostWindow.styleMask.contains(.fullScreen) ? 0 : DSRadius.window
             // Fades in by the shared window rule; an answer orders the panel out at once.
-            let host = NSHostingView(rootView: MeetModal((), fadesInOnFirstShow: true) { RecordingQuitDialog(
+            let host = NSHostingView(rootView: DSModal((), fadesInOnFirstShow: true) { RecordingQuitDialog(
                 showsScrim: true, cornerRadius: radius, cancel: onCancel, confirm: onConfirm
             ) })
             overlay.contentView = host
             overlay.hasShadow = false
             overlay.setFrame(hostWindow.frame, display: true)
-            MeetOpenDialogs.register(owner: self, in: hostWindow, dismiss: onCancel)
+            DSOpenDialogs.register(owner: self, in: hostWindow, dismiss: onCancel)
             activateApp()
             hostWindow.orderFront(nil)
             overlay.makeKeyAndOrderFront(nil)
         } else {
             showsScrim = false
-            let focusTracker = MeetDialogFocusTracker()
+            let focusTracker = DSDialogFocusTracker()
             standaloneFocusTracker = focusTracker
-            let host = NSHostingView(rootView: MeetModal((), fadesInOnFirstShow: true) { RecordingQuitDialog(
+            let host = NSHostingView(rootView: DSModal((), fadesInOnFirstShow: true) { RecordingQuitDialog(
                 showsScrim: false, cancel: onCancel, confirm: onConfirm
-            ) }.environment(\.meetDialogFocus, focusTracker))
+            ) }.environment(\.dsDialogFocus, focusTracker))
             overlay.contentView = host
             overlay.hasShadow = true
             let size = host.fittingSize
-            let container = visibleFrame() ?? NSRect(x: 0, y: 0, width: MeetLayout.windowWidth, height: MeetLayout.windowHeight)
+            let container = visibleFrame() ?? NSRect(x: 0, y: 0, width: DSLayout.windowWidth, height: DSLayout.windowHeight)
             let frame = NSRect(
                 x: container.midX - size.width / 2,
                 y: container.midY - size.height / 2,
@@ -288,7 +288,7 @@ final class RecordingQuitPanel: NSPanel {
             )
             overlay.setFrame(frame, display: true)
             overlay.invalidateShadow()
-            MeetOpenDialogs.register(owner: self, in: overlay, dismiss: onCancel, focusTracker: focusTracker)
+            DSOpenDialogs.register(owner: self, in: overlay, dismiss: onCancel, focusTracker: focusTracker)
             activateApp()
             overlay.makeKeyAndOrderFront(nil)
         }
@@ -303,7 +303,7 @@ final class RecordingQuitPanel: NSPanel {
         dismissing = true
         defer { dismissing = false }
         standaloneFocusTracker = nil
-        MeetOpenDialogs.unregister(owner: self)
+        DSOpenDialogs.unregister(owner: self)
         panel?.onCancel = nil
         panel?.orderOut(nil)
         panel?.contentView = nil
@@ -312,7 +312,7 @@ final class RecordingQuitPanel: NSPanel {
     func windowWillClose(_ notification: Notification) {
         guard !dismissing else { return }
         standaloneFocusTracker = nil
-        MeetOpenDialogs.unregister(owner: self)
+        DSOpenDialogs.unregister(owner: self)
         let cancel = panel?.onCancel
         panel?.onCancel = nil
         cancel?()

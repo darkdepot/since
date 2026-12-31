@@ -1,5 +1,5 @@
 import Testing
-@testable import WhisprCore
+@testable import SinceCore
 
 private func line(_ id: String, _ start: Int64, _ end: Int64, _ voice: Int = 1) -> Turn {
     Turn(id: id, span: Span(start, end)!, speaker: .remote(voice), text: "Синтетическая метка")

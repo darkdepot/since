@@ -3,9 +3,9 @@ import SwiftUI
 /// Shared create modal, Linear's «New issue» pattern: a header with what is
 /// being made on the left and × on the right, the fields, then a footer with options on
 /// the left and the primary button on the right (⌘↩). Esc, × and a click on the scrim close it.
-struct MeetCreateModal<Header: View, Fields: View, Options: View>: View {
+struct DSCreateModal<Header: View, Fields: View, Options: View>: View {
     var width: CGFloat
-    var top: CGFloat = MeetPromisesMetrics.composerTop
+    var top: CGFloat = DSPromisesMetrics.composerTop
     let label: String
     let primaryTitle: String
     var canSubmit = true
@@ -16,24 +16,24 @@ struct MeetCreateModal<Header: View, Fields: View, Options: View>: View {
     @ViewBuilder var fields: Fields
     @ViewBuilder var options: Options
     var body: some View {
-        MeetPromiseSheet(width: width, top: top, isCreateForm: true, dismiss: dismiss) {
+        DSPromiseSheet(width: width, top: top, isCreateForm: true, dismiss: dismiss) {
             VStack(alignment: .leading, spacing: .zero) {
-                HStack(spacing: MeetSpace.s075) {
+                HStack(spacing: DSSpace.s075) {
                     header
                     Spacer(minLength: 0)
-                    MeetPromiseIconButton(icon: .actionClose, label: "Close", action: dismiss)
-                }.padding(.leading, MeetSpace.s250).padding(.trailing, MeetSpace.s200).frame(height: MeetPromisesMetrics.composerHeader)
-                VStack(alignment: .leading, spacing: MeetSpace.s100) { fields }
-                    .padding(.horizontal, MeetSpace.s250).padding(.top, MeetSpace.s050).padding(.bottom, MeetSpace.s200)
-                HStack(spacing: MeetSpace.s150) {
+                    DSPromiseIconButton(icon: .actionClose, label: "Close", action: dismiss)
+                }.padding(.leading, DSSpace.s250).padding(.trailing, DSSpace.s200).frame(height: DSPromisesMetrics.composerHeader)
+                VStack(alignment: .leading, spacing: DSSpace.s100) { fields }
+                    .padding(.horizontal, DSSpace.s250).padding(.top, DSSpace.s050).padding(.bottom, DSSpace.s200)
+                HStack(spacing: DSSpace.s150) {
                     // Options fill the room left of the button and sit next to it, as in Linear.
-                    HStack(spacing: MeetSpace.s150) { options }.frame(maxWidth: .infinity, alignment: .trailing)
-                    MeetButton(title: primaryTitle, variant: .primary, size: .md, action: submit)
+                    HStack(spacing: DSSpace.s150) { options }.frame(maxWidth: .infinity, alignment: .trailing)
+                    DSButton(title: primaryTitle, variant: .primary, size: .md, action: submit)
                         .disabled(!canSubmit).help(submitHelp)
-                        .meetModalShortcut(KeyboardShortcut(.return, modifiers: .command))
-                }.padding(.horizontal, MeetSpace.s200).frame(height: MeetPromisesMetrics.composerFooter)
-                    .overlay(alignment: .top) { MeetColor.borderSubtle.color.frame(height: MeetBorder.hairline) }
-                    .meetShellMeasurement("create-modal-footer")
+                        .dsModalShortcut(KeyboardShortcut(.return, modifiers: .command))
+                }.padding(.horizontal, DSSpace.s200).frame(height: DSPromisesMetrics.composerFooter)
+                    .overlay(alignment: .top) { DSColor.borderSubtle.color.frame(height: DSBorder.hairline) }
+                    .dsShellMeasurement("create-modal-footer")
             }
         }
         .accessibilityElement(children: .contain).accessibilityLabel(label)
@@ -41,7 +41,7 @@ struct MeetCreateModal<Header: View, Fields: View, Options: View>: View {
 }
 
 /// The header's caption when nothing else names the modal («New space»).
-struct MeetCreateModalTitle: View {
+struct DSCreateModalTitle: View {
     let title: String
-    var body: some View { Text(title).meetText(.footnoteStrong).foregroundStyle(MeetColor.textSecondary.color) }
+    var body: some View { Text(title).dsText(.footnoteStrong).foregroundStyle(DSColor.textSecondary.color) }
 }

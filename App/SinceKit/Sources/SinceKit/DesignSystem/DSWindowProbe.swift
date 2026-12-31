@@ -1,7 +1,7 @@
 import AppKit
 
 /// Temporary, opt-in observation only. It never positions buttons or requests layout.
-final class MeetWindowProbe {
+final class DSWindowProbe {
     static let enabled = ProcessInfo.processInfo.environment["MEET_WINDOW_PROBE"] == "1"
     private static var currentRoute = "unknown"
     private static let routeNotification = Notification.Name("MeetWindowProbe.route")
@@ -16,7 +16,7 @@ final class MeetWindowProbe {
     private var route = "unknown"
     private let emit: (String) -> Void
 
-    init?(view: NSView, enabled: Bool = MeetWindowProbe.enabled,
+    init?(view: NSView, enabled: Bool = DSWindowProbe.enabled,
           emit: @escaping (String) -> Void = { FileHandle.standardError.write(Data(($0 + "\n").utf8)) }) {
         guard enabled else { return nil }
         self.view = view

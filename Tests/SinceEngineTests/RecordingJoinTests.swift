@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 struct RecordingJoinTests {
     @Test func rollbackAfterFilesAndRetryPreserveFramesGapsDevicesAndOneVisibleRun() async throws {

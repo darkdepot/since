@@ -166,7 +166,7 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     public var seenRevisions: [String: Int64]
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     public static let lastSyncAccountHashKey = "sync_last_account_hash"
     public static let archiveSyncAccountHashKey = "sync_archive_account_hash"
     /// Sentinel stored in `syncMeetings.accountHash` when a new recording starts with sync enabled
@@ -475,7 +475,7 @@ extension MeetDatabase {
                 if plaudID.hasPrefix(RecordingNote.prefix) {
                     guard recordingID != nil else { continue }
                 } else {
-                    guard MeetDatabase.noteID(for: plaudID) == noteID else { continue }
+                    guard AppDatabase.noteID(for: plaudID) == noteID else { continue }
                 }
                 let sortTime: String = row["sortTime"]
                 let isExisting: Int = row["isExisting"]

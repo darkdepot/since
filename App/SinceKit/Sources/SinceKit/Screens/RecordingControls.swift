@@ -1,14 +1,14 @@
 import SwiftUI
 
-public struct MeetRecordingMenu: View {
-    let model: MeetModel
+public struct RecordingMenu: View {
+    let model: AppModel
     @Environment(\.openWindow) private var openWindow
 
-    public init(model: MeetModel) { self.model = model }
+    public init(model: AppModel) { self.model = model }
 
     public static var icon: some View {
         Image("lucide-audio-lines", bundle: .module).renderingMode(.template).resizable()
-            .frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
+            .frame(width: DSSize.iconMd, height: DSSize.iconMd)
             .accessibilityLabel("Since")
     }
 
@@ -23,18 +23,18 @@ public struct MeetRecordingMenu: View {
             Button("Stop") { Task { await controller.stop() } }
                 .disabled(controller.busy)
             Divider()
-            openMeet
+            openApp
         } else {
             Button("New recording") { model.record() }
                 .disabled(model.recordings?.canRequestRecording != true)
-            openMeet
+            openApp
             Divider()
             Button("Quit Since") { NSApp.terminate(nil) }
                 .disabled(model.recordings?.busy == true)
         }
     }
 
-    private var openMeet: some View {
+    private var openApp: some View {
         Button("Open Since") {
             openWindow(id: "main")
             NSApp.activate()
@@ -49,15 +49,15 @@ struct RecordButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MeetSpace.s100) {
-                Circle().frame(width: MeetSpace.s100, height: MeetSpace.s100)
+            HStack(spacing: DSSpace.s100) {
+                Circle().frame(width: DSSpace.s100, height: DSSpace.s100)
                 Text(title).lineLimit(1)
             }
         }
-        .buttonStyle(MeetButtonStyle(variant: .record, size: .sm, focused: focused, horizontalPadding: MeetSpace.s150))
+        .buttonStyle(DSButtonStyle(variant: .record, size: .sm, focused: focused, horizontalPadding: DSSpace.s150))
         .focused($focused).focusEffectDisabled()
         .fixedSize()
-        .meetShellMeasurement("meeting-record")
+        .dsShellMeasurement("meeting-record")
     }
 }
 
@@ -66,29 +66,29 @@ struct RecordingControls: View {
     let showInWindow: Bool
 
     var body: some View {
-        VStack(spacing: MeetSpace.s100) {
+        VStack(spacing: DSSpace.s100) {
             // A modal dialog would pull focus from the call. Keep its actions for activation.
             if !showInWindow, controller.activeID == nil, let problem = controller.problem {
-                Text(problem).meetText(.footnote)
-                    .foregroundStyle(MeetColor.textPrimary.color)
-                    .padding(MeetSpace.s100)
-                    .background(MeetColor.glassSheet.color, in: Capsule())
+                Text(problem).dsText(.footnote)
+                    .foregroundStyle(DSColor.textPrimary.color)
+                    .padding(DSSpace.s100)
+                    .background(DSColor.glassSheet.color, in: Capsule())
                     .environment(\.colorScheme, .dark)
-                    .padding(.bottom, MeetSpace.s400)
+                    .padding(.bottom, DSSpace.s400)
             }
             if controller.activeID != nil && showInWindow {
                 if let warning = controller.progress.warning {
-                    Text(warning).meetText(.footnote).padding(MeetSpace.s100).background(.regularMaterial, in: Capsule())
+                    Text(warning).dsText(.footnote).padding(DSSpace.s100).background(.regularMaterial, in: Capsule())
                 }
                 RecordingPill(progress: controller.progress,
                               pause: { Task { await controller.togglePause() } },
                               stop: { Task { await controller.stop() } })
                     .disabled(controller.busy)
-                    .padding(.bottom, MeetSpace.s400)
+                    .padding(.bottom, DSSpace.s400)
             } else if controller.activeID == nil && controller.busy && !controller.isStopping {
-                ProgressView("Starting recording…").controlSize(.small).padding(MeetSpace.s200)
-                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: MeetRadius.card))
-                    .padding(.bottom, MeetSpace.s400)
+                ProgressView("Starting recording…").controlSize(.small).padding(DSSpace.s200)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: DSRadius.card))
+                    .padding(.bottom, DSSpace.s400)
             }
         }
     }
@@ -136,18 +136,18 @@ struct RecordingErrorDialog: View {
     }
 
     var body: some View {
-        MeetDialog(title: "Recording", message: message, label: "Recording", width: Self.width,
+        DSDialog(title: "Recording", message: message, label: "Recording", width: Self.width,
                    identifier: "recording-error", showsScrim: showsScrim, showsShadow: showsShadow,
                    primaryAction: retry ?? dismiss, dismiss: dismiss) {
-            HStack(spacing: MeetSpace.s100) {
-                MeetButton(title: "Open recording settings", variant: .secondary, action: openSettings)
+            HStack(spacing: DSSpace.s100) {
+                DSButton(title: "Open recording settings", variant: .secondary, action: openSettings)
                     .accessibilityIdentifier("recording-error-settings")
                 Spacer(minLength: 0)
-                MeetButton(title: "OK", variant: retry == nil ? .primary : .secondary, action: dismiss)
-                    .meetModalShortcut(.cancelAction)
+                DSButton(title: "OK", variant: retry == nil ? .primary : .secondary, action: dismiss)
+                    .dsModalShortcut(.cancelAction)
                     .accessibilityIdentifier("recording-error-ok")
                 if let retry {
-                    MeetButton(title: "Retry", variant: .primary, action: retry)
+                    DSButton(title: "Retry", variant: .primary, action: retry)
                         .accessibilityIdentifier("recording-error-retry")
                 }
             }
@@ -156,20 +156,20 @@ struct RecordingErrorDialog: View {
 }
 
 struct RecordingDeletionDialog: View {
-    let request: MeetModel.RecordingDeletion
+    let request: AppModel.RecordingDeletion
     let cancel: () -> Void
     let confirm: () -> Void
 
     var body: some View {
         switch request {
         case .recording(_, let linked):
-            MeetConfirmDialog(title: "Delete recording?", message: linked
+            DSConfirmDialog(title: "Delete recording?", message: linked
                 ? "Audio and transcript will be deleted from this Mac. Your notes will stay with the meeting."
                 : "This meeting, its audio, transcript and notes will be deleted from this Mac.",
                 confirmTitle: "Delete recording", label: "Delete recording", identifier: "recording-delete",
                 cancel: cancel, confirm: confirm)
         case .reset:
-            MeetConfirmDialog(title: "Reset meeting data?",
+            DSConfirmDialog(title: "Reset meeting data?",
                 message: "All local recordings, transcripts, notes and meeting documents will be deleted. If you’re recording, the reset will wait for Stop and delete that recording too.",
                 confirmTitle: "Reset meeting data", label: "Reset meeting data", identifier: "meeting-reset",
                 cancel: cancel, confirm: confirm)
@@ -192,33 +192,33 @@ struct RecordingPill: View {
 
     var body: some View {
         HStack(spacing: .zero) {
-            HStack(spacing: MeetSpace.s025) {
-                ForEach([MeetSpace.s100, MeetSize.iconSm, MeetSpace.s125], id: \.self) { height in
-                    Capsule().fill(MeetColor.accentDefault.color)
-                        .frame(width: MeetSpace.s050, height: MeetSpace.s050 + height * (progress.paused ? 0 : min(1, progress.level)))
+            HStack(spacing: DSSpace.s025) {
+                ForEach([DSSpace.s100, DSSize.iconSm, DSSpace.s125], id: \.self) { height in
+                    Capsule().fill(DSColor.accentDefault.color)
+                        .frame(width: DSSpace.s050, height: DSSpace.s050 + height * (progress.paused ? 0 : min(1, progress.level)))
                 }
-            }.frame(width: MeetSize.badge).accessibilityHidden(true)
-            Text(time).meetText(.footnoteStrong).monospacedDigit().fixedSize()
-                .padding(.horizontal, MeetSpace.s100)
+            }.frame(width: DSSize.badge).accessibilityHidden(true)
+            Text(time).dsText(.footnoteStrong).monospacedDigit().fixedSize()
+                .padding(.horizontal, DSSpace.s100)
                 .accessibilityLabel(progress.paused ? "Paused \(time)" : "Recording \(time)")
             Button(action: pause) {
-                MeetLucideIcon(name: progress.paused ? "play" : "pause", size: MeetSize.iconSm)
-                    .frame(width: MeetSize.tile, height: MeetSize.controlSm)
+                DSLucideIcon(name: progress.paused ? "play" : "pause", size: DSSize.iconSm)
+                    .frame(width: DSSize.tile, height: DSSize.controlSm)
                     .contentShape(Rectangle())
             }.accessibilityLabel(progress.paused ? "Resume" : "Pause")
             Button(action: stop) {
-                RoundedRectangle(cornerRadius: MeetRadius.code).fill(MeetColor.statusError.color)
-                    .frame(width: MeetSpace.s125, height: MeetSpace.s125)
-                    .frame(width: MeetSize.tile, height: MeetSize.controlSm).contentShape(Rectangle())
+                RoundedRectangle(cornerRadius: DSRadius.code).fill(DSColor.statusError.color)
+                    .frame(width: DSSpace.s125, height: DSSpace.s125)
+                    .frame(width: DSSize.tile, height: DSSize.controlSm).contentShape(Rectangle())
             }.accessibilityLabel("Stop")
         }
-        .buttonStyle(.plain).foregroundStyle(MeetColor.textPrimary.color)
-        .padding(.leading, MeetSpace.s150).padding(.trailing, MeetSpace.s075)
-        .frame(height: MeetSize.controlLg)
-        .background(MeetColor.glassSheet.color, in: Capsule())
+        .buttonStyle(.plain).foregroundStyle(DSColor.textPrimary.color)
+        .padding(.leading, DSSpace.s150).padding(.trailing, DSSpace.s075)
+        .frame(height: DSSize.controlLg)
+        .background(DSColor.glassSheet.color, in: Capsule())
         .environment(\.colorScheme, .dark)
-        .shadow(color: .black.opacity(0.18), radius: MeetSpace.s150, y: MeetSpace.s075)
-        .meetShellMeasurement("recording-pill")
+        .shadow(color: .black.opacity(0.18), radius: DSSpace.s150, y: DSSpace.s075)
+        .dsShellMeasurement("recording-pill")
     }
 }
 
@@ -237,26 +237,26 @@ struct RecordingTranscriptState: View {
     }
 
     var body: some View {
-        VStack(spacing: MeetSpace.s100) {
-            MeetIconView(icon: status == .recording ? .objectMic : status == .failed ? .statusAlert : .objectWaveform,
-                         size: MeetSize.iconLg)
-                .foregroundStyle(status == .recording && !paused ? MeetColor.statusError.color : MeetColor.textSecondary.color)
-                .padding(.bottom, MeetSpace.s200)
+        VStack(spacing: DSSpace.s100) {
+            DSIconView(icon: status == .recording ? .objectMic : status == .failed ? .statusAlert : .objectWaveform,
+                         size: DSSize.iconLg)
+                .foregroundStyle(status == .recording && !paused ? DSColor.statusError.color : DSColor.textSecondary.color)
+                .padding(.bottom, DSSpace.s200)
             Text(title)
-                .meetText(.bodyStrong).foregroundStyle(MeetColor.textPrimary.color)
+                .dsText(.bodyStrong).foregroundStyle(DSColor.textPrimary.color)
             if status == .failed {
-                Text(reason).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
-                MeetButton(title: "Retry", size: .sm, action: retry).padding(.top, MeetSpace.s100)
+                Text(reason).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
+                DSButton(title: "Retry", size: .sm, action: retry).padding(.top, DSSpace.s100)
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, MeetLayout.transcriptEmptyTop)
-        .meetShellMeasurement("transcript-state")
+        .padding(.top, DSLayout.transcriptEmptyTop)
+        .dsShellMeasurement("transcript-state")
     }
 }
 
 struct RecordingCapsule: View {
-    private typealias Metrics = MeetRecordingMetrics
+    private typealias Metrics = DSRecordingMetrics
 
     let progress: RecordingMeter
     let pause: () -> Void
@@ -269,51 +269,51 @@ struct RecordingCapsule: View {
                 ForEach(0..<3) { index in
                     let raised = index == 1 && !progress.paused
                     let level = progress.paused ? 0 : min(1, progress.level)
-                    Capsule().fill(MeetColor.accentDefault.color)
-                        .frame(width: MeetSpace.s050, height: MeetSpace.s050 + level * (raised ? MeetSpace.s150 : MeetSpace.s075))
+                    Capsule().fill(DSColor.accentDefault.color)
+                        .frame(width: DSSpace.s050, height: DSSpace.s050 + level * (raised ? DSSpace.s150 : DSSpace.s075))
                         .offset(y: raised ? -1 : 0)
                 }
             }
-            .frame(height: MeetSize.controlSm)
+            .frame(height: DSSize.controlSm)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(progress.paused ? "Paused" : "Recording")
             control(progress.paused ? "Resume" : "Pause", action: pause) {
                 if progress.paused {
-                    MeetLucideIcon(name: "play", size: MeetSize.iconSm)
+                    DSLucideIcon(name: "play", size: DSSize.iconSm)
                 } else {
                     HStack(spacing: Metrics.barGap) {
-                        Capsule().frame(width: Metrics.pauseBarWidth, height: MeetSpace.s125)
-                        Capsule().frame(width: Metrics.pauseBarWidth, height: MeetSpace.s125)
+                        Capsule().frame(width: Metrics.pauseBarWidth, height: DSSpace.s125)
+                        Capsule().frame(width: Metrics.pauseBarWidth, height: DSSpace.s125)
                     }
                 }
             }
             control("Stop", action: stop) {
-                RoundedRectangle(cornerRadius: MeetRadius.code).fill(MeetColor.statusError.color)
-                    .frame(width: MeetSpace.s125, height: MeetSpace.s125)
+                RoundedRectangle(cornerRadius: DSRadius.code).fill(DSColor.statusError.color)
+                    .frame(width: DSSpace.s125, height: DSSpace.s125)
             }
             control("Open recording notes", action: notes) {
-                RoundedRectangle(cornerRadius: MeetRadius.code)
-                    .stroke(lineWidth: MeetBorder.focus)
+                RoundedRectangle(cornerRadius: DSRadius.code)
+                    .stroke(lineWidth: DSBorder.focus)
                     .frame(width: Metrics.pageWidth, height: Metrics.pageHeight)
                     .overlay(alignment: .topLeading) {
-                        VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                            Capsule().frame(width: Metrics.firstLine, height: MeetBorder.focus)
-                            Capsule().frame(width: Metrics.lastLine, height: MeetBorder.focus)
-                        }.padding(.leading, Metrics.lineInset).padding(.top, MeetSpace.s050)
+                        VStack(alignment: .leading, spacing: DSSpace.s025) {
+                            Capsule().frame(width: Metrics.firstLine, height: DSBorder.focus)
+                            Capsule().frame(width: Metrics.lastLine, height: DSBorder.focus)
+                        }.padding(.leading, Metrics.lineInset).padding(.top, DSSpace.s050)
                     }
             }
         }
         .buttonStyle(.plain)
-        .foregroundStyle(MeetColor.textPrimary.color)
+        .foregroundStyle(DSColor.textPrimary.color)
         .padding(.vertical, Metrics.endInset)
-        .background(MeetColor.glassSheet.color, in: Capsule())
-        .overlay(Capsule().strokeBorder(MeetColor.glassBorder.color, lineWidth: MeetBorder.thin))
+        .background(DSColor.glassSheet.color, in: Capsule())
+        .overlay(Capsule().strokeBorder(DSColor.glassBorder.color, lineWidth: DSBorder.thin))
         .environment(\.colorScheme, .dark)
     }
 
     private func control(_ label: String, action: @escaping () -> Void, @ViewBuilder icon: () -> some View) -> some View {
         Button(action: action) {
-            icon().frame(width: Metrics.capsuleWidth, height: MeetSize.controlSm).contentShape(Rectangle())
+            icon().frame(width: Metrics.capsuleWidth, height: DSSize.controlSm).contentShape(Rectangle())
         }
         .accessibilityLabel(label)
     }

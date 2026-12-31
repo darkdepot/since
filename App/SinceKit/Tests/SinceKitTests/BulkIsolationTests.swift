@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Exercises the public importer against an in-memory database and the actual MCP adapter.
 final class BulkIsolationTests: XCTestCase {
@@ -10,7 +10,7 @@ final class BulkIsolationTests: XCTestCase {
                 .success(page(id: "invalid-b", count: 100, valid: false)),
                 .success(page(id: "last", count: 1)), .success(toolResult("[]")), .success(toolResult("[]"))
             ])
-            let store = try MeetDatabase(url: nil), importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
+            let store = try AppDatabase(url: nil), importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
             let date = try syntheticRecord("date", "2026-11-03T08:00:00")
             do { try await run(importer, range: range, first: date, last: date); XCTFail("Bad page must remain visible") }
             catch { XCTAssertEqual(error as? PlaudError, .invalidResponse) }
@@ -45,7 +45,7 @@ final class BulkIsolationTests: XCTestCase {
     func testLateRangeTransportErrorKeepsPriorRecordsAndErrorType() async throws {
         for expectedError in [PlaudError.network, .authenticationExpired] {
             let transport = BulkTransport(try [.success(page(id: "first", count: 100)), .failure(expectedError), .success(toolResult("[]"))])
-            let store = try MeetDatabase(url: nil), importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
+            let store = try AppDatabase(url: nil), importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
             let date = try syntheticRecord("date", "2026-11-03T08:00:00")
             do { try await run(importer, range: true, first: date, last: date); XCTFail("List failure must surface") }
             catch { XCTAssertEqual(error as? PlaudError, expectedError) }
@@ -94,7 +94,7 @@ extension BulkIsolationTests {
         for range in [false, true] {
             let bad = try syntheticRecord("cached", "2026-11-03T09:00:00")
             let good = try syntheticRecord("healthy", "2026-11-03T08:00:00")
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let original = try XCTUnwrap(database.save(recording: bad, transcript: "Keep cached text"))
             let source = ImportSource([[bad, good]])
             await source.failTranscript(bad.id, .network)

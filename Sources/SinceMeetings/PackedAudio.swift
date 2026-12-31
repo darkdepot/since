@@ -1,7 +1,7 @@
 import AudioToolbox
 import Darwin
 import Foundation
-import WhisprCore
+import SinceCore
 
 /// AAC-LC 48 kbps 24 kHz mono encoding, U9 verification, and sample-accurate reading of packed tracks.
 package enum PackedAudioCodec {

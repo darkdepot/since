@@ -5,9 +5,9 @@ import GRDB
 /// App-side operations. The helper supplies intent; only the app owns write time,
 /// resolver decisions, enabled calendars and the database writer.
 @MainActor public final class AgentMeetingService {
-    let database: MeetDatabase
+    let database: AppDatabase
     private let calendars: CalendarModel
-    public init(database: MeetDatabase, calendars: CalendarModel) { self.database = database; self.calendars = calendars }
+    public init(database: AppDatabase, calendars: CalendarModel) { self.database = database; self.calendars = calendars }
     public func respond(_ request: [String: Any]) async throws -> [String: Any] {
         if AgentChannel.isWrite(request), !AgentChannel.isCurrent(request) {
             throw AgentChannelError(code: "version_mismatch", message: "Update Since and its helper: their protocol or database versions differ. Restart the helper after updating Since.")
@@ -17,58 +17,58 @@ import GRDB
         case "append_notes":
             guard let reference = request["meeting"] as? String, !reference.isEmpty,
                   let raw = request["text"] as? String else {
-                throw MeetReadError.invalid("Pass meeting and text, both as strings.")
+                throw CardReadError.invalid("Pass meeting and text, both as strings.")
             }
             let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { throw MeetReadError.invalid("text is empty. Pass the markdown to append to Notes.") }
+            guard !text.isEmpty else { throw CardReadError.invalid("text is empty. Pass the markdown to append to Notes.") }
             // Before any resolution: a refused append never stores a live meeting either.
             try AgentInput.checkNotes(text)
             let card: MeetingCard
             do { card = try await resolve(reference) }
-            catch MeetReadError.notFound {
+            catch CardReadError.notFound {
                 // An ongoing or upcoming meeting (enabled calendars, Coming up's
                 // window and beyond) without a row gets it as the card opening stores it.
                 let live = try await liveResolver().resolve(reference, timeZone: calendars.timeZone)
-                guard let meeting = live.meeting else { throw MeetReadError.notFound }
+                guard let meeting = live.meeting else { throw CardReadError.notFound }
                 let database = database
                 let id = try await Task.detached { try database.openMeeting(meeting) }.value
                 card = try await resolve(id.uuidString)
             }
             let result = try await database.notesModel.appendNotes(card.id, text: text)
             switch result {
-            case .noSuchMeeting: throw MeetReadError.notFound
+            case .noSuchMeeting: throw CardReadError.notFound
             case .added: return ["ok": true, "id": card.id.uuidString, "status": "added"]
             case .alreadyAdded: return ["ok": true, "id": card.id.uuidString, "status": "already_added", "message": "This text is already the last block of Notes; nothing was added."]
             }
         case "save_link":
             func string(_ key: String) throws -> String? {
                 guard let value = request[key] else { return nil }
-                guard let string = value as? String else { throw MeetReadError.invalid("Pass \(key) as a string.") }
+                guard let string = value as? String else { throw CardReadError.invalid("Pass \(key) as a string.") }
                 return string
             }
             let id = try string("id"), meeting = try string("meeting"), url = try string("url"), title = try string("title")
             let saved: SavedNoteLink
             if let id {
                 guard let uuid = UUID(uuidString: id), meeting == nil, url != nil || title != nil else {
-                    throw MeetReadError.invalid("To edit a link pass id with url and/or title, without meeting.")
+                    throw CardReadError.invalid("To edit a link pass id with url and/or title, without meeting.")
                 }
                 saved = try await database.updateLink(id: uuid, url: url, title: title)
             } else {
-                guard let meeting, !meeting.isEmpty, let url else { throw MeetReadError.invalid("To add a link pass meeting and url.") }
+                guard let meeting, !meeting.isEmpty, let url else { throw CardReadError.invalid("To add a link pass meeting and url.") }
                 saved = try await database.addLink(meeting: meeting, url: url, title: title ?? "", timeZone: calendars.timeZone)
             }
             return ["ok": true, "id": saved.link.id.uuidString, "url": saved.link.url, "title": saved.link.title, "created": saved.created]
         case "delete_link":
-            guard let id = request["id"] as? String, let uuid = UUID(uuidString: id) else { throw MeetReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
+            guard let id = request["id"] as? String, let uuid = UUID(uuidString: id) else { throw CardReadError.invalid("Pass id: the link id (UUID) from get_meeting links.") }
             try await database.deleteLink(id: uuid)
             return ["ok": true, "id": uuid.uuidString]
         case "update_meeting":
             let update = try MeetingCardUpdate(request)
             let card: MeetingCard
-            var materializing: MeetMeeting?
+            var materializing: CalendarMeeting?
             do {
                 card = try await resolve(update.meeting, date: update.date)
-            } catch MeetReadError.notFound {
+            } catch CardReadError.notFound {
                 card = try await liveResolver().resolve(update.meeting, date: update.date, timeZone: calendars.timeZone)
                 materializing = card.meeting
             }
@@ -90,16 +90,16 @@ import GRDB
             return result
         case "save_document":
             guard request.keys.allSatisfy({ DocumentSave.fields.contains($0) || ["operation", "protocol", "migration"].contains($0) }) else {
-                throw MeetReadError.invalid("Use only the save_document arguments listed in tools/list.")
+                throw CardReadError.invalid("Use only the save_document arguments listed in tools/list.")
             }
             var save = try DocumentSave(request.filter { DocumentSave.fields.contains($0.key) })
             let zone = calendars.timeZone
-            var live: [MeetMeeting] = [], events: MeetingCardResolver?
+            var live: [CalendarMeeting] = [], events: MeetingCardResolver?
             // Stored meetings first; a live calendar event missing from the
             // database is stored by the write, as update_meeting and links do.
             func resolveLive(_ reference: String) async throws -> String {
                 do { return try await resolve(reference).id.uuidString }
-                catch MeetReadError.notFound {
+                catch CardReadError.notFound {
                     if events == nil { events = try await liveResolver() }
                     let card = try events!.resolve(reference, timeZone: zone)
                     if let meeting = card.meeting, !live.contains(where: { $0.id == meeting.id }) { live.append(meeting) }
@@ -115,7 +115,7 @@ import GRDB
             save.removeMeetings = removed
             let result = try await database.notesModel.saveAgentDocument(save, live: live, timeZone: zone)
             let meetings = result.document.meetings
-            let titles = try await database.writer.read { try MeetMCPServer.cardTitles(meetings, in: $0) }
+            let titles = try await database.writer.read { try MCPServer.cardTitles(meetings, in: $0) }
             var response = MeetingJSON.document(result.document, cardTitles: titles, content: false)
             response["ok"] = true; response["created"] = result.created
             return response
@@ -137,7 +137,7 @@ import GRDB
             }.value
             let personID = saved.person.id
             let (directory, space, spaces) = try await database.writer.read { db in
-                (try PeopleDirectory.load(in: db), try MeetDatabase.personSpace(personID, in: db), try SpaceDirectory.load(in: db))
+                (try PeopleDirectory.load(in: db), try AppDatabase.personSpace(personID, in: db), try SpaceDirectory.load(in: db))
             }
             var response = MeetingJSON.person(saved.person, directory: directory)
             if let block = MeetingJSON.personSpace(space, directory: spaces) { response["space"] = block }
@@ -159,14 +159,14 @@ import GRDB
             let agent = PromiseActor.agentName(request["agent"] as? String), database = database, zone = calendars.timeZone
             // A live calendar event missing from the database is stored by the write,
             // as save_document and update_meeting do.
-            var live: [MeetMeeting] = [], events: MeetingCardResolver?
+            var live: [CalendarMeeting] = [], events: MeetingCardResolver?
             func resolveLive(_ reference: String?) async throws -> String? {
                 guard let reference, !reference.trimmingCharacters(in: .whitespaces).isEmpty else { return reference }
                 do { return try await resolve(reference).id.uuidString }
-                catch MeetReadError.notFound {
+                catch CardReadError.notFound {
                     if events == nil { events = try await liveResolver() }
                     guard let card = try? events!.resolve(reference, timeZone: zone), let meeting = card.meeting else {
-                        throw MeetReadError.notFound
+                        throw CardReadError.notFound
                     }
                     if !live.contains(where: { $0.id == meeting.id }) { live.append(meeting) }
                     return card.id.uuidString
@@ -196,7 +196,7 @@ import GRDB
             return response
         case "set_summary":
             guard let reference = request["meeting"] as? String, let content = request["content"] as? String else {
-                throw MeetReadError.invalid("Pass meeting and content, both as strings.")
+                throw CardReadError.invalid("Pass meeting and content, both as strings.")
             }
             try AgentInput.checkSummary(content)
             let summary = try await database.setSummary(meeting: reference, markdown: content, timeZone: calendars.timeZone)
@@ -204,32 +204,32 @@ import GRDB
         case "upcoming":
             func date(_ key: String) throws -> Date? {
                 guard let value = request[key] else { return nil }
-                guard let string = value as? String, let date = PlaudTime.parseUTC(string) else { throw MeetReadError.invalid("Pass \(key) as an ISO timestamp.") }
+                guard let string = value as? String, let date = PlaudTime.parseUTC(string) else { throw CardReadError.invalid("Pass \(key) as an ISO timestamp.") }
                 return date
             }
             let days: Int
             if let raw = request["days"] {
                 guard let number = raw as? NSNumber, CFGetTypeID(number) != CFBooleanGetTypeID(),
-                      number.doubleValue.rounded(.towardZero) == number.doubleValue, let value = raw as? Int else { throw MeetReadError.invalid("Pass days: a whole number from 1 to 30.") }
+                      number.doubleValue.rounded(.towardZero) == number.doubleValue, let value = raw as? Int else { throw CardReadError.invalid("Pass days: a whole number from 1 to 30.") }
                 days = value
             } else { days = 7 }
             let events = try await calendars.upcoming(from: date("from"), to: date("to"), days: days)
             // One async read keeps identity and text consistent without blocking
             // MainActor. Only returned cards need Summary or transcript flags.
             let (projections, summaries, bodies, candidateTimes, availability, participants, directory) = try await database.writer.read { db in
-                var snapshot = try MeetDatabase.fetchMeetingSnapshot(db)
+                var snapshot = try AppDatabase.fetchMeetingSnapshot(db)
                 let liveIDs = Set(events.map(\.meetingID))
                 snapshot.meetings.removeAll { liveIDs.contains($0.id) }
-                snapshot.meetings += events.map { MeetMeeting(event: $0) }
+                snapshot.meetings += events.map { CalendarMeeting(event: $0) }
                 let resolver = MeetingCardResolver(snapshot: snapshot)
                 let projections = try events.map { event -> (card: MeetingCard, candidates: [MeetingCard]?) in
-                    let live = MeetMeeting(event: event)
+                    let live = CalendarMeeting(event: event)
                     do {
                         let stored = try resolver.resolve(event.meetingID.uuidString)
                         return (stored, nil)
-                    } catch MeetReadError.notFound {
+                    } catch CardReadError.notFound {
                         return (MeetingCard(recording: nil, meeting: live, profile: snapshot.profiles[live.id], meetingProfile: snapshot.profiles[live.id], manualTitle: snapshot.titles[live.id]), nil)
-                    } catch MeetReadError.ambiguous(let candidates) {
+                    } catch CardReadError.ambiguous(let candidates) {
                         // One calendar row remains visible, without silently
                         // choosing a recording or failing unrelated events.
                         return (MeetingCard(recording: nil, meeting: live, profile: snapshot.profiles[live.id], meetingProfile: snapshot.profiles[live.id], manualTitle: snapshot.titles[live.id]), candidates)
@@ -237,11 +237,11 @@ import GRDB
                 }
                 let ids = projections.map { $0.card.id }
                 let candidateIDs = projections.flatMap { $0.candidates ?? [] }.map(\.id)
-                return (projections, try MeetDatabase.summaries(for: ids, in: db), try MeetDatabase.noteBodies(for: ids, in: db),
-                        try MeetDatabase.summaryWrittenTimes(for: candidateIDs, in: db),
-                        try MeetDatabase.transcriptAvailability(for: ids + candidateIDs, in: db),
+                return (projections, try AppDatabase.summaries(for: ids, in: db), try AppDatabase.noteBodies(for: ids, in: db),
+                        try AppDatabase.summaryWrittenTimes(for: candidateIDs, in: db),
+                        try AppDatabase.transcriptAvailability(for: ids + candidateIDs, in: db),
                         // Live invitees, matched to people: the calendar is fresher than stored links.
-                        try events.map { try MeetDatabase.liveParticipants($0.participants, in: db) },
+                        try events.map { try AppDatabase.liveParticipants($0.participants, in: db) },
                         try PeopleDirectory.load(in: db))
             }
             let rows = projections.indices.map { index in
@@ -265,7 +265,7 @@ import GRDB
             return try await respondCompanies(request)
         case "save_space":
             return try await respondSpaces(request)
-        default: throw MeetReadError.invalid("Unknown Since channel operation. Update the helper to match Since.")
+        default: throw CardReadError.invalid("Unknown Since channel operation. Update the helper to match Since.")
         }
     }
     /// A stored card, resolved inside one read off the main actor: a UUID loads
@@ -276,10 +276,10 @@ import GRDB
     }
     /// Live calendar events (30 days) as cards, with the profiles and titles stored for them.
     private func liveResolver() async throws -> MeetingCardResolver {
-        let meetings = try await calendars.upcoming(days: 30).map { MeetMeeting(event: $0) }
+        let meetings = try await calendars.upcoming(days: 30).map { CalendarMeeting(event: $0) }
         let ids = meetings.map(\.id)
         let (profiles, titles) = try await database.writer.read { db in
-            (try MeetDatabase.profiles(for: ids, in: db), try MeetDatabase.titles(for: ids, in: db))
+            (try AppDatabase.profiles(for: ids, in: db), try AppDatabase.titles(for: ids, in: db))
         }
         return MeetingCardResolver(snapshot: MeetingSnapshot(notes: [], meetings: meetings, links: [], profiles: profiles, titles: titles))
     }
@@ -299,7 +299,7 @@ enum MeetingJSON {
         return result
     }
     /// Document icons use the same round-trippable values as card icons.
-    static func documentIcon(_ document: MeetDocument) -> [String: Any] {
+    static func documentIcon(_ document: MeetingDocument) -> [String: Any] {
         guard let icon = document.icon else { return [:] }
         if icon.hasPrefix("emoji:"), icon.count > 6 { return ["icon": String(icon.dropFirst(6))] }
         if icon.hasPrefix("lucide:"), icon.count > 7 {
@@ -310,7 +310,7 @@ enum MeetingJSON {
         return [:]
     }
     /// list_documents/get_document rows and the save_document response.
-    static func document(_ document: MeetDocument, cardTitles: [UUID: String], content: Bool) -> [String: Any] {
+    static func document(_ document: MeetingDocument, cardTitles: [UUID: String], content: Bool) -> [String: Any] {
         var row = documentIcon(document)
         row["id"] = document.id.uuidString; row["title"] = document.title
         row["revision"] = document.revision; row["updatedAt"] = document.updatedAt
@@ -323,7 +323,7 @@ enum MeetingJSON {
         return row
     }
     static func details(_ card: MeetingCard, hasTranscript: Bool, summary: NoteSummary?, notes: String? = nil, links: [NoteLink]? = nil,
-                        documents: [MeetDocument]? = nil, promises: [PromiseRecord]? = nil, participants: [MeetingParticipant]? = nil,
+                        documents: [MeetingDocument]? = nil, promises: [PromiseRecord]? = nil, participants: [MeetingParticipant]? = nil,
                         directory: PeopleDirectory? = nil) -> [String: Any] {
         var result: [String: Any] = ["id": card.id.uuidString, "title": card.title, "date": card.meeting?.start ?? card.start,
                                    "hasTranscript": hasTranscript, "hasSummary": summary != nil, "hasNotes": notes?.isEmpty == false]
@@ -369,12 +369,12 @@ struct AgentCardUpdateResult: Sendable {
     let spaces: SpaceDirectory?
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// update_meeting as one write transaction: a live event is stored, the
     /// title, description and icon are written and the space is assigned or proposed
     /// together. The owner's lock (`space_locked`), an unknown space or any other
     /// refusal rolls the whole call back, so nothing changes.
-    func applyAgentCardUpdate(_ update: MeetingCardUpdate, card id: UUID, materializing: MeetMeeting?, agent: String,
+    func applyAgentCardUpdate(_ update: MeetingCardUpdate, card id: UUID, materializing: CalendarMeeting?, agent: String,
                               at date: Date = Date()) throws -> AgentCardUpdateResult {
         let title = try update.title.map { try CardTextLimit.validate($0, field: "title") }
         let description = try update.description.map { try CardTextLimit.validate($0, field: "description") }
@@ -392,7 +392,7 @@ extension MeetDatabase {
             if case .recolorLucide? = update.icon {
                 let current = materializing == nil ? try MeetingCardResolver.resolve(id, in: db).icon : nil
                 guard current?.hasPrefix("lucide:") == true else {
-                    throw MeetReadError.invalid("iconColor alone recolors the meeting's Lucide icon, and this meeting has none. Pass icon (a Lucide name) together with iconColor.")
+                    throw CardReadError.invalid("iconColor alone recolors the meeting's Lucide icon, and this meeting has none. Pass icon (a Lucide name) together with iconColor.")
                 }
             }
             let card: NoteFeedItem

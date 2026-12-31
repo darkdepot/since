@@ -1,21 +1,21 @@
 import AppKit
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// An open modal covers the whole page, its top bar included. Over the titlebar band
 /// SwiftUI gives clicks only to controls, so the scrim is one button for every window.
 @MainActor final class TopBarUnderWindow339Tests: XCTestCase {
     func testTopBarUnderTrimOrSplitActsAsItsScrim() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("top-bar-339", "2026-11-17T08:00:00"), transcript: "Synthetic transcript"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         model.selectedID = note.id
         // The app window: `.hiddenTitleBar`, content under a transparent titlebar.
-        let host = NSHostingView(rootView: MeetView(model: model).environment(\.meetNativeControls, true))
+        let host = NSHostingView(rootView: AppView(model: model).environment(\.dsNativeControls, true))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1200, height: 760),
             styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -38,11 +38,11 @@ import WhisprCore
         // The points are the live buttons: «…» opens the menu.
         try click(more, in: window)
         try await settle(host)
-        XCTAssertTrue(MeetOpenPopovers.hasOpenPopover(in: window), "A click at this point opens «…» with no window over the page")
+        XCTAssertTrue(DSOpenPopovers.hasOpenPopover(in: window), "A click at this point opens «…» with no window over the page")
         NSApp.sendEvent(try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
             windowNumber: window.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
         try await settle(host)
-        XCTAssertFalse(MeetOpenPopovers.hasOpenPopover(in: window))
+        XCTAssertFalse(DSOpenPopovers.hasOpenPopover(in: window))
 
         for (name, point) in [("«…»", more), ("Back to Home", back)] {
             var closed = 0
@@ -55,7 +55,7 @@ import WhisprCore
             XCTAssertTrue(hit === host, "\(name): the window's scrim takes the click, not the page under it (\(type(of: hit)))")
             try click(point, in: window)
             try await settle(host)
-            XCTAssertFalse(MeetOpenPopovers.hasOpenPopover(in: window), "\(name): «…» stays shut under the window")
+            XCTAssertFalse(DSOpenPopovers.hasOpenPopover(in: window), "\(name): «…» stays shut under the window")
             XCTAssertEqual(model.selectedNote?.id, note.id, "\(name): the meeting stays open")
             XCTAssertEqual(closed, 1, "\(name): a click on the top bar closes the window as the scrim does")
             XCTAssertNil(model.trimEditor)

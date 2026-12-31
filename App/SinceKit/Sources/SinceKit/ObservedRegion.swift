@@ -48,7 +48,7 @@ extension ValueObservation where Reducer.Value: Sendable {
     /// main queue when the database is a file (the app), so opening a page or the window
     /// never waits for it on the main thread. In-memory databases (tests, previews)
     /// keep the synchronous first value.
-    @MainActor func startOffMain(in database: MeetDatabase, onError: @escaping @MainActor @Sendable (Error) -> Void,
+    @MainActor func startOffMain(in database: AppDatabase, onError: @escaping @MainActor @Sendable (Error) -> Void,
                                  onChange: @escaping @MainActor @Sendable (Reducer.Value) -> Void) -> AnyDatabaseCancellable {
         if database.writer is DatabasePool {
             return start(in: database.writer, scheduling: .async(onQueue: .main), onError: onError, onChange: onChange)

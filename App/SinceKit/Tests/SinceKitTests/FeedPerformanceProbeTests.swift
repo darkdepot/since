@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Measurement probe for the Meetings feed on real database copies.
 /// Runs only with MEET_FEED_PERF_DBS=/path/a.sqlite,/path/b.sqlite; each file is
@@ -19,7 +19,7 @@ import GRDB
         let copy = FileManager.default.temporaryDirectory.appendingPathComponent("feed-probe-\(UUID().uuidString).sqlite")
         try FileManager.default.copyItem(atPath: path, toPath: copy.path)
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: copy.path + suffix) } }
-        let db = try MeetDatabase(url: copy)
+        let db = try AppDatabase(url: copy)
         let name = URL(fileURLWithPath: path).lastPathComponent
         var report: [String] = []
         func line(_ text: String) { report.append(text); print("FEEDPROBE [\(name)] \(text)") }
@@ -40,7 +40,7 @@ import GRDB
         let defaults = UserDefaults(suiteName: "feed-probe-" + UUID().uuidString)!
         let preferences = MemoryFeedPreferences(firstLaunch); preferences.automaticSync = false
         let source = ImportSource([[]]); await source.setAuth(.notSignedIn)
-        let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
+        let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
         await model.start()
         let calendars = CalendarModel(source: FakeCalendarSource(events: []), preferences: CalendarPreferences(defaults: defaults), clock: clock)
         model.configureMeetings(calendars)
@@ -61,13 +61,13 @@ import GRDB
 
         // People observations: fetch cost and main-thread hang per write.
         line(String(format: "peopleSummaries fetch median=%.2fms", median(5) {
-            _ = try? db.writer.read { try MeetDatabase.peopleSummaries(in: $0, now: now, firstLaunch: firstLaunch, timeZone: .gmt) }
+            _ = try? db.writer.read { try AppDatabase.peopleSummaries(in: $0, now: now, firstLaunch: firstLaunch, timeZone: .gmt) }
         }))
         line(String(format: "allPeople(cards only) fetch median=%.2fms", median(5) {
-            _ = try? db.writer.read { try MeetDatabase.allPeople(in: $0) }
+            _ = try? db.writer.read { try AppDatabase.allPeople(in: $0) }
         }))
         line(String(format: "allCardParticipants fetch median=%.2fms", median(5) {
-            _ = try? db.writer.read { try MeetDatabase.allCardParticipants(in: $0) }
+            _ = try? db.writer.read { try AppDatabase.allCardParticipants(in: $0) }
         }))
         let people = PeopleModel.app()
         people.syncContext(disabledIDs: [], firstLaunch: firstLaunch, timeZone: .gmt)
@@ -103,12 +103,12 @@ import GRDB
         }
 
         // UI: the whole window, as the app mounts it.
-        let width = MeetWindowDimensions.width, height = MeetWindowDimensions.height
+        let width = DSWindowDimensions.width, height = DSWindowDimensions.height
         _ = NSApplication.shared
-        MeetTextRendering.configure()
+        TextRendering.configure()
         let mountStart = CFAbsoluteTimeGetCurrent()
-        let host = NSHostingView(rootView: AnyView(MeetView(model: model, calendars: calendars, general: GeneralSettingsModel.preview(), people: people)
-            .environment(\.meetNativeControls, false).frame(width: width, height: height)))
+        let host = NSHostingView(rootView: AnyView(AppView(model: model, calendars: calendars, general: GeneralSettingsModel.preview(), people: people)
+            .environment(\.dsNativeControls, false).frame(width: width, height: height)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -176,7 +176,7 @@ import GRDB
         line(String(format: "drawAtBottom=%.1fms", drawScrolled))
 
         // Row helpers in isolation.
-        let link = MeetParticipantLink(participants: { people.participants(forCard: $0) }, revision: people.revision) { _ in }
+        let link = DSParticipantLink(participants: { people.participants(forCard: $0) }, revision: people.revision) { _ in }
         let feed = model.feedItems
         line(String(format: "avatars(all cards) median=%.2fms", median(5) { for card in feed { _ = link.avatars(card: card.id, names: card.attendees) } }))
         line(String(format: "format time(all cards) median=%.2fms", median(5) { for card in feed { _ = model.formatted(card.date, "HH:mm") } }))

@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprAnalysis
-@testable import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+@testable import SinceCore
+@testable import SinceMeetings
 
 @Test func publicationShowsTransferredAuthorsOnMacAudioAndPreservesBothVersionsAcrossUndoAndReopen() async throws {
     let f = ReviewFixture()

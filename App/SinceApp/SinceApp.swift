@@ -1,45 +1,45 @@
 import AppKit
 import SwiftUI
-import MeetKit
+import SinceKit
 
 @main
-enum MeetEntry {
+enum AppEntry {
     @MainActor static func main() {
         #if DEBUG
         let args = Array(CommandLine.arguments.dropFirst())
         if QAVerificationConfiguration.isRequested() {
-            if let command = args.first, MeetRecordingProbe.commands.contains(command) {
+            if let command = args.first, RecordingProbe.commands.contains(command) {
                 FileHandle.standardError.write(Data("Since QA verification mode cannot be combined with recording probe command \(command).\n".utf8))
                 exit(2)
             }
             switch QAVerificationConfiguration.validate() {
             case .success(let configuration):
-                MeetApplicationSession.pendingQAConfiguration = configuration
+                AppSession.pendingQAConfiguration = configuration
             case .failure(let error):
                 FileHandle.standardError.write(Data("Since QA verification mode refused to start: \(error.localizedDescription)\n".utf8))
                 exit(2)
             }
-        } else if let command = args.first, MeetRecordingProbe.commands.contains(command) {
+        } else if let command = args.first, RecordingProbe.commands.contains(command) {
             guard args.count == 2, let id = UUID(uuidString: args[1]) else { exit(2) }
-            Task { exit(await MeetRecordingProbe.run(command, id: id)) }
+            Task { exit(await RecordingProbe.run(command, id: id)) }
             dispatchMain()
         }
         #endif
-        MeetApp.main()
+        MainApp.main()
     }
 }
 
-struct MeetApp: App {
-    @NSApplicationDelegateAdaptor(MeetAppDelegate.self) private var appDelegate
+struct MainApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     @Environment(\.scenePhase) private var phase
     /// Created with the app, before any scene: the agent channel and the sync timers start
     /// with the app and live until it quits, window or not.
-    private let session = MeetApplicationSession.shared
+    private let session = AppSession.shared
     #if DEBUG
-    init() { MeetTextRendering.configure(defaults: session.defaults) }
+    init() { TextRendering.configure(defaults: session.defaults) }
     #else
-    init() { MeetTextRendering.configure() }
+    init() { TextRendering.configure() }
     #endif
     var body: some Scene {
         Window("Since", id: "main") {
@@ -49,36 +49,36 @@ struct MeetApp: App {
                 } else {
                     #if DEBUG
                     if let qa = session.qa {
-                        MeetView(model: qa.model, calendars: qa.calendars, general: qa.general,
+                        AppView(model: qa.model, calendars: qa.calendars, general: qa.general,
                                  people: qa.people, promises: qa.promises, companies: qa.companies,
                                  profile: qa.profile, agent: qa.agent)
                             .defaultAppStorage(qa.defaults)
                             .background { QAReadinessObserver(session: qa) }
                     } else {
-                        MeetView(model: session.model, calendars: session.calendars, general: session.general, profile: session.profile,
+                        AppView(model: session.model, calendars: session.calendars, general: session.general, profile: session.profile,
                                  agent: session.agent)
                     }
                     #else
-                    MeetView(model: session.model, calendars: session.calendars, general: session.general, profile: session.profile,
+                    AppView(model: session.model, calendars: session.calendars, general: session.general, profile: session.profile,
                              agent: session.agent)
                     #endif
                 }
             }
-            .frame(minWidth: MeetWindowDimensions.minimumWidth, minHeight: MeetWindowDimensions.minimumHeight)
+            .frame(minWidth: DSWindowDimensions.minimumWidth, minHeight: DSWindowDimensions.minimumHeight)
         }
-        .defaultSize(width: MeetWindowDimensions.width, height: MeetWindowDimensions.height)
+        .defaultSize(width: DSWindowDimensions.width, height: DSWindowDimensions.height)
         .windowStyle(.hiddenTitleBar)
         .commands {
             NotesFormatCommands()
-            MeetWindowCommands(model: session.model)
+            WindowCommands(model: session.model)
             if session.updater.isEnabled {
                 AppUpdateCommands(updater: session.updater)
             }
         }
         MenuBarExtra(isInserted: .constant(session.showsMenuBarExtra)) {
-            MeetRecordingMenu(model: session.model)
+            RecordingMenu(model: session.model)
         } label: {
-            MeetRecordingMenu.icon
+            RecordingMenu.icon
         }
         .menuBarExtraStyle(.menu)
         .onChange(of: phase, initial: true) { _, _ in
@@ -92,14 +92,14 @@ struct MeetApp: App {
         Window("Components", id: "component-gallery") {
             ComponentGallery()
         }
-        .defaultSize(width: MeetWindowDimensions.galleryWidth, height: MeetWindowDimensions.galleryHeight)
+        .defaultSize(width: DSWindowDimensions.galleryWidth, height: DSWindowDimensions.galleryHeight)
         #endif
     }
 }
 
-@MainActor private final class MeetAppDelegate: NSObject, NSApplicationDelegate {
+@MainActor private final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        MeetApplicationSession.shared.model.requestTermination { shouldQuit in
+        AppSession.shared.model.requestTermination { shouldQuit in
             sender.reply(toApplicationShouldTerminate: shouldQuit)
         }
     }
@@ -109,13 +109,13 @@ struct MeetApp: App {
 /// the instance lock, then agent.sock (answering since_starting at once), then the
 /// database, then serving agents and the background timers. Lock acquisition precedes
 /// every working database opener, including the retry path in MeetModel.
-@MainActor private final class MeetApplicationSession {
+@MainActor private final class AppSession {
     #if DEBUG
     static var pendingQAConfiguration: QAVerificationConfiguration?
     let qa: QAVerificationSession?
     #endif
-    static let shared = MeetApplicationSession()
-    let model: MeetModel
+    static let shared = AppSession()
+    let model: AppModel
     let calendars: CalendarModel
     let general: GeneralSettingsModel
     let updater: AppUpdater
@@ -174,7 +174,7 @@ struct MeetApp: App {
         general = GeneralSettingsModel.live(iCloudSyncAvailable: cloudSyncConfiguration != nil)
         showsMenuBarExtra = !isUnitTesting
         if isUnitTesting {
-            let model = MeetModel(databaseOpener: { try MeetDatabase(url: nil) })
+            let model = AppModel(databaseOpener: { try AppDatabase(url: nil) })
             self.model = model
             self.updater = AppUpdater(configuration: nil, relaunchCoordinator: model.updateRelaunchCoordinator)
             return
@@ -184,19 +184,19 @@ struct MeetApp: App {
             self.lease = lease
             let agent = AgentConnection(lease: lease)
             self.agent = agent
-            let model = MeetModel(databaseOpener: { try MeetDatabase(instanceLock: lease) })
+            let model = AppModel(databaseOpener: { try AppDatabase(instanceLock: lease) })
             self.model = model
             self.updater = AppUpdater(relaunchCoordinator: model.updateRelaunchCoordinator)
             let calendars = self.calendars
             agent.serve { [weak model] request in
-                guard let model else { throw AgentChannelError(code: "open_since", message: "\(MeetApplication.displayName) is closing. Open it again and try again.") }
+                guard let model else { throw AgentChannelError(code: "open_since", message: "\(AppIdentity.displayName) is closing. Open it again and try again.") }
                 return try await model.respondToAgent(request, calendars: calendars)
             }
         } catch {
             // No fallback writer after a lost lock. The existing error surface
             // shows the reason; retry repeats the same failure without opening DB.
             let failure = error
-            let model = MeetModel(databaseOpener: { throw failure })
+            let model = AppModel(databaseOpener: { throw failure })
             self.model = model
             self.updater = AppUpdater(configuration: nil, relaunchCoordinator: model.updateRelaunchCoordinator)
         }

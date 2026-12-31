@@ -4,7 +4,7 @@ import AppKit
 import Combine
 import GRDB
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteLinksUITests: XCTestCase {
     func link(_ url: String = "https://github.com/org/repo", title: String = "", id: UUID = UUID(), cardID: UUID = UUID()) throws -> NoteLink {
@@ -12,7 +12,7 @@ import PDFKit
         return NoteLink(id: id, cardID: cardID, url: normalized.url, urlKey: normalized.urlKey, title: title, createdAt: "2026-11-14T00:00:00.000Z")
     }
     func testHeaderIncludesEmptyLinksRowWithLabelAndAddControl() throws {
-        let frames = try measure(MeetNoteHeader(title: "Planning", date: "Nov 14").frame(width: 700))
+        let frames = try measure(DSNoteHeader(title: "Planning", date: "Nov 14").frame(width: 700))
         XCTAssertNotNil(frames["note-links"], "The actual note header must contain Links")
         XCTAssertNil(frames["note-links-label"], "Wonder N1 resources row has no label")
         XCTAssertEqual(try XCTUnwrap(frames["note-links"]).minX - XCTUnwrap(frames["note-title"]).minX, -10)
@@ -25,7 +25,7 @@ import PDFKit
                          link("https://notion.so/page", title: "Last")]
         XCTAssertEqual(links[1].displayTitle, "example.com:5173")
         for scheme in [ColorScheme.dark, .light] {
-            let frames = try measure(MeetNoteLinksRow(links: links).frame(width: 496), scheme: scheme, name: "row")
+            let frames = try measure(DSNoteLinksRow(links: links).frame(width: 496), scheme: scheme, name: "row")
             let long = try XCTUnwrap(frames["note-link-title-\(links[2].id)"])
             XCTAssertEqual(long.width, 240, accuracy: 0.1)
             let boxes = try links.map { try XCTUnwrap(frames["note-link-\($0.id)"]) }
@@ -37,7 +37,7 @@ import PDFKit
             let add = try XCTUnwrap(frames["note-links-add"])
             XCTAssertTrue(add.minY > boxes.last!.minY || add.minX >= boxes.last!.maxX)
             XCTAssertTrue(boxes.allSatisfy { $0.maxX <= 496.1 })
-            _ = try measure(MeetNoteLinksRow(links: links).frame(width: 700).environment(\.meetPreviewState, .hover), scheme: scheme, name: "hover")
+            _ = try measure(DSNoteLinksRow(links: links).frame(width: 700).environment(\.dsPreviewState, .hover), scheme: scheme, name: "hover")
         }
     }
 
@@ -61,19 +61,19 @@ import PDFKit
         XCTAssertEqual(try NormalizedNoteLink.normalize(editor.url).url, "https://github.com/org/repo")
         for scheme in [ColorScheme.dark, .light] {
             editor.url = "file:///Users/robin/Desktop/quarry-export.csv"
-            let frames = try measure(MeetLinkEditor(editor: editor, cancel: {}, save: {}), scheme: scheme, name: "invalid")
+            let frames = try measure(DSLinkEditor(editor: editor, cancel: {}, save: {}), scheme: scheme, name: "invalid")
             XCTAssertEqual(try XCTUnwrap(frames["link-editor-submit"]).height, 36)
             XCTAssertNotNil(frames["link-editor-error"])
             editor.url = "github.com/org/repo"
-            let valid = try measure(MeetLinkEditor(editor: editor, cancel: {}, save: {}), scheme: scheme, name: "valid")
+            let valid = try measure(DSLinkEditor(editor: editor, cancel: {}, save: {}), scheme: scheme, name: "valid")
             XCTAssertNil(valid["link-editor-error"])
         }
     }
 
     func testEditorAndModelAddDuplicateEditDuplicateRejectionAndDeleteThroughRealMenu() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil), note = try AgentSummaryTests().note(db, "UI-operations")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
+        let db = try AppDatabase(url: nil), note = try AgentSummaryTests().note(db, "UI-operations")
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
         model.selectedID = note.id
         func save(_ id: UUID?, _ url: String, _ title: String) async throws { try await model.saveLink(cardID: note.id, id: id, url: url, title: title) }
         let editor = NoteLinkEditor(); editor.url = "github.com/org/repo/pull/7"; editor.title = "Original"
@@ -100,7 +100,7 @@ import PDFKit
         var copied: [String] = []
         var edits = 0
         let deleted = expectation(description: "Delete action completes")
-        let menu = MeetLinkMenu(link: changed, write: { copied.append($0) },
+        let menu = DSLinkMenu(link: changed, write: { copied.append($0) },
             edit: { edits += 1 }, delete: { Task {
                 do { try await model.deleteLink(id: changed.id); deleted.fulfill() }
                 catch { XCTFail("Delete failed: \(error)"); deleted.fulfill() }
@@ -127,29 +127,29 @@ import PDFKit
             throw XCTSkip("Pasteboard service is unavailable in headless test runs; verify Copy link interactively")
         }
         let source = try link("HTTPS://GitHub.com/org/repo/pull/7/")
-        let menu = MeetLinkMenu(link: source, write: { pasteboard.clearContents(); pasteboard.setString($0, forType: .string) }, edit: {}, delete: {})
+        let menu = DSLinkMenu(link: source, write: { pasteboard.clearContents(); pasteboard.setString($0, forType: .string) }, edit: {}, delete: {})
         menu.items[0].perform()
         XCTAssertEqual(pasteboard.string(forType: .string), source.url)
     }
 
     func testLinkMenuUsesSharedGlassRowsWithVisibleIcons() throws {
-        let actions = MeetLinkMenu(link: try link(), edit: {}, delete: {})
+        let actions = DSLinkMenu(link: try link(), edit: {}, delete: {})
         XCTAssertEqual(actions.items.map(\.title), ["Copy link", "Edit", "Delete"])
         XCTAssertEqual(actions.items.map(\.icon), [.link, .pencil, .trash2])
         for scheme in [ColorScheme.dark, .light] {
-            let menu = MeetGlassMenu(width: 200, items: actions.items, dismiss: {}).environment(\.colorScheme, scheme)
+            let menu = DSGlassMenu(width: 200, items: actions.items, dismiss: {}).environment(\.colorScheme, scheme)
             let image = try XCTUnwrap(ImageRenderer(content: menu).cgImage)
             XCTAssertEqual(image.width, 200)
             XCTAssertEqual(image.height, 120) // Three 36pt rows, 6pt top/bottom padding.
             for item in actions.items {
-                XCTAssertNotNil(MeetIcon.bundle.image(forResource: item.icon.rawValue))
+                XCTAssertNotNil(DSIcon.bundle.image(forResource: item.icon.rawValue))
             }
         }
     }
 
     func testDeleteRaceHasExactReasonAndNewWorkClearsStaleError() async throws {
-        let db = try MeetDatabase(url: nil), note = try AgentSummaryTests().note(db, "delete-race")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
+        let db = try AppDatabase(url: nil), note = try AgentSummaryTests().note(db, "delete-race")
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
         let source = try await db.addLink(meeting: note.id.uuidString, url: "https://github.com/org/repo").link
         let presentation = NoteLinksPresentation()
         // The agent deletes the same UUID after the menu captured its row.
@@ -169,8 +169,8 @@ import PDFKit
     }
 
     func testPresentationClosesDuplicateAddButKeepsRejectedEditOpen() async throws {
-        let db = try MeetDatabase(url: nil), note = try AgentSummaryTests().note(db, "presentation")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
+        let db = try AppDatabase(url: nil), note = try AgentSummaryTests().note(db, "presentation")
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
         let first = try await db.addLink(meeting: note.id.uuidString, url: "https://github.com/org/repo").link
         let other = try await db.addLink(meeting: note.id.uuidString, url: "https://figma.com/file/other").link
         let presentation = NoteLinksPresentation()
@@ -270,16 +270,16 @@ import PDFKit
 
     func testActionsRevealOnHoverFocusAndTrackingAndRenderVerticalEllipsis() throws {
         for mask in 0..<16 {
-            let state = MeetLinkRevealState(hover: mask & 1 != 0, linkFocus: mask & 2 != 0,
+            let state = DSLinkRevealState(hover: mask & 1 != 0, linkFocus: mask & 2 != 0,
                                            menuFocus: mask & 4 != 0, menuOpen: mask & 8 != 0)
             XCTAssertEqual(state.revealed, mask != 0, "Interaction combination \(mask)")
         }
         let link = try link(title: "Open resource")
         for scheme in [ColorScheme.dark, .light] {
             var restingFrame: CGRect?
-            for state in [MeetControlState.normal, .hover, .focus] {
+            for state in [DSControlState.normal, .hover, .focus] {
                 let name = "reveal-\(state.rawValue)"
-                let frames = try measure(MeetLinkChip(link: link).environment(\.meetPreviewState, state).frame(width: 340), scheme: scheme, name: name)
+                let frames = try measure(DSLinkChip(link: link).environment(\.dsPreviewState, state).frame(width: 340), scheme: scheme, name: name)
                 let frame = try XCTUnwrap(frames["note-link-actions-\(link.id)"])
                 XCTAssertEqual(frame.width, 20); XCTAssertEqual(frame.height, 20)
                 if let restingFrame { XCTAssertEqual(frame, restingFrame) } else { restingFrame = frame }
@@ -306,12 +306,12 @@ import PDFKit
     }
 
     func testObservationFollowsExternalWritesSelectionAndTransferredCardAndEditsByLinkID() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let now = AgentSummaryTests().now
         let event = meetingEvent("UI-transfer", now.addingTimeInterval(-7200))
         try AgentSummaryTests().seed(db, event: event)
         let recording = try AgentSummaryTests().note(db, "UI-transfer", at: event.start)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { now })
         model.selectedID = event.meetingID
         XCTAssertNotNil(model.selectedNote)
         let first = try await db.addLink(meeting: event.meetingID.uuidString, url: "https://example.org/first").link
@@ -330,9 +330,9 @@ import PDFKit
     }
 
     func testLinksObservationErrorShowsBannerAndRetryRepopulatesChangedLinks() async throws {
-        let db = try MeetDatabase(url: nil), note = try AgentSummaryTests().note(db, "links-retry")
+        let db = try AppDatabase(url: nil), note = try AgentSummaryTests().note(db, "links-retry")
         let first = try await db.addLink(meeting: note.id.uuidString, url: "https://github.com/org/repo", title: "Before failure").link
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
         model.selectedID = note.id
         model.selectedTab = .transcript
         XCTAssertEqual(model.selectedLinks, [first])
@@ -352,7 +352,7 @@ import PDFKit
         XCTAssertNil(model.summaryError)
         for scheme in [ColorScheme.dark, .light] {
             let screen = NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
-            let text = try renderedText(screen.frame(width: 700).environment(\.meetNativeControls, false).environment(\.colorScheme, scheme))
+            let text = try renderedText(screen.frame(width: 700).environment(\.dsNativeControls, false).environment(\.colorScheme, scheme))
             XCTAssertTrue(text.contains("Cannot load links"), text)
             XCTAssertTrue(text.contains("Try again"), text)
         }
@@ -366,7 +366,7 @@ import PDFKit
         XCTAssertFalse(model.canRetryDatabaseObservation)
         XCTAssertEqual(model.selectedLinks, try db.links(for: note.id))
         let healthyText = try renderedText(NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
-            .frame(width: 700).environment(\.meetNativeControls, false))
+            .frame(width: 700).environment(\.dsNativeControls, false))
         XCTAssertFalse(healthyText.contains("Cannot load links") || healthyText.contains("Try again"))
         let live = expectation(description: "Recovered observation keeps receiving changes") { model.selectedLinks.first?.title == "Still live" }
         _ = try await db.updateLink(id: first.id, title: "Still live")
@@ -374,7 +374,7 @@ import PDFKit
         XCTAssertNil(model.linksError)
     }
 
-    func waitForLinks(_ model: MeetModel, _ ids: [UUID]) async {
+    func waitForLinks(_ model: AppModel, _ ids: [UUID]) async {
         let ready = expectation(description: "Links observation \(ids)") { model.selectedLinks.map(\.id) == ids }
         await fulfillment(of: [ready], timeout: 3)
     }
@@ -386,8 +386,8 @@ import PDFKit
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = FaviconStore(transport: transport, directory: directory)
         let custom = try link("https://example.org/private/path?q=secret")
-        let host = NSHostingView(rootView: MeetNoteLinksRow(links: [custom], store: store)
-            .environment(\.meetNativeControls, false).frame(width: 700))
+        let host = NSHostingView(rootView: DSNoteLinksRow(links: [custom], store: store)
+            .environment(\.dsNativeControls, false).frame(width: 700))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 200), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.close() }
@@ -395,8 +395,8 @@ import PDFKit
         await fulfillment(of: [entered], timeout: 3)
         let requests = await transport.requests
         XCTAssertEqual(requests.first?.absoluteString, "https://example.org/")
-        let db = try MeetDatabase(url: nil), note = try AgentSummaryTests().note(db, "nonblocking-add")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
+        let db = try AppDatabase(url: nil), note = try AgentSummaryTests().note(db, "nonblocking-add")
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(note.date))
         let editor = NoteLinkEditor(); editor.url = "https://example.org/new"
         let saved = await editor.submit { id, url, title in try await model.saveLink(cardID: note.id, id: id, url: url, title: title) }
         XCTAssertTrue(saved); XCTAssertEqual(try db.links(for: note.id).count, 1)
@@ -410,21 +410,21 @@ import PDFKit
         let transport = FaviconStub([])
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let store = FaviconStore(transport: transport, directory: directory)
-        let host = NSHostingView(rootView: MeetLinkChip(link: try link("https://notion.so/work"), store: store)
-            .environment(\.meetNativeControls, false))
+        let host = NSHostingView(rootView: DSLinkChip(link: try link("https://notion.so/work"), store: store)
+            .environment(\.dsNativeControls, false))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 400, height: 100), styleMask: [.borderless], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.close() }
         for _ in 0..<8 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
         let requests = await transport.requests
         XCTAssertTrue(requests.isEmpty)
-        _ = try measure(MeetLinkChip(link: try link("https://notion.so/work"), store: store), name: "bundled-offline")
+        _ = try measure(DSLinkChip(link: try link("https://notion.so/work"), store: store), name: "bundled-offline")
     }
 
     func testActualNotePageRecreatesOpenLinkPopoverWhenCardIdentityChanges() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil), a = try AgentSummaryTests().note(db, "page-A"), b = try AgentSummaryTests().note(db, "page-B")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(a.date))
+        let db = try AppDatabase(url: nil), a = try AgentSummaryTests().note(db, "page-A"), b = try AgentSummaryTests().note(db, "page-B")
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(a.date))
         model.selectedID = a.id
         let host = NSHostingView(rootView: NotePageScreen(model: model, note: try XCTUnwrap(model.selectedNote)))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: false)
@@ -434,11 +434,11 @@ import PDFKit
         guard let add = accessible(host, label: "Add resource") else { throw XCTSkip("SwiftUI accessibility tree is unavailable in headless test runs; verify page identity interactively") }
         XCTAssertTrue(add.accessibilityPerformPress())
         for _ in 0..<15 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertTrue(window.childWindows?.contains { $0 is MeetPopoverPanel } == true)
+        XCTAssertTrue(window.childWindows?.contains { $0 is DSPopoverPanel } == true)
         model.selectedID = b.id
         host.rootView = NotePageScreen(model: model, note: try XCTUnwrap(model.selectedNote))
         for _ in 0..<15 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
-        XCTAssertFalse(window.childWindows?.contains { $0 is MeetPopoverPanel } == true)
+        XCTAssertFalse(window.childWindows?.contains { $0 is DSPopoverPanel } == true)
     }
 
     func testLinkEditorReturnAndEnterInBothFieldsSaveOnce() throws {
@@ -448,12 +448,12 @@ import PDFKit
                 let editor = NoteLinkEditor(url: "https://example.com/one", title: "Spec")
                 var open = true, saves = 0
                 let (win, presenter, panel) = try Self.presentLinkPopover(open: Binding(get: { open }, set: { open = $0 })) {
-                    MeetLinkEditor(editor: editor, cancel: { open = false }, save: { saves += 1 })
+                    DSLinkEditor(editor: editor, cancel: { open = false }, save: { saves += 1 })
                 }
                 defer { presenter.close(); win.close() }
                 let fields = Self.editableFields(in: try XCTUnwrap(panel.contentView))
                 XCTAssertEqual(fields.count, 2, "\(fieldName)/\(keyName)")
-                XCTAssertTrue(panel.makeFirstResponder(fields[index])); MeetUITestHelpers.drain(0.03)
+                XCTAssertTrue(panel.makeFirstResponder(fields[index])); UITestHelpers.drain(0.03)
                 try Self.sendPanelKey(code, chars, to: panel)
                 XCTAssertEqual(saves, 1, "\(fieldName)/\(keyName): expected one save")
             }
@@ -467,11 +467,11 @@ import PDFKit
                 let editor = NoteLinkEditor(url: url, title: "Draft")
                 var open = true, saves = 0
                 let (win, presenter, panel) = try Self.presentLinkPopover(open: Binding(get: { open }, set: { open = $0 })) {
-                    MeetLinkEditor(editor: editor, cancel: { open = false }, save: { saves += 1; open = false })
+                    DSLinkEditor(editor: editor, cancel: { open = false }, save: { saves += 1; open = false })
                 }
                 defer { presenter.close(); win.close() }
                 XCTAssertTrue(panel.makeFirstResponder(Self.editableFields(in: try XCTUnwrap(panel.contentView))[index]))
-                MeetUITestHelpers.drain(0.03); try Self.sendPanelKey(36, "\r", to: panel)
+                UITestHelpers.drain(0.03); try Self.sendPanelKey(36, "\r", to: panel)
                 XCTAssertEqual(saves, 0); XCTAssertTrue(open); XCTAssertEqual(editor.error, expectedError); XCTAssertEqual(editor.url, url)
             }
         }
@@ -479,11 +479,11 @@ import PDFKit
         let imeEditor = NoteLinkEditor(url: "https://example.com/ime", title: "")
         var open = true, saves = 0
         let (win, presenter, panel) = try Self.presentLinkPopover(open: Binding(get: { open }, set: { open = $0 })) {
-            MeetLinkEditor(editor: imeEditor, cancel: { open = false }, save: { saves += 1; open = false })
+            DSLinkEditor(editor: imeEditor, cancel: { open = false }, save: { saves += 1; open = false })
         }
         defer { presenter.close(); win.close() }
         XCTAssertTrue(panel.makeFirstResponder(Self.editableFields(in: try XCTUnwrap(panel.contentView))[0]))
-        MeetUITestHelpers.drain(0.03)
+        UITestHelpers.drain(0.03)
         let fieldEditor = try XCTUnwrap(panel.firstResponder as? NSTextView)
         fieldEditor.setSelectedRange(NSRange(location: (fieldEditor.string as NSString).length, length: 0))
         fieldEditor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
@@ -497,32 +497,32 @@ import PDFKit
         let escEditor = NoteLinkEditor(url: "https://example.com/esc", title: "Keep")
         var escOpen = true, escSaves = 0, cancels = 0
         let (escWin, escPres, escPanel) = try Self.presentLinkPopover(open: Binding(get: { escOpen }, set: { escOpen = $0 }), onCancel: { cancels += 1 }) {
-            MeetLinkEditor(editor: escEditor, cancel: { cancels += 1; escOpen = false }, save: { escSaves += 1; escOpen = false })
+            DSLinkEditor(editor: escEditor, cancel: { cancels += 1; escOpen = false }, save: { escSaves += 1; escOpen = false })
         }
         defer { escPres.close(); escWin.close() }
         XCTAssertTrue(escPanel.makeFirstResponder(Self.editableFields(in: try XCTUnwrap(escPanel.contentView))[0]))
-        MeetUITestHelpers.drain(0.03); try Self.sendPanelKey(53, "\u{1b}", to: escPanel); MeetUITestHelpers.drain(0.1)
+        UITestHelpers.drain(0.03); try Self.sendPanelKey(53, "\u{1b}", to: escPanel); UITestHelpers.drain(0.1)
         XCTAssertEqual(escSaves, 0); XCTAssertEqual(cancels, 1); XCTAssertFalse(escOpen)
     }
 
     static func presentLinkPopover<Content: View>(open: Binding<Bool>, onCancel: (() -> Void)? = nil,
-                                                  @ViewBuilder content: () -> Content) throws -> (NSWindow, MeetPopoverPresenter, MeetPopoverPanel) {
+                                                  @ViewBuilder content: () -> Content) throws -> (NSWindow, DSPopoverPresenter, DSPopoverPanel) {
         let hostWin = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 400), styleMask: .borderless, backing: .buffered, defer: false)
         hostWin.isReleasedWhenClosed = false
         let anchor = NSView(frame: NSRect(x: 40, y: 300, width: 24, height: 24))
         let container = NSView(frame: hostWin.contentLayoutRect); container.addSubview(anchor); hostWin.contentView = container
-        let presenter = MeetPopoverPresenter()
-        presenter.update(anchor: anchor, isPresented: open, content: AnyView(content().environment(\.meetNativeControls, true)),
+        let presenter = DSPopoverPresenter()
+        presenter.update(anchor: anchor, isPresented: open, content: AnyView(content().environment(\.dsNativeControls, true)),
                          constrainToWindow: true, onCancel: onCancel)
-        MeetUITestHelpers.drain(0.05)
+        UITestHelpers.drain(0.05)
         return (hostWin, presenter, try XCTUnwrap(presenter.panel))
     }
 
-    static func sendPanelKey(_ keyCode: UInt16, _ chars: String, to panel: MeetPopoverPanel) throws {
+    static func sendPanelKey(_ keyCode: UInt16, _ chars: String, to panel: DSPopoverPanel) throws {
         let event = try XCTUnwrap(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
             timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: panel.windowNumber,
             context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: keyCode))
-        NSApp.sendEvent(event); MeetUITestHelpers.drain(0.05)
+        NSApp.sendEvent(event); UITestHelpers.drain(0.05)
     }
 
     static func editableFields(in view: NSView) -> [NSTextField] {
@@ -555,14 +555,14 @@ import PDFKit
     func measure<V: View>(_ view: V, scheme: ColorScheme = .dark, name: String? = nil) throws -> [String: CGRect] {
         var frames: [String: CGRect] = [:]
         let content = view.fixedSize(horizontal: false, vertical: true)
-            .background(MeetColor.bgMain.color)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .background(DSColor.bgMain.color)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
                 }
             }
-            .environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
+            .environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true).environment(\.colorScheme, scheme)
         var cg: CGImage?
         try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)).performAsCurrentDrawingAppearance {
             let renderer = ImageRenderer(content: content); renderer.scale = 1; cg = renderer.cgImage

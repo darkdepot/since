@@ -3,9 +3,9 @@ import Foundation
 import GRDB
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// Promise, proof, and mention quote sources, migration, split/trim/restore/erasure,
 /// pre-commit verification, MCP `quoteState`, and cut-quote rendering.
@@ -35,10 +35,10 @@ import WhisprCore
     struct Rig {
         let root: URL
         let dbFile: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let controller: MeetingRecording
-        let agent: MeetMCPServer
+        let agent: MCPServer
         let recordingID: UUID
         var cardID: UUID { RecordingNote.id(recordingID) }
 
@@ -83,15 +83,15 @@ import WhisprCore
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: "w269-" + UUID().uuidString)
         addTeardownBlock { try? fm.removeItem(at: root) }
-        let whisprDir = root.appending(path: "Whispr")
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: whisprDir))
+        let engineDir = root.appending(path: "Whispr")
+        let store = try await MeetingStore.open(in: EngineDirectory(root: engineDir))
         let recorder = try await store.createRecording()
         let id = recorder.id
         try await writeSyntheticAudio(to: recorder, durationUS: durationUS, in: store, id: id)
         try populateWords(words, durationUS: durationUS, voiceNames: voiceNames, in: store, meetingID: id)
 
         let dbFile = root.appending(path: "meet.sqlite")
-        let db = try MeetDatabase(url: dbFile)
+        let db = try AppDatabase(url: dbFile)
         try await db.beginRecording(id, for: nil, at: start)
         try await db.attachRecording(id)
         let key = try await store.analysisRun(for: id).key
@@ -99,11 +99,11 @@ import WhisprCore
         try await db.updateRecording(id, status: .ready, seconds: Int(durationUS / 1_000_000), text: transcript)
         try db.updateCard(RecordingNote.id(id), title: title)
 
-        let settings = RecordingSettings(root: whisprDir,
+        let settings = RecordingSettings(root: engineDir,
                                          preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
                                          models: SpeechModels(inspect: { [] }, prepare: { _ in }))
         let controller = MeetingRecording(database: db, settings: settings)
-        let agent = MeetMCPServer(url: dbFile, socketDirectory: root)
+        let agent = MCPServer(url: dbFile, socketDirectory: root)
         return Rig(root: root, dbFile: dbFile, db: db, store: store, controller: controller, agent: agent, recordingID: id)
     }
 
@@ -292,7 +292,7 @@ import WhisprCore
 
         let mcpCut = try rig.agent.call("get_promise", ["id": pCut.id.uuidString])
         XCTAssertEqual(mcpCut["quoteState"] as? String, "cut")
-        XCTAssertEqual(mcpCut["restoreUntil"] as? String, MeetDatabase.timestamp(expectedExpiry))
+        XCTAssertEqual(mcpCut["restoreUntil"] as? String, AppDatabase.timestamp(expectedExpiry))
         XCTAssertNil(mcpCut["quote"])
         XCTAssertNil(mcpCut["quoteSpeaker"])
         XCTAssertNil(mcpCut["at"])
@@ -441,7 +441,7 @@ import WhisprCore
 
         let mcp = try rig.agent.call("get_promise", ["id": p.id.uuidString])
         XCTAssertEqual(mcp["quoteState"] as? String, "deleted")
-        XCTAssertEqual(mcp["deletedAt"] as? String, MeetDatabase.timestamp(expiry))
+        XCTAssertEqual(mcp["deletedAt"] as? String, AppDatabase.timestamp(expiry))
         XCTAssertNil(mcp["restoreUntil"])
         XCTAssertNil(mcp["quote"])
         XCTAssertFalse(try MCPJSON.string(mcp).contains(secretPhrase))
@@ -484,7 +484,7 @@ import WhisprCore
         let proof = try XCTUnwrap((mcp["closure"] as? [String: Any])?["proof"] as? [String: Any])
         XCTAssertEqual(proof["quoteState"] as? String, "deleted")
         XCTAssertEqual(proof["sourceMeeting"] as? String, "Meeting Two")
-        XCTAssertEqual(proof["deletedAt"] as? String, MeetDatabase.timestamp(deleteTime))
+        XCTAssertEqual(proof["deletedAt"] as? String, AppDatabase.timestamp(deleteTime))
         XCTAssertNil(proof["quote"])
     }
 
@@ -731,8 +731,8 @@ import WhisprCore
         addTeardownBlock { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
 
-        let whisprDir = root.appending(path: "Whispr")
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: whisprDir))
+        let engineDir = root.appending(path: "Whispr")
+        let store = try await MeetingStore.open(in: EngineDirectory(root: engineDir))
         let recorder = try await store.createRecording()
         let recID = recorder.id
         for ch in [Channel.mic, .remote] {
@@ -746,11 +746,11 @@ import WhisprCore
 
         let dbFile = root.appending(path: "meet.sqlite")
         let oldPool = try DatabasePool(path: dbFile.path)
-        try MeetDatabase.migrator.migrate(oldPool, upTo: "v25-recording-edits")
+        try AppDatabase.migrator.migrate(oldPool, upTo: "v25-recording-edits")
         let noteID = RecordingNote.id(recID)
-        let plaudID = MeetDatabase.noteID(for: "plaud-legacy-1")
+        let plaudID = AppDatabase.noteID(for: "plaud-legacy-1")
         let pMatched = UUID(), pAmbig = UUID(), pMissing = UUID(), pPlaud = UUID(), pNoQuote = UUID()
-        let stamp = MeetDatabase.timestamp(Self.baseStart)
+        let stamp = AppDatabase.timestamp(Self.baseStart)
         try await oldPool.write { db in
             try db.execute(sql: "INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript) VALUES (?, ?, 'Whispr Call', ?, 1, 'ready', 'text')",
                            arguments: [noteID.uuidString, RecordingNote.source(recID), stamp])
@@ -777,7 +777,7 @@ import WhisprCore
         try oldPool.close()
 
         // Open with v26 migrator and run backfill migration.
-        let db = try MeetDatabase(url: dbFile)
+        let db = try AppDatabase(url: dbFile)
         try await db.migratePromiseQuoteSources(using: store)
 
         let all = try db.promises()
@@ -830,7 +830,7 @@ import WhisprCore
                                        ("13-rendered.png", deletedModel, deletedPromise)] {
             let view = PromisePageScreen(promises: model, promise: promise)
                 .frame(width: 1224, height: 900)
-                .background(MeetColor.bgMain.color)
+                .background(DSColor.bgMain.color)
                 .environment(\.colorScheme, .light)
             let host = NSHostingView(rootView: view)
             host.appearance = NSAppearance(named: .aqua)
@@ -840,7 +840,7 @@ import WhisprCore
             window.appearance = NSAppearance(named: .aqua)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
-            MeetUITestHelpers.drain(0.05)
+            UITestHelpers.drain(0.05)
             host.layoutSubtreeIfNeeded()
             let rep = try XCTUnwrap(host.bitmapImageRepForCachingDisplay(in: host.bounds))
             host.cacheDisplay(in: host.bounds, to: rep)
@@ -987,7 +987,7 @@ import WhisprCore
         try await rig.db.migratePromiseQuoteSources(using: rig.store)
         let cut = try rig.agent.call("get_promise", ["id": p.id.uuidString])
         XCTAssertEqual(cut["quoteState"] as? String, "cut")
-        XCTAssertEqual(cut["restoreUntil"] as? String, MeetDatabase.timestamp(Self.clock.addingTimeInterval(30 * 86_400)))
+        XCTAssertEqual(cut["restoreUntil"] as? String, AppDatabase.timestamp(Self.clock.addingTimeInterval(30 * 86_400)))
         XCTAssertFalse(try MCPJSON.string(cut).contains(secret))
         XCTAssertEqual(try rig.db.promise(p.id)?.promise.cardID, rig.cardID)
 

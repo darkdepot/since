@@ -279,7 +279,7 @@ public final class QAIsolatedUserDefaults: UserDefaults {
 private struct QADisabledCalendarSource: CalendarSource {
     func accessStatus() async -> CalendarAccess { .notDetermined }
     func requestAccess() async throws {}
-    func calendars() async throws -> [MeetCalendar] { [] }
+    func calendars() async throws -> [SourceCalendar] { [] }
     func events(in interval: DateInterval, calendarIDs: Set<String>) async throws -> [CalendarEvent] { [] }
     func calendarItems(withExternalIdentifier identifier: String) async throws -> [CalendarEvent] { [] }
     func changes() async -> AsyncStream<Void> { AsyncStream { $0.finish() } }
@@ -325,9 +325,9 @@ public enum QAVerificationFixtures {
     public static let secondMeetingRecordingID = "qa-meeting-onboarding-flow"
     public static let thirdMeetingRecordingID = "qa-meeting-harbor-sync"
 
-    public static let primaryMeetingID = MeetDatabase.noteID(for: primaryMeetingRecordingID)
-    public static let secondMeetingID = MeetDatabase.noteID(for: secondMeetingRecordingID)
-    public static let thirdMeetingID = MeetDatabase.noteID(for: thirdMeetingRecordingID)
+    public static let primaryMeetingID = AppDatabase.noteID(for: primaryMeetingRecordingID)
+    public static let secondMeetingID = AppDatabase.noteID(for: secondMeetingRecordingID)
+    public static let thirdMeetingID = AppDatabase.noteID(for: thirdMeetingRecordingID)
 
     public static let primaryMeetingTitle = "Autumn Release Readiness"
     public static let secondMeetingTitle = "Onboarding Flow Walkthrough"
@@ -347,7 +347,7 @@ public enum QAVerificationFixtures {
     public static let primaryNotesText = "Confirm onboarding guide screenshots before Friday.\nDouble-check release notes draft with Owen and Maya."
 
     @MainActor
-    public static func seed(database: MeetDatabase, referenceNow: Date = QAVerificationConfiguration.defaultReferenceDate) async throws {
+    public static func seed(database: AppDatabase, referenceNow: Date = QAVerificationConfiguration.defaultReferenceDate) async throws {
         try database.setOwnerName(ownerName, at: referenceNow)
 
         let peopleTime = referenceNow.addingTimeInterval(-3 * 86_400)
@@ -631,7 +631,7 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
             build: build,
             commit: commit,
             pid: pid,
-            readyAt: MeetDatabase.timestamp(readyAt)
+            readyAt: AppDatabase.timestamp(readyAt)
         )
     }
 
@@ -650,13 +650,13 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
 @MainActor @Observable public final class QAVerificationSession {
     public let configuration: QAVerificationConfiguration
     public let defaults: QAIsolatedUserDefaults
-    public let database: MeetDatabase
+    public let database: AppDatabase
     public let lease: AgentInstanceLock
     public let agent: AgentConnection
     public let calendars: CalendarModel
     public let general: GeneralSettingsModel
     public let profile: OwnerProfileModel
-    public let model: MeetModel
+    public let model: AppModel
     public let people: PeopleModel
     public let promises: PromisesModel
     public let companies: CompaniesModel
@@ -671,8 +671,8 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
 
         let defaults = QAIsolatedUserDefaults(fileURL: configuration.preferencesURL)
         defaults.set("UTC", forKey: "meetTimeZone")
-        defaults.set(MeetTimeFormat.twentyFourHour.rawValue, forKey: "meetTimeFormat")
-        defaults.set(MeetAppearance.light.rawValue, forKey: "meetAppearance")
+        defaults.set(TimeFormat.twentyFourHour.rawValue, forKey: "meetTimeFormat")
+        defaults.set(AppAppearance.light.rawValue, forKey: "meetAppearance")
         self.defaults = defaults
 
         let lease = try AgentInstanceLock(directory: configuration.directory)
@@ -680,7 +680,7 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
         let agent = AgentConnection(lease: lease)
         self.agent = agent
 
-        let database = try MeetDatabase(
+        let database = try AppDatabase(
             url: configuration.databaseURL,
             instanceLock: lease,
             profileColor: { .blue }
@@ -712,7 +712,7 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
             directory: configuration.faviconsDirectory,
             now: { fixedNow }
         )
-        let model = MeetModel(
+        let model = AppModel(
             source: QADisabledPlaudSource(),
             databaseResult: .success(database),
             preferences: feedPreferences,
@@ -739,7 +739,7 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
 
         agent.serve { [weak model] request in
             guard let model else {
-                throw AgentChannelError(code: "open_since", message: "\(MeetApplication.displayName) is closing.")
+                throw AgentChannelError(code: "open_since", message: "\(AppIdentity.displayName) is closing.")
             }
             return try await model.respondToAgent(request, calendars: calendars)
         }

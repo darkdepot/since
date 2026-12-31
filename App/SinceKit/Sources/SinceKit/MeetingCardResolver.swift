@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 
-public enum MeetReadError: LocalizedError {
-    case openMeet, updateDatabase, updateHelper
+public enum CardReadError: LocalizedError {
+    case openApp, updateDatabase, updateHelper
     case invalid(String), notFound, ambiguous([MeetingCard])
 
     /// The agent error code; nil keeps `request_failed` (database/helper state).
@@ -11,14 +11,14 @@ public enum MeetReadError: LocalizedError {
         case .notFound: return "meeting_not_found"
         case .invalid: return "invalid_request"
         case .ambiguous: return "ambiguous"
-        case .openMeet, .updateDatabase: return "open_since"
+        case .openApp, .updateDatabase: return "open_since"
         case .updateHelper: return "version_mismatch"
         }
     }
 
     public var errorDescription: String? {
         switch self {
-        case .openMeet: return "Since has no database yet. Open Since once to create it."
+        case .openApp: return "Since has no database yet. Open Since once to create it."
         case .updateDatabase: return "The Since database is older than this helper. Open Since: it updates the database."
         case .updateHelper: return "The database was made by a newer Since. Update the helper: restart it after updating Since."
         case .invalid(let message): return message
@@ -38,7 +38,7 @@ public enum MeetReadError: LocalizedError {
 public typealias MeetingCard = NoteFeedItem
 
 extension MeetingSnapshot {
-    func calendarCard(_ meeting: MeetMeeting) -> MeetingCard {
+    func calendarCard(_ meeting: CalendarMeeting) -> MeetingCard {
         let profile = profiles[meeting.id]
         return MeetingCard(recording: nil, meeting: meeting, profile: profile,
                            meetingProfile: profile, manualTitle: titles[meeting.id])
@@ -56,8 +56,8 @@ enum MeetingWriteTarget: Sendable {
         case .reference(let value):
             return try MeetingCardResolver.resolve(value, timeZone: timeZone, in: db)
         case .calendarPage(let id):
-            let snapshot = try MeetDatabase.fetchMeetingSnapshot(db, matching: id)
-            guard let meeting = snapshot.meetings.first(where: { $0.id == id }) else { throw MeetReadError.notFound }
+            let snapshot = try AppDatabase.fetchMeetingSnapshot(db, matching: id)
+            guard let meeting = snapshot.meetings.first(where: { $0.id == id }) else { throw CardReadError.notFound }
             return snapshot.calendarCard(meeting)
         }
     }
@@ -68,7 +68,7 @@ public struct MeetingCardResolver: Sendable {
 
     /// Resolve a UUID in the caller's transaction without loading calendar history.
     static func resolve(_ id: UUID, in database: Database, recordingsOnly: Bool = false) throws -> MeetingCard {
-        try Self(snapshot: MeetDatabase.fetchMeetingSnapshot(database, matching: id)).resolve(id.uuidString, recordingsOnly: recordingsOnly)
+        try Self(snapshot: AppDatabase.fetchMeetingSnapshot(database, matching: id)).resolve(id.uuidString, recordingsOnly: recordingsOnly)
     }
     /// One reference in the caller's transaction: a UUID loads only its own rows;
     /// a title loads every card once (titles match across the whole history).
@@ -76,18 +76,18 @@ public struct MeetingCardResolver: Sendable {
                         in database: Database) throws -> MeetingCard {
         try requireReference(reference)
         if let id = UUID(uuidString: reference) { return try resolve(id, in: database, recordingsOnly: recordingsOnly) }
-        return try Self(snapshot: MeetDatabase.fetchMeetingSnapshot(database))
+        return try Self(snapshot: AppDatabase.fetchMeetingSnapshot(database))
             .resolve(reference, date: date, timeZone: timeZone, recordingsOnly: recordingsOnly)
     }
     /// A linked meeting has its own card only if it retained nonblank Notes.
     static func card(_ id: UUID, in database: Database) throws -> MeetingCard? {
-        try Self(snapshot: MeetDatabase.fetchMeetingSnapshot(database, matching: id)).cards.first { $0.id == id }
+        try Self(snapshot: AppDatabase.fetchMeetingSnapshot(database, matching: id)).cards.first { $0.id == id }
     }
     /// Card id -> card for only these ids; same entries as the full index has for them.
     static func cards(_ ids: some Sequence<UUID>, in database: Database) throws -> [UUID: MeetingCard] {
         let wanted = Set(ids)
         guard !wanted.isEmpty else { return [:] }
-        let snapshot = try MeetDatabase.fetchMeetingSnapshot(database, matching: wanted)
+        let snapshot = try AppDatabase.fetchMeetingSnapshot(database, matching: wanted)
         var result: [UUID: MeetingCard] = [:]
         for card in Self(snapshot: snapshot).cards where wanted.contains(card.id) {
             result[card.id] = card
@@ -136,13 +136,13 @@ public struct MeetingCardResolver: Sendable {
     /// A blank reference is a malformed request, not a missing meeting (checked before any scan).
     static func requireReference(_ reference: String) throws {
         guard !reference.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MeetReadError.invalid("meeting is blank. Pass a meeting id from list_meetings or its exact title.")
+            throw CardReadError.invalid("meeting is blank. Pass a meeting id from list_meetings or its exact title.")
         }
     }
 
     private func unique(_ matches: [MeetingCard]) throws -> MeetingCard {
-        guard !matches.isEmpty else { throw MeetReadError.notFound }
-        guard matches.count == 1 else { throw MeetReadError.ambiguous(matches) }
+        guard !matches.isEmpty else { throw CardReadError.notFound }
+        guard matches.count == 1 else { throw CardReadError.ambiguous(matches) }
         return matches[0]
     }
 }
@@ -159,7 +159,7 @@ struct MeetingDay {
         formatter.dateFormat = "yyyy-MM-dd"
         formatter.isLenient = false
         guard value.count == 10, let date = formatter.date(from: value), formatter.string(from: date) == value else {
-            throw MeetReadError.invalid("Pass \(field) as a date in the form YYYY-MM-DD.")
+            throw CardReadError.invalid("Pass \(field) as a date in the form YYYY-MM-DD.")
         }
         start = date
         var calendar = Calendar(identifier: .gregorian); calendar.timeZone = timeZone

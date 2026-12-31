@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class LinkIconRenderTests: XCTestCase {
     func testAllFourteenBrandsAndPlaceholderRenderAt1xOnMainAndHoverInBothThemes() throws {
@@ -12,7 +12,7 @@ import AppKit
         XCTAssertEqual(rowCount, 15)
         for scheme in [ColorScheme.dark, .light] {
             let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
-            for background in [MeetColor.bgMain, .bgHover] {
+            for background in [DSColor.bgMain, .bgHover] {
                 var result: Result<CGImage, Error>!
                 appearance.performAsCurrentDrawingAppearance {
                     result = Result {
@@ -22,8 +22,8 @@ import AppKit
                         let content = VStack(alignment: .leading, spacing: 0) {
                             ForEach(samples, id: \.0) { name, url in
                                 HStack(spacing: 12) {
-                                    MeetLinkIconView(url: url)
-                                    Text(name).font(.system(size: 12)).foregroundStyle(MeetColor.textBody.color)
+                                    DSLinkIconView(url: url)
+                                    Text(name).font(.system(size: 12)).foregroundStyle(DSColor.textBody.color)
                                 }.frame(width: 240, height: 28, alignment: .leading)
                             }
                         }.padding(16).background(background.color).environment(\.colorScheme, scheme)
@@ -58,7 +58,7 @@ import AppKit
 
     func testAllMonochromeBrandContrastsAgainstActualThemeSurfaceMeetThreeToOne() throws {
         func luminance(_ hex: String) -> Double {
-            let color = MeetColor.nsColor(hex: hex)
+            let color = DSColor.nsColor(hex: hex)
             let linear = [color.redComponent, color.greenComponent, color.blueComponent].map { v in
                 v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
             }
@@ -67,8 +67,8 @@ import AppKit
         for brand in BuiltInLinkIcon.all {
             guard let hex = brand.hex else { continue }
             for dark in [false, true] {
-                for surface in [MeetColor.bgMain, .bgHover] {
-                    let bg = try XCTUnwrap((brand.hasBacking(dark: dark) ? MeetColor.textBody : surface).hex(dark: dark))
+                for surface in [DSColor.bgMain, .bgHover] {
+                    let bg = try XCTUnwrap((brand.hasBacking(dark: dark) ? DSColor.textBody : surface).hex(dark: dark))
                     let a = luminance(hex), b = luminance(bg)
                     let ratio = (max(a,b) + 0.05) / (min(a,b) + 0.05)
                     XCTAssertGreaterThanOrEqual(ratio, 3, "\(brand.name), dark=\(dark), \(surface.rawValue): \(ratio)")

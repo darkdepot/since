@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 @Test func syncTablesMatchesSplitTablesWithoutCutPiecesOrPackedAudio() {
     #expect(MeetingDatabase.syncTables == MeetingDatabase.splitTables.filter { $0 != "cutPieces" && $0 != "packedAudio" })
@@ -1145,7 +1145,7 @@ import WhisprCore
 @Test func deletedRecordingLeavesZeroTextInEngineDatabaseTablesAndRawBytes() async throws {
     let dir = FileManager.default.temporaryDirectory.appending(path: "whispr-delete-bytes-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
-    let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir), deadlineClock: TestRecordingClock())
+    let store = try await MeetingStore.open(in: EngineDirectory(root: dir), deadlineClock: TestRecordingClock())
     defer { Task { try? await store.close() } }
 
     let recorder = try await store.createRecording()

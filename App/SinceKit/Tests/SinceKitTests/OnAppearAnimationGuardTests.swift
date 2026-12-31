@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Guards against calling `withAnimation` inside `.onAppear`: an explicit animation
 /// transaction in `onAppear` captures the initial panel/view layout pass and animates
@@ -106,17 +106,17 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         let marker = Color.red.frame(width: 24, height: 24)
 
         // ImageRenderer runs onAppear and captures the settled view state for each modifier.
-        XCTAssertGreaterThan(try renderAlphaSum(marker.meetArrive().environment(\.meetPreviewState, .normal)), 0)
-        XCTAssertGreaterThan(try renderAlphaSum(marker.meetArrive()), 0)
-        XCTAssertGreaterThan(try renderAlphaSum(marker.meetCaughtUp(false)), 0)
-        XCTAssertGreaterThan(try renderAlphaSum(marker.meetCaughtUp(true)), 0)
-        XCTAssertGreaterThan(try renderAlphaSum(marker.modifier(MeetPopIn(anchor: .topLeading))), 0)
+        XCTAssertGreaterThan(try renderAlphaSum(marker.dsArrive().environment(\.dsPreviewState, .normal)), 0)
+        XCTAssertGreaterThan(try renderAlphaSum(marker.dsArrive()), 0)
+        XCTAssertGreaterThan(try renderAlphaSum(marker.dsCaughtUp(false)), 0)
+        XCTAssertGreaterThan(try renderAlphaSum(marker.dsCaughtUp(true)), 0)
+        XCTAssertGreaterThan(try renderAlphaSum(marker.modifier(DSPopIn(anchor: .topLeading))), 0)
 
         // Motion constants and scoped animation contracts remain intact.
-        XCTAssertEqual(MeetMotion.popScale, 0.97)
-        XCTAssertEqual(MeetMotion.arriveOffset, -4)
-        XCTAssertEqual(MeetMotion.caughtUpRise, 6)
-        XCTAssertEqual(MeetMotion.popOut, 0.1)
+        XCTAssertEqual(DSMotion.popScale, 0.97)
+        XCTAssertEqual(DSMotion.arriveOffset, -4)
+        XCTAssertEqual(DSMotion.caughtUpRise, 6)
+        XCTAssertEqual(DSMotion.popOut, 0.1)
 
         let design = sourcesRoot.appendingPathComponent("DesignSystem")
         let popover = try String(contentsOf: design.appendingPathComponent("MeetPopoverPresentation.swift"), encoding: .utf8)
@@ -139,7 +139,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
             let driver: CaughtUpDriver
             var body: some View {
                 Color.red.frame(width: 40, height: 40)
-                    .meetCaughtUp(driver.play)
+                    .dsCaughtUp(driver.play)
                     .frame(width: 80, height: 80)
                     .background(Color.white)
             }
@@ -165,7 +165,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         spaces.showInbox()
         let size = NSSize(width: 960, height: 640)
         let (window, host) = mountLiveWindow(
-            InboxScreen(spaces: spaces).frame(width: size.width, height: size.height).background(MeetColor.bgMain.color),
+            InboxScreen(spaces: spaces).frame(width: size.width, height: size.height).background(DSColor.bgMain.color),
             size: size
         )
         defer { window.orderOut(nil); window.contentView = nil }
@@ -176,9 +176,9 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         window.displayIfNeeded()
         CATransaction.flush()
 
-        let paneRect = CGRect(x: MeetSpacesMetrics.inboxList + 20, y: MeetSize.topBar + 20,
-                              width: size.width - MeetSpacesMetrics.inboxList - 40,
-                              height: size.height - MeetSize.topBar - 40)
+        let paneRect = CGRect(x: DSSpacesMetrics.inboxList + 20, y: DSSize.topBar + 20,
+                              width: size.width - DSSpacesMetrics.inboxList - 40,
+                              height: size.height - DSSize.topBar - 40)
         let firstFrame = try nonBackgroundBounds(in: host, region: paneRect)
         XCTAssertGreaterThan(firstFrame.count, 80, "Already-empty Inbox must show caught-up content on the first frame")
     }
@@ -186,15 +186,15 @@ final class OnAppearAnimationGuardTests: XCTestCase {
     @MainActor
     func testClearingLastInboxItemShowsCaughtUpAtEmptyInboxPosition() throws {
         let size = NSSize(width: 960, height: 640)
-        let paneRect = CGRect(x: MeetSpacesMetrics.inboxList + 20, y: MeetSize.topBar + 20,
-                              width: size.width - MeetSpacesMetrics.inboxList - 40,
-                              height: size.height - MeetSize.topBar - 40)
+        let paneRect = CGRect(x: DSSpacesMetrics.inboxList + 20, y: DSSize.topBar + 20,
+                              width: size.width - DSSpacesMetrics.inboxList - 40,
+                              height: size.height - DSSize.topBar - 40)
 
         // Reference: visiting an already-empty Inbox.
         let referenceSpaces = SpacesPreview.model(store: SpacesPreview.emptyInboxStore(), people: SpacesPreview.peopleModel())
         referenceSpaces.showInbox()
         let (refWindow, refHost) = mountLiveWindow(
-            InboxScreen(spaces: referenceSpaces).frame(width: size.width, height: size.height).background(MeetColor.bgMain.color),
+            InboxScreen(spaces: referenceSpaces).frame(width: size.width, height: size.height).background(DSColor.bgMain.color),
             size: size
         )
         pumpLiveWindow(refWindow, refHost, for: 0.1)
@@ -266,7 +266,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
     ) throws {
         let (spaces, clearLast) = try setup()
         let (window, host) = mountLiveWindow(
-            InboxScreen(spaces: spaces).frame(width: size.width, height: size.height).background(MeetColor.bgMain.color),
+            InboxScreen(spaces: spaces).frame(width: size.width, height: size.height).background(DSColor.bgMain.color),
             size: size
         )
         defer { window.orderOut(nil); window.contentView = nil }
@@ -285,9 +285,9 @@ final class OnAppearAnimationGuardTests: XCTestCase {
 
     @MainActor
     private func mountLiveWindow<V: View>(_ view: V, size: NSSize) -> (NSWindow, NSHostingView<AnyView>) {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         _ = NSApplication.shared
-        let root = AnyView(view.environment(\.meetNativeControls, false).environment(\.colorScheme, .light))
+        let root = AnyView(view.environment(\.dsNativeControls, false).environment(\.colorScheme, .light))
         let host = NSHostingView(rootView: root)
         host.appearance = NSAppearance(named: .aqua)
         host.frame = NSRect(origin: .zero, size: size)
@@ -335,7 +335,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
     private func nonBackgroundBounds(in host: NSView, region: CGRect) throws -> (count: Int, bounds: CGRect) {
         let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds))
         host.cacheDisplay(in: host.bounds, to: bitmap)
-        let background = MeetColor.nsColor(hex: "#f9f9fa")
+        let background = DSColor.nsColor(hex: "#f9f9fa")
         let minX = max(0, Int(region.minX.rounded(.down)))
         let maxX = min(bitmap.pixelsWide, Int(region.maxX.rounded(.up)))
         let minY = max(0, Int(region.minY.rounded(.down)))

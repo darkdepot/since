@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 private extension PlaybackLevel {
     static func measure(_ track: AudioTrack) async throws -> Self {

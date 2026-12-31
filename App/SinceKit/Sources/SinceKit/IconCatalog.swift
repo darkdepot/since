@@ -138,10 +138,10 @@ struct MeetingCardUpdate: Sendable {
     init(_ args: [String: Any], isEmojiRenderable: (String) -> Bool = EmojiGlyphs.isRenderable) throws {
         func string(_ key: String) throws -> String? {
             guard let value = args[key] else { return nil }
-            guard let text = value as? String else { throw MeetReadError.invalid("Pass \(key) as a string; null is invalid.") }
+            guard let text = value as? String else { throw CardReadError.invalid("Pass \(key) as a string; null is invalid.") }
             return text
         }
-        guard let reference = try string("meeting"), !reference.isEmpty else { throw MeetReadError.invalid("Pass meeting: an id or exact meeting title.") }
+        guard let reference = try string("meeting"), !reference.isEmpty else { throw CardReadError.invalid("Pass meeting: an id or exact meeting title.") }
         meeting = reference; date = try string("date")
         title = try string("title"); description = try string("description")
         if let title { _ = try CardTextLimit.validate(title, field: "title") }
@@ -149,15 +149,15 @@ struct MeetingCardUpdate: Sendable {
         let rawIcon = try string("icon"), rawColor = try string("iconColor")
         space = try string("space"); proposeSpace = try string("proposeSpace"); proposeReason = try string("proposeReason")
         guard title != nil || description != nil || rawIcon != nil || rawColor != nil || space != nil || proposeSpace != nil else {
-            throw MeetReadError.invalid("Pass at least one field to change: title, description, icon, iconColor, space or proposeSpace.")
+            throw CardReadError.invalid("Pass at least one field to change: title, description, icon, iconColor, space or proposeSpace.")
         }
-        guard space == nil || proposeSpace == nil else { throw MeetReadError.invalid("Pass space or proposeSpace, not both.") }
-        guard (proposeSpace == nil) == (proposeReason == nil) else { throw MeetReadError.invalid("Pass proposeSpace and proposeReason together.") }
-        if let proposeSpace, proposeSpace.trimmingCharacters(in: .whitespaces).isEmpty { throw MeetReadError.invalid("Pass proposeSpace: a space id or name.") }
+        guard space == nil || proposeSpace == nil else { throw CardReadError.invalid("Pass space or proposeSpace, not both.") }
+        guard (proposeSpace == nil) == (proposeReason == nil) else { throw CardReadError.invalid("Pass proposeSpace and proposeReason together.") }
+        if let proposeSpace, proposeSpace.trimmingCharacters(in: .whitespaces).isEmpty { throw CardReadError.invalid("Pass proposeSpace: a space id or name.") }
         if let proposeReason {
             let reason = proposeReason.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !reason.isEmpty, proposeReason.rangeOfCharacter(from: .newlines) == nil, reason.count <= SpaceFieldLimit.reason else {
-                throw MeetReadError.invalid("proposeReason must be one line of at most \(SpaceFieldLimit.reason) characters.")
+                throw CardReadError.invalid("proposeReason must be one line of at most \(SpaceFieldLimit.reason) characters.")
             }
         }
         // `iconColor` alone recolors the meeting's current Lucide icon.
@@ -170,31 +170,31 @@ struct MeetingCardUpdate: Sendable {
                      isEmojiRenderable: (String) -> Bool = EmojiGlyphs.isRenderable) throws -> CardIcon? {
         let color = try rawColor.map { value -> NoteIconColor in
             guard let color = NoteIconColor(rawValue: value) else {
-                throw MeetReadError.invalid("Unknown iconColor \(value). Colors: \(NoteTileColor.allCases.map(\.rawValue).joined(separator: ", ")), or a hex value like #12ab34.")
+                throw CardReadError.invalid("Unknown iconColor \(value). Colors: \(NoteTileColor.allCases.map(\.rawValue).joined(separator: ", ")), or a hex value like #12ab34.")
             }
             return color
         }
         if let color, rawIcon == nil {
-            guard recolor else { throw MeetReadError.invalid("Pass iconColor together with icon, a Lucide icon name.") }
+            guard recolor else { throw CardReadError.invalid("Pass iconColor together with icon, a Lucide icon name.") }
             return .recolorLucide(color)
         }
         let icon: CardIcon?
         if let rawIcon {
             if rawIcon.isEmpty {
-                guard rawColor == nil else { throw MeetReadError.invalid("Pass iconColor only with a Lucide icon name, not with an empty icon.") }
+                guard rawColor == nil else { throw CardReadError.invalid("Pass iconColor only with a Lucide icon name, not with an empty icon.") }
                 icon = .clear
             } else if IconCatalog.shared.containsIcon(rawIcon) {
                 icon = .lucide(rawIcon, color: color)
             } else if let emoji = IconCatalog.shared.validatedEmoji(rawIcon) {
-                guard rawColor == nil else { throw MeetReadError.invalid("An emoji takes no iconColor: pass iconColor only with a Lucide icon.") }
-                guard isEmojiRenderable(emoji) else { throw MeetReadError.invalid("This emoji can't be drawn on this Mac. Pass another emoji or a Lucide icon name.") }
+                guard rawColor == nil else { throw CardReadError.invalid("An emoji takes no iconColor: pass iconColor only with a Lucide icon.") }
+                guard isEmojiRenderable(emoji) else { throw CardReadError.invalid("This emoji can't be drawn on this Mac. Pass another emoji or a Lucide icon name.") }
                 icon = .emoji(emoji)
             } else if rawIcon.first?.isLetter == true,
                       rawIcon.unicodeScalars.allSatisfy({ $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "-") }) {
                 let nearest = IconCatalog.shared.nearestIconNames(rawIcon)
-                throw MeetReadError.invalid("Unknown icon \(rawIcon). Closest names: \(nearest.joined(separator: ", ")). Pass a Lucide name or one emoji.")
+                throw CardReadError.invalid("Unknown icon \(rawIcon). Closest names: \(nearest.joined(separator: ", ")). Pass a Lucide name or one emoji.")
             } else {
-                throw MeetReadError.invalid("icon must be a Lucide name or exactly one RGI emoji; single digits and several emoji are not allowed.")
+                throw CardReadError.invalid("icon must be a Lucide name or exactly one RGI emoji; single digits and several emoji are not allowed.")
             }
         } else {
             icon = nil

@@ -1,8 +1,8 @@
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
-extension MeetModel {
+extension AppModel {
     static let splitToast = "Split into 2 meetings"
     static let undoingToast = "Undoing…"
     static let trimToast = "Recording trimmed"
@@ -37,10 +37,10 @@ extension MeetModel {
     }
 
     /// «Trim or split…» in the «…» menu: first in the edit group, grey with its reason.
-    func trimMenuItem(for note: NoteFeedItem, transcript: RecordingTranscript?) -> MeetGlassMenuItem? {
+    func trimMenuItem(for note: NoteFeedItem, transcript: RecordingTranscript?) -> DSGlassMenuItem? {
         let availability = trimAvailability(for: note)
         guard availability.shown else { return nil }
-        var item = MeetGlassMenuItem(id: "recording-trim", title: "Trim or split…", icon: .copy, lucide: "scissors") { [weak self] in
+        var item = DSGlassMenuItem(id: "recording-trim", title: "Trim or split…", icon: .copy, lucide: "scissors") { [weak self] in
             self?.openTrimEditor(note: note, transcript: transcript, entry: .menu)
         }
         if !availability.enabled || transcript == nil {
@@ -76,12 +76,12 @@ extension MeetModel {
                 do {
                     try await self.commitTrim(recording, cardID: note.id, action, at: cut,
                                               basis: (transcript.revision, transcript.key, source.partsSignature))
-                } catch MeetReadError.invalid(let reason) where reason == MeetDatabase.recordingChanged {
+                } catch CardReadError.invalid(let reason) where reason == AppDatabase.recordingChanged {
                     // The recording changed after the window opened (an undo in Settings): nothing was cut;
                     // the window opens again on the current recording for the place to be chosen again.
                     player?.close()
                     await self.reopenTrimEditor(note: note)
-                    throw MeetReadError.invalid(reason)
+                    throw CardReadError.invalid(reason)
                 }
             })
         editor.loadWords = { try await store.editWords(recording) }
@@ -109,7 +109,7 @@ extension MeetModel {
         // In one update: the window stays up and shows the new recording, no fade between.
         trimEditor = nil
         openTrimEditor(note: note, transcript: transcript, entry: .menu)
-        trimEditor?.notice = MeetDatabase.recordingChanged
+        trimEditor?.notice = AppDatabase.recordingChanged
     }
 
     /// Runs the confirmed action through the recording controller (split, cut before, or cut after).
@@ -118,7 +118,7 @@ extension MeetModel {
                     basis: (revision: Int64, key: ReviewKey, partsSignature: String?)? = nil) async throws {
         guard let controller = recordings else { throw MeetingAudioError.unavailable }
         if let reason = controller.continuationReason(card: cardID, recording: recording) {
-            throw MeetReadError.invalid(reason)
+            throw CardReadError.invalid(reason)
         }
         let result: UUID
         do {
@@ -152,7 +152,7 @@ extension MeetModel {
             do { try await controller.editRecording(recording, .restore(piece)) }
             catch {
                 guard controller.problem == nil else { return }
-                if case MeetReadError.invalid(let text) = error { controller.problem = text }
+                if case CardReadError.invalid(let text) = error { controller.problem = text }
                 else { controller.problem = MeetingRecording.rejectedEdit }
             }
         }

@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class CallEndDetectorTests: XCTestCase {
     private let start = SuspendingClock.Instant.now

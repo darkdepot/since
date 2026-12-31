@@ -2,9 +2,9 @@ import Darwin
 import Foundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// Undo split joins both parts into the first card with the owner's work from both.
 extension PromiseQuoteSourcesTests {
@@ -77,8 +77,8 @@ extension PromiseQuoteSourcesTests {
         // Only the second card's calendar link is gone; both events and the first link stay.
         let snapshot = try db.meetingSnapshot()
         XCTAssertEqual(snapshot.links.map(\.noteID), [card])
-        XCTAssertEqual(snapshot.links.map(\.meetingID), [MeetMeeting(event: first).id])
-        XCTAssertTrue(snapshot.meetings.contains { $0.id == MeetMeeting(event: later).id })
+        XCTAssertEqual(snapshot.links.map(\.meetingID), [CalendarMeeting(event: first).id])
+        XCTAssertTrue(snapshot.meetings.contains { $0.id == CalendarMeeting(event: later).id })
         let ids = try await rig.store.closedMeetingIDs()
         XCTAssertEqual(ids, [rig.recordingID])
         let text = try await rig.controller.transcript(for: rig.recordingID)
@@ -140,11 +140,11 @@ extension PromiseQuoteSourcesTests {
             let b = try await rig.controller.editRecording(a, .split(at: 20_000_000))
             let c = try await rig.controller.editRecording(b, .split(at: 20_000_000))
             // The first card's latest split is A/B, divided again later; B's own latest split is B/C.
-            await assertRefused(rig, a, MeetDatabase.undoLaterSplitFirst)
+            await assertRefused(rig, a, AppDatabase.undoLaterSplitFirst)
             if deleteLatest {
                 try await rig.controller.delete(c)
-                await assertRefused(rig, b, MeetDatabase.splitPartDeleted)
-                await assertRefused(rig, a, MeetDatabase.splitPartDeleted)
+                await assertRefused(rig, b, AppDatabase.splitPartDeleted)
+                await assertRefused(rig, a, AppDatabase.splitPartDeleted)
                 XCTAssertEqual(try rig.db.notes().count, 2)
             } else {
                 // The chain is undone from its end.
@@ -165,7 +165,7 @@ extension PromiseQuoteSourcesTests {
         defer { task.cancel() }
         let second = try await rig.controller.editRecording(rig.recordingID, .split(at: 20_000_000))
         try await rig.controller.delete(second)
-        await assertRefused(rig, rig.recordingID, MeetDatabase.splitPartDeleted)
+        await assertRefused(rig, rig.recordingID, AppDatabase.splitPartDeleted)
     }
 
     func testUndoGivesTheCreatedEventOfAMovedPromiseItsJoinedTime() async throws {
@@ -198,10 +198,10 @@ extension PromiseQuoteSourcesTests {
         do {
             try await rig.controller.editRecording(id, .undoSplit)
             XCTFail("Undo split was allowed", file: file, line: line)
-        } catch MeetReadError.invalid(let message) {
+        } catch CardReadError.invalid(let message) {
             XCTAssertEqual(message, reason, file: file, line: line)
             XCTAssertEqual(rig.controller.problem, reason, file: file, line: line)
-        } catch MeetReadError.notFound {
+        } catch CardReadError.notFound {
             XCTAssertNil(reason, file: file, line: line)
         } catch {
             XCTFail("\(error)", file: file, line: line)
@@ -263,7 +263,7 @@ extension RecordingEditTests {
             }
         }
         try await f.db.writer.write { db in
-            try db.execute(sql: "UPDATE notes SET start=? WHERE id=?", arguments: [MeetDatabase.timestamp(tenAM), f.card.uuidString])
+            try db.execute(sql: "UPDATE notes SET start=? WHERE id=?", arguments: [AppDatabase.timestamp(tenAM), f.card.uuidString])
         }
         try f.db.updateCard(f.card, title: "Planning Call")
         let old = try XCTUnwrap(f.db.summary(f.card))
@@ -473,7 +473,7 @@ extension RecordingEditTests {
             editor.insertText(" typed", replacementRange: NSRange(location: editor.string.utf16.count, length: 0))
             XCTAssertTrue(f.db.notesModel.isDirty)
             try await f.db.applyRecordingEdit(edit, in: f.store)
-            try await f.store.finishSplit(op, meetCommitted: true)
+            try await f.store.finishSplit(op, appCommitted: true)
             XCTAssertEqual(try f.db.notes().map(\.id), [f.card])
             XCTAssertEqual(try f.db.notesModel.body(for: f.card),
                            typeInSecond ? "Note one\n\nNote two typed" : "Note one typed\n\nNote two")
@@ -513,7 +513,7 @@ extension RecordingEditTests {
         let started = ContinuousClock.now
         try await f.db.applyRecordingEdit(edit, in: f.store)
         XCTAssertGreaterThan(started.duration(to: .now), .milliseconds(1_200))
-        try await f.store.finishSplit(op, meetCommitted: true)
+        try await f.store.finishSplit(op, appCommitted: true)
         try await f.db.writer.write { try $0.execute(sql: "DROP TRIGGER slow_merge") }
         try await Task.sleep(for: .milliseconds(300))
         XCTAssertEqual(try f.db.notesModel.body(for: f.card), "Note one typed\n\nNote two")
@@ -549,7 +549,7 @@ extension RecordingEditTests {
         do {
             try await f.controller.editRecording(id, .undoSplit)
             XCTFail("Undo split was allowed", file: file, line: line)
-        } catch MeetReadError.invalid(let message) {
+        } catch CardReadError.invalid(let message) {
             XCTAssertEqual(message, reason, file: file, line: line)
         } catch {
             XCTFail("\(error)", file: file, line: line)
@@ -575,7 +575,7 @@ extension RecordingEditTests {
         do {
             try await f.db.beginRecording(extra, for: nil, at: Self.start.addingTimeInterval(60), continuation: link)
             XCTFail("A continuation started during the undo")
-        } catch MeetReadError.invalid(let message) { XCTAssertEqual(message, MeetDatabase.editInProgress) }
+        } catch CardReadError.invalid(let message) { XCTAssertEqual(message, AppDatabase.editInProgress) }
         try await f.db.clearRecordingEdit(op)
         try await f.controller.editRecording(f.id, .undoSplit)
         XCTAssertEqual(try f.db.notes().map(\.id), [f.card])
@@ -590,8 +590,8 @@ extension RecordingEditTests {
         try await f.store.disk.db.write { db in
             try db.execute(sql: "UPDATE runs SET status='complete' WHERE meeting=?", arguments: [second.uuidString])
         }
-        await assertUndoRefused(f, f.id, MeetDatabase.splitPartProcessedAgain)
-        XCTAssertEqual(f.controller.problem, MeetDatabase.splitPartProcessedAgain)
+        await assertUndoRefused(f, f.id, AppDatabase.splitPartProcessedAgain)
+        XCTAssertEqual(f.controller.problem, AppDatabase.splitPartProcessedAgain)
         XCTAssertEqual(try f.db.notes().count, 2)
         XCTAssertFalse(try f.db.editLocked(f.card))
     }
@@ -713,7 +713,7 @@ extension RecordingEditTests {
             try await f.db.applyRecordingEdit(edit, in: f.store)
             switching.cancel()
             if !during { resign() }
-            try await f.store.finishSplit(op, meetCommitted: true)
+            try await f.store.finishSplit(op, appCommitted: true)
             try await f.db.writer.write { try $0.execute(sql: "DROP TRIGGER slow_merge") }
             try await Task.sleep(for: .milliseconds(300))
             resign()

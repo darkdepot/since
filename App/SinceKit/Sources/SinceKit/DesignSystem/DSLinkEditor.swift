@@ -55,11 +55,11 @@ enum LinkDraftKey: Hashable, Sendable {
     }
 }
 
-private struct MeetLinkDraftsKey: EnvironmentKey { static let defaultValue: LinkDraftStore? = nil }
+private struct DSLinkDraftsKey: EnvironmentKey { static let defaultValue: LinkDraftStore? = nil }
 extension EnvironmentValues {
-    var meetLinkDrafts: LinkDraftStore? {
-        get { self[MeetLinkDraftsKey.self] }
-        set { self[MeetLinkDraftsKey.self] = newValue }
+    var dsLinkDrafts: LinkDraftStore? {
+        get { self[DSLinkDraftsKey.self] }
+        set { self[DSLinkDraftsKey.self] = newValue }
     }
 }
 
@@ -124,75 +124,75 @@ extension EnvironmentValues {
     }
 }
 
-struct MeetLinkEditor: View {
+struct DSLinkEditor: View {
     @ObservedObject var editor: NoteLinkEditor
     var cancel: () -> Void
     var save: () -> Void
     private enum Field { case url, title }
     @FocusState private var focused: Field?
     @State private var submitter = LinkPopoverSubmitter()
-    @Environment(\.meetNativeControls) private var nativeControls
-    @Environment(\.meetPreviewState) private var preview
+    @Environment(\.dsNativeControls) private var nativeControls
+    @Environment(\.dsPreviewState) private var preview
     private func performSave() {
         submitter.submit(enabled: editor.canSubmit, action: save)
     }
     var body: some View {
-        MeetPopover(padded: false) {
-            VStack(alignment: .leading, spacing: MeetSpace.s150) {
-                VStack(alignment: .leading, spacing: MeetSpace.s075) {
-                    Text("Link").meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+        DSPopover(padded: false) {
+            VStack(alignment: .leading, spacing: DSSpace.s150) {
+                VStack(alignment: .leading, spacing: DSSpace.s075) {
+                    Text("Link").dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                     field(text: $editor.url, placeholder: "Paste a link", link: true)
-                        .meetShellMeasurement("link-editor-url")
+                        .dsShellMeasurement("link-editor-url")
                     if let error = editor.error {
-                        Text(error).meetText(.caption).foregroundStyle(MeetColor.textError.color)
+                        Text(error).dsText(.caption).foregroundStyle(DSColor.textError.color)
                             .fixedSize(horizontal: false, vertical: true)
-                            .meetShellMeasurement("link-editor-error")
+                            .dsShellMeasurement("link-editor-error")
                     }
                 }
-                VStack(alignment: .leading, spacing: MeetSpace.s075) {
-                    HStack(spacing: MeetSpace.s075) {
-                        Text("Title").meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
-                        Text("optional").meetText(.caption).foregroundStyle(MeetColor.textTertiary.color)
+                VStack(alignment: .leading, spacing: DSSpace.s075) {
+                    HStack(spacing: DSSpace.s075) {
+                        Text("Title").dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
+                        Text("optional").dsText(.caption).foregroundStyle(DSColor.textTertiary.color)
                     }
                     field(text: $editor.title, placeholder: "Shown instead of the link")
-                        .meetShellMeasurement("link-editor-title")
+                        .dsShellMeasurement("link-editor-title")
                 }
-                HStack(spacing: MeetSpace.s100) {
+                HStack(spacing: DSSpace.s100) {
                     Spacer()
-                    MeetButton(title: "Cancel", variant: .secondary, action: cancel)
+                    DSButton(title: "Cancel", variant: .secondary, action: cancel)
                         .keyboardShortcut(.cancelAction)
                     Button(editor.linkID == nil ? "Add" : "Save", action: performSave)
-                        .buttonStyle(MeetLinkSubmitStyle())
+                        .buttonStyle(DSLinkSubmitStyle())
                         .disabled(!editor.canSubmit).keyboardShortcut(.defaultAction)
-                        .meetShellMeasurement("link-editor-submit")
+                        .dsShellMeasurement("link-editor-submit")
                 }
-            }.padding(MeetSpace.s150).frame(width: MeetNoteLinkMetrics.popoverWidth)
-        }.meetLinkSubmit(using: submitter, enabled: editor.canSubmit, action: save)
+            }.padding(DSSpace.s150).frame(width: DSNoteLinkMetrics.popoverWidth)
+        }.dsLinkSubmit(using: submitter, enabled: editor.canSubmit, action: save)
             .onAppear { focused = .url }.onExitCommand(perform: cancel)
     }
     private func field(text: Binding<String>, placeholder: String, link: Bool = false) -> some View {
-        HStack(spacing: MeetSpace.s100) {
+        HStack(spacing: DSSpace.s100) {
             if link {
-                MeetIconView(icon: .link, size: MeetSize.iconMd)
-                    .foregroundStyle(MeetColor.textTertiary.color).accessibilityHidden(true)
+                DSIconView(icon: .link, size: DSSize.iconMd)
+                    .foregroundStyle(DSColor.textTertiary.color).accessibilityHidden(true)
             }
             if nativeControls {
-                TextField("", text: text, prompt: Text(placeholder).foregroundColor(MeetColor.textTertiary.color))
-                    .textFieldStyle(.plain).meetText(.footnote)
-                    .foregroundStyle(MeetColor.textPrimary.color)
+                TextField("", text: text, prompt: Text(placeholder).foregroundColor(DSColor.textTertiary.color))
+                    .textFieldStyle(.plain).dsText(.footnote)
+                    .foregroundStyle(DSColor.textPrimary.color)
                     .focused($focused, equals: link ? .url : .title)
                     .accessibilityLabel(link ? "Link" : "Title")
             } else {
-                Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue).meetText(.footnote)
-                    .foregroundStyle((text.wrappedValue.isEmpty ? MeetColor.textTertiary : .textPrimary).color)
+                Text(text.wrappedValue.isEmpty ? placeholder : text.wrappedValue).dsText(.footnote)
+                    .foregroundStyle((text.wrappedValue.isEmpty ? DSColor.textTertiary : .textPrimary).color)
                     .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlMd)
-            .background(MeetColor.bgMain.color, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.item)
-                .strokeBorder((link && editor.error != nil ? MeetColor.statusError
+        }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlMd)
+            .background(DSColor.bgMain.color, in: RoundedRectangle(cornerRadius: DSRadius.item))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.item)
+                .strokeBorder((link && editor.error != nil ? DSColor.statusError
                     : focused == (link ? .url : .title) || (link && preview == .focus) ? .accentDefault : .borderSubtle).color,
-                    lineWidth: MeetBorder.hairline))
+                    lineWidth: DSBorder.hairline))
             .disabled(editor.saving)
     }
 }
@@ -243,9 +243,9 @@ private struct LinkSubmitKeyObserver: NSViewRepresentable {
     }
 }
 
-private struct MeetLinkSubmitModifier: ViewModifier {
+private struct DSLinkSubmitModifier: ViewModifier {
     let submitter: LinkPopoverSubmitter, enabled: Bool, action: () -> Void
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     func body(content: Content) -> some View {
         content.background { if nativeControls { LinkSubmitKeyObserver(submitter: submitter).allowsHitTesting(false) } }
             .onSubmit { submitter.submit(enabled: enabled, fromField: true, action: action) }
@@ -253,20 +253,20 @@ private struct MeetLinkSubmitModifier: ViewModifier {
 }
 
 extension View {
-    func meetLinkSubmit(using submitter: LinkPopoverSubmitter, enabled: Bool, action: @escaping () -> Void) -> some View {
-        modifier(MeetLinkSubmitModifier(submitter: submitter, enabled: enabled, action: action))
+    func dsLinkSubmit(using submitter: LinkPopoverSubmitter, enabled: Bool, action: @escaping () -> Void) -> some View {
+        modifier(DSLinkSubmitModifier(submitter: submitter, enabled: enabled, action: action))
     }
 }
 
-private struct MeetLinkSubmitStyle: ButtonStyle {
+private struct DSLinkSubmitStyle: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     @State private var hover = false
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label.meetText(.footnoteStrong)
-            .foregroundStyle(MeetColor.buttonPrimaryFg.color)
-            .padding(.horizontal, MeetSpace.s150).frame(height: MeetSize.controlMd)
-            .background((enabled && (hover || configuration.isPressed) ? MeetColor.buttonPrimaryHover : .buttonPrimaryBg).color, in: Capsule())
-            .contentShape(Capsule()).meetHover($hover)
-            .opacity(enabled ? 1 : MeetMotion.disabledOpacity)
+        configuration.label.dsText(.footnoteStrong)
+            .foregroundStyle(DSColor.buttonPrimaryFg.color)
+            .padding(.horizontal, DSSpace.s150).frame(height: DSSize.controlMd)
+            .background((enabled && (hover || configuration.isPressed) ? DSColor.buttonPrimaryHover : .buttonPrimaryBg).color, in: Capsule())
+            .contentShape(Capsule()).dsHover($hover)
+            .opacity(enabled ? 1 : DSMotion.disabledOpacity)
     }
 }

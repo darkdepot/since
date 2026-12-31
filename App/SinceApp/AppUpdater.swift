@@ -2,7 +2,7 @@ import Foundation
 import Observation
 import Sparkle
 import SwiftUI
-import MeetKit
+import SinceKit
 
 /// Owns Sparkle's standard updater controller when a Release build provides both a valid
 /// HTTPS feed URL and Ed25519 public key.

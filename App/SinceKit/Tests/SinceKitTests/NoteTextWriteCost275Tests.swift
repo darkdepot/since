@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 import AppKit
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 /// Write-cost benchmark on disposable temporary files.
 @MainActor final class NoteTextWriteCost275Tests: XCTestCase {
@@ -12,7 +12,7 @@ import Combine
         let clock = ContinuousClock()
         let body = String(repeating: "Notes text for search. ", count: 100)
         for long in [false, true] {
-            let db = try MeetDatabase(url: root.appendingPathComponent("\(long).sqlite"))
+            let db = try AppDatabase(url: root.appendingPathComponent("\(long).sqlite"))
             try await db.writer.writeWithoutTransaction { database in
                 XCTAssertEqual(try Int.fetchOne(database, sql: "PRAGMA synchronous"), 2)
                 XCTAssertEqual(try Int.fetchOne(database, sql: "PRAGMA fullfsync"), 1)

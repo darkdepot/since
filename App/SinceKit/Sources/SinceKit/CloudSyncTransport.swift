@@ -394,7 +394,7 @@ public enum CloudSyncSchema {
         if let text = record.encryptedValues["deletedAt"] as? String, !text.isEmpty {
             deletedAt = text
         } else if let date = record.encryptedValues["deletedAt"] as? Date {
-            deletedAt = MeetDatabase.timestamp(date)
+            deletedAt = AppDatabase.timestamp(date)
         } else {
             deletedAt = nil
         }

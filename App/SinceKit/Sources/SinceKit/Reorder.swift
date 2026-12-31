@@ -3,7 +3,7 @@ import Foundation
 /// Index maths for drag-to-reorder lists (Spaces in the sidebar and in Settings › Spaces).
 /// A drag tracks the row's final index: the pointer over row k of the list as drawn (with
 /// the dragged row already in its new place) puts the dragged row at k.
-enum MeetReorder {
+enum ListReorder {
     /// The final index for a pointer `y` points below the top of the rows; rows repeat every
     /// `pitch` points (row height plus spacing). Above the first row is 0, below the last is the last.
     static func slot(y: CGFloat, pitch: CGFloat, count: Int) -> Int {

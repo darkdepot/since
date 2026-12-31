@@ -1,23 +1,23 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class WindowChromeLayoutTests: XCTestCase {
     func testWonderCentersAreRouteSpecificAndIndependentOfNativeButtonSize() {
-        let centers: [(MeetWindowLayout, CGFloat, CGFloat)] = [(.home, 22, 26), (.note, 25, 29)]
+        let centers: [(DSWindowLayout, CGFloat, CGFloat)] = [(.home, 22, 26), (.note, 25, 29)]
         for (layout, firstX, y) in centers {
             for size: CGFloat in [12, 14] {
                 for index in 0..<3 {
-                    let frame = MeetWindowChrome.trafficLightFrame(index: index, size: CGSize(width: size, height: size), layout: layout)
+                    let frame = DSWindowChrome.trafficLightFrame(index: index, size: CGSize(width: size, height: size), layout: layout)
                     XCTAssertEqual(frame.midX, firstX + CGFloat(index * 20))
                     XCTAssertEqual(frame.midY, y)
                     XCTAssertEqual(frame.size, CGSize(width: size, height: size))
                 }
             }
         }
-        XCTAssertEqual(MeetWindowLayout.note.trafficLightsOrigin, CGPoint(x: 19, y: 23), "Panel inset 8 + pl 11")
-        XCTAssertEqual(MeetWindowLayout.home.trafficLightsOrigin, CGPoint(x: 16, y: 20), "Sidebar padding 8 + row pl 8")
+        XCTAssertEqual(DSWindowLayout.note.trafficLightsOrigin, CGPoint(x: 19, y: 23), "Panel inset 8 + pl 11")
+        XCTAssertEqual(DSWindowLayout.home.trafficLightsOrigin, CGPoint(x: 16, y: 20), "Sidebar padding 8 + row pl 8")
     }
 
     func testFrameNotificationRepairsSearchResetWithoutAnotherLayoutOrResize() async throws {
@@ -27,7 +27,7 @@ import AppKit
                               backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { window.close() }
-        let chrome = MeetWindowChrome.ChromeView()
+        let chrome = DSWindowChrome.ChromeView()
         let content = try XCTUnwrap(window.contentView)
         chrome.frame = content.bounds
         content.addSubview(chrome)
@@ -38,7 +38,7 @@ import AppKit
             try XCTUnwrap(window.standardWindowButton($0))
         }
         let expected = buttons.enumerated().map { index, button in
-            chrome.convert(MeetWindowChrome.trafficLightFrame(index: index, size: button.frame.size), to: button.superview)
+            chrome.convert(DSWindowChrome.trafficLightFrame(index: index, size: button.frame.size), to: button.superview)
         }
         // Values recorded twice in the Meet Dev probe. No ChromeView layout follows.
         buttons[0].setFrameOrigin(CGPoint(x: 9, y: 9))
@@ -86,7 +86,7 @@ import AppKit
             await drainMainQueue()
             let buttons = try nativeButtons(window)
             for (index, button) in buttons.enumerated() {
-                let replica = MeetWindowChrome.trafficLightFrame(index: index, size: CGSize(width: 12, height: 12), layout: .note)
+                let replica = DSWindowChrome.trafficLightFrame(index: index, size: CGSize(width: 12, height: 12), layout: .note)
                 let native = chrome.convert(button.frame, from: button.superview)
                 XCTAssertEqual(native.midX, replica.midX)
                 XCTAssertEqual(native.midY, replica.midY)
@@ -140,7 +140,7 @@ import AppKit
         XCTAssertFalse(zoom.postsFrameChangedNotifications)
     }
 
-    private func makeWindow() -> (NSWindow, MeetWindowChrome.ChromeView) {
+    private func makeWindow() -> (NSWindow, DSWindowChrome.ChromeView) {
         _ = NSApplication.shared
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
@@ -149,7 +149,7 @@ import AppKit
         for type in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
             window.standardWindowButton(type)?.postsFrameChangedNotifications = false
         }
-        let chrome = MeetWindowChrome.ChromeView()
+        let chrome = DSWindowChrome.ChromeView()
         chrome.frame = window.contentView!.bounds
         window.contentView!.addSubview(chrome)
         return (window, chrome)

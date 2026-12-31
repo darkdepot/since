@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor @Observable private final class DialogEditorTestState {
     var editing = true
@@ -43,17 +43,17 @@ import XCTest
                                  models: SpeechModels(inspect: { [] }, prepare: { _ in }))
     }
 
-    private func drain(_ duration: TimeInterval = 0.08) { MeetUITestHelpers.drain(duration) }
+    private func drain(_ duration: TimeInterval = 0.08) { UITestHelpers.drain(duration) }
 
     private func findSubview<T: NSView>(of type: T.Type, in view: NSView?) -> T? {
-        MeetUITestHelpers.findSubview(of: type, in: view)
+        UITestHelpers.findSubview(of: type, in: view)
     }
 
     private func makeWindow<V: View>(rootView: V, width: CGFloat = 760, height: CGFloat = 520) -> (NSWindow, NSHostingView<V>) {
-        MeetUITestHelpers.makeWindow(rootView: rootView, width: width, height: height)
+        UITestHelpers.makeWindow(rootView: rootView, width: width, height: height)
     }
 
-    private func tearDownWindow(_ window: NSWindow) { MeetUITestHelpers.tearDownWindow(window) }
+    private func tearDownWindow(_ window: NSWindow) { UITestHelpers.tearDownWindow(window) }
 
     private func makeKeyDownEvent(
         keyCode: UInt16,
@@ -130,9 +130,9 @@ import XCTest
             ZStack {
                 VStack(alignment: .leading) {
                     if state.editing {
-                        MeetInPlaceTextEditor(
+                        DSInPlaceTextEditor(
                             text: $state.draft,
-                            style: multiline ? MeetType.docBody : MeetType.docTitle,
+                            style: multiline ? DSType.docBody : DSType.docTitle,
                             color: multiline ? .textBody : .textPrimary,
                             placeholder: multiline ? "Add a description…" : "Promise title",
                             multiline: multiline,
@@ -169,7 +169,7 @@ import XCTest
         var body: some View {
             ZStack {
                 VStack(alignment: .leading) {
-                    MeetCommentField(
+                    DSCommentField(
                         text: $state.commentDraft,
                         placeholder: "Leave a comment…",
                         accessibilityName: "Comment",
@@ -202,19 +202,19 @@ import XCTest
             }
             .overlay {
                 if state.modalOpen {
-                    MeetPromiseSheet(width: 600, top: 40, fill: .bgMain, dismiss: { state.modalOpen = false }) {
+                    DSPromiseSheet(width: 600, top: 40, fill: .bgMain, dismiss: { state.modalOpen = false }) {
                         VStack(alignment: .leading, spacing: 12) {
                             HStack {
                                 Spacer()
-                                MeetPromiseIconButton(icon: .actionClose, size: MeetSize.controlSm, label: "Close") {
+                                DSPromiseIconButton(icon: .actionClose, size: DSSize.controlSm, label: "Close") {
                                     state.modalOpen = false
                                 }
                                 .keyboardShortcut(.cancelAction)
                             }
                             if state.editing {
-                                MeetInPlaceTextEditor(
+                                DSInPlaceTextEditor(
                                     text: $state.draft,
-                                    style: MeetType.docBody,
+                                    style: DSType.docBody,
                                     color: .textBody,
                                     placeholder: "Add a description…",
                                     multiline: true,
@@ -252,9 +252,9 @@ import XCTest
             ZStack {
                 VStack(alignment: .leading) {
                     if state.editing {
-                        MeetInPlaceTextEditor(
+                        DSInPlaceTextEditor(
                             text: $state.draft,
-                            style: MeetType.docBody,
+                            style: DSType.docBody,
                             color: .textBody,
                             placeholder: "Add a description…",
                             multiline: true,
@@ -299,15 +299,15 @@ import XCTest
             case .meetingReset:
                 RecordingDeletionDialog(request: .reset, cancel: cancel, confirm: confirm)
             case .documentDelete:
-                MeetDocumentDeleteOverlay(title: "Quarterly Plan", meetings: ["Team Sync"], cancel: cancel, delete: confirm)
+                DSDocumentDeleteOverlay(title: "Quarterly Plan", meetings: ["Team Sync"], cancel: cancel, delete: confirm)
             case .spaceDelete:
-                MeetSpaceDeleteOverlay(name: "Operations", cancel: cancel, delete: confirm)
+                DSSpaceDeleteOverlay(name: "Operations", cancel: cancel, delete: confirm)
             case .companyDelete:
-                MeetCompanyDeleteOverlay(name: "Quarry", domains: 1, cancel: cancel, delete: confirm)
+                CompanyDeleteOverlay(name: "Quarry", domains: 1, cancel: cancel, delete: confirm)
             case .labelDelete:
-                MeetLabelDeleteOverlay(name: "Partner", people: 2, cancel: cancel, delete: confirm)
+                DSLabelDeleteOverlay(name: "Partner", people: 2, cancel: cancel, delete: confirm)
             case .statusDelete:
-                MeetPromiseStatusDeleteOverlay(
+                DSPromiseStatusDeleteOverlay(
                     status: .inProgress,
                     count: 1,
                     others: PromiseStatus.defaults.filter { $0.id != PromiseStatus.inProgress.id },
@@ -324,14 +324,14 @@ import XCTest
     /// promise description editor closes the dialog, preserves text, focus, and caret,
     /// and allows continued typing afterwards.
     func testEscapeClosesRecordingErrorDialogWithoutCancelingDescriptionEdit() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
 
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let textView = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let textView = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         XCTAssertTrue(window.firstResponder === textView, "Editor should be first responder before dialog opens")
 
         textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
@@ -367,7 +367,7 @@ import XCTest
     /// ⌘Return while a dialog is open does not commit/close the description editor
     /// and does not send a comment in the new-comment field.
     func testCommandReturnWithDialogOpenDoesNotCommitDescriptionOrSendComment() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
 
         // 1. In-place description editor.
@@ -375,7 +375,7 @@ import XCTest
         let (editWindow, editHost) = makeWindow(rootView: RecordingErrorEditorHarness(state: editState, controller: controller))
         defer { tearDownWindow(editWindow) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: editWindow.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: editWindow.contentView))
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" unsaved", replacementRange: editor.selectedRange())
         let caret = editor.selectedRange()
@@ -405,7 +405,7 @@ import XCTest
         let (commentWindow, commentHost) = makeWindow(rootView: CommentComposerDialogHarness(state: commentState, controller: controller))
         defer { tearDownWindow(commentWindow) }
 
-        let commentView = try XCTUnwrap(findSubview(of: MeetCommentTextView.TextView.self, in: commentWindow.contentView))
+        let commentView = try XCTUnwrap(findSubview(of: DSCommentTextView.TextView.self, in: commentWindow.contentView))
         commentWindow.makeFirstResponder(commentView)
         drain()
         XCTAssertTrue(commentWindow.firstResponder === commentView)
@@ -439,14 +439,14 @@ import XCTest
     /// Without an open dialog, Esc cancels editing, ⌘Return saves description,
     /// Return saves title, and Esc in the comment field leaves the field.
     func testWithoutDialogEscapeCommandReturnAndReturnWorkAsBefore() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
 
         // Description: Esc cancels.
         let cancelState = DialogEditorTestState()
         let (cancelWindow, _) = makeWindow(rootView: RecordingErrorEditorHarness(state: cancelState, controller: controller, multiline: true))
         defer { tearDownWindow(cancelWindow) }
-        let cancelEditor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: cancelWindow.contentView))
+        let cancelEditor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: cancelWindow.contentView))
         cancelEditor.insertText("!", replacementRange: NSRange(location: 0, length: 0))
         try sendKeyDown(keyCode: 53, characters: "\u{1b}", to: cancelWindow)
         drain()
@@ -458,7 +458,7 @@ import XCTest
         let commitState = DialogEditorTestState()
         let (commitWindow, _) = makeWindow(rootView: RecordingErrorEditorHarness(state: commitState, controller: controller, multiline: true))
         defer { tearDownWindow(commitWindow) }
-        let commitEditor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: commitWindow.contentView))
+        let commitEditor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: commitWindow.contentView))
         commitEditor.setSelectedRange(NSRange(location: (commitEditor.string as NSString).length, length: 0))
         commitEditor.insertText(" saved", replacementRange: commitEditor.selectedRange())
         try sendKeyDown(keyCode: 36, characters: "\r", modifiers: .command, to: commitWindow)
@@ -472,7 +472,7 @@ import XCTest
         titleState.draft = "Original title"
         let (titleWindow, _) = makeWindow(rootView: RecordingErrorEditorHarness(state: titleState, controller: controller, multiline: false))
         defer { tearDownWindow(titleWindow) }
-        let titleEditor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: titleWindow.contentView))
+        let titleEditor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: titleWindow.contentView))
         titleEditor.setSelectedRange(NSRange(location: (titleEditor.string as NSString).length, length: 0))
         titleEditor.insertText(" updated", replacementRange: titleEditor.selectedRange())
         try sendWindowKeyDown(keyCode: 36, characters: "\r", to: titleWindow)
@@ -486,7 +486,7 @@ import XCTest
         commentState.commentFocused = true
         let (commentWindow, _) = makeWindow(rootView: CommentComposerDialogHarness(state: commentState, controller: controller))
         defer { tearDownWindow(commentWindow) }
-        let commentView = try XCTUnwrap(findSubview(of: MeetCommentTextView.TextView.self, in: commentWindow.contentView))
+        let commentView = try XCTUnwrap(findSubview(of: DSCommentTextView.TextView.self, in: commentWindow.contentView))
         commentWindow.makeFirstResponder(commentView)
         drain()
         try sendKeyDown(keyCode: 53, characters: "\u{1b}", to: commentWindow)
@@ -499,14 +499,14 @@ import XCTest
     /// dialog (keeping both the modal and edit open); without a dialog, Esc cancels only
     /// the edit (keeping the promise modal open).
     func testPromiseModalEditingWithAndWithoutRecordingErrorDialog() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
 
         let (window, host) = makeWindow(rootView: PromiseModalWithDialogHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" in modal", replacementRange: editor.selectedRange())
         XCTAssertTrue(window.firstResponder === editor)
@@ -545,7 +545,7 @@ import XCTest
         let (window, host) = makeWindow(rootView: AllDialogsEditorHarness(state: state))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" kept across dialogs", replacementRange: editor.selectedRange())
         let expectedText = "Initial description kept across dialogs"
@@ -597,12 +597,12 @@ import XCTest
     /// focus, or caret in the underlying editor.
     func testRecordingQuitPanelEscapeAndCommandReturnPreserveEditor() throws {
         let state = DialogEditorTestState()
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let (window, _) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" before quit prompt", replacementRange: editor.selectedRange())
         let expectedText = "Initial description before quit prompt"
@@ -676,14 +676,14 @@ import XCTest
     /// Contract: Active IME composition (marked text) owns Esc even when a dialog is open;
     /// once composition ends, Esc dismisses the dialog.
     func testEscapeDuringIMECompositionDoesNotDismissDialogOrCancelEdit() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
 
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         editor.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(editor.hasMarkedText())
@@ -696,7 +696,7 @@ import XCTest
         // MeetOpenDialogs routes Esc straight to the first responder and consumes it
         // so the dialog's .cancelAction shortcut cannot fire ahead of IME.
         let imeEscape = try makeKeyDownEvent(keyCode: 53, characters: "\u{1b}", window: window)
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(imeEscape), "Esc during IME must be consumed by responder routing")
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(imeEscape), "Esc during IME must be consumed by responder routing")
         try sendKeyDown(keyCode: 53, characters: "\u{1b}", to: window)
         drain()
         XCTAssertNotNil(controller.problem, "Esc while IME has marked text must not close dialog")
@@ -717,14 +717,14 @@ import XCTest
     /// Defense-in-depth: direct AppKit cancelOperation(_:) dispatch while a dialog is open
     /// dismisses the dialog instead of canceling the in-place editor or comment field.
     func testDirectCancelOperationDismissesDialogInsteadOfEditor() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
 
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         controller.problem = "Couldn’t update the recording in Meet"
         host.layoutSubtreeIfNeeded()
         drain()
@@ -741,7 +741,7 @@ import XCTest
         commentState.commentFocused = true
         let (commentWindow, commentHost) = makeWindow(rootView: CommentComposerDialogHarness(state: commentState, controller: controller))
         defer { tearDownWindow(commentWindow) }
-        let commentView = try XCTUnwrap(findSubview(of: MeetCommentTextView.TextView.self, in: commentWindow.contentView))
+        let commentView = try XCTUnwrap(findSubview(of: DSCommentTextView.TextView.self, in: commentWindow.contentView))
         commentWindow.makeFirstResponder(commentView)
         drain()
         controller.problem = "Couldn’t update the recording in Meet"
@@ -757,14 +757,14 @@ import XCTest
     /// Contract: clicking outside the editor (such as on the dialog scrim or a button)
     /// continues to commit the in-place edit.
     func testClickOutsideEditorWhileDialogOpenStillCommitsEdit() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
 
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" committed by click", replacementRange: editor.selectedRange())
 
@@ -785,7 +785,7 @@ import XCTest
     // MARK: - Dialog keyboard isolation, primary Return, and Search blocking
 
     func testRecordingErrorDialogBlocksEditingKeysAndReturnActivatesOKOrRetryOnce() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
 
         // 1) Over in-place promise description editor (OK primary action).
@@ -793,7 +793,7 @@ import XCTest
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: editState, controller: controller))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         let expectedText = "Initial description"
         let caret = NSRange(location: 7, length: 0)
         editor.setSelectedRange(caret)
@@ -812,7 +812,7 @@ import XCTest
         ]
         for (keyCode, chars, mods) in blockedEvents {
             let probe = try makeKeyDownEvent(keyCode: keyCode, characters: chars, modifiers: mods, window: window)
-            XCTAssertNil(MeetOpenDialogs.handleKeyDown(probe), "Must block keyCode=\(keyCode) chars=\(chars) mods=\(mods)")
+            XCTAssertNil(DSOpenDialogs.handleKeyDown(probe), "Must block keyCode=\(keyCode) chars=\(chars) mods=\(mods)")
             try sendKeyDown(keyCode: keyCode, characters: chars, modifiers: mods, to: window)
             drain(0.01)
             XCTAssertEqual(editState.draft, expectedText)
@@ -830,7 +830,7 @@ import XCTest
             (4, "р", .command), (46, "ь", .command)
         ]
         for (keyCode, chars, mods) in allowedCommands {
-            XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: keyCode, characters: chars, modifiers: mods, window: window)),
+            XCTAssertNotNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: keyCode, characters: chars, modifiers: mods, window: window)),
                             "Allowed command keyCode=\(keyCode) chars=\(chars) mods=\(mods) must pass")
         }
 
@@ -845,7 +845,7 @@ import XCTest
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         let markedText = editor.string
         for (keyCode, chars) in [(UInt16(0), "a"), (UInt16(49), " "), (UInt16(51), "\u{8}")] {
-            XCTAssertNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: keyCode, characters: chars, window: window)),
+            XCTAssertNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: keyCode, characters: chars, window: window)),
                          "IME composition must not pass keyCode=\(keyCode) to editor under dialog")
             try sendKeyDown(keyCode: keyCode, characters: chars, to: window)
             drain(0.01)
@@ -853,7 +853,7 @@ import XCTest
             XCTAssertEqual(editor.string, markedText)
         }
         let imeReturn = try makeKeyDownEvent(keyCode: 36, characters: "\r", window: window)
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(imeReturn), "Return during IME must pass to IME")
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(imeReturn), "Return during IME must pass to IME")
         XCTAssertNotNil(controller.problem)
         editor.unmarkText()
         editState.draft = expectedText
@@ -878,7 +878,7 @@ import XCTest
         var retries = 0
         var dismisses = 0
         let (commentWindow, _) = makeWindow(rootView: ZStack {
-            MeetCommentField(text: Bindable(commentState).commentDraft, placeholder: "Leave a comment…",
+            DSCommentField(text: Bindable(commentState).commentDraft, placeholder: "Leave a comment…",
                              accessibilityName: "Comment", focused: Bindable(commentState).commentFocused,
                              submit: { commentState.commentSubmits.append(commentState.commentDraft) })
                 .padding(24)
@@ -887,7 +887,7 @@ import XCTest
         }.frame(width: 720, height: 480))
         defer { tearDownWindow(commentWindow) }
 
-        let commentView = try XCTUnwrap(findSubview(of: MeetCommentTextView.TextView.self, in: commentWindow.contentView))
+        let commentView = try XCTUnwrap(findSubview(of: DSCommentTextView.TextView.self, in: commentWindow.contentView))
         commentWindow.makeFirstResponder(commentView)
         let commentCaret = NSRange(location: 5, length: 0)
         commentView.setSelectedRange(commentCaret)
@@ -912,17 +912,17 @@ import XCTest
         XCTAssertEqual(commentView.selectedRange(), commentCaret)
 
         // Space passes through when a button inside the dialog has keyboard focus.
-        let focusTracker = MeetDialogFocusTracker()
+        let focusTracker = DSDialogFocusTracker()
         let focusOwner = NSObject()
         let focusID = UUID()
-        MeetOpenDialogs.register(owner: focusOwner, in: commentWindow, dismiss: {}, focusTracker: focusTracker)
-        defer { MeetOpenDialogs.unregister(owner: focusOwner) }
+        DSOpenDialogs.register(owner: focusOwner, in: commentWindow, dismiss: {}, focusTracker: focusTracker)
+        defer { DSOpenDialogs.unregister(owner: focusOwner) }
         let spaceEvent = try makeKeyDownEvent(keyCode: 49, characters: " ", window: commentWindow)
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(spaceEvent), "Space is blocked while editor underneath is focused")
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(spaceEvent), "Space is blocked while editor underneath is focused")
         focusTracker.setFocused(true, id: focusID)
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(spaceEvent), "Space activates a keyboard-focused dialog button")
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(spaceEvent), "Space activates a keyboard-focused dialog button")
         focusTracker.setFocused(false, id: focusID)
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(spaceEvent))
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(spaceEvent))
     }
 
     func testEveryDeleteDialogIgnoresReturnAndEnterWhileCommandDeleteConfirms() throws {
@@ -930,7 +930,7 @@ import XCTest
         let (window, host) = makeWindow(rootView: AllDialogsEditorHarness(state: state))
         defer { tearDownWindow(window) }
 
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
         let caret = NSRange(location: 5, length: 0)
         editor.setSelectedRange(caret)
 
@@ -958,7 +958,7 @@ import XCTest
 
     func testRecordingQuitDialogIgnoresReturnEnterAndCommandDelete() throws {
         let state = DialogEditorTestState()
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let (window, _) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
         defer { tearDownWindow(window) }
@@ -1003,8 +1003,8 @@ import XCTest
     }
 
     func testSearchCannotOpenOrToggleWhileDialogOpenAndWorksAfterClose() throws {
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let state = DialogEditorTestState()
         let (window, host) = makeWindow(rootView: RecordingErrorEditorHarness(state: state, controller: controller))
@@ -1017,9 +1017,9 @@ import XCTest
         drain()
 
         XCTAssertFalse(model.canSearch, "Search must be disabled while a dialog is open")
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "k", modifiers: .command, window: window)),
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "k", modifiers: .command, window: window)),
                      "⌘K must be consumed while a dialog is open")
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "л", modifiers: .command, window: window)),
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "л", modifiers: .command, window: window)),
                      "Russian layout ⌘K must be consumed while a dialog is open")
         model.openSearch()
         model.toggleSearch()
@@ -1040,7 +1040,7 @@ import XCTest
         host.layoutSubtreeIfNeeded()
         drain()
         XCTAssertFalse(model.canSearch)
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "k", modifiers: .command, window: window)))
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 40, characters: "k", modifiers: .command, window: window)))
         model.toggleSearch()
         drain()
         XCTAssertTrue(model.searchPresented, "⌘K while dialog is over open Search must not close Search")
@@ -1057,40 +1057,40 @@ import XCTest
     func testDeleteStatusDialogSpaceSelectsFocusedStatusAndIgnoresEditorFocus() throws {
         let state = DialogEditorTestState(), others = PromiseStatus.defaults.filter { $0.id != PromiseStatus.inProgress.id }
         var deletedTarget: PromiseStatus?
-        let focusTracker = MeetDialogFocusTracker()
+        let focusTracker = DSDialogFocusTracker()
         let (window, _) = makeWindow(rootView: ZStack {
-            MeetInPlaceTextEditor(text: Bindable(state).draft, style: MeetType.docBody, color: .textBody, multiline: true, commit: {}, cancel: {}).padding(24)
+            DSInPlaceTextEditor(text: Bindable(state).draft, style: DSType.docBody, color: .textBody, multiline: true, commit: {}, cancel: {}).padding(24)
         }.overlay {
-            MeetPromiseStatusDeleteOverlay(status: .inProgress, count: 2, others: others, delete: { deletedTarget = $0 }).environment(\.meetDialogFocus, focusTracker)
+            DSPromiseStatusDeleteOverlay(status: .inProgress, count: 2, others: others, delete: { deletedTarget = $0 }).environment(\.dsDialogFocus, focusTracker)
         }.frame(width: 720, height: 480))
         defer { tearDownWindow(window) }
-        let editor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: window.contentView))
-        XCTAssertNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 49, characters: " ", window: window)))
+        let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
+        XCTAssertNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 49, characters: " ", window: window)))
         try sendKeyDown(keyCode: 49, characters: " ", to: window); drain(0.02)
         XCTAssertEqual(editor.string, "Initial description"); XCTAssertNil(deletedTarget)
 
-        let (window2, _) = makeWindow(rootView: MeetPromiseStatusDeleteOverlay(
+        let (window2, _) = makeWindow(rootView: DSPromiseStatusDeleteOverlay(
             status: .inProgress, count: 2, others: others, delete: { deletedTarget = $0 }
-        ).environment(\.meetDialogFocus, focusTracker).frame(width: 720, height: 480))
+        ).environment(\.dsDialogFocus, focusTracker).frame(width: 720, height: 480))
         defer { tearDownWindow(window2) }
         for _ in 0..<(try XCTUnwrap(others.firstIndex { $0.id == PromiseStatus.done.id })) { window2.selectNextKeyView(nil); drain(0.02) }
         XCTAssertTrue(focusTracker.hasFocusedControl)
         let space = try makeKeyDownEvent(keyCode: 49, characters: " ", window: window2)
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(space))
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(space))
         window2.sendEvent(space); drain()
         try sendKeyDown(keyCode: 51, characters: "\u{8}", modifiers: .command, to: window2); drain()
         XCTAssertEqual(deletedTarget?.id, PromiseStatus.done.id)
     }
 
     func testSheetUndoAndMeetingTitleSaveOnSheetOpen() throws {
-        let state = DialogEditorTestState(), db = try MeetDatabase(url: nil)
+        let state = DialogEditorTestState(), db = try AppDatabase(url: nil)
         let (modalWin, _) = makeWindow(rootView: PromiseModalWithDialogHarness(state: state, controller: MeetingRecording(database: db, settings: recordingSettings())))
         defer { tearDownWindow(modalWin) }
-        let modalEditor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: modalWin.contentView))
+        let modalEditor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: modalWin.contentView))
         modalEditor.undoManager?.beginUndoGrouping()
         modalEditor.insertText(" extra", replacementRange: NSRange(location: (modalEditor.string as NSString).length, length: 0))
         modalEditor.undoManager?.endUndoGrouping()
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 6, characters: "z", modifiers: .command, window: modalWin)))
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 6, characters: "z", modifiers: .command, window: modalWin)))
         modalEditor.undoManager?.undo(); XCTAssertEqual(state.draft, "Initial description")
 
         let promises = PromisesPreview.model(); promises.startNew()
@@ -1102,22 +1102,22 @@ import XCTest
         fieldEditor.undoManager?.beginUndoGrouping()
         fieldEditor.insertText("Send contract", replacementRange: NSRange(location: 0, length: 0))
         fieldEditor.undoManager?.endUndoGrouping()
-        XCTAssertNotNil(MeetOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 6, characters: "z", modifiers: .command, window: newWin)))
+        XCTAssertNotNil(DSOpenDialogs.handleKeyDown(try makeKeyDownEvent(keyCode: 6, characters: "z", modifiers: .command, window: newWin)))
         fieldEditor.undoManager?.undo(); XCTAssertEqual(fieldEditor.string, "")
 
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("sheet-title", "2026-11-17T08:00:00"), transcript: "Hi"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         model.refreshFeed(now: Date(), timeZone: .gmt); model.selectedID = note.id; model.beginRenaming()
         let spaces = SpacesPreview.model()
         let (titleWin, titleHost) = makeWindow(rootView: ZStack {
             if model.renamingNoteID == note.id {
-                MeetInPlaceTextEditor(text: Bindable(model).titleDraft, style: MeetType.docTitle, color: .textPrimary, placeholder: note.title,
+                DSInPlaceTextEditor(text: Bindable(model).titleDraft, style: DSType.docTitle, color: .textPrimary, placeholder: note.title,
                                       tryCommit: { _, kind in model.finishTitleEditing(for: note.id, session: model.titleEditSession, kind: kind) },
                                       cancel: { model.cancelTitleEditing(for: note.id, session: model.titleEditSession) }).padding(24)
             }
         }.overlay { SpacesOverlays(spaces: spaces) }.frame(width: 840, height: 520), width: 840, height: 520)
         defer { tearDownWindow(titleWin) }
-        let titleEditor = try XCTUnwrap(findSubview(of: MeetInPlaceTextView.TextView.self, in: titleWin.contentView))
+        let titleEditor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: titleWin.contentView))
         titleEditor.insertText("Renamed sync", replacementRange: NSRange(location: 0, length: (titleEditor.string as NSString).length))
         spaces.startNewSpace(); titleHost.layoutSubtreeIfNeeded(); drain()
         XCTAssertNil(model.renamingNoteID)

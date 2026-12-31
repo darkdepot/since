@@ -1,21 +1,21 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Promise comments: storage, one level of replies, cascades, the narrow
 /// observation, the screen model and save_promise_comment through the socket.
 @MainActor final class PromiseCommentsTests: XCTestCase {
     private let now = calendarDate("2026-11-20T08:00:00Z")
 
-    private func promise(_ db: MeetDatabase, _ title: String = "Прислать Эмме фото с поездки") throws -> UUID {
+    private func promise(_ db: AppDatabase, _ title: String = "Прислать Эмме фото с поездки") throws -> UUID {
         try db.createPromise(PromiseDraft(title: title, status: .todo, direction: .owe, personName: "Эмма")).promise.id
     }
 
     // MARK: Storage
 
     func testMigrationIsForwardAndLatest() throws {
-        let db = try MeetDatabase(url: nil)
-        XCTAssertTrue(MeetDatabase.migrator.migrations.contains("v16-promise-comments"))
+        let db = try AppDatabase(url: nil)
+        XCTAssertTrue(AppDatabase.migrator.migrations.contains("v16-promise-comments"))
         try db.writer.read { db in
             XCTAssertTrue(try db.tableExists("promiseComments"))
             let triggers = try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE '%comments%'")
@@ -27,7 +27,7 @@ import GRDB
     }
 
     func testRepliesOneLevelEditAndCascades() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try promise(db), other = try promise(db, "Другое")
         let t0 = now
         let first = try db.addPromiseComment(id, body: "  **Скинул** доступ  \n", at: t0)
@@ -71,7 +71,7 @@ import GRDB
     }
 
     func testObservationFollowsOnlyItsPromise() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try promise(db), other = try promise(db, "Другое")
         var deliveries: [[PromiseComment]] = []
         let observation = db.observePromiseComments(id, onError: { XCTFail("\($0)") }) { deliveries.append($0) }
@@ -196,13 +196,13 @@ import GRDB
         XCTAssertTrue(promises.threads(promise).isEmpty, "replies go with the comment")
         let cases: [(TimeInterval, String)] = [(300, "5m ago"), (10_800, "3h ago"), (172_800, "2d ago"), (777_600, "Nov 9")]
         for (seconds, text) in cases {
-            let comment = PromiseComment(promiseID: id, author: .owner, body: "x", createdAt: MeetDatabase.timestamp(clock.addingTimeInterval(-seconds)))
+            let comment = PromiseComment(promiseID: id, author: .owner, body: "x", createdAt: AppDatabase.timestamp(clock.addingTimeInterval(-seconds)))
             XCTAssertEqual(promises.commentTime(comment), text)
         }
     }
 
     func testDatabaseStoreWatchesOnePromiseAndShowsAgentWritesLive() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try promise(db)
         let store = DatabasePromisesStore(database: db)
         let promises = PromisesModel(store: store, ownerName: "Test Owner", timeZone: .gmt)
@@ -230,10 +230,10 @@ import GRDB
     }
 
     func testMarkdownBlocksAndInline() {
-        let blocks = MeetCommentMarkdown.blocks("**Итог**: _готово_\nвторая строка\n\n- один\n  - вложенный\n1. первый\n> цитата\n```\nlet x = 1\n```\n## Заголовок")
+        let blocks = DSCommentMarkdown.blocks("**Итог**: _готово_\nвторая строка\n\n- один\n  - вложенный\n1. первый\n> цитата\n```\nlet x = 1\n```\n## Заголовок")
         XCTAssertEqual(blocks, [.paragraph("**Итог**: _готово_\nвторая строка"), .bullet("один", level: 0), .bullet("вложенный", level: 1),
                                 .ordered("первый", number: "1.", level: 0), .quote("цитата"), .code("let x = 1"), .heading("Заголовок")])
-        let inline = MeetCommentMarkdown.inline("**bold** _it_ [link](https://linear.app) `code`")
+        let inline = DSCommentMarkdown.inline("**bold** _it_ [link](https://linear.app) `code`")
         XCTAssertEqual(String(inline.characters), "bold it link code")
         XCTAssertTrue(inline.runs.contains { $0.link?.absoluteString == "https://linear.app" })
         XCTAssertTrue(inline.runs.contains { $0.inlinePresentationIntent?.contains(.stronglyEmphasized) == true })
@@ -243,18 +243,18 @@ import GRDB
     // MARK: MCP
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, agent: String? = "Dot") throws -> Rig {
+    private func rig(_ db: AppDatabase, agent: String? = "Dot") throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pc-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: agent),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: agent),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -267,7 +267,7 @@ import GRDB
     }
 
     func testToolDescriptionAndChannel() {
-        let tools = Dictionary(uniqueKeysWithValues: MeetMCPServer.tools.map { ($0["name"] as! String, $0) })
+        let tools = Dictionary(uniqueKeysWithValues: MCPServer.tools.map { ($0["name"] as! String, $0) })
         let tool = tools["save_promise_comment"]
         let annotations = tool?["annotations"] as? [String: Any]
         XCTAssertEqual(annotations?["readOnlyHint"] as? Bool, false)
@@ -281,7 +281,7 @@ import GRDB
         XCTAssertTrue((tools["get_promise"]?["description"] as? String ?? "").contains("comments"))
         XCTAssertTrue(AgentChannel.isWrite(["operation": "save_promise_comment"]))
         XCTAssertTrue(AgentChannelError.unknownWriteOutcome(for: "save_promise_comment").message.contains("get_promise"))
-        XCTAssertTrue(MeetMCPServer.instructions.contains("save_promise_comment"))
+        XCTAssertTrue(MCPServer.instructions.contains("save_promise_comment"))
     }
 
     func testArgumentsAreValidatedBeforeTheApp() {
@@ -293,7 +293,7 @@ import GRDB
     }
 
     func testCreateReplyEditOwnAndRefusalsThroughTheSocket() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try promise(db)
         let ownerComment = try db.addPromiseComment(id, body: "Скинул ссылку")
         let rig = try rig(db); defer { rig.stop() }

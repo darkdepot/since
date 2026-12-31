@@ -6,9 +6,9 @@ import AppKit
     private var layerColor: CGColor?
     private var layerImage: CGImage?
     init?(_ assetName: String) {
-        let side = MeetSize.iconMd, scale: CGFloat = 2
+        let side = DSSize.iconMd, scale: CGFloat = 2
         let pixels = Int(side * scale)
-        guard let asset = MeetIcon.bundle.image(forResource: NSImage.Name(assetName)),
+        guard let asset = DSIcon.bundle.image(forResource: NSImage.Name(assetName)),
               let context = CGContext(data: nil, width: pixels, height: pixels, bitsPerComponent: 8,
                 bytesPerRow: pixels * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                 bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
@@ -21,7 +21,7 @@ import AppKit
         self.image = image
     }
     func draw(in context: CGContext, color: NSColor) {
-        let side = MeetSize.iconMd, inset = (MeetIconPickerMetrics.cell - side) / 2
+        let side = DSSize.iconMd, inset = (DSIconPickerMetrics.cell - side) / 2
         let rect = CGRect(x: inset, y: inset, width: side, height: side)
         context.saveGState()
         context.clip(to: rect, mask: image)

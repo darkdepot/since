@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PickerScrollRenderTests: XCTestCase {
     /// A/B the existing content shadow against the backing-shape pattern that
@@ -39,16 +39,16 @@ import Darwin
                 let grid = ScrollRenderGrid(controller: value, sections: sections).frame(width: 412, height: 508)
                 let root: AnyView
                 if variant.hasPrefix("content") || variant.hasPrefix("product") {
-                    root = AnyView(MeetPopover(padded: false) { grid }.padding(56))
+                    root = AnyView(DSPopover(padded: false) { grid }.padding(56))
                 } else {
                     root = AnyView(grid
-                        .clipShape(RoundedRectangle(cornerRadius: MeetRadius.popover))
+                        .clipShape(RoundedRectangle(cornerRadius: DSRadius.popover))
                         .background {
-                            RoundedRectangle(cornerRadius: MeetRadius.popover).fill(MeetColor.glassSheet.color)
-                                .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
+                            RoundedRectangle(cornerRadius: DSRadius.popover).fill(DSColor.glassSheet.color)
+                                .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
                         }
-                        .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover)
-                            .strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+                        .overlay(RoundedRectangle(cornerRadius: DSRadius.popover)
+                            .strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
                         .padding(56))
                 }
                 let view = NSHostingView(rootView: root)

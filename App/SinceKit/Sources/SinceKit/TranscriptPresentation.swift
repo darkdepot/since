@@ -63,7 +63,7 @@ struct TranscriptUtterance: Identifiable, Equatable, Sendable {
 
     init(id: Int, speaker: String, timecode: String, content: String, continuation: Bool = false) {
         self.id = id; self.speaker = speaker; self.timecode = timecode; self.content = content; self.continuation = continuation
-        initials = MeetInitials.of(speaker)
+        initials = NameInitials.of(speaker)
         accessibilityText = "\(speaker), \(timecode), \(Self.plainText(content))"
     }
     /// Spoken lines are almost always plain prose: skip Foundation's Markdown parse
@@ -135,7 +135,7 @@ final class TranscriptParseCache: @unchecked Sendable {
     func removeAll() { lock.withLock { entries.removeAll() } }
 }
 
-enum MeetDisplay {
+enum DisplayFormat {
     static func relative(_ date: Date, now: Date = Date()) -> String {
         let seconds = max(0, now.timeIntervalSince(date))
         guard seconds.isFinite else { return "just now" }

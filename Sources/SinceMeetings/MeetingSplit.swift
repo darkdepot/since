@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 extension MeetingStore {
     /// The standalone probe has no Meet transaction.
@@ -8,7 +8,7 @@ extension MeetingStore {
         -> (meetingID: UUID, people: [String: String]) {
         let operation = UUID()
         let split = try await splitRecording(meeting, at: cut, into: target, operation: operation)
-        try await finishSplit(operation, meetCommitted: true)
+        try await finishSplit(operation, appCommitted: true)
         return (target, split.people)
     }
 

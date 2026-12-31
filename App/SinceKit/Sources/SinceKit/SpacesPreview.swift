@@ -5,7 +5,7 @@ import Foundation
 /// «Now» is Sun, Nov 22 2026 12:00 GMT. No real names, emails or companies.
 public enum SpacesPreview {
     public static let now = ISO8601DateFormatter().date(from: "2026-11-22T12:00:00Z")!
-    public static let product = id(1, "5"), platform = id(2, "5"), cabin = id(3, "5"), personal = MeetDatabase.personalSpaceID
+    public static let product = id(1, "5"), platform = id(2, "5"), cabin = id(3, "5"), personal = AppDatabase.personalSpaceID
     public static let robin = id(1, "a"), avery = id(2, "a"), jordan = id(3, "a"), casey = id(4, "a"), quinn = id(5, "a")
     public static let sprint = id(1, "c"), securityReview = id(2, "c"), onCall = id(3, "c"), cabinCall = id(4, "c"), journey = id(5, "c")
     public static let domainPromise = id(1, "e"), releasePromise = id(2, "e")
@@ -97,13 +97,13 @@ public enum SpacesPreview {
     }
     private static func meeting(_ id: UUID, _ title: String, _ start: String, minutes: Double, calendar: String, summary: String? = nil,
                                 attendees: [String]) -> MeetingCard {
-        let end = MeetDatabase.timestamp(date(start).addingTimeInterval(minutes * 60))
-        let meeting = MeetMeeting(id: id, calendarItemExternalID: "event-" + id.uuidString, occurrenceStart: "", calendarID: calendar,
+        let end = AppDatabase.timestamp(date(start).addingTimeInterval(minutes * 60))
+        let meeting = CalendarMeeting(id: id, calendarItemExternalID: "event-" + id.uuidString, occurrenceStart: "", calendarID: calendar,
                                   calendarTitle: "Work", title: title, start: start, end: end, attendees: attendees + [owner])
         return MeetingCard(recording: nil, meeting: meeting, profile: profile(id, summary), meetingProfile: profile(id, summary))
     }
     private static func recording(_ id: UUID, _ title: String, _ start: String, minutes: Int) -> MeetingCard {
-        let note = MeetNoteSummary(id: id, plaudID: "plaud-" + id.uuidString, title: title, plaudTitle: title, manualTitle: nil, start: start,
+        let note = NoteRow(id: id, plaudID: "plaud-" + id.uuidString, title: title, plaudTitle: title, manualTitle: nil, start: start,
                                    durationSeconds: minutes * 60, transcriptStatus: .ready)
         return MeetingCard(recording: note, meeting: nil)
     }

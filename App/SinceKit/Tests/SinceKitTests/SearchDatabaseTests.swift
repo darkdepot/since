@@ -1,10 +1,10 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchDatabaseTests: XCTestCase {
     func testInsertedTranscriptIsIndexedAndIntegrityMatchesContent() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("search", "2026-11-03T08:00:00"), transcript: "Встреча о card fees")
         try database.writer.write { db in
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH '\"встреч\"*'"), 1)
@@ -14,11 +14,11 @@ import GRDB
 }
 
 extension SearchDatabaseTests {
-    private func integrity(_ database: MeetDatabase) throws {
+    private func integrity(_ database: AppDatabase) throws {
         try database.writer.write { try $0.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES('integrity-check', 1)") }
     }
     func testPrefixANDReservedWordsPunctuationDiacriticsAndHighlights() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let first = try XCTUnwrap(database.save(recording: syntheticRecord("one", "2026-11-03T08:00:00", title: "Встреча Card fees"), transcript: "Обсудили встречи и card fees. AND OR NOT NEAR café"))
         let second = try XCTUnwrap(database.save(recording: syntheticRecord("two", "2026-11-03T08:00:00", title: "Встречи Cards"), transcript: "Результат встреч и fees"))
         _ = try database.save(recording: syntheticRecord("three", "2026-11-03T08:00:00", title: "Встреч"), transcript: "Other text")
@@ -37,8 +37,8 @@ extension SearchDatabaseTests {
         try integrity(database)
     }
     func testRawUpsertUpdateDeleteRollbackRebuildAndResetKeepIndexConsistent() async throws {
-        let database = try MeetDatabase(url: nil)
-        let id = MeetDatabase.noteID(for: "remote").uuidString
+        let database = try AppDatabase(url: nil)
+        let id = AppDatabase.noteID(for: "remote").uuidString
         try await database.writer.write { db in
             try db.execute(sql: "INSERT INTO notes (id, plaudID, title, transcript) VALUES (?, 'remote', 'Before', 'searchable') ON CONFLICT(id) DO UPDATE SET title=excluded.title, transcript=excluded.transcript", arguments: [id])
         }
@@ -79,21 +79,21 @@ extension SearchDatabaseTests {
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v1-notes")
-            try writer.write { try $0.execute(sql: "INSERT INTO notes (id, plaudID, title, transcript) VALUES (?, 'legacy', 'Synthetic', 'existing transcript')", arguments: [MeetDatabase.noteID(for: "legacy").uuidString]) }
+            try AppDatabase.migrator.migrate(writer, upTo: "v1-notes")
+            try writer.write { try $0.execute(sql: "INSERT INTO notes (id, plaudID, title, transcript) VALUES (?, 'legacy', 'Synthetic', 'existing transcript')", arguments: [AppDatabase.noteID(for: "legacy").uuidString]) }
         }
-        let reopened = try MeetDatabase(url: url)
-        XCTAssertEqual(try reopened.search("exist").map(\.id), [MeetDatabase.noteID(for: "legacy")])
+        let reopened = try AppDatabase(url: url)
+        XCTAssertEqual(try reopened.search("exist").map(\.id), [AppDatabase.noteID(for: "legacy")])
         try integrity(reopened)
     }
     func testAll300ResultsAreReturnedInRankOrder() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         for index in 0..<300 {
             _ = try database.save(recording: syntheticRecord("rank-\(index)", "2026-11-03T08:00:00", title: "Common"), transcript: index == 299 ? "needle needle needle" : "needle other other")
         }
         let results = try database.search("needle")
         XCTAssertEqual(results.count, 300)
-        XCTAssertEqual(results.first?.id, MeetDatabase.noteID(for: "rank-299"))
+        XCTAssertEqual(results.first?.id, AppDatabase.noteID(for: "rank-299"))
         try integrity(database)
     }
 }

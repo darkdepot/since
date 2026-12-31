@@ -1,5 +1,5 @@
 import Foundation
-import WhisprCore
+import SinceCore
 
 /// Probe WAVs are mono PCM16. Both writers use the same absolute 24 kHz grid.
 /// Missing time is padded for playback and counted separately from digital silence.

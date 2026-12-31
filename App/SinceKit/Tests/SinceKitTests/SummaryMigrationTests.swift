@@ -1,9 +1,9 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 // Independent wire/schema expectation; never derive this from the migrator.
-let expectedLatestMeetMigrationID = "v34-sync-items"
+let expectedLatestAppMigrationID = "v34-sync-items"
 let recordingEditAdditions = Set([
     "recordingEditLocks", "recordingEdits", "recordingSummaries", "recordingPieces", "recordingErasures",
     "promiseQuoteSources", "promiseQuoteSources_recording",
@@ -29,24 +29,24 @@ final class SummaryMigrationTests: XCTestCase {
         let id = UUID().uuidString
         let before: [Row] = try {
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v4-note-titles")
+            try AppDatabase.migrator.migrate(writer, upTo: "v4-note-titles")
             return try writer.write { db in
                 try db.execute(sql: "INSERT INTO notes(id,plaudID,title,transcript) VALUES (?, 'old-record', 'Title', 'migration transcript')", arguments: [id])
                 try db.execute(sql: "INSERT INTO noteTitles VALUES (?, 'Manual')", arguments: [id])
                 return try Self.existingState(db)
             }
         }()
-        let db = try MeetDatabase(url: url)
+        let db = try AppDatabase(url: url)
         try db.writer.write { database in
             XCTAssertEqual(try Self.existingState(database), before)
-            XCTAssertEqual(try String.fetchAll(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestMeetMigrationID])
+            XCTAssertEqual(try String.fetchAll(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestAppMigrationID])
             XCTAssertTrue(try Row.fetchAll(database, sql: "PRAGMA foreign_key_list(noteSummaries)").isEmpty)
             XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'migration'"), 1)
             try database.execute(sql: "INSERT INTO noteSummaries VALUES (?, 'old', 'old-time'); INSERT INTO noteSummaries VALUES (?, 'replacement', 'new-time');", arguments: [id, id])
             XCTAssertEqual(try String.fetchOne(database, sql: "SELECT body FROM noteSummaries"), "replacement")
             XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT count(*) FROM noteSummaries"), 1)
         }
-        let fresh = try MeetDatabase(url: nil)
+        let fresh = try AppDatabase(url: nil)
         XCTAssertTrue(try fresh.writer.read { try $0.tableExists("noteSummaries") })
     }
     private static func existingState(_ db: Database) throws -> [Row] {

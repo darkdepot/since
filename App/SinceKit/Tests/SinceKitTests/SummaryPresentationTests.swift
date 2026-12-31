@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryPresentationTests: XCTestCase {
     let id = UUID(uuidString: "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB")!
@@ -14,15 +14,15 @@ import XCTest
         XCTAssertEqual(SummaryPresentation.emptyDetail, "Ask your agent to summarize this meeting through MCP. The summary will appear here.")
     }
     func testInitialTabMatrixIncludesFutureOngoingRecordedAndExactEndBoundary() throws {
-        let recording = MeetNoteSummary(id: id, plaudID: "fixture", title: "Встреча Quarry", plaudTitle: "Встреча Quarry", manualTitle: nil,
-            start: MeetDatabase.timestamp(now.addingTimeInterval(-7200)), durationSeconds: 600, transcriptStatus: .ready)
-        let past = MeetMeeting(event: meetingEvent("past", now.addingTimeInterval(-7200)))
-        let future = MeetMeeting(event: meetingEvent("future", now.addingTimeInterval(7200)))
-        let ongoing = MeetMeeting(event: meetingEvent("ongoing", now.addingTimeInterval(-1800)))
-        let exactEnd = MeetMeeting(event: meetingEvent("boundary", now.addingTimeInterval(-3600)))
+        let recording = NoteRow(id: id, plaudID: "fixture", title: "Встреча Quarry", plaudTitle: "Встреча Quarry", manualTitle: nil,
+            start: AppDatabase.timestamp(now.addingTimeInterval(-7200)), durationSeconds: 600, transcriptStatus: .ready)
+        let past = CalendarMeeting(event: meetingEvent("past", now.addingTimeInterval(-7200)))
+        let future = CalendarMeeting(event: meetingEvent("future", now.addingTimeInterval(7200)))
+        let ongoing = CalendarMeeting(event: meetingEvent("ongoing", now.addingTimeInterval(-1800)))
+        let exactEnd = CalendarMeeting(event: meetingEvent("boundary", now.addingTimeInterval(-3600)))
         XCTAssertEqual(exactEnd.endDate, now)
         for (meeting, record, body, enabled, expected) in [
-            (past, Optional<MeetNoteSummary>.none, Optional("Summary"), false, NoteTab.summary),
+            (past, Optional<NoteRow>.none, Optional("Summary"), false, NoteTab.summary),
             (past, nil, nil, false, .transcript), (past, nil, " \n\t", false, .transcript),
             (future, nil, "Summary", false, .transcript), (future, nil, "Summary", true, .notes),
             (ongoing, nil, "Summary", false, .transcript), (ongoing, nil, nil, true, .notes),
@@ -41,9 +41,9 @@ import XCTest
         XCTAssertEqual(SummaryPresentation.prompt(title: "Встреча Quarry", date: "2026-10-28", id: id), expected)
     }
     func testSignatureUsesWrittenTimeAppZoneAndYearOnlyOutsideCurrentLocalYear() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let zone = try XCTUnwrap(TimeZone(identifier: "Etc/GMT-8"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: zone, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now), timeZone: zone, now: { self.now })
         XCTAssertEqual(model.summarySignature(summary("S")), "Written by your agent via MCP · Oct 28, 15:12")
         XCTAssertEqual(model.summarySignature(.init(id: id, body: "S", writtenAt: "2025-10-28T07:12:00.000Z")), "Written by your agent via MCP · Oct 28, 2025, 15:12")
         let la = try XCTUnwrap(TimeZone(identifier: "America/Los_Angeles"))

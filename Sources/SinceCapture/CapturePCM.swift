@@ -1,5 +1,5 @@
 import Foundation
-import WhisprCore
+import SinceCore
 
 /// Renders both probe WAVs and meeting parts on the same absolute sample grid.
 /// Each consumer owns its presentation queue and reads only its own HAL ring.

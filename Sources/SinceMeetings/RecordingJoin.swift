@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 extension StoredRecording {
     /// A partial track can have a known loss beyond its last confirmed sample.

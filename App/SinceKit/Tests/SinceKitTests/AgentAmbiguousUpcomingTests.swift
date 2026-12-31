@@ -1,11 +1,11 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentAmbiguousUpcomingTests: XCTestCase {
     func testUnrenamedCandidatesKeepTheirSourceTitlesAndManualTitleStillWins() async throws {
         let now = calendarDate("2026-11-11T12:00:00Z")
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("candidate-own-title", now.addingTimeInterval(-1800), title: "Shared calendar title")
         let first = try XCTUnwrap(db.save(recording: PlaudRecording(id: "source-first", name: "Morning discussion", start: event.start, duration: 600), transcript: "First text"))
         let second = try XCTUnwrap(db.save(recording: PlaudRecording(id: "source-second", name: "Follow-up recording", start: event.start.addingTimeInterval(600), duration: 600), transcript: "Second text"))
@@ -32,7 +32,7 @@ import GRDB
 
     func testAmbiguousUpcomingKeepsCalendarRowAndCandidatesWithoutBreakingOtherEventsOrAllowingCalendarWrites() async throws {
         let now = calendarDate("2026-11-11T12:00:00Z")
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let shared = meetingEvent("two-recordings", now.addingTimeInterval(-1800), title: "Shared meeting")
         let normal = meetingEvent("one-recording", now.addingTimeInterval(3600))
         let absent = meetingEvent("not-in-database", now.addingTimeInterval(7200))
@@ -92,7 +92,7 @@ import GRDB
         let lease = try AgentInstanceLock(directory: directory)
         let socket = try AgentSocketServer(lease: lease) { try await service.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, now: { now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { now }, timeZone: .gmt, socketDirectory: directory)
         func call(_ name: String, _ args: [String: Any]) async throws -> [String: Any] {
             try await Task.detached { try server.call(name, args) }.value
         }
@@ -109,7 +109,7 @@ import GRDB
         do {
             _ = try await call("get_meeting", ["meeting": shared.meetingID.uuidString])
             XCTFail("Calendar id selected one of two linked recordings")
-        } catch MeetReadError.ambiguous(let cards) {
+        } catch CardReadError.ambiguous(let cards) {
             XCTAssertEqual(Set(cards.map(\.id)), [first.id, second.id])
         }
         do {

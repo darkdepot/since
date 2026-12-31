@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 final class MeetingsSync295PlacementTests: XCTestCase {
     func testSyncIsWiredOnlyIntoMeetingsHeaderAndUsesTheExistingModelAction() throws {
@@ -25,29 +25,29 @@ final class MeetingsSync295PlacementTests: XCTestCase {
 }
 
 @MainActor final class MeetingsSync295Tests: XCTestCase {
-    private func model(_ source: any PlaudSource, now: Date = Date()) throws -> MeetModel {
-        MeetModel(source: source, database: try MeetDatabase(url: nil),
+    private func model(_ source: any PlaudSource, now: Date = Date()) throws -> AppModel {
+        AppModel(source: source, database: try AppDatabase(url: nil),
             preferences: MemoryFeedPreferences(now.addingTimeInterval(-86400)), now: { now })
     }
 
     func testNeverSyncedButtonHasOnlySyncNowAndNoError() throws {
-        let button = MeetMeetingsSyncButton(model: try model(ImportSource([[]])))
+        let button = DSMeetingsSyncButton(model: try model(ImportSource([[]])))
         XCTAssertEqual(button.tooltip, "Sync now")
         XCTAssertEqual(button.accessibilityLabel, "Sync now")
         XCTAssertEqual(button.accessibilityValue, "")
         XCTAssertFalse(button.hasError)
-        XCTAssertEqual(MeetIcon.refreshCw.rawValue, "lucide-refresh-cw")
-        XCTAssertNotNil(MeetIcon.bundle.image(forResource: NSImage.Name(MeetIcon.refreshCw.rawValue)))
+        XCTAssertEqual(DSIcon.refreshCw.rawValue, "lucide-refresh-cw")
+        XCTAssertNotNil(DSIcon.bundle.image(forResource: NSImage.Name(DSIcon.refreshCw.rawValue)))
     }
 
     func testSyncFitsHeaderWithMatchingGuttersInBothThemes() throws {
         let model = try model(ImportSource([[]]))
         for scheme in [ColorScheme.light, .dark] {
             var frames: [String: CGRect] = [:]
-            let view = MeetMeetingsToolbar(model: model).frame(width: 600)
+            let view = DSMeetingsToolbar(model: model).frame(width: 600)
                 .environment(\.colorScheme, scheme)
-                .environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -58,9 +58,9 @@ final class MeetingsSync295PlacementTests: XCTestCase {
             let title = try XCTUnwrap(frames["meetings-title"])
             let button = try XCTUnwrap(frames["meetings-sync"])
             // One bar for every section; content from 16, trailing controls 12 from the edge.
-            XCTAssertEqual(title.minX - toolbar.minX, MeetSpace.s200)
-            XCTAssertEqual(toolbar.maxX - button.maxX, MeetSpace.s150)
-            XCTAssertEqual(button.height, MeetSize.controlXs)
+            XCTAssertEqual(title.minX - toolbar.minX, DSSpace.s200)
+            XCTAssertEqual(toolbar.maxX - button.maxX, DSSpace.s150)
+            XCTAssertEqual(button.height, DSSize.controlXs)
             XCTAssertEqual(button.midY, toolbar.midY)
             XCTAssertTrue(toolbar.contains(button))
         }
@@ -69,7 +69,7 @@ final class MeetingsSync295PlacementTests: XCTestCase {
     func testSharedManualSyncPreventsQueuedAndBusyDuplicatesAndStopsBusyStateOnCompletion() async throws {
         let source = HeldSync295Source()
         let model = try model(source)
-        let button = MeetMeetingsSyncButton(model: model)
+        let button = DSMeetingsSyncButton(model: model)
         model.syncNow()
         model.syncNow() // The pending Task is guarded even before busy becomes true.
         await waitUntil { model.busy }
@@ -88,7 +88,7 @@ final class MeetingsSync295PlacementTests: XCTestCase {
         let source = ImportSource([[]])
         let date = Date().addingTimeInterval(-300)
         let model = try model(source, now: date)
-        let button = MeetMeetingsSyncButton(model: model)
+        let button = DSMeetingsSyncButton(model: model)
         await model.sync(manual: true)
         XCTAssertEqual(model.lastSync, date)
         XCTAssertEqual(button.tooltip, "Sync now\nLast synced 5m ago")
@@ -98,7 +98,7 @@ final class MeetingsSync295PlacementTests: XCTestCase {
         XCTAssertEqual(button.tooltip, "Sync now\n\(PlaudError.network.localizedDescription)")
         XCTAssertEqual(button.accessibilityLabel, "Sync now", "Failure must preserve the specified action label")
         XCTAssertEqual(button.accessibilityValue, "Sync failed: \(PlaudError.network.localizedDescription)")
-        XCTAssertEqual(MeetConnectionStatus.failed.color, .statusError)
+        XCTAssertEqual(DSConnectionStatus.failed.color, .statusError)
         await source.setFailure(nil)
         await model.sync(manual: true)
         XCTAssertFalse(button.hasError)
@@ -110,7 +110,7 @@ final class MeetingsSync295PlacementTests: XCTestCase {
     func testMountedHeaderButtonHasButtonRoleAndPressRunsSharedSync() async throws {
         let source = HeldSync295Source()
         let model = try model(source)
-        let host = NSHostingView(rootView: MeetMeetingsToolbar(model: model).frame(width: 600))
+        let host = NSHostingView(rootView: DSMeetingsToolbar(model: model).frame(width: 600))
         host.frame = CGRect(x: 0, y: 0, width: 600, height: 40)
         host.layoutSubtreeIfNeeded()
         guard let button = accessible(host, label: "Sync now") else {

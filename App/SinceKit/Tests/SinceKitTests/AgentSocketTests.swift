@@ -1,13 +1,13 @@
 import XCTest
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 final class AgentSocketTests: XCTestCase {
     func testProductionAndDevChannelsCanHoldIndependentLocksAndSockets() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("d-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: root) }
-        let production = root.appendingPathComponent(MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").lastPathComponent)
-        let dev = root.appendingPathComponent(MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev").lastPathComponent)
+        let production = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").lastPathComponent)
+        let dev = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev").lastPathComponent)
         let productionLease = try AgentInstanceLock(directory: production)
         let devLease = try AgentInstanceLock(directory: dev)
         let productionServer = try AgentSocketServer(lease: productionLease) { _ in ["ok": true, "app": "Meet"] }
@@ -29,7 +29,7 @@ final class AgentSocketTests: XCTestCase {
         let client = AgentSocketClient(directory: directory)
         let ping = try client.request(["operation": "ping"])
         XCTAssertEqual(ping["protocol"] as? Int, AgentChannel.version)
-        XCTAssertEqual(ping["migration"] as? String, expectedLatestMeetMigrationID)
+        XCTAssertEqual(ping["migration"] as? String, expectedLatestAppMigrationID)
         let fm = FileManager.default
         XCTAssertEqual((try fm.attributesOfItem(atPath: directory.path)[.posixPermissions] as? NSNumber)?.intValue, 0o700)
         XCTAssertEqual((try fm.attributesOfItem(atPath: directory.appendingPathComponent("agent.sock").path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
@@ -76,7 +76,7 @@ extension AgentSocketTests {
         }
         do {
             let lease = try AgentInstanceLock(directory: directory)
-            let db = try MeetDatabase(url: directory.appendingPathComponent("test.sqlite"), instanceLock: lease)
+            let db = try AppDatabase(url: directory.appendingPathComponent("test.sqlite"), instanceLock: lease)
             _ = try db.save(recording: PlaudRecording(id: name, name: name, start: Date(), duration: 1), transcript: nil)
             let server = try AgentSocketServer(lease: lease) { _ in AgentChannel.pingResponse }
             // Atomic: the parent never reads a created but still empty result.
@@ -123,7 +123,7 @@ extension AgentSocketTests {
         // Another failed lease must not unlink the winner's live socket.
         XCTAssertThrowsError(try AgentInstanceLock(directory: directory))
         XCTAssertEqual(try client.request(["operation": "ping"])["protocol"] as? Int, AgentChannel.version)
-        let db = try MeetDatabase(readOnlyAt: directory.appendingPathComponent("test.sqlite"))
+        let db = try AppDatabase(readOnlyAt: directory.appendingPathComponent("test.sqlite"))
         XCTAssertEqual(try db.notes().count, 1)
         let winner = try XCTUnwrap(results.firstIndex(of: "owner"))
         children[winner].terminate(); children[winner].waitUntilExit()
@@ -143,7 +143,7 @@ extension AgentSocketTests {
         let server = try AgentSocketServer(lease: lease) { request in
             let op = request["operation"] as? String ?? ""
             operations.add(op)
-            if op == "ping" { return ["ok": true, "protocol": operations.value.count == 1 ? 999 : AgentChannel.version, "migration": operations.value.count == 1 ? MeetDatabase.latestMigration : "future"] }
+            if op == "ping" { return ["ok": true, "protocol": operations.value.count == 1 ? 999 : AgentChannel.version, "migration": operations.value.count == 1 ? AppDatabase.latestMigration : "future"] }
             XCTFail("Write sent before version check")
             return ["ok": true]
         }

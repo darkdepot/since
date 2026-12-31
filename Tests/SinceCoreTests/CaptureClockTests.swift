@@ -1,5 +1,5 @@
 import Testing
-import WhisprCore
+import SinceCore
 
 @Test func tracksShareOriginAndPreserveMissingTime() throws {
     let clock = try CaptureClock(startUS: 50_000)

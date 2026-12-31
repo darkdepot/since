@@ -16,8 +16,8 @@ import AppKit
     }
     /// The last failed reconcile, until one succeeds (survives a relaunch).
     public var reconcileFailure: SyncFailure? {
-        get { defaults.meetDecoded(SyncFailure.self, forKey: "meetReconcileFailure") }
-        set { defaults.meetEncode(newValue, forKey: "meetReconcileFailure") }
+        get { defaults.defaultsDecoded(SyncFailure.self, forKey: "meetReconcileFailure") }
+        set { defaults.defaultsEncode(newValue, forKey: "meetReconcileFailure") }
     }
     public func isEnabled(_ id: String) -> Bool { !disabledIDs.contains(id) }
     public func setEnabled(_ enabled: Bool, id: String) {
@@ -73,7 +73,7 @@ public enum CalendarHomeState: Equatable {
 @MainActor @Observable public final class CalendarModel {
     public private(set) var access: CalendarAccess = .notDetermined
     public private(set) var loaded = false
-    public private(set) var calendars: [MeetCalendar] = []
+    public private(set) var calendars: [SourceCalendar] = []
     public private(set) var days: [UpcomingDay] = []
     public private(set) var error: String?
     public private(set) var requesting = false
@@ -85,7 +85,7 @@ public enum CalendarHomeState: Equatable {
     public private(set) var displayNow: Date
     public private(set) var timeZone: TimeZone
     public private(set) var displayTimeZone: TimeZone
-    public private(set) var timeFormat: MeetTimeFormat = .twentyFourHour
+    public private(set) var timeFormat: TimeFormat = .twentyFourHour
     @ObservationIgnored private var displayZoneIdentifier = ""
     @ObservationIgnored private var timeSettingsSubscription: AnyCancellable?
     /// Enabled calendars, 14 days from today (People «Next» reads it; Coming up shows two days).
@@ -121,8 +121,8 @@ public enum CalendarHomeState: Equatable {
     }
     /// Live events by card id: the feed and People look one up per row.
     private var liveByID: [UUID: CalendarEvent] = [:]
-    func liveMeeting(_ id: UUID) -> MeetMeeting? {
-        liveByID[id].map(MeetMeeting.init(event:))
+    func liveMeeting(_ id: UUID) -> CalendarMeeting? {
+        liveByID[id].map(CalendarMeeting.init(event:))
     }
     private func projectTitles() {
         let next = liveDays.map { day in
@@ -310,7 +310,7 @@ public enum CalendarHomeState: Equatable {
 }
 
 extension CalendarModel {
-    func handledReminder(for meeting: MeetMeeting) {
+    func handledReminder(for meeting: CalendarMeeting) {
         guard handledUntil[meeting.id] == nil else { return }
         handledUntil[meeting.id] = meeting.date.addingTimeInterval(Self.reminderLifetime)
         updateReminders()
@@ -356,16 +356,16 @@ extension CalendarModel {
     /// Live EventKit read, independent of the two-day home projection. No snapshot
     /// is written to the database and calendar settings stay on MainActor.
     public func upcoming(from: Date? = nil, to: Date? = nil, days: Int = 7) async throws -> [CalendarEvent] {
-        guard (1...30).contains(days) else { throw MeetReadError.invalid("The upcoming window is 1 to 30 days.") }
+        guard (1...30).contains(days) else { throw CardReadError.invalid("The upcoming window is 1 to 30 days.") }
         let now = clock.now
         let start = max(from ?? now, now)
         let maximum = now.addingTimeInterval(30 * 86400)
         let end = to ?? now.addingTimeInterval(Double(days) * 86400)
-        guard start < end, end <= maximum else { throw MeetReadError.invalid("Upcoming meetings are read from now up to 30 days ahead: the window must end after now and within 30 days.") }
-        guard await source.accessStatus() == .fullAccess else { throw MeetReadError.invalid("Since has no access to Calendar. The owner can allow it in System Settings › Privacy & Security › Calendars.") }
+        guard start < end, end <= maximum else { throw CardReadError.invalid("Upcoming meetings are read from now up to 30 days ahead: the window must end after now and within 30 days.") }
+        guard await source.accessStatus() == .fullAccess else { throw CardReadError.invalid("Since has no access to Calendar. The owner can allow it in System Settings › Privacy & Security › Calendars.") }
         let ids = Set(try await source.calendars().map(\.id)).subtracting(preferences.disabledIDs)
         let events = try await source.events(in: DateInterval(start: start, end: end), calendarIDs: ids)
-        guard await source.accessStatus() == .fullAccess else { throw MeetReadError.invalid("Since has no access to Calendar. The owner can allow it in System Settings › Privacy & Security › Calendars.") }
+        guard await source.accessStatus() == .fullAccess else { throw CardReadError.invalid("Since has no access to Calendar. The owner can allow it in System Settings › Privacy & Security › Calendars.") }
         let enabled = Set(try await source.calendars().map(\.id)).intersection(ids).subtracting(preferences.disabledIDs)
         var seen = Set<CalendarEvent.Identity>()
         return events.sorted { $0.calendarID < $1.calendarID }.filter {

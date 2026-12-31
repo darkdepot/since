@@ -4,7 +4,7 @@ import Foundation
 private struct PreviewCalendarSource: CalendarSource {
     func accessStatus() async -> CalendarAccess { .notDetermined }
     func requestAccess() async throws {}
-    func calendars() async throws -> [MeetCalendar] { [] }
+    func calendars() async throws -> [SourceCalendar] { [] }
     func events(in interval: DateInterval, calendarIDs: Set<String>) async throws -> [CalendarEvent] { [] }
     func calendarItems(withExternalIdentifier identifier: String) async throws -> [CalendarEvent] { [] }
     func changes() async -> AsyncStream<Void> { AsyncStream { $0.finish() } }

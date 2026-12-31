@@ -3,11 +3,11 @@ import SwiftUI
 import AppKit
 import CryptoKit
 import CoreText
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class ComponentRenderTests: XCTestCase {
     func testEveryComponentStateRendersNonemptyAtApprovedSizeInBothThemes() throws {
-        let samples = MeetComponentSamples.all
+        let samples = DSComponentSamples.all
         let required = Set(["Menu Button", "Button", "Toggle", "Tab", "Tabs", "Avatar", "Tile", "Sidebar Item", "Section Header", "Settings Nav Item", "Note Row", "Group Label", "Status Indicator", "Progress Bar", "Spinner", "Empty State", "Settings Card", "Traffic Lights", "Window Top Bar", "Toolbar Controls", "Note Header", "Note Sidebar", "Transcript Utterance", "Popover", "Date Field", "Date Range Picker", "Search Input", "Search Result", "Search Footer", "Keycap", "Search Count", "Error Banner", "Calendar Bar", "Coming Up", "Calendar Settings Row", "Segmented Control", "Alert Card", "Select Value", "Calendar Setup Row", "Avatar Stack", "Option", "Meeting Picker", "Links", "Documents"])
         XCTAssertEqual(Set(samples.map(\.family)), required)
         XCTAssertEqual(Set(samples.map(\.id)).count, samples.count)
@@ -36,7 +36,7 @@ import CoreText
         }
     }
     func testButtonStatesAndDateFieldStatesProduceDistinctImagesIncludingFocusRing() throws {
-        let samples = MeetComponentSamples.all
+        let samples = DSComponentSamples.all
         for scheme in [ColorScheme.light, .dark] {
             let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
             try withAppearance(appearance) {
@@ -65,12 +65,12 @@ import CoreText
         }
     }
     func testTimecodeInterUsesEqualAdvanceForDifferentDigits() throws {
-        for style in MeetType.allCases {
-            let bitmap = try render(Text("Meet").meetText(style))
+        for style in DSType.allCases {
+            let bitmap = try render(Text("Meet").dsText(style))
             XCTAssertEqual(bitmap.pixelsHigh, Int(style.lineHeight), style.rawValue)
         }
-        let ones = try render(Text("11:11").meetText(.captionTabular))
-        let zeros = try render(Text("00:00").meetText(.captionTabular))
+        let ones = try render(Text("11:11").dsText(.captionTabular))
+        let zeros = try render(Text("00:00").dsText(.captionTabular))
         XCTAssertEqual(ones.pixelsWide, zeros.pixelsWide)
         XCTAssertEqual(ones.pixelsHigh, 18)
     }
@@ -78,7 +78,7 @@ import CoreText
         let text = "Hamburgefontsiv 0123456789"
         var widths = Set<Int>()
         for weight: CGFloat in [400, 510, 590] {
-            let font = MeetTypography.font(size: 15, weight: weight)
+            let font = DSTypography.font(size: 15, weight: weight)
             let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [NSAttributedString.Key(kCTFontAttributeName as String): font]))
             let expected = CTLineGetTypographicBounds(line, nil, nil, nil)
             let bitmap = try render(Text(text).font(Font(font)))
@@ -91,9 +91,9 @@ import CoreText
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
         try withAppearance(appearance) {
         var positions: [(Int, Int)] = []
-        for state in [MeetControlState.normal, .hover, .focus] {
-            let bitmap = try render(MeetNoteRow(title: "A stable title", time: "16:29")
-                .environment(\.meetPreviewState, state).frame(width: 640).padding(16).environment(\.colorScheme, .dark))
+        for state in [DSControlState.normal, .hover, .focus] {
+            let bitmap = try render(DSNoteRow(title: "A stable title", time: "16:29")
+                .environment(\.dsPreviewState, state).frame(width: 640).padding(16).environment(\.colorScheme, .dark))
             func firstGlyphX(_ lower: Int, _ upper: Int) -> Int {
                 for x in lower..<upper { for y in 25..<60 {
                     if let c = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.5,
@@ -114,21 +114,21 @@ import CoreText
     func testOutlineIconsUseBodyColorAndDisabledSidebarIgnoresHover() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
-                for state in [MeetControlState.normal, .disabled] {
-                    let icon = try render(MeetButton(size: .md, icon: .navBack, secondIcon: .navHome) {}
-                        .environment(\.meetPreviewState, state).environment(\.colorScheme, scheme))
-                    let expected = try render(HStack(spacing: MeetSpace.s075) {
-                        MeetIconView(icon: .navBack)
-                        MeetIconView(icon: .navHome)
-                    }.foregroundStyle((state == .disabled ? MeetColor.textDisabled : .textBody).color)
-                        .frame(height: 36).padding(.horizontal, MeetSpace.s150).environment(\.colorScheme, scheme))
+                for state in [DSControlState.normal, .disabled] {
+                    let icon = try render(DSButton(size: .md, icon: .navBack, secondIcon: .navHome) {}
+                        .environment(\.dsPreviewState, state).environment(\.colorScheme, scheme))
+                    let expected = try render(HStack(spacing: DSSpace.s075) {
+                        DSIconView(icon: .navBack)
+                        DSIconView(icon: .navHome)
+                    }.foregroundStyle((state == .disabled ? DSColor.textDisabled : .textBody).color)
+                        .frame(height: 36).padding(.horizontal, DSSpace.s150).environment(\.colorScheme, scheme))
                     // The central glyph region excludes the capsule's border.
                     XCTAssertTrue(pixelValues(icon, inset: 8) == pixelValues(expected, inset: 8), "Outline glyphs must use text/body, disabled text/disabled")
                 }
-                let normal = try render(MeetSidebarItem(title: "My notes", icon: .objectLock).disabled(true)
+                let normal = try render(DSSidebarItem(title: "My notes", icon: .objectLock).disabled(true)
                     .frame(width: 200).environment(\.colorScheme, scheme))
-                let hovered = try render(MeetSidebarItem(title: "My notes", icon: .objectLock).disabled(true)
-                    .environment(\.meetPreviewState, .hover).frame(width: 200).environment(\.colorScheme, scheme))
+                let hovered = try render(DSSidebarItem(title: "My notes", icon: .objectLock).disabled(true)
+                    .environment(\.dsPreviewState, .hover).frame(width: 200).environment(\.colorScheme, scheme))
                 XCTAssertEqual(pixelValues(normal), pixelValues(hovered), "Disabled sidebar must ignore hover")
             }
         }
@@ -141,17 +141,17 @@ import CoreText
                 let expectedHover = try hexColor(hoverHex, scheme: scheme)
                 let expectedSelected = try hexColor(selectedHex, scheme: scheme)
                 let expectedSidebar = try expectedColor(.bgSidebar, scheme: scheme)
-                var rendered: [MeetControlState: [Int]] = [:]
-                for state in [MeetControlState.normal, .hover, .active, .focus] {
-                    let settings = try render(MeetSidebarItem(title: "Settings", icon: .navSettings)
-                        .environment(\.meetPreviewState, state).frame(width: 200)
-                        .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                    let home = try render(MeetSidebarItem(title: "Home", icon: .navHome)
-                        .environment(\.meetPreviewState, state).frame(width: 200)
-                        .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                    let nav = try render(MeetSettingsNavItem(title: "Plaud", icon: .objectWaveform)
-                        .environment(\.meetPreviewState, state).frame(width: 200)
-                        .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                var rendered: [DSControlState: [Int]] = [:]
+                for state in [DSControlState.normal, .hover, .active, .focus] {
+                    let settings = try render(DSSidebarItem(title: "Settings", icon: .navSettings)
+                        .environment(\.dsPreviewState, state).frame(width: 200)
+                        .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                    let home = try render(DSSidebarItem(title: "Home", icon: .navHome)
+                        .environment(\.dsPreviewState, state).frame(width: 200)
+                        .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                    let nav = try render(DSSettingsNavItem(title: "Plaud", icon: .objectWaveform)
+                        .environment(\.dsPreviewState, state).frame(width: 200)
+                        .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                     let fill = try color(settings, x: 190, y: 14)
                     rendered[state] = fill
                     XCTAssertEqual(fill, try color(home, x: 190, y: 14))
@@ -168,40 +168,40 @@ import CoreText
                 XCTAssertNotEqual(rendered[.active], rendered[.normal], "Selected fill must differ from normal in \(scheme)")
 
                 // Selected rows keep the selected fill when hovered.
-                let selectedHoveredSidebar = try render(MeetSidebarItem(title: "Home", icon: .navHome, active: true)
-                    .environment(\.meetPreviewState, .hover).frame(width: 200)
-                    .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                let selectedHoveredSettings = try render(MeetSettingsNavItem(title: "Plaud", icon: .objectWaveform, active: true)
-                    .environment(\.meetPreviewState, .hover).frame(width: 200)
-                    .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                let selectedHoveredSidebar = try render(DSSidebarItem(title: "Home", icon: .navHome, active: true)
+                    .environment(\.dsPreviewState, .hover).frame(width: 200)
+                    .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                let selectedHoveredSettings = try render(DSSettingsNavItem(title: "Plaud", icon: .objectWaveform, active: true)
+                    .environment(\.dsPreviewState, .hover).frame(width: 200)
+                    .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                 XCTAssertEqual(try color(selectedHoveredSidebar, x: 190, y: 14), expectedSelected)
                 XCTAssertEqual(try color(selectedHoveredSettings, x: 190, y: 17), expectedSelected)
 
                 // Sync issue row uses sidebarHover on hover and stays clear when normal.
-                let syncNormal = try render(MeetSyncIssueItem(issue: .plaud, action: {})
-                    .environment(\.meetPreviewState, .normal).frame(width: 200)
-                    .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                let syncHovered = try render(MeetSyncIssueItem(issue: .plaud, action: {})
-                    .environment(\.meetPreviewState, .hover).frame(width: 200)
-                    .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                let syncNormal = try render(DSSyncIssueItem(issue: .plaud, action: {})
+                    .environment(\.dsPreviewState, .normal).frame(width: 200)
+                    .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                let syncHovered = try render(DSSyncIssueItem(issue: .plaud, action: {})
+                    .environment(\.dsPreviewState, .hover).frame(width: 200)
+                    .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                 XCTAssertEqual(try color(syncNormal, x: 190, y: 14), expectedSidebar)
                 XCTAssertEqual(try color(syncHovered, x: 190, y: 14), expectedHover)
 
                 // Direct token swatches match contract hexes while bgNavActive/bgHover stay untouched.
-                let hoverToken = try render(Rectangle().fill(MeetColor.sidebarHover).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
-                let selectedToken = try render(Rectangle().fill(MeetColor.sidebarSelected).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
+                let hoverToken = try render(Rectangle().fill(DSColor.sidebarHover).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
+                let selectedToken = try render(Rectangle().fill(DSColor.sidebarSelected).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
                 XCTAssertEqual(try color(hoverToken, x: 4, y: 4), expectedHover)
                 XCTAssertEqual(try color(selectedToken, x: 4, y: 4), expectedSelected)
-                XCTAssertEqual(MeetColor.bgNavActive.hex(dark: scheme == .dark), scheme == .dark ? "#232325" : "#e1e1e2")
-                XCTAssertEqual(MeetColor.bgHover.hex(dark: scheme == .dark), scheme == .dark ? "#232325" : "#f3f3f3")
+                XCTAssertEqual(DSColor.bgNavActive.hex(dark: scheme == .dark), scheme == .dark ? "#232325" : "#e1e1e2")
+                XCTAssertEqual(DSColor.bgHover.hex(dark: scheme == .dark), scheme == .dark ? "#232325" : "#f3f3f3")
 
                 // Keep existing toggle knob verification.
                 for disabled in [false, true] {
-                    let toggle = try render(MeetToggle(label: "On", isOn: .constant(true))
-                        .environment(\.meetPreviewState, disabled ? .disabled : .normal).environment(\.colorScheme, scheme))
+                    let toggle = try render(DSToggle(label: "On", isOn: .constant(true))
+                        .environment(\.dsPreviewState, disabled ? .disabled : .normal).environment(\.colorScheme, scheme))
                     let knob = try color(toggle, x: 24, y: 10)
                     let knobHex = "#ffffff"
-                    let swatch = try render(Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: knobHex)))
+                    let swatch = try render(Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: knobHex)))
                         .opacity(disabled ? 0.4 : 1).frame(width: 8, height: 8))
                     let expected = try color(swatch, x: 4, y: 4)
                     for channel in 0..<4 { XCTAssertEqual(Double(knob[channel]), Double(expected[channel]), accuracy: 1) }
@@ -215,52 +215,52 @@ import CoreText
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
                 let selectedHex = scheme == .dark ? "#2c2d2f" : "#d3d3d3"
                 let hoverHex = scheme == .dark ? "#232325" : "#e1e1e2"
-                let cases: [(active: Bool, state: MeetControlState, bgHex: String?, countRole: MeetColor)] = [
+                let cases: [(active: Bool, state: DSControlState, bgHex: String?, countRole: DSColor)] = [
                     (false, .normal, nil, .textSecondary),
                     (false, .hover, hoverHex, .textSecondary),
                     (true, .normal, selectedHex, .textPrimary),
                 ]
                 for entry in cases {
-                    let actual = try render(MeetSidebarItem(title: "Inbox", icon: .objectCalendar, lucide: "inbox", trailing: "12", active: entry.active)
-                        .environment(\.meetPreviewState, entry.state).frame(width: 200)
-                        .background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                    let expectedBg: Color = entry.bgHex.map { Color(nsColor: MeetColor.nsColor(hex: $0)) } ?? .clear
-                    let expected = try render(HStack(spacing: MeetSpace.s125) {
-                        MeetLucideIcon(name: "inbox").foregroundStyle((entry.active ? MeetColor.textPrimary : .textSecondary).color)
-                        Text("Inbox").meetText(.footnoteStrong).foregroundStyle((entry.active ? MeetColor.textPrimary : .textSecondary).color)
+                    let actual = try render(DSSidebarItem(title: "Inbox", icon: .objectCalendar, lucide: "inbox", trailing: "12", active: entry.active)
+                        .environment(\.dsPreviewState, entry.state).frame(width: 200)
+                        .background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                    let expectedBg: Color = entry.bgHex.map { Color(nsColor: DSColor.nsColor(hex: $0)) } ?? .clear
+                    let expected = try render(HStack(spacing: DSSpace.s125) {
+                        DSLucideIcon(name: "inbox").foregroundStyle((entry.active ? DSColor.textPrimary : .textSecondary).color)
+                        Text("Inbox").dsText(.footnoteStrong).foregroundStyle((entry.active ? DSColor.textPrimary : .textSecondary).color)
                             .lineLimit(1).truncationMode(.tail)
                         Spacer(minLength: 0)
-                        Text("12").meetText(.caption).monospacedDigit().foregroundStyle(entry.countRole.color)
-                    }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
-                        .background(expectedBg, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                        .frame(width: 200).background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                        Text("12").dsText(.caption).monospacedDigit().foregroundStyle(entry.countRole.color)
+                    }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
+                        .background(expectedBg, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                        .frame(width: 200).background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                     XCTAssertTrue(pixelValues(actual) == pixelValues(expected), "Trailing count mismatch for active=\(entry.active) state=\(entry.state) scheme=\(scheme)")
                     if entry.active {
-                        let secondaryCount = try render(HStack(spacing: MeetSpace.s125) {
-                            MeetLucideIcon(name: "inbox").foregroundStyle(MeetColor.textPrimary.color)
-                            Text("Inbox").meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+                        let secondaryCount = try render(HStack(spacing: DSSpace.s125) {
+                            DSLucideIcon(name: "inbox").foregroundStyle(DSColor.textPrimary.color)
+                            Text("Inbox").dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                                 .lineLimit(1).truncationMode(.tail)
                             Spacer(minLength: 0)
-                            Text("12").meetText(.caption).monospacedDigit().foregroundStyle(MeetColor.textSecondary.color)
-                        }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
-                            .background(expectedBg, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                            .frame(width: 200).background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                            Text("12").dsText(.caption).monospacedDigit().foregroundStyle(DSColor.textSecondary.color)
+                        }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
+                            .background(expectedBg, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                            .frame(width: 200).background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                         XCTAssertNotEqual(pixelValues(actual), pixelValues(secondaryCount), "Selected trailing count must not stay textSecondary in \(scheme)")
                     }
                 }
 
                 // Colored space glyph preserves its own color on an active sidebar row.
                 let space = SpaceRecord(id: UUID(), name: "Design", description: "", icon: "sparkles", color: "blue", context: "", position: 0, createdAt: "", updatedAt: "", resources: [])
-                let activeSpace = try render(MeetSidebarItem(title: space.name, icon: .objectCalendar, glyph: AnyView(MeetSpaceGlyph(space: space)), active: true)
-                    .frame(width: 200).background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
-                let expectedSpace = try render(HStack(spacing: MeetSpace.s125) {
-                    MeetSpaceGlyph(space: space)
-                    Text(space.name).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+                let activeSpace = try render(DSSidebarItem(title: space.name, icon: .objectCalendar, glyph: AnyView(DSSpaceGlyph(space: space)), active: true)
+                    .frame(width: 200).background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                let expectedSpace = try render(HStack(spacing: DSSpace.s125) {
+                    DSSpaceGlyph(space: space)
+                    Text(space.name).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                         .lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
-                    .background(MeetColor.sidebarSelected, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                    .frame(width: 200).background(MeetColor.bgSidebar.color).environment(\.colorScheme, scheme))
+                }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
+                    .background(DSColor.sidebarSelected, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                    .frame(width: 200).background(DSColor.bgSidebar.color).environment(\.colorScheme, scheme))
                 XCTAssertTrue(pixelValues(activeSpace) == pixelValues(expectedSpace), "Active space row must preserve colored glyph in \(scheme)")
             }
         }
@@ -269,10 +269,10 @@ import CoreText
     func testSidebarTextContrastMeetsAAInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
-                let textPrimary = try XCTUnwrap(NSColor(MeetColor.textPrimary.color).usingColorSpace(.sRGB))
-                let textSecondary = try XCTUnwrap(NSColor(MeetColor.textSecondary.color).usingColorSpace(.sRGB))
-                let sidebarSelected = try XCTUnwrap(NSColor(MeetColor.sidebarSelected).usingColorSpace(.sRGB))
-                let sidebarHover = try XCTUnwrap(NSColor(MeetColor.sidebarHover).usingColorSpace(.sRGB))
+                let textPrimary = try XCTUnwrap(NSColor(DSColor.textPrimary.color).usingColorSpace(.sRGB))
+                let textSecondary = try XCTUnwrap(NSColor(DSColor.textSecondary.color).usingColorSpace(.sRGB))
+                let sidebarSelected = try XCTUnwrap(NSColor(DSColor.sidebarSelected).usingColorSpace(.sRGB))
+                let sidebarHover = try XCTUnwrap(NSColor(DSColor.sidebarHover).usingColorSpace(.sRGB))
                 XCTAssertGreaterThanOrEqual(wcagContrast(textPrimary, sidebarSelected), 4.5, "textPrimary on sidebarSelected must be >= 4.5 in \(scheme)")
                 XCTAssertGreaterThanOrEqual(wcagContrast(textSecondary, sidebarHover), 4.5, "textSecondary on sidebarHover must be >= 4.5 in \(scheme)")
             }
@@ -287,7 +287,7 @@ import CoreText
                 // Page, card, menu and picker; links never sit in a menu. Labels on the primary (also the selected day),
                 // its hover and the red button. A hint on the row under the pointer and on the selected tab («Promises 4»):
                 // dark bg/active is 3.58 with the palette value; 3.4–4.2 is accepted there.
-                let pairs: [(MeetColor, MeetColor, Double)] = [
+                let pairs: [(DSColor, DSColor, Double)] = [
                     (.textTertiary, .bgMain, 4.5), (.textTertiary, .bgSurface, 4.5), (.textTertiary, .glassSheet, dark ? 4.1 : 4.5),
                     (.textError, .bgMain, 4.5), (.textError, .bgSurface, 4.5), (.textError, .glassSheet, 4.5),
                     (.textAccent, .bgMain, 4.5), (.textAccent, .bgSurface, 4.5),
@@ -299,8 +299,8 @@ import CoreText
                     XCTAssertGreaterThanOrEqual(ratio, floor, "\(text.rawValue) on \(back.rawValue) in \(scheme)")
                 }
                 // The primary darkens on hover in both themes, at least as visibly as before.
-                let rest = NSColor(MeetColor.buttonPrimaryBg.color).usingColorSpace(.sRGB)!
-                let hover = NSColor(MeetColor.buttonPrimaryHover.color).usingColorSpace(.sRGB)!
+                let rest = NSColor(DSColor.buttonPrimaryBg.color).usingColorSpace(.sRGB)!
+                let hover = NSColor(DSColor.buttonPrimaryHover.color).usingColorSpace(.sRGB)!
                 XCTAssertGreaterThanOrEqual(wcagContrast(rest, hover), 1.15, "primary hover step in \(scheme)")
                 XCTAssertLessThan(hover.brightnessComponent, rest.brightnessComponent, "primary hover darkens in \(scheme)")
             }
@@ -308,35 +308,35 @@ import CoreText
     }
     // Disabled controls keep the muted text/disabled ink so they still read as unavailable.
     func testDisabledControlsKeepTheirOldInk() throws {
-        XCTAssertEqual(MeetColor.textDisabled.hex(dark: false), "#a0a0a2")
-        XCTAssertEqual(MeetColor.textDisabled.hex(dark: true), "#565759")
-        for variant in MeetButtonVariant.allCases {
-            XCTAssertEqual(MeetButtonStyle(variant: variant, size: .md).colors(.disabled).fg, .textDisabled, variant.rawValue)
+        XCTAssertEqual(DSColor.textDisabled.hex(dark: false), "#a0a0a2")
+        XCTAssertEqual(DSColor.textDisabled.hex(dark: true), "#565759")
+        for variant in DSButtonVariant.allCases {
+            XCTAssertEqual(DSButtonStyle(variant: variant, size: .md).colors(.disabled).fg, .textDisabled, variant.rawValue)
         }
-        let menuItem = MeetGlassMenuItem(id: "copy", title: "Copy transcript", icon: .copy, shortcut: "⇧⌘C", enabled: false) {}
+        let menuItem = DSGlassMenuItem(id: "copy", title: "Copy transcript", icon: .copy, shortcut: "⇧⌘C", enabled: false) {}
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
                 let ink = scheme == .dark ? "#565759" : "#a0a0a2"
                 let page = scheme == .dark ? "#121213" : "#f9f9fa"
-                for variant in MeetButtonVariant.allCases {
-                    try assertInk(MeetButton(title: "Create", variant: variant) {}.disabled(true), ink: ink, back: page, scheme: scheme, variant.rawValue)
+                for variant in DSButtonVariant.allCases {
+                    try assertInk(DSButton(title: "Create", variant: variant) {}.disabled(true), ink: ink, back: page, scheme: scheme, variant.rawValue)
                 }
                 // Plain-button controls: the system dims disabled content, so the reference is the old ink through the same dimming.
-                let old = Color(nsColor: MeetColor.nsColor(hex: ink))
-                try assertSameInk(MeetDateField(value: "Dec 1 – Dec 24").disabled(true),
-                                  plain(Text("Dec 1 – Dec 24").meetText(.footnote).foregroundStyle(old)), back: .bgHover, scheme: scheme, "date field")
-                try assertSameInk(MeetPromiseCommentSendButton(enabled: false) {},
-                                  plain(MeetIconView(icon: .arrowUp, size: MeetSize.iconSm).foregroundStyle(old)), back: .bgHover, scheme: scheme, "empty Send")
-                try assertSameInk(MeetIconButton(label: "Back", action: {}) { MeetIconView(icon: .navBack) }.disabled(true),
-                                  plain(MeetIconView(icon: .navBack).foregroundStyle(old)), back: .bgMain, scheme: scheme, "icon button")
-                try assertSameInk(MeetGlassMenuRow(item: menuItem) {}.frame(width: 240), columns: 540...,
-                                  plain(Text("⇧⌘C").meetText(.caption).foregroundStyle(old).opacity(MeetMotion.disabledOpacity)),
+                let old = Color(nsColor: DSColor.nsColor(hex: ink))
+                try assertSameInk(DSDateField(value: "Dec 1 – Dec 24").disabled(true),
+                                  plain(Text("Dec 1 – Dec 24").dsText(.footnote).foregroundStyle(old)), back: .bgHover, scheme: scheme, "date field")
+                try assertSameInk(DSPromiseCommentSendButton(enabled: false) {},
+                                  plain(DSIconView(icon: .arrowUp, size: DSSize.iconSm).foregroundStyle(old)), back: .bgHover, scheme: scheme, "empty Send")
+                try assertSameInk(DSIconButton(label: "Back", action: {}) { DSIconView(icon: .navBack) }.disabled(true),
+                                  plain(DSIconView(icon: .navBack).foregroundStyle(old)), back: .bgMain, scheme: scheme, "icon button")
+                try assertSameInk(DSGlassMenuRow(item: menuItem) {}.frame(width: 240), columns: 540...,
+                                  plain(Text("⇧⌘C").dsText(.caption).foregroundStyle(old).opacity(DSMotion.disabledOpacity)),
                                   back: .glassSheet, scheme: scheme, "menu shortcut")
-                try assertSameInk(MeetSidebarItem(title: "My notes", icon: .objectLock).disabled(true).frame(width: 200),
-                                  plain(MeetIconView(icon: .objectLock).foregroundStyle(old)), back: .bgSidebar, scheme: scheme, "sidebar glyph")
+                try assertSameInk(DSSidebarItem(title: "My notes", icon: .objectLock).disabled(true).frame(width: 200),
+                                  plain(DSIconView(icon: .objectLock).foregroundStyle(old)), back: .bgSidebar, scheme: scheme, "sidebar glyph")
                 try assertSameInk(TrimIconButton(lucide: "chevron-left", label: "Move back 1 second") {}.disabled(true),
-                                  plain(MeetLucideIcon(name: "chevron-left", size: MeetSize.iconSm).foregroundStyle(old)
-                                      .frame(width: MeetSize.controlXs, height: MeetSize.controlXs)),
+                                  plain(DSLucideIcon(name: "chevron-left", size: DSSize.iconSm).foregroundStyle(old)
+                                      .frame(width: DSSize.controlXs, height: DSSize.controlXs)),
                                   back: .bgSurface, scheme: scheme, "trim shift button")
             }
         }
@@ -353,21 +353,21 @@ import CoreText
     func testOverLimitCaptionUsesErrorTextColor() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
-                let page = try XCTUnwrap(MeetColor.bgMain.hex(dark: scheme == .dark))
-                func caption(_ count: Int) -> some View { MeetLimitCaption(count: count, limit: 200) }
-                try assertInk(caption(214), ink: try XCTUnwrap(MeetColor.textError.hex(dark: scheme == .dark)), back: page, scheme: scheme, "214/200")
-                try assertInk(caption(182), ink: try XCTUnwrap(MeetColor.textSecondary.hex(dark: scheme == .dark)), back: page, scheme: scheme, "182/200")
+                let page = try XCTUnwrap(DSColor.bgMain.hex(dark: scheme == .dark))
+                func caption(_ count: Int) -> some View { DSLimitCaption(count: count, limit: 200) }
+                try assertInk(caption(214), ink: try XCTUnwrap(DSColor.textError.hex(dark: scheme == .dark)), back: page, scheme: scheme, "214/200")
+                try assertInk(caption(182), ink: try XCTUnwrap(DSColor.textSecondary.hex(dark: scheme == .dark)), back: page, scheme: scheme, "182/200")
             }
         }
     }
     /// Every pixel lies between the background and `ink` (never past it), and the glyph reaches `ink` (3x, so stems are solid).
     private func assertInk<V: View>(_ view: V, ink: String, back: String, scheme: ColorScheme, _ name: String) throws {
-        let bitmap = try render(view.padding(4).background(Color(nsColor: MeetColor.nsColor(hex: back))).environment(\.colorScheme, scheme), scale: 3)
+        let bitmap = try render(view.padding(4).background(Color(nsColor: DSColor.nsColor(hex: back))).environment(\.colorScheme, scheme), scale: 3)
         try assertInk(bitmap, ink: ink, back: back, scheme: scheme, name)
     }
     private func plain(_ glyph: some View) -> some View { Button {} label: { glyph }.buttonStyle(.plain).disabled(true) }
     /// The subject's strongest glyph pixel matches the reference's (same renderer, background and dimming).
-    private func assertSameInk(_ subject: some View, columns: PartialRangeFrom<Int> = 0..., _ reference: some View, back: MeetColor,
+    private func assertSameInk(_ subject: some View, columns: PartialRangeFrom<Int> = 0..., _ reference: some View, back: DSColor,
                                scheme: ColorScheme, _ name: String) throws {
         func strongest(_ view: some View, columns: PartialRangeFrom<Int>) throws -> Double {
             let bitmap = try render(view.padding(4).background(back.color).environment(\.colorScheme, scheme), scale: 3)
@@ -400,9 +400,9 @@ import CoreText
     func testMenuButtonStatesAre36SquareAndFocusRingIsOutsideButtonInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
-                var images: [MeetControlState: NSBitmapImageRep] = [:]
-                for state in [MeetControlState.normal, .hover, .pressed, .focus, .disabled, .focusHover] {
-                    let button = MeetMenuButton(action: {}).environment(\.meetPreviewState, state).environment(\.colorScheme, scheme)
+                var images: [DSControlState: NSBitmapImageRep] = [:]
+                for state in [DSControlState.normal, .hover, .pressed, .focus, .disabled, .focusHover] {
+                    let button = DSMenuButton(action: {}).environment(\.dsPreviewState, state).environment(\.colorScheme, scheme)
                     let tight = try render(button)
                     XCTAssertEqual(tight.pixelsWide, 36)
                     XCTAssertEqual(tight.pixelsHigh, 36)
@@ -431,16 +431,16 @@ import CoreText
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
                 for forward in [false, true] {
-                    let actual = try render(MeetMonthButton(forward: forward, action: {}).environment(\.colorScheme, scheme))
-                    let expected = try render(MeetIconView(icon: .navBack, size: 14)
-                        .rotationEffect(.degrees(forward ? 180 : 0)).foregroundStyle(MeetColor.textSecondary.color)
+                    let actual = try render(DSMonthButton(forward: forward, action: {}).environment(\.colorScheme, scheme))
+                    let expected = try render(DSIconView(icon: .navBack, size: 14)
+                        .rotationEffect(.degrees(forward ? 180 : 0)).foregroundStyle(DSColor.textSecondary.color)
                         .frame(width: 32, height: 32).environment(\.colorScheme, scheme))
                     XCTAssertEqual(actual.pixelsWide, 32); XCTAssertEqual(actual.pixelsHigh, 32)
                     XCTAssertEqual(pixelValues(actual), pixelValues(expected))
                 }
-                let finder = try render(MeetButton(title: "View details", size: .md, icon: .objectFolder) {}
+                let finder = try render(DSButton(title: "View details", size: .md, icon: .objectFolder) {}
                     .environment(\.colorScheme, scheme))
-                let expected = try render(MeetIconView(icon: .objectFolder).foregroundStyle(MeetColor.textBody.color)
+                let expected = try render(DSIconView(icon: .objectFolder).foregroundStyle(DSColor.textBody.color)
                     .frame(width: 40, height: 36).environment(\.colorScheme, scheme))
                 // Crop only the leading icon, without title or capsule stroke.
                 for y in 10..<26 { for x in 12..<28 {
@@ -452,7 +452,7 @@ import CoreText
     func testPopoverSurfaceHasRoundedCornersStraightEdgesAndOnlyItsOwnBackdropInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
-                let bitmap = try render(MeetPopover(padded: false) { Color.clear.frame(width: 120, height: 80) }
+                let bitmap = try render(DSPopover(padded: false) { Color.clear.frame(width: 120, height: 80) }
                     .environment(\.colorScheme, scheme).padding(8))
                 XCTAssertEqual(bitmap.pixelsWide, 136); XCTAssertEqual(bitmap.pixelsHigh, 96)
                 XCTAssertEqual(try color(bitmap, x: 68, y: 48), try expectedColor(.glassSheet, scheme: scheme))
@@ -470,11 +470,11 @@ import CoreText
     func testMenuComponentDispatchesConfiguredActionWithoutWindowServer() throws {
         _ = NSApplication.shared // NSMenu dispatches its target action through NSApp; no window is needed.
         var performed = false
-        let actions = MeetActionsMenu(title: "View details") { performed = true }
+        let actions = DSActionsMenu(title: "View details") { performed = true }
         XCTAssertEqual(actions.menu.items.map(\.title), ["View details"])
         let item = try XCTUnwrap(actions.menu.items.first)
         XCTAssertTrue(item.target === actions)
-        XCTAssertEqual(item.action, #selector(MeetActionsMenu.performAction))
+        XCTAssertEqual(item.action, #selector(DSActionsMenu.performAction))
         actions.menu.performActionForItem(at: 0)
         XCTAssertTrue(performed)
     }
@@ -482,7 +482,7 @@ import CoreText
         guard ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] == "1" else {
             throw XCTSkip("needs WindowServer; run on host")
         }
-        let panel = MeetPopoverPanel()
+        let panel = DSPopoverPanel()
         defer { panel.close() }
         XCTAssertEqual(panel.styleMask, .borderless)
         XCTAssertFalse(panel.isOpaque)
@@ -492,7 +492,7 @@ import CoreText
         XCTAssertFalse(panel.canBecomeMain)
 
         _ = NSApplication.shared
-        let presenter = MeetPopoverPresenter()
+        let presenter = DSPopoverPresenter()
         var open = true
         let parent = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: .borderless, backing: .buffered, defer: true)
         parent.isReleasedWhenClosed = false
@@ -502,7 +502,7 @@ import CoreText
         container.addSubview(anchor)
         defer { presenter.close(); parent.close() }
         let binding = Binding(get: { open }, set: { open = $0 })
-        let content = AnyView(MeetPopover { Text("Choose a date range.") })
+        let content = AnyView(DSPopover { Text("Choose a date range.") })
         presenter.update(anchor: anchor, isPresented: binding, content: content)
         let shown = try XCTUnwrap(presenter.panel)
         XCTAssertTrue(shown.parent === parent)
@@ -546,11 +546,11 @@ import CoreText
         let popover = NSRect(x: 100, y: 100, width: 400, height: 300)
         let trigger = NSRect(x: 100, y: 420, width: 28, height: 28)
         for point in [NSPoint(x: 101, y: 101), NSPoint(x: 300, y: 250), NSPoint(x: 499, y: 399), NSPoint(x: 110, y: 430)] {
-            XCTAssertFalse(MeetPopoverDismissal.shouldDismiss(click: point, popover: popover, trigger: trigger))
+            XCTAssertFalse(DSPopoverDismissal.shouldDismiss(click: point, popover: popover, trigger: trigger))
         }
         for point in [NSPoint(x: 99, y: 250), NSPoint(x: 501, y: 250), NSPoint(x: 300, y: 99),
                       NSPoint(x: 300, y: 401), NSPoint(x: 110, y: 410), NSPoint(x: -500, y: -500)] {
-            XCTAssertTrue(MeetPopoverDismissal.shouldDismiss(click: point, popover: popover, trigger: trigger))
+            XCTAssertTrue(DSPopoverDismissal.shouldDismiss(click: point, popover: popover, trigger: trigger))
         }
     }
     func testDateRangeFieldRepeatedClickClosesOpenPopover() {
@@ -565,8 +565,8 @@ import CoreText
         XCTAssertTrue(open, "Date Range Picker can reopen after the repeated click")
     }
     func testPinnedToolbarSearchActionOpensSearch() throws {
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
-        let toolbar = MeetToolbarControls(toggleSidebar: {}, searchAction: model.openSearch)
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
+        let toolbar = DSToolbarControls(toggleSidebar: {}, searchAction: model.openSearch)
         XCTAssertFalse(model.searchPresented)
         toolbar.searchAction?()
         XCTAssertTrue(model.searchPresented)
@@ -574,10 +574,10 @@ import CoreText
         model.closeSearch()
         XCTAssertFalse(model.searchPresented)
     }
-    private func dateRangeField() -> MeetDateRangeField {
-        let calendar = MeetRangeCalendar.make(timeZone: .gmt)
+    private func dateRangeField() -> DSDateRangeField {
+        let calendar = DSRangeCalendar.make(timeZone: .gmt)
         let day = calendar.date(from: .init(year: 2026, month: 10, day: 19))!
-        return MeetDateRangeField(value: .constant(MeetDateRange(from: day, through: day, calendar: calendar)), calendar: calendar)
+        return DSDateRangeField(value: .constant(DSDateRange(from: day, through: day, calendar: calendar)), calendar: calendar)
     }
     private func opaquePixelsOutsideButton(_ bitmap: NSBitmapImageRep) -> Int {
         var count = 0
@@ -590,13 +590,13 @@ import CoreText
         let c = try XCTUnwrap(bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB))
         return [c.redComponent, c.greenComponent, c.blueComponent, c.alphaComponent].map { Int(($0 * 255).rounded()) }
     }
-    private func expectedColor(_ role: MeetColor, scheme: ColorScheme) throws -> [Int] {
+    private func expectedColor(_ role: DSColor, scheme: ColorScheme) throws -> [Int] {
         // Use the same renderer/color space as the subject, with an independent flat token swatch.
         let swatch = try render(Rectangle().fill(role.color).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
         return try color(swatch, x: 4, y: 4)
     }
     private func hexColor(_ hex: String, scheme: ColorScheme) throws -> [Int] {
-        let swatch = try render(Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: hex))).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
+        let swatch = try render(Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: hex))).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
         return try color(swatch, x: 4, y: 4)
     }
     private func wcagContrast(_ a: NSColor, _ b: NSColor) -> Double {

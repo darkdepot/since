@@ -1,5 +1,5 @@
 import Testing
-import WhisprCore
+import SinceCore
 
 @Test func denialWinsOverSamplesAndOnlyCodeOneMeansDenied() {
     for code: Int? in [nil, 0, 1, 2, 73] {

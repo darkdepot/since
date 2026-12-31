@@ -1,7 +1,7 @@
 import Foundation
 
 /// The data root can be isolated for probes without moving the Mac-wide recording lock.
-public struct LocalCallsDirectory: Sendable {
+public struct EngineDirectory: Sendable {
     public static let rootName = "LocalCalls"
     public static let probesName = "Probes"
 

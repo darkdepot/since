@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 final class NoteTextMigration275Tests: XCTestCase {
     // Explicit additive allowance; every pre-existing schema object and row must survive verbatim.
@@ -47,10 +47,10 @@ final class NoteTextMigration275Tests: XCTestCase {
         let url = root.appendingPathComponent("meet.sqlite")
         let before: (schema: [Row], tables: [String: [Row]]) = try {
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v8-note-profiles")
+            try AppDatabase.migrator.migrate(writer, upTo: "v8-note-profiles")
             try writer.write { db in
                 for index in 0..<96 {
-                    let id = MeetDatabase.noteID(for: "backfill-\(index)").uuidString
+                    let id = AppDatabase.noteID(for: "backfill-\(index)").uuidString
                     try db.execute(sql: """
                         INSERT INTO notes(id,plaudID,title,transcript) VALUES (?, ?, 'Legacy title', 'Legacy transcript');
                         INSERT INTO noteBodies(id,body,updatedAt) VALUES (?, ?, 'time');
@@ -66,7 +66,7 @@ final class NoteTextMigration275Tests: XCTestCase {
             // Snapshot after commit: FTS flushes its pending segments at transaction end.
             return try writer.read { (try schema($0), try tableRows($0)) }
         }()
-        let app = try MeetDatabase(url: url)
+        let app = try AppDatabase(url: url)
         try app.writer.write { db in
             let afterSchema = try schema(db)
             XCTAssertEqual(afterSchema.filter { !additions.contains($0["name"]) }, before.schema.filter { !redefined.contains($0["name"]) })
@@ -82,16 +82,16 @@ final class NoteTextMigration275Tests: XCTestCase {
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM noteText_fts WHERE noteText_fts MATCH 'riv*'"), 48)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM noteText_fts WHERE noteText_fts MATCH 'calendaronlyword'"), 0)
             XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"),
-                ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestMeetMigrationID])
+                ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestAppMigrationID])
             try db.execute(sql: "INSERT INTO notes_fts(notes_fts,rank) VALUES ('integrity-check',1); INSERT INTO noteText_fts(noteText_fts) VALUES ('integrity-check')")
         }
         try app.writer.close()
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         XCTAssertEqual(try reopened.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM noteText_fts") }, 96)
     }
 
     @MainActor func testBothLegacySearchResponsesAreIdenticalAcrossIndexMigrationOnTheSameData() throws {
-        let app = try MeetDatabase(url: nil)
+        let app = try AppDatabase(url: nil)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("migration-response", "2026-11-03T08:00:00", title: "Legacy"), transcript: "**legacy** café transcript"))
         try app.notesModel.setBody("notesonlyword", for: note.id)
         try app.updateCard(note.id, description: "Rivet")
@@ -104,11 +104,11 @@ final class NoteTextMigration275Tests: XCTestCase {
             try db.execute(sql: "DROP TABLE noteText_fts; DELETE FROM grdb_migrations WHERE identifier='v9-note-text-search'")
         }
         let queries = ["legacy", "cafe", "notesonlyword", "Rivet", "legacy notesonlyword", ""]
-        let server = MeetMCPServer(database: app, now: { Date(timeIntervalSince1970: 1_800_000_000) }, timeZone: .gmt)
+        let server = MCPServer(database: app, now: { Date(timeIntervalSince1970: 1_800_000_000) }, timeZone: .gmt)
         let wireBefore = try queries.map { try encoded(server.call("list_meetings", ["query": $0])) }
         let before = try queries.map { try app.search($0) }
         let pagesBefore = try queries.map { try app.search($0, from: nil, to: nil, after: nil, limit: 100).results }
-        try MeetDatabase.migrator.migrate(app.writer)
+        try AppDatabase.migrator.migrate(app.writer)
         for (index, query) in queries.enumerated() {
             XCTAssertEqual(try encoded(server.call("list_meetings", ["query": query])), wireBefore[index], query)
             XCTAssertEqual(try app.search(query), before[index], query)
@@ -120,9 +120,9 @@ final class NoteTextMigration275Tests: XCTestCase {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("mcp-text-search-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("meet.sqlite")
-        let app = try MeetDatabase(url: url)
+        let app = try AppDatabase(url: url)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("mcp-text-search", "2026-11-03T08:00:00", title: "Legacy"), transcript: "legacy transcript"))
-        let server = MeetMCPServer(url: url)
+        let server = MCPServer(url: url)
         var expected = try server.call("list_meetings", ["query": "legacy"])
         var row = try XCTUnwrap((expected["meetings"] as? [[String: Any]])?.first)
         XCTAssertEqual(row["hasNotes"] as? Bool, false)

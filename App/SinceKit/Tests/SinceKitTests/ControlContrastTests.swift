@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Avatar initials, the yellow status, the off toggle and the empty checkbox read against
 /// their usual backgrounds in both themes. Ratios are measured from the roles and the palette itself.
@@ -13,30 +13,30 @@ import XCTest
     // MARK: Avatars
 
     func testWhiteInitialsReadAtAAOnEveryPaletteColor() throws {
-        let white = MeetColor.nsColor(hex: "#ffffff")
-        for (index, hex) in MeetAvatarPalette.hex.enumerated() {
-            XCTAssertGreaterThanOrEqual(contrast(white, MeetColor.nsColor(hex: hex)), 4.5, "\(MeetAvatarPalette.token(index)) \(hex)")
+        let white = DSColor.nsColor(hex: "#ffffff")
+        for (index, hex) in DSAvatarPalette.hex.enumerated() {
+            XCTAssertGreaterThanOrEqual(contrast(white, DSColor.nsColor(hex: hex)), 4.5, "\(DSAvatarPalette.token(index)) \(hex)")
         }
         // Initials draw in avatar/sand-fg, white in both themes; the palette has no dark variant.
-        XCTAssertEqual(MeetColor.avatarSandFg.hex(dark: false), "#ffffff")
-        XCTAssertEqual(MeetColor.avatarSandFg.hex(dark: true), "#ffffff")
+        XCTAssertEqual(DSColor.avatarSandFg.hex(dark: false), "#ffffff")
+        XCTAssertEqual(DSColor.avatarSandFg.hex(dark: true), "#ffffff")
     }
 
     func testPaletteKeepsSeventyTwoDistinctColorsItsDarkHalfAndEveryIndex() {
-        XCTAssertEqual(MeetAvatarPalette.hex.count, 72)
-        XCTAssertEqual(Set(MeetAvatarPalette.hex).count, 72)
+        XCTAssertEqual(DSAvatarPalette.hex.count, 72)
+        XCTAssertEqual(Set(DSAvatarPalette.hex).count, 72)
         let l40 = ["#b01d61", "#b11e51", "#b02441", "#ac2d31", "#a63622", "#9e3f10", "#944800", "#895000", "#7c5700",
                    "#6e5d00", "#5f6200", "#4e6700", "#3a6a00", "#1e6d00", "#006f13", "#007127", "#007239", "#00734b",
                    "#00745c", "#00746e", "#00747e", "#00738e", "#00729d", "#0070a9", "#006eb4", "#006bbb", "#0067c0",
                    "#0062c2", "#1e5cc0", "#4b56bc", "#674eb5", "#7c45ab", "#8d3c9f", "#9b3291", "#a52982", "#ac2172"]
-        XCTAssertEqual(Array(MeetAvatarPalette.hex.prefix(36)), l40)
-        XCTAssertEqual(MeetAvatarPalette.token(36), "avatar/l45-h000")
-        XCTAssertEqual(MeetAvatarPalette.hex[36], "#bf2f6d")
-        XCTAssertEqual(MeetAvatarPalette.hex[71], "#ba327e")
+        XCTAssertEqual(Array(DSAvatarPalette.hex.prefix(36)), l40)
+        XCTAssertEqual(DSAvatarPalette.token(36), "avatar/l45-h000")
+        XCTAssertEqual(DSAvatarPalette.hex[36], "#bf2f6d")
+        XCTAssertEqual(DSAvatarPalette.hex[71], "#ba327e")
         // Stable palette indexes: everyone keeps their colour slot.
         for (key, index) in [("nolan@quarry-lane.test", 49), ("robin@quarry-lane.test", 27), ("dot@harbor-mill.test", 68),
                              ("Alex Third", 58), ("00000000-0000-0000-0000-000000000001", 14)] {
-            XCTAssertEqual(MeetAvatarPalette.index(for: key), index, key)
+            XCTAssertEqual(DSAvatarPalette.index(for: key), index, key)
         }
     }
 
@@ -45,19 +45,19 @@ import XCTest
     func testYellowStatusReadsOnWhitePageAndHoveredRowWhileTheStoredValueStays() throws {
         for scheme in schemes {
             try withAppearance(scheme) {
-                let yellow = try resolved(MeetPromiseStatus.yellow)
+                let yellow = try resolved(TestPromiseStatus.yellow)
                 XCTAssertEqual(hex(yellow), scheme == .dark ? "#f0bf00" : "#ab8800")
-                for back in [MeetColor.bgSurface, .bgMain, .bgHover] {
+                for back in [DSColor.bgSurface, .bgMain, .bgHover] {
                     XCTAssertGreaterThanOrEqual(contrast(yellow, try resolved(back.color)), 3, "yellow on \(back.rawValue) in \(scheme)")
                 }
                 XCTAssertEqual(hex(try resolved(PromiseStage.started.color)), hex(yellow), "stage colour shares the rule")
-                XCTAssertEqual(hex(try resolved(MeetPromiseColor.color(hex: "#F0BF00"))), hex(yellow), "stored hex is drawn by the rule")
-                XCTAssertEqual(hex(try resolved(MeetPromiseColor.color(hex: "#4cb782"))), "#4cb782", "other colours draw as stored")
+                XCTAssertEqual(hex(try resolved(DSPromiseColor.color(hex: "#F0BF00"))), hex(yellow), "stored hex is drawn by the rule")
+                XCTAssertEqual(hex(try resolved(DSPromiseColor.color(hex: "#4cb782"))), "#4cb782", "other colours draw as stored")
             }
         }
-        XCTAssertTrue(PromiseStatusLimit.palette.contains(MeetPromiseColor.storedYellow))
-        let db = try MeetDatabase(url: nil)
-        let picked = try db.updatePromiseStatus(PromiseStatus.inProgress.id, color: MeetPromiseColor.storedYellow)
+        XCTAssertTrue(PromiseStatusLimit.palette.contains(DSPromiseColor.storedYellow))
+        let db = try AppDatabase(url: nil)
+        let picked = try db.updatePromiseStatus(PromiseStatus.inProgress.id, color: DSPromiseColor.storedYellow)
         XCTAssertEqual(picked.hex, "#f0bf00")
         XCTAssertEqual(try db.promiseStatuses().ordered.first { $0.id == PromiseStatus.inProgress.id }?.hex, "#f0bf00")
     }
@@ -67,14 +67,14 @@ import XCTest
     func testOffToggleTrackKnobAndCheckboxBorderReadOnCardAndPageInBothThemes() throws {
         for scheme in schemes {
             try withAppearance(scheme) {
-                let track = try resolved(MeetColor.toggleOff.color), knob = try resolved(MeetColor.toggleKnob.color)
+                let track = try resolved(DSColor.toggleOff.color), knob = try resolved(DSColor.toggleKnob.color)
                 XCTAssertEqual(hex(track), scheme == .dark ? "#707172" : "#909091")
                 XCTAssertEqual(hex(knob), scheme == .dark ? "#ffffff" : "#fffeff")
-                for back in [MeetColor.bgSurface, .bgMain] {
+                for back in [DSColor.bgSurface, .bgMain] {
                     XCTAssertGreaterThanOrEqual(contrast(track, try resolved(back.color)), 3, "toggle/off on \(back.rawValue) in \(scheme)")
                 }
                 XCTAssertGreaterThanOrEqual(contrast(knob, track), 3, "knob on toggle/off in \(scheme)")
-                let border = try XCTUnwrap(MeetMarkdownTheme.configuration().taskCheckbox.borderColor?.usingColorSpace(.sRGB))
+                let border = try XCTUnwrap(DSMarkdownTheme.configuration().taskCheckbox.borderColor?.usingColorSpace(.sRGB))
                 XCTAssertEqual(hex(border), hex(track), "checkbox border is toggle/off in \(scheme)")
             }
         }
@@ -82,13 +82,13 @@ import XCTest
 
     func testOffToggleDrawsWhiteKnobOnTheNewTrackAtBothSizes() throws {
         for scheme in schemes {
-            for (size, width, height) in [(MeetToggle.Size.regular, 34, 20), (.small, 28, 16)] {
-                let bitmap = try render(MeetToggle(label: "Create more", isOn: .constant(false), size: size), scheme: scheme)
+            for (size, width, height) in [(DSToggle.Size.regular, 34, 20), (.small, 28, 16)] {
+                let bitmap = try render(DSToggle(label: "Create more", isOn: .constant(false), size: size), scheme: scheme)
                 XCTAssertEqual([bitmap.pixelsWide, bitmap.pixelsHigh], [width, height], "\(size) in \(scheme)")
                 let knob = try XCTUnwrap(bitmap.colorAt(x: height / 2, y: height / 2))
                 let track = try XCTUnwrap(bitmap.colorAt(x: width - height / 2 - 1, y: height / 2))
-                try assertSame(knob, try swatch(MeetColor.toggleKnob, scheme: scheme), "\(size) knob in \(scheme)")
-                try assertSame(track, try swatch(MeetColor.toggleOff, scheme: scheme), "\(size) track in \(scheme)")
+                try assertSame(knob, try swatch(DSColor.toggleKnob, scheme: scheme), "\(size) knob in \(scheme)")
+                try assertSame(track, try swatch(DSColor.toggleOff, scheme: scheme), "\(size) track in \(scheme)")
             }
         }
     }
@@ -106,8 +106,8 @@ import XCTest
 
     func testSmallToggleSwitchesOnEachClick() throws {
         let state = ToggleState()
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: ToggleHarness(state: state), width: 120, height: 60)
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        let (window, host) = UITestHelpers.makeWindow(rootView: ToggleHarness(state: state), width: 120, height: 60)
+        defer { UITestHelpers.tearDownWindow(window) }
         let center = host.convert(NSPoint(x: 60, y: 30), to: nil)
         for expected in [true, false] {
             for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
@@ -115,7 +115,7 @@ import XCTest
                     with: type, location: center, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                     windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: type == .leftMouseDown ? 1 : 0)))
             }
-            MeetUITestHelpers.drain()
+            UITestHelpers.drain()
             XCTAssertEqual(state.isOn, expected, "click turns it \(expected ? "on" : "off")")
         }
     }
@@ -146,7 +146,7 @@ import XCTest
         return (max(x, y) + 0.05) / (min(x, y) + 0.05)
     }
     /// A role rendered through the same pipeline, so colour-space conversion cancels out.
-    private func swatch(_ role: MeetColor, scheme: ColorScheme) throws -> NSColor {
+    private func swatch(_ role: DSColor, scheme: ColorScheme) throws -> NSColor {
         try XCTUnwrap(try render(Rectangle().fill(role.color).frame(width: 4, height: 4), scheme: scheme).colorAt(x: 2, y: 2))
     }
     private func assertSame(_ actual: NSColor, _ expected: NSColor, _ message: String) throws {
@@ -165,9 +165,9 @@ import XCTest
     }
 }
 
-private enum MeetPromiseStatus {
+private enum TestPromiseStatus {
     /// The yellow as a promise in progress draws it.
-    static var yellow: Color { MeetPromiseColor.started.color }
+    static var yellow: Color { DSPromiseColor.started.color }
 }
 
 @MainActor @Observable private final class ToggleState { var isOn = false }
@@ -175,6 +175,6 @@ private enum MeetPromiseStatus {
 private struct ToggleHarness: View {
     @Bindable var state: ToggleState
     var body: some View {
-        MeetToggle(label: "Create more", isOn: $state.isOn, size: .small).frame(width: 120, height: 60)
+        DSToggle(label: "Create more", isOn: $state.isOn, size: .small).frame(width: 120, height: 60)
     }
 }

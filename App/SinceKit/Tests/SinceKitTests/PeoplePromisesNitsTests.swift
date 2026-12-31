@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Edge-case regressions in People, Companies and Promises:
 /// company logos and in-place edits that keep the resting text geometry.
@@ -10,12 +10,12 @@ import GRDB
     // MARK: 1. Counts
 
     func testCountsUseTheSingularForOne() {
-        XCTAssertEqual(MeetCount.meetings(1), "1 meeting")
-        XCTAssertEqual(MeetCount.meetings(3), "3 meetings")
-        XCTAssertEqual(MeetCount.people(1), "1 person")
-        XCTAssertEqual(MeetCount.people(2), "2 people")
-        XCTAssertEqual(MeetCount.phrase(1, "more participant"), "1 more participant")
-        XCTAssertEqual(MeetCount.phrase(4, "more participant"), "4 more participants")
+        XCTAssertEqual(CountFormat.meetings(1), "1 meeting")
+        XCTAssertEqual(CountFormat.meetings(3), "3 meetings")
+        XCTAssertEqual(CountFormat.people(1), "1 person")
+        XCTAssertEqual(CountFormat.people(2), "2 people")
+        XCTAssertEqual(CountFormat.phrase(1, "more participant"), "1 more participant")
+        XCTAssertEqual(CountFormat.phrase(4, "more participant"), "4 more participants")
         XCTAssertEqual(PeopleModel.totalLine(PersonMeetingStats(first: nil, last: nil, next: nil, total: 1, duration: 3600)), "1 meeting")
         // No count string with a hard-coded plural is left in the People, Companies, Promises and feed views.
         let sources = ["DesignSystem/PeopleComponents.swift", "DesignSystem/CompaniesComponents.swift", "DesignSystem/MeetingComponents.swift",
@@ -31,8 +31,8 @@ import GRDB
     }
     func testOneOverflowAvatarSaysOneMoreParticipant() async throws {
         // The compact feed stack shows MeetHomeMetrics.avatarLimit avatars; one more makes «+1».
-        let names = (0...MeetHomeMetrics.avatarLimit).map { "p\($0)@x.io" }
-        let (window, host) = mount(MeetAvatarStack(names: names, compact: true, open: { _ in }).padding(20), width: 400, height: 80)
+        let names = (0...DSHomeMetrics.avatarLimit).map { "p\($0)@x.io" }
+        let (window, host) = mount(DSAvatarStack(names: names, compact: true, open: { _ in }).padding(20), width: 400, height: 80)
         defer { window.close() }
         await settle(host); try requireAccessibility(host)
         XCTAssertNotNil(accessible(host) { $0.accessibilityLabel() == "1 more participant" }, "Overflow label must be singular")
@@ -61,7 +61,7 @@ import GRDB
         XCTAssertFalse(promises.contains("MeetEmptyState("), "The meeting tab uses the Promises empty state, never the calendar one")
     }
     func testMeetingPromisesEmptyStatePutsTheGlyphAboveTheTitle() async throws {
-        let (window, host) = mount(MeetPromisesEmptyState(detail: "Promises made at this meeting will appear here.", measurement: "meeting-promises-empty"),
+        let (window, host) = mount(DSPromisesEmptyState(detail: "Promises made at this meeting will appear here.", measurement: "meeting-promises-empty"),
                                    width: 600, height: 240)
         defer { window.close() }
         await settle(host); try requireAccessibility(host)
@@ -79,7 +79,7 @@ import GRDB
         let companies = CompaniesModel(store: CompaniesPreview.store(), people: people, timeZone: .gmt, now: { PeoplePreview.now })
         people.open(PeoplePreview.nolan)
         let person = try XCTUnwrap(people.selectedPerson)
-        UserDefaults.standard.set(true, forKey: MeetNoteSidebarMetrics.storageKey)
+        UserDefaults.standard.set(true, forKey: DSNoteSidebarMetrics.storageKey)
         let (window, host) = mount(PersonPageScreen(people: people, companies: companies, person: person), width: 1200, height: 800)
         defer { window.close() }
         await settle(host); try requireAccessibility(host)
@@ -97,7 +97,7 @@ import GRDB
         let people = PeoplePreview.model()
         let companies = CompaniesModel(store: CompaniesPreview.store(), people: people, timeZone: .gmt, now: { PeoplePreview.now })
         let company = try XCTUnwrap(companies.directory.companies.values.sorted { $0.displayName < $1.displayName }.first)
-        UserDefaults.standard.set(true, forKey: MeetNoteSidebarMetrics.storageKey)
+        UserDefaults.standard.set(true, forKey: DSNoteSidebarMetrics.storageKey)
         let (window, host) = mount(CompanyPageScreen(companies: companies, company: company), width: 1200, height: 800)
         defer { window.close() }
         await settle(host); try requireAccessibility(host)
@@ -120,8 +120,8 @@ import GRDB
         XCTAssertThrowsError(try AgentSocketClient(directory: prod).request(["operation": "ping"])) {
             XCTAssertEqual($0.localizedDescription, "Since is not running. Open Since and try again: writes and upcoming meetings need it.")
         }
-        XCTAssertEqual(MeetApplication.displayName(forDataDirectory: MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev")), "Since Dev")
-        XCTAssertEqual(MeetApplication.displayName(forDataDirectory: MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet")), "Since")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev")), "Since Dev")
+        XCTAssertEqual(AppIdentity.displayName(forDataDirectory: AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet")), "Since")
     }
 
     // MARK: 10. The close card shows the agent's link
@@ -157,7 +157,7 @@ import GRDB
     // MARK: 11. Company logos
 
     func testCompanyLogoStoresPNGWinsAndMovesWithMerge() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let acme = try db.createCompany(name: "Acme", domains: ["acme.com"])
         XCTAssertNil(acme.logo)
         let png = try PersonPhoto.logo(pngImage(width: 600, height: 300))
@@ -182,7 +182,7 @@ import GRDB
         XCTAssertEqual(created.logo, png)
     }
     func testLogoMigrationIsForwardAndNamed() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let applied = try db.writer.read { try String.fetchAll($0, sql: "SELECT identifier FROM grdb_migrations") }
         XCTAssertTrue(applied.contains("v15-company-logos"))
     }
@@ -202,7 +202,7 @@ import GRDB
         let png = try PersonPhoto.logo(pngImage(width: 64, height: 64))
         let company = CompanyRecord(id: UUID(), name: "GitHub", description: "", auto: false, domains: ["github.com"],
                                     createdAt: "", updatedAt: "", logo: png)
-        let renderer = ImageRenderer(content: MeetCompanyLogo(company: company, size: 48).environment(\.meetNativeControls, false))
+        let renderer = ImageRenderer(content: DSCompanyLogo(company: company, size: 48).environment(\.dsNativeControls, false))
         renderer.scale = 1
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
         let centre = try XCTUnwrap(bitmap.colorAt(x: 24, y: 24)?.usingColorSpace(.sRGB))
@@ -210,7 +210,7 @@ import GRDB
         XCTAssertLessThan(centre.redComponent, 0.4)
     }
     func testSaveCompanyLogoThroughTheSocket() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let acme = try db.createCompany(name: "Acme", domains: ["acme.com"])
         let now = calendarDate("2026-11-10T12:00:00Z")
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
@@ -218,7 +218,7 @@ import GRDB
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("logo-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
         defer { socket.stop(); try? FileManager.default.removeItem(at: directory) }
-        let server = MeetMCPServer(database: db, now: { now }, timeZone: .gmt, socketDirectory: directory)
+        let server = MCPServer(database: db, now: { now }, timeZone: .gmt, socketDirectory: directory)
         func call(_ args: [String: Any]) async throws -> [String: Any] { try await Task.detached { try server.call("save_company", args) }.value }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("logo-\(UUID()).png")
         try pngImage(width: 400, height: 200).write(to: file); defer { try? FileManager.default.removeItem(at: file) }
@@ -242,7 +242,7 @@ import GRDB
         XCTAssertNoThrow(try CompanySave(["id": UUID().uuidString, "logo": ""]), "An empty logo removes the image")
         XCTAssertNoThrow(try CompanySave(["id": UUID().uuidString, "logo": "/Users/x/logo.png"]))
         XCTAssertNoThrow(try CompanySave(["name": "Acme", "logo": "https://acme.com/logo.png"]))
-        let tool = MeetMCPServer.companyTools.first { $0["name"] as? String == "save_company" }
+        let tool = MCPServer.companyTools.first { $0["name"] as? String == "save_company" }
         let properties = (tool?["inputSchema"] as? [String: Any])?["properties"] as? [String: Any]
         XCTAssertNotNil(properties?["logo"])
         XCTAssertTrue((tool?["description"] as? String ?? "").contains("logo"))
@@ -252,9 +252,9 @@ import GRDB
 
     func testInPlaceEditKeepsTheRestingTextFrame() async throws {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
-        let cases: [(String, MeetType, MeetDocumentType?)] = [
-            ("title", .body, MeetType.docTitle), ("doc-body", .body, MeetType.docBody),
+        TextRendering.configure()
+        let cases: [(String, DSType, DSDocumentType?)] = [
+            ("title", .body, DSType.docTitle), ("doc-body", .body, DSType.docBody),
             ("body", .body, nil), ("footnote", .footnote, nil)
         ]
         for (name, style, document) in cases {
@@ -274,26 +274,26 @@ import GRDB
     private final class RetinaWindow: NSWindow {
         override var backingScaleFactor: CGFloat { 2 }
     }
-    private func ink(editing: Bool, style: MeetType, document: MeetDocumentType?, scheme: ColorScheme, name: String) async throws -> CGRect {
+    private func ink(editing: Bool, style: DSType, document: DSDocumentType?, scheme: ColorScheme, name: String) async throws -> CGRect {
         let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
         let sample = "Quarry Lane"
         let usesSharedEditor = document != nil || style == .body
         let view = VStack(alignment: .leading, spacing: 0) {
             if editing {
                 if usesSharedEditor {
-                    MeetInPlaceTextEditor(text: .constant(sample), style: document ?? style.documentType, color: .textPrimary,
+                    DSInPlaceTextEditor(text: .constant(sample), style: document ?? style.documentType, color: .textPrimary,
                                           placeholder: "Name", commit: {}, cancel: {})
                 } else {
-                    MeetInlineEditField(text: .constant(sample), style: style, placeholder: "Name", commit: {}, cancel: {})
+                    DSInlineEditField(text: .constant(sample), style: style, placeholder: "Name", commit: {}, cancel: {})
                 }
             } else if let document {
-                Text(sample).meetDocumentText(document).foregroundStyle(MeetColor.textPrimary.color)
+                Text(sample).dsDocumentText(document).foregroundStyle(DSColor.textPrimary.color)
             } else {
-                Text(sample).meetText(style).foregroundStyle(MeetColor.textPrimary.color)
+                Text(sample).dsText(style).foregroundStyle(DSColor.textPrimary.color)
             }
         }
-        .environment(\.meetNativeControls, true).environment(\.colorScheme, scheme)
-        .frame(width: 600, height: 120, alignment: .topLeading).padding(20).background(MeetColor.bgMain.color)
+        .environment(\.dsNativeControls, true).environment(\.colorScheme, scheme)
+        .frame(width: 600, height: 120, alignment: .topLeading).padding(20).background(DSColor.bgMain.color)
         let host = NSHostingView(rootView: view)
         host.appearance = appearance
         let window = RetinaWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 160), styleMask: .borderless, backing: .buffered, defer: false)
@@ -336,7 +336,7 @@ import GRDB
     }
     private func mount<V: View>(_ view: V, width: CGFloat, height: CGFloat) -> (NSWindow, NSHostingView<AnyView>) {
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: AnyView(view.environment(\.meetNativeControls, true)))
+        let host = NSHostingView(rootView: AnyView(view.environment(\.dsNativeControls, true)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         host.frame = NSRect(x: 0, y: 0, width: width, height: height); host.layoutSubtreeIfNeeded()
@@ -360,18 +360,18 @@ import GRDB
             throw XCTSkip("SwiftUI AX tree is unavailable offscreen; verified live on Meet Dev with axtool")
         }
     }
-    private func findField(_ view: NSView) -> MeetTitleField.Field? {
-        if let field = view as? MeetTitleField.Field { return field }
+    private func findField(_ view: NSView) -> DSTitleField.Field? {
+        if let field = view as? DSTitleField.Field { return field }
         return view.subviews.lazy.compactMap { self.findField($0) }.first
     }
-    private func findEditor(_ view: NSView) -> MeetInPlaceTextView.TextView? {
-        if let editor = view as? MeetInPlaceTextView.TextView { return editor }
+    private func findEditor(_ view: NSView) -> DSInPlaceTextView.TextView? {
+        if let editor = view as? DSInPlaceTextView.TextView { return editor }
         return view.subviews.lazy.compactMap { self.findEditor($0) }.first
     }
     private func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

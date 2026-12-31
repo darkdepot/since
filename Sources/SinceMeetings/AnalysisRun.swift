@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 public enum ProcessingStep: Int, CaseIterable, Sendable {
     case prepare, microphone, macAudio, diarization, turns

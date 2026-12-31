@@ -2,7 +2,7 @@ import SwiftUI
 
 // Settings › Promise statuses UI components.
 
-enum MeetPromiseStatusMetrics {
+enum DSPromiseStatusMetrics {
     static let row: CGFloat = 48
     static let stageHeader: CGFloat = 28
     static let iconButton: CGFloat = 24
@@ -12,44 +12,44 @@ enum MeetPromiseStatusMetrics {
     static let menuWidth: CGFloat = 220
     static let colorWidth: CGFloat = 248
     static let dialogWidth: CGFloat = 400
-    static let tagText = MeetDocumentType(size: 12, lineHeight: 16, weight: MeetWeight.regular, tracking: 0)
+    static let tagText = DSDocumentType(size: 12, lineHeight: 16, weight: DSWeight.regular, tracking: 0)
 }
 
 /// «Default» pill: 20 pt, hairline strong border, 12 pt secondary text.
-struct MeetPromiseStatusDefaultTag: View {
+struct DSPromiseStatusDefaultTag: View {
     var body: some View {
-        Text("Default").meetDocumentText(MeetPromiseStatusMetrics.tagText).foregroundStyle(MeetColor.textSecondary.color)
-            .padding(.horizontal, MeetSpace.s100).frame(height: MeetPromiseStatusMetrics.tag)
-            .overlay(Capsule().strokeBorder(MeetColor.borderStrong.color, lineWidth: MeetBorder.hairline))
+        Text("Default").dsDocumentText(DSPromiseStatusMetrics.tagText).foregroundStyle(DSColor.textSecondary.color)
+            .padding(.horizontal, DSSpace.s100).frame(height: DSPromiseStatusMetrics.tag)
+            .overlay(Capsule().strokeBorder(DSColor.borderStrong.color, lineWidth: DSBorder.hairline))
             .accessibilityLabel("Default status")
     }
 }
 
 /// Status colour: the stage colour first, then Linear's palette.
-struct MeetPromiseStatusColorPicker: View {
+struct DSPromiseStatusColorPicker: View {
     let status: PromiseStatus
     var choose: (String) -> Void
     var body: some View {
-        MeetPickerSurface(width: MeetPromiseStatusMetrics.colorWidth, label: "Status color") {
-            Text("Color").meetText(.captionStrong).foregroundStyle(MeetColor.textTertiary.color)
-                .padding(.horizontal, MeetSpace.s075).padding(.top, MeetSpace.s025)
-            HStack(spacing: MeetSpace.s025) {
+        DSPickerSurface(width: DSPromiseStatusMetrics.colorWidth, label: "Status color") {
+            Text("Color").dsText(.captionStrong).foregroundStyle(DSColor.textTertiary.color)
+                .padding(.horizontal, DSSpace.s075).padding(.top, DSSpace.s025)
+            HStack(spacing: DSSpace.s025) {
                 ForEach([""] + PromiseStatusLimit.palette, id: \.self) { hex in
                     Button { choose(hex) } label: {
-                        Circle().fill(hex.isEmpty ? status.stage.color : MeetPromiseColor.color(hex: hex)).frame(width: MeetPromiseStatusMetrics.swatch, height: MeetPromiseStatusMetrics.swatch)
-                            .overlay { if hex == status.hex { Circle().strokeBorder(MeetColor.textPrimary.color, lineWidth: 1.5).padding(-3) } }
-                            .frame(width: MeetPromiseStatusMetrics.swatchHit, height: MeetPromiseStatusMetrics.swatchHit).contentShape(Circle())
+                        Circle().fill(hex.isEmpty ? status.stage.color : DSPromiseColor.color(hex: hex)).frame(width: DSPromiseStatusMetrics.swatch, height: DSPromiseStatusMetrics.swatch)
+                            .overlay { if hex == status.hex { Circle().strokeBorder(DSColor.textPrimary.color, lineWidth: 1.5).padding(-3) } }
+                            .frame(width: DSPromiseStatusMetrics.swatchHit, height: DSPromiseStatusMetrics.swatchHit).contentShape(Circle())
                     }.buttonStyle(.plain)
                         .accessibilityLabel(hex.isEmpty ? status.stage.title + " color" : hex)
                         .accessibilityAddTraits(hex == status.hex ? .isSelected : [])
                 }
-            }.padding(.horizontal, MeetSpace.s050).padding(.vertical, MeetSpace.s050)
+            }.padding(.horizontal, DSSpace.s050).padding(.vertical, DSSpace.s050)
         }.accessibilityElement(children: .contain).accessibilityLabel("Status color")
     }
 }
 
 /// «Delete status “X”?»: where its promises go, then Delete status.
-struct MeetPromiseStatusDeleteOverlay: View {
+struct DSPromiseStatusDeleteOverlay: View {
     let status: PromiseStatus
     let count: Int
     let others: [PromiseStatus]
@@ -69,22 +69,22 @@ struct MeetPromiseStatusDeleteOverlay: View {
     }
     var body: some View {
         let target = choice ?? fallback
-        MeetConfirmDialog(title: "Delete status “\(status.name)”?", message: Self.message(count), confirmTitle: "Delete status",
-                          label: "Delete status", width: MeetPromiseStatusMetrics.dialogWidth, identifier: "status-delete",
+        DSConfirmDialog(title: "Delete status “\(status.name)”?", message: Self.message(count), confirmTitle: "Delete status",
+                          label: "Delete status", width: DSPromiseStatusMetrics.dialogWidth, identifier: "status-delete",
                           cancel: cancel, confirm: { if let target { delete(target) } }) {
             if count > 0 {
-                VStack(alignment: .leading, spacing: MeetSpace.s025) {
+                VStack(alignment: .leading, spacing: DSSpace.s025) {
                     ForEach(others) { other in
-                        MeetPickerRow(title: other.name, detail: other.stage.title, selected: other.id == target?.id) {
-                            MeetPromiseStatusGlyph(status: other)
+                        DSPickerRow(title: other.name, detail: other.stage.title, selected: other.id == target?.id) {
+                            DSPromiseStatusGlyph(status: other)
                         } action: { choice = other }
                     }
                 }
-                .padding(MeetSpace.s050)
-                .background(MeetColor.bgMain.color, in: RoundedRectangle(cornerRadius: MeetRadius.item))
+                .padding(DSSpace.s050)
+                .background(DSColor.bgMain.color, in: RoundedRectangle(cornerRadius: DSRadius.item))
                 .accessibilityElement(children: .contain).accessibilityLabel("Move promises to")
             }
         }
-        .meetShellMeasurement("status-delete-dialog")
+        .dsShellMeasurement("status-delete-dialog")
     }
 }

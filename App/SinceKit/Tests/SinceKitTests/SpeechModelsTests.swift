@@ -1,6 +1,6 @@
 import XCTest
-import WhisprModels
-@testable import MeetKit
+import SinceModels
+@testable import SinceKit
 
 @MainActor final class SpeechModelsTests: XCTestCase {
     func testEmptyKitExplainsEachMissingRoleWithoutStartingADownload() async throws {

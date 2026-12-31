@@ -5,7 +5,7 @@ import Foundation
 #endif
 
 /// The production identifier is the only identity allowed to open Meet's data.
-public enum MeetApplication {
+public enum AppIdentity {
     public static func dataDirectory(forBundleIdentifier identifier: String?) -> URL {
         let name = identifier == "io.darkdepot.meet" ? "Meet" : "Meet Dev"
         return FileManager.default.homeDirectoryForCurrentUser

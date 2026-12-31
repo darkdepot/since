@@ -1,8 +1,8 @@
 import CoreAudio
 import Foundation
 import Testing
-import WhisprMeetings
-@testable import WhisprCapture
+import SinceMeetings
+@testable import SinceCapture
 
 @Test func microphoneListAndDiagnosticsApplyTheSamePrivacyAndUIDRules() throws {
     func input(_ id: UInt32, _ transport: UInt32, uid: String = "fictional.input",

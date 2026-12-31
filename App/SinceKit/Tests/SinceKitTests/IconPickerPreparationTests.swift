@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class IconPickerPreparationTests: XCTestCase {
     func testTypingKeepsTheCompletedGridAndItsGroupingUntilTheNextSnapshotIsReady() async throws {
@@ -25,12 +25,12 @@ import PDFKit
                 }, emojiSource: { ["😀", "🔥"] }, atlasSource: { nil })
                 await preparation.prepareEmojis()
                 await preparation.updateQuery(completedQuery)
-                let before = MeetNoteIconPicker(recents: recents, tab: tab, query: completedQuery, preparation: preparation)
+                let before = DSNoteIconPicker(recents: recents, tab: tab, query: completedQuery, preparation: preparation)
                 let expectedBody = try bodyPixels(before)
                 await drainRenderedViewTasks()
                 let pending = Task { await preparation.updateQuery(typedQuery) }
                 await fulfillment(of: [started], timeout: 3)
-                let during = MeetNoteIconPicker(recents: recents, tab: tab, query: typedQuery, preparation: preparation)
+                let during = DSNoteIconPicker(recents: recents, tab: tab, query: typedQuery, preparation: preparation)
                 let actualBody = try? bodyPixels(during)
                 blocker.release()
                 await pending.value
@@ -57,7 +57,7 @@ import PDFKit
             await preparation.updateQuery("zzqx")
             let pending = Task { await preparation.updateQuery("next") }
             await fulfillment(of: [started], timeout: 3)
-            let text = try? pdfText(MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: tab,
+            let text = try? pdfText(DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: tab,
                                                      query: "next", preparation: preparation))
             blocker.release()
             await pending.value
@@ -80,7 +80,7 @@ import PDFKit
         let suite = "test-picker-hint-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), query: "квитанция", preparation: preparation)
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), query: "квитанция", preparation: preparation)
         for _ in 0..<3 {
             XCTAssertTrue(try pdfText(picker).contains("Prepared English hint"), "The real picker must render the prepared hint")
         }
@@ -158,8 +158,8 @@ import PDFKit
         defer { defaults.removePersistentDomain(forName: suite) }
         let preparation = NoteIconPickerPreparation(emojiSource: { [] }, atlasSource: { nil })
         defer { preparation.cancel() }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis, preparation: preparation)
-        let renderer = ImageRenderer(content: picker.environment(\.meetNativeControls, false)
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis, preparation: preparation)
+        let renderer = ImageRenderer(content: picker.environment(\.dsNativeControls, false)
             .environment(\.colorScheme, .dark).frame(width: 412, height: 672))
         renderer.scale = 1
         let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
@@ -194,7 +194,7 @@ import PDFKit
                                               bytesPerRow: width * 4, space: colorSpace,
                                               bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
         try XCTUnwrap(NSAppearance(named: .darkAqua)).performAsCurrentDrawingAppearance {
-            let renderer = ImageRenderer(content: view.environment(\.meetNativeControls, false)
+            let renderer = ImageRenderer(content: view.environment(\.dsNativeControls, false)
                 .environment(\.colorScheme, .dark).frame(width: CGFloat(width), height: CGFloat(height), alignment: .top))
             renderer.scale = 1
             renderer.render { _, render in render(context) }
@@ -212,7 +212,7 @@ import PDFKit
     private func pdfText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

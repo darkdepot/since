@@ -2,10 +2,10 @@ import AppKit
 import GRDB
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class RecordingErrorDialogTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -21,9 +21,9 @@ import WhisprCore
                                  models: SpeechModels(inspect: { [] }, prepare: { _ in }))
     }
 
-    private func makeModel(db: MeetDatabase, controller: MeetingRecording) async -> MeetModel {
+    private func makeModel(db: AppDatabase, controller: MeetingRecording) async -> AppModel {
         let now = Date()
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(now), now: { now }, recordings: controller)
         await model.start()
         return model
@@ -36,7 +36,7 @@ import WhisprCore
     }
 
     func testRecordingErrorDialogAppearsInMeetWindowWithoutSystemAlertOrRetry() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let model = await makeModel(db: db, controller: controller)
         let message = "Recording library unavailable"
@@ -44,8 +44,8 @@ import WhisprCore
 
         for scheme in [ColorScheme.light, .dark] {
             let text = try renderedScreenText(
-                MeetView(model: model)
-                    .environment(\.meetNativeControls, false)
+                AppView(model: model)
+                    .environment(\.dsNativeControls, false)
                     .environment(\.colorScheme, scheme)
                     .frame(width: 960, height: 640)
             )
@@ -67,11 +67,11 @@ import WhisprCore
     }
 
     func testRecordingErrorDialogShowsRetryOnFailedUpdateAndRetries() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let id = UUID()
         let event = peopleEvent("Lake", Date(), participants: [])
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         let writer = try await store.createRecording(id: id)
         _ = try await writer.accept(Array(repeating: 35, count: 2400), channel: .mic, startUS: 0)
         _ = try await writer.close(endUS: 100_000)
@@ -90,8 +90,8 @@ import WhisprCore
         let model = await makeModel(db: db, controller: controller)
 
         let text = try renderedScreenText(
-            MeetView(model: model)
-                .environment(\.meetNativeControls, false)
+            AppView(model: model)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 960, height: 640)
         )
         XCTAssertTrue(text.contains(problem), text)
@@ -108,8 +108,8 @@ import WhisprCore
         XCTAssertTrue(controller.failedUpdates.isEmpty)
 
         let afterRetry = try renderedScreenText(
-            MeetView(model: model)
-                .environment(\.meetNativeControls, false)
+            AppView(model: model)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 960, height: 640)
         )
         XCTAssertFalse(afterRetry.contains("Open recording settings"), afterRetry)
@@ -120,8 +120,8 @@ import WhisprCore
     }
 
     func testRecordingErrorDialogShowsRetryOnFailedPersonForgetAndRetries() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let speaker = try db.createSpeaker(named: "Cedar")
         try await db.writer.write {
             try $0.execute(sql: "CREATE TRIGGER offline BEFORE DELETE ON databaseMarkers BEGIN SELECT RAISE(ABORT, 'offline'); END")
@@ -137,8 +137,8 @@ import WhisprCore
         let model = await makeModel(db: db, controller: controller)
 
         let text = try renderedScreenText(
-            MeetView(model: model)
-                .environment(\.meetNativeControls, false)
+            AppView(model: model)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 960, height: 640)
         )
         XCTAssertTrue(text.contains(problem), text)
@@ -152,7 +152,7 @@ import WhisprCore
         XCTAssertNil(controller.problem)
         XCTAssertFalse(controller.forgetFailed)
         try await waitFor {
-            try db.writer.read { try !MeetDatabase.hasMarker(MeetDatabase.forgetPrefix + speaker.id.uuidString, in: $0) }
+            try db.writer.read { try !AppDatabase.hasMarker(AppDatabase.forgetPrefix + speaker.id.uuidString, in: $0) }
         }
 
         task.cancel()
@@ -161,7 +161,7 @@ import WhisprCore
     }
 
     func testRecordingErrorDialogDismissAndOpenSettingsClearProblem() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let model = await makeModel(db: db, controller: controller)
 
@@ -176,8 +176,8 @@ import WhisprCore
         XCTAssertEqual(openedSettings, 0)
 
         let afterDismiss = try renderedScreenText(
-            MeetView(model: model)
-                .environment(\.meetNativeControls, false)
+            AppView(model: model)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 960, height: 640)
         )
         XCTAssertFalse(afterDismiss.contains("Open recording settings"), afterDismiss)
@@ -197,7 +197,7 @@ import WhisprCore
 
     func testRecordingErrorDialogHiddenWhenWindowInactiveWhileCapsuleStaysVisible() async throws {
         _ = NSApplication.shared
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let model = await makeModel(db: db, controller: controller)
         model.updateRecordingPanel {}
@@ -206,8 +206,8 @@ import WhisprCore
         let problem = "Only part of the recording was saved"
         controller.problem = problem
         let viewText = try renderedScreenText(
-            MeetView(model: model)
-                .environment(\.meetNativeControls, false)
+            AppView(model: model)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 960, height: 640)
         )
         XCTAssertTrue(viewText.contains(problem), viewText)

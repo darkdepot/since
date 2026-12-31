@@ -2,9 +2,9 @@ import CryptoKit
 import Foundation
 import Testing
 import os
-@testable import WhisprAnalysis
-@testable import WhisprCore
-@testable import WhisprModels
+@testable import SinceAnalysis
+@testable import SinceCore
+@testable import SinceModels
 
 private struct Fixture {
     let root: URL

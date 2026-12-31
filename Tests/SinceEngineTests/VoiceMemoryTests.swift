@@ -2,9 +2,9 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 private let sec: Int64 = 1_000_000
 private let markerFloat: Float = 0.3141592
@@ -216,7 +216,7 @@ private func recordVoiceMeeting(
     // 2) Trim after 33s -> stale fingerprint deleted on trim, pass recomputes for 0..33s.
     let trimOp = UUID()
     let trimmed = try await store.trimRecording(key.meetingID, .after, at: 33 * sec, operation: trimOp)
-    try await store.finishSplit(trimOp, meetCommitted: true)
+    try await store.finishSplit(trimOp, appCommitted: true)
     #expect(try await store.storedVoiceFingerprints().isEmpty)
     try await queue.syncVoiceFingerprints()
     let afterTrim = try #require(try await store.storedVoiceFingerprints().first)
@@ -225,7 +225,7 @@ private func recordVoiceMeeting(
     // 3) Restore trimmed piece -> fingerprint recomputes back to full 0..45s.
     let restoreOp = UUID()
     _ = try await store.restorePiece(trimmed.meetingID, to: key.meetingID, operation: restoreOp)
-    try await store.finishSplit(restoreOp, meetCommitted: true)
+    try await store.finishSplit(restoreOp, appCommitted: true)
     #expect(try await store.storedVoiceFingerprints().isEmpty)
     try await queue.syncVoiceFingerprints()
     let afterRestore = try #require(try await store.storedVoiceFingerprints().first)
@@ -234,7 +234,7 @@ private func recordVoiceMeeting(
     // 4) Split at 25s -> neither half inherits old fingerprint; pass computes one for each half (23s and 22s).
     let splitOp = UUID(), secondID = UUID()
     let split = try await store.splitRecording(key.meetingID, at: 25 * sec, into: secondID, operation: splitOp)
-    try await store.finishSplit(splitOp, meetCommitted: true)
+    try await store.finishSplit(splitOp, appCommitted: true)
     #expect(try await store.storedVoiceFingerprints().isEmpty)
     try await queue.syncVoiceFingerprints()
     let splitRows = try await store.storedVoiceFingerprints()
@@ -244,7 +244,7 @@ private func recordVoiceMeeting(
     // 5) Undo split (merge) -> second meeting erased, first meeting recomputes to full 0..45s.
     let mergeOp = UUID()
     _ = try await store.mergeRecording(key.meetingID, secondID, people: split.people, operation: mergeOp)
-    try await store.finishSplit(mergeOp, meetCommitted: true)
+    try await store.finishSplit(mergeOp, appCommitted: true)
     #expect(try await store.storedVoiceFingerprints().isEmpty)
     try await queue.syncVoiceFingerprints()
     let merged = try await store.storedVoiceFingerprints()
@@ -546,7 +546,7 @@ private func recordVoiceMeeting(
     #expect(try await store.storedVoiceFingerprints().isEmpty)
 
     // After finishSplit installs the trimmed WAV folder, the pass computes the pure level-2 vector.
-    try await store.finishSplit(op, meetCommitted: true)
+    try await store.finishSplit(op, appCommitted: true)
     try await queue.syncVoiceFingerprints()
     let vector = try #require(try await store.voiceMemory()["aglaya"])
     #expect(vector[2] > 0.9 && vector[0] == 0)
@@ -570,7 +570,7 @@ private func recordVoiceMeeting(
     // Trim away the long tail leaving only 6s (<10s), then forget the person while the store stays open.
     let op = UUID()
     _ = try await store.trimRecording(key.meetingID, .after, at: 7 * sec, operation: op)
-    try await store.finishSplit(op, meetCommitted: true)
+    try await store.finishSplit(op, appCommitted: true)
     try await queue.syncVoiceFingerprints()
     _ = try await store.forget(externalID: "aglaya")
     // Verify BOTH localcalls.sqlite and localcalls.sqlite-wal are completely free of marker bytes while still open.

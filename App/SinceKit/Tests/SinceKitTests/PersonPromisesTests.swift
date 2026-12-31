@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// Person page Promises tab and editing a promise in place (Linear style).
 @MainActor final class PersonPromisesTests: XCTestCase {
@@ -16,7 +16,7 @@ import PDFKit
     // MARK: Person tab data
 
     func testDatabaseStoreFindsAPersonsPromisesByIdAndByNameOnly() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let nolan = try db.savePerson(email: "nolan@quarry-lane.test", PersonChanges(name: "Nolan Vance")).person
         let anna = try db.savePerson(email: "anna@silverline.test", PersonChanges(name: "Anna Brooks")).person
         let unnamed = try db.savePerson(email: "vs@trellis.example").person
@@ -83,7 +83,7 @@ import PDFKit
     // MARK: Editing every field
 
     func testEveryPromiseFieldIsEditableAndWritesYouToActivity() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try PromisesTests.recordings(db)
         let nolan = try db.savePerson(email: "nolan@quarry-lane.test", PersonChanges(name: "Nolan Vance")).person
         let store = DatabasePromisesStore(database: db, now: { self.now })
@@ -124,9 +124,9 @@ import PDFKit
     func testOpeningTheDuePickerChoosesNothing() throws {
         var chosen: [Date?] = []
         for current in [nil, PromisesModel.dayStart("2026-11-27")] as [Date?] {
-            let picker = MeetPromiseDuePicker(current: current, presets: [("Tomorrow", PromisesModel.dayStart("2026-11-22"))],
+            let picker = DSPromiseDuePicker(current: current, presets: [("Tomorrow", PromisesModel.dayStart("2026-11-22"))],
                                               detail: { _ in "" }) { chosen.append($0) }
-            let host = NSHostingView(rootView: picker.environment(\.meetNativeControls, true))
+            let host = NSHostingView(rootView: picker.environment(\.dsNativeControls, true))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 520), styleMask: [.titled], backing: .buffered, defer: false)
             window.contentView = host
             host.layoutSubtreeIfNeeded()
@@ -142,12 +142,12 @@ import PDFKit
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 200), styleMask: [.titled], backing: .buffered, defer: false)
         var text = "Send the mapping"
         var commits = 0, cancels = 0
-        func editor(multiline: Bool) -> (MeetInPlaceTextView.TextView, MeetInPlaceTextView.Coordinator) {
-            let representable = MeetInPlaceTextView(text: Binding(get: { text }, set: { text = $0 }), style: MeetType.docTitle,
+        func editor(multiline: Bool) -> (DSInPlaceTextView.TextView, DSInPlaceTextView.Coordinator) {
+            let representable = DSInPlaceTextView(text: Binding(get: { text }, set: { text = $0 }), style: DSType.docTitle,
                                                     color: .textPrimary, multiline: multiline, limit: 20, accessibilityName: "Promise title",
                                                     commit: { commits += 1 }, cancel: { cancels += 1 })
             let coordinator = representable.makeCoordinator()
-            let view = MeetInPlaceTextView.TextView(usingTextLayoutManager: false)
+            let view = DSInPlaceTextView.TextView(usingTextLayoutManager: false)
             view.frame = NSRect(x: 0, y: 0, width: 500, height: 32)
             view.delegate = coordinator; view.coordinator = coordinator
             view.string = text
@@ -195,28 +195,28 @@ import PDFKit
         descriptionCoordinator.end(.commit, description)
         drain()
         XCTAssertEqual(commits, 3)
-        XCTAssertEqual(MeetInPlaceTextView.Coordinator.clean("a\nb", multiline: true, limit: 10), "a\nb")
-        XCTAssertEqual(MeetInPlaceTextView.Coordinator.clean("a\nb", multiline: false, limit: 10), "a b")
+        XCTAssertEqual(DSInPlaceTextView.Coordinator.clean("a\nb", multiline: true, limit: 10), "a\nb")
+        XCTAssertEqual(DSInPlaceTextView.Coordinator.clean("a\nb", multiline: false, limit: 10), "a b")
     }
 
     /// Opening the editor moves nothing: the field is exactly as tall as the resting text, in
     /// the same font, for a one-line title, a wrapping title and a multi-line description.
     func testInPlaceEditorKeepsTheRestingTextGeometry() throws {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         let long = "Отправить Нолану список площадок и смету по питанию до пятницы"
-        let cases: [(String, MeetDocumentType, Bool)] = [
-            ("Отправить Нолану список", MeetType.docTitle, false), (long, MeetType.docTitle, false),
-            ("Первая строка\nВторая строка, довольно длинная, чтобы перенестись на следующую строку колонки", MeetType.docBody, true),
-            ("", MeetType.docBody, true),
+        let cases: [(String, DSDocumentType, Bool)] = [
+            ("Отправить Нолану список", DSType.docTitle, false), (long, DSType.docTitle, false),
+            ("Первая строка\nВторая строка, довольно длинная, чтобы перенестись на следующую строку колонки", DSType.docBody, true),
+            ("", DSType.docBody, true),
         ]
         for (text, style, multiline) in cases {
-            let resting = Text(text.isEmpty ? "Add description…" : text).meetDocumentText(style)
+            let resting = Text(text.isEmpty ? "Add description…" : text).dsDocumentText(style)
                 .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-            let editing = MeetInPlaceTextEditor(text: .constant(text), style: style, placeholder: "Add description…", multiline: multiline,
+            let editing = DSInPlaceTextEditor(text: .constant(text), style: style, placeholder: "Add description…", multiline: multiline,
                                                 limit: PromiseLimit.description, commit: {}, cancel: {})
             XCTAssertEqual(height(resting, width: 420), height(editing, width: 420), accuracy: 0.5, text)
             // The NSTextView lays the text out on the same lines as the resting text.
-            let view = MeetInPlaceTextView.TextView(usingTextLayoutManager: false)
+            let view = DSInPlaceTextView.TextView(usingTextLayoutManager: false)
             view.frame = NSRect(x: 0, y: 0, width: 420, height: 400)
             view.textContainer?.lineFragmentPadding = 0
             view.apply(style: style, color: .labelColor)
@@ -243,10 +243,10 @@ import PDFKit
         promises.people = people
         people.open(PeoplePreview.nolan)
         people.personTab = .promises
-        try capture(MeetView(model: model, people: people, promises: promises, companies: companies), name: "people-07-person-promises-p3", height: 900)
+        try capture(AppView(model: model, people: people, promises: promises, companies: companies), name: "people-07-person-promises-p3", height: 900)
         let nolan = try XCTUnwrap(people.selectedPerson)
         let column = try renderedText(PersonColumn(people: people, companies: companies, person: nolan, openMeeting: { _ in })
-            .environment(\.meetPromises, promises).frame(width: 700))
+            .environment(\.appPromises, promises).frame(width: 700))
         for text in ["Nolan Vance", "Meetings", "Promises", "4", "You owe", "Nolan owes", "Отправить Нолану список площадок",
                      "Прислать Нолану смету по питанию", "Прислать ещё 4 варианта площадок",
                      "Дать доступ к общей таблице бюджета", "Oct 30", "Nov 4", "Встреча Quarry", "Бюджет выезда"] {
@@ -261,7 +261,7 @@ import PDFKit
         // Meetings is the default tab; its feed stays as before.
         people.open(PeoplePreview.nolan)
         let meetings = try renderedText(PersonColumn(people: people, companies: companies, person: nolan, openMeeting: { _ in })
-            .environment(\.meetPromises, promises).frame(width: 700))
+            .environment(\.appPromises, promises).frame(width: 700))
         XCTAssertTrue(meetings.contains("Wed, Oct 21"), meetings)
         XCTAssertFalse(meetings.contains("You owe"), meetings)
 
@@ -269,11 +269,11 @@ import PDFKit
         let empty = PromisesModel(store: InMemoryPromisesStore(), people: people, ownerName: "Robin", timeZone: .gmt, now: { PeoplePreview.now })
         people.open(PeoplePreview.trellis)
         people.personTab = .promises
-        try capture(MeetView(model: model, people: people, promises: empty, companies: companies), name: "people-08-person-promises-empty",
+        try capture(AppView(model: model, people: people, promises: empty, companies: companies), name: "people-08-person-promises-empty",
                     height: 900, checkContent: false)
         let trellis = try XCTUnwrap(people.selectedPerson)
         let emptyText = try renderedText(PersonColumn(people: people, companies: companies, person: trellis, openMeeting: { _ in })
-            .environment(\.meetPromises, empty).frame(width: 700))
+            .environment(\.appPromises, empty).frame(width: 700))
         for text in ["No promises yet", "Promises with vs@trellis.example will appear here.", "New promise"] {
             XCTAssertTrue(emptyText.contains(text), "Missing \(text): \(emptyText)")
         }
@@ -288,19 +288,19 @@ import PDFKit
         people.open(PeoplePreview.nolan)
         people.personTab = .promises
         promises.present(UUID(uuidString: "00000000-0000-0000-0000-00000000c301")!)
-        try capture(MeetView(model: model, people: people, promises: promises), name: "people-09-promise-window-over-person", height: 900)
+        try capture(AppView(model: model, people: people, promises: promises), name: "people-09-promise-window-over-person", height: 900)
     }
 
     // MARK: Helpers
 
     private func height<V: View>(_ view: V, width: CGFloat) -> CGFloat {
-        let host = NSHostingView(rootView: view.frame(width: width).environment(\.meetNativeControls, false))
+        let host = NSHostingView(rootView: view.frame(width: width).environment(\.dsNativeControls, false))
         return host.fittingSize.height
     }
 
-    private func signedInModel() async throws -> MeetModel {
+    private func signedInModel() async throws -> AppModel {
         let source = ImportSource([[]])
-        let model = MeetModel(source: source, database: try MeetDatabase(url: nil),
+        let model = AppModel(source: source, database: try AppDatabase(url: nil),
             preferences: MemoryFeedPreferences(PeoplePreview.now.addingTimeInterval(-86400 * 30)), timeZone: .gmt, now: { PeoplePreview.now })
         await source.setAuth(.notSignedIn); await model.start()
         await model.connect()
@@ -308,11 +308,11 @@ import PDFKit
     }
 
     private func capture<V: View>(_ view: V, name: String, width: CGFloat = 1440, height: CGFloat, checkContent: Bool = true) throws {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
-            let root = view.environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
-                .frame(width: width, height: height).background(MeetColor.bgSidebar.color)
+            let root = view.environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
+                .frame(width: width, height: height).background(DSColor.bgSidebar.color)
             let host = NSHostingView(rootView: root)
             host.appearance = appearance
             host.frame = NSRect(x: 0, y: 0, width: width, height: height)
@@ -321,7 +321,7 @@ import PDFKit
             host.cacheDisplay(in: host.bounds, to: bitmap)
             XCTAssertEqual(bitmap.pixelsWide, Int(width)); XCTAssertEqual(bitmap.pixelsHigh, Int(height))
             if checkContent {
-                let background = MeetColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
+                let background = DSColor.nsColor(hex: scheme == .dark ? "#121213" : "#f9f9fa")
                 var content = 0
                 for y in stride(from: 60, to: bitmap.pixelsHigh - 40, by: 3) {
                     for x in stride(from: 400, to: bitmap.pixelsWide - 40, by: 3) {
@@ -345,7 +345,7 @@ import PDFKit
     private func renderedText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

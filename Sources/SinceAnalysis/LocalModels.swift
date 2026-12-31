@@ -2,8 +2,8 @@
 import CoreML
 @preconcurrency import FluidAudio
 import Foundation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 actor LocalTranscriber: Transcribing {
     private let source: DerivedAudio

@@ -8,9 +8,9 @@ import Observation
 // `MeetUndoToast` draws it in one place (the motion pass animates it there).
 
 /// Puts back what a delete removed: the same rows with the same ids and links.
-public typealias MeetRestore = @MainActor () throws -> Void
+public typealias UndoRestore = @MainActor () throws -> Void
 
-@MainActor @Observable public final class MeetUndo {
+@MainActor @Observable public final class AppUndo {
     /// The toast at the bottom of the window; nil when none is shown.
     public struct Toast: Identifiable, Equatable {
         public let id = UUID()

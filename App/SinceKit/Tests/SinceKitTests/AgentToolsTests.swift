@@ -1,17 +1,17 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentToolsTests: XCTestCase {
     private let now = calendarDate("2026-11-11T12:00:00Z")
     private let zone = TimeZone.gmt
-    private func server(_ db: MeetDatabase) -> MeetMCPServer { MeetMCPServer(database: db, now: { self.now }, timeZone: zone) }
-    private func save(_ db: MeetDatabase, _ id: String, _ date: String, title: String = "Daily", text: String = "Встреча о хранилище") throws -> MeetNote {
+    private func server(_ db: AppDatabase) -> MCPServer { MCPServer(database: db, now: { self.now }, timeZone: zone) }
+    private func save(_ db: AppDatabase, _ id: String, _ date: String, title: String = "Daily", text: String = "Встреча о хранилище") throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: syntheticRecord(id, date, title: title), transcript: text))
     }
 
     func testResolverCaseInsensitiveIDsCalendarAliasExactTitleAndDateAmbiguity() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try save(db, "a", "2026-11-09T08:00:00")
         let b = try save(db, "b", "2026-11-10T08:00:00")
         let event = meetingEvent("alias", a.date, title: "Linked meeting")
@@ -31,7 +31,7 @@ import GRDB
         XCTAssertThrowsError(try resolver.resolve("daily", date: "2026-02-30", timeZone: zone))
         // A calendar-only card resolves by meetings.id; it is excluded from list in T1.
         let empty = meetingEvent("empty", now.addingTimeInterval(-1000), title: "Empty")
-        try await db.writer.write { try $0.execute(sql: "INSERT INTO meetings(id,title,start,end) VALUES (?, 'Empty', ?, ?)", arguments: [empty.meetingID.uuidString, MeetDatabase.timestamp(empty.start), MeetDatabase.timestamp(empty.end)]) }
+        try await db.writer.write { try $0.execute(sql: "INSERT INTO meetings(id,title,start,end) VALUES (?, 'Empty', ?, ?)", arguments: [empty.meetingID.uuidString, AppDatabase.timestamp(empty.start), AppDatabase.timestamp(empty.end)]) }
         resolver = try MeetingCardResolver(snapshot: db.meetingSnapshot())
         XCTAssertEqual(try resolver.resolve(empty.meetingID.uuidString.lowercased()).id, empty.meetingID)
         let rows = try XCTUnwrap(server(db).call("list_meetings", [:])["meetings"] as? [[String: Any]])
@@ -39,7 +39,7 @@ import GRDB
     }
 
     func testListPrefixSnippetPeriodFieldsAndLinkedCalendarTitleCombination() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try save(db, "a", "2026-11-09T08:00:00", title: "Plaud", text: "Мы обсудили встречи про storage и тарифы.")
         _ = try save(db, "b", "2026-11-10T08:00:00", text: "встреча завтра")
         _ = try save(db, "old", "2026-10-01T08:00:00", text: "встречи")
@@ -65,11 +65,11 @@ import GRDB
     }
 
     func testCursorPagesHaveNoOmissionsOrDuplicatesAndFreezeRelativeBounds() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         var expected = Set<String>()
         for i in 0..<45 { expected.insert(try save(db, "page-\(i)", i % 2 == 0 ? "2026-11-09T08:00:00" : "2026-11-10T08:00:00").id.uuidString) }
         var clock = now
-        let s = MeetMCPServer(database: db, now: { clock }, timeZone: zone)
+        let s = MCPServer(database: db, now: { clock }, timeZone: zone)
         var cursor: String?, seen: [String] = []
         repeat {
             var args: [String: Any] = ["query": "встреч", "from": "-P7D", "limit": 7]
@@ -87,7 +87,7 @@ import GRDB
     }
 
     func testGetMeetingReportsStoredCalendarNamesDurationStatusWithoutTranscript() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try save(db, "meta", "2026-11-09T08:00:00")
         let event = meetingEvent("meta-calendar", note.date, title: "Calendar title")
         try await db.link(noteID: note.id, to: event)
@@ -105,8 +105,8 @@ import GRDB
     }
 
     func testCursorKeepsRemainingRowsWhenAppDeletesNotesBetweenPages() async throws {
-        let db = try MeetDatabase(url: nil)
-        var notes: [MeetNote] = []
+        let db = try AppDatabase(url: nil)
+        var notes: [NoteRecord] = []
         for hour in 0..<9 {
             notes.append(try save(db, "delete-page-\(hour)", String(format: "2026-11-10T%02d:00:00", hour)))
         }
@@ -143,7 +143,7 @@ import GRDB
     }
 
     func testCachedTranscriptRemainsAvailableAfterSyncWithoutTranscriptPayload() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("cached-transcript", "2026-11-09T08:00:00")
         let original = try XCTUnwrap(db.save(recording: record, transcript: "Сохранённый транскрипт"))
         let s = server(db)
@@ -164,11 +164,11 @@ import GRDB
     }
 
     func testDateOnlyUsesLocalDayWhileZoneLessTimestampsAreUTC() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let previousUTCDate = try save(db, "local-day", "2026-11-09T23:30:00")
         let localMorning = try save(db, "local-morning", "2026-11-10T02:30:00")
         let utcMorning = try save(db, "utc-morning", "2026-11-10T10:30:00")
-        let s = MeetMCPServer(database: db, now: { self.now }, timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
+        let s = MCPServer(database: db, now: { self.now }, timeZone: TimeZone(secondsFromGMT: 8 * 3600)!)
         func ids(_ from: String, _ to: String) throws -> Set<String> {
             let rows = try XCTUnwrap(s.call("list_meetings", ["from": from, "to": to])["meetings"] as? [[String: Any]])
             return Set(rows.compactMap { $0["id"] as? String })
@@ -179,10 +179,10 @@ import GRDB
     }
 
     func testStoredCalendarDetailsAreReadableButTranscriptsStillRequireRecording() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         for start in [now.addingTimeInterval(-3600), now.addingTimeInterval(86400)] {
             let id = UUID()
-            try db.writer.write { try $0.execute(sql: "INSERT INTO meetings(id,title,start,end) VALUES (?, 'Calendar only', ?, ?)", arguments: [id.uuidString, MeetDatabase.timestamp(start), MeetDatabase.timestamp(start.addingTimeInterval(1800))]) }
+            try db.writer.write { try $0.execute(sql: "INSERT INTO meetings(id,title,start,end) VALUES (?, 'Calendar only', ?, ?)", arguments: [id.uuidString, AppDatabase.timestamp(start), AppDatabase.timestamp(start.addingTimeInterval(1800))]) }
             // The shared identity resolver retains calendar-only ids for the editor and T2/T3.
             XCTAssertEqual(try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(id.uuidString).id, id)
             XCTAssertEqual(try server(db).call("get_meeting", ["meeting": id.uuidString])["id"] as? String, id.uuidString)
@@ -197,7 +197,7 @@ import GRDB
     }
 
     func testTranscriptBoundariesAndWholeWireResponseBudgetAndLosslessReassembly() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let s = server(db)
         let texts = [
             "**Иэн** · 00:00\n" + String(repeating: "а", count: 12_000) + "\n**Оливия** · 00:15\n" + String(repeating: "б", count: 12_000),

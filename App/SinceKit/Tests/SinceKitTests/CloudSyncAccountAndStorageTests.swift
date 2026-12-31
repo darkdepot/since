@@ -4,10 +4,10 @@ import GRDB
 import PDFKit
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class CloudSyncAccountAndStorageTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "cloud-sync-u14-\(UUID().uuidString)")
@@ -22,11 +22,11 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let defaults: UserDefaults
         let suiteName: String
-        let localCallsRoot: URL
+        let engineRoot: URL
 
         func close() async throws {
             defaults.removePersistentDomain(forName: suiteName)
@@ -43,13 +43,13 @@ import WhisprCore
 
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
-        let localCallsRoot = dir.appending(path: "LocalCalls")
+        let engineRoot = dir.appending(path: "LocalCalls")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: localCallsRoot))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: engineRoot))
         let suite = "cloud-sync-u14-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite, localCallsRoot: localCallsRoot)
+        return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite, engineRoot: engineRoot)
     }
 
     private func snapshotLocalData(of rig: MacRig) async throws -> LocalDataSnapshot {
@@ -57,17 +57,17 @@ import WhisprCore
             let ids = try String.fetchAll(db, sql: "SELECT id FROM notes")
             return (ids.count, Set(ids))
         }
-        let callsDB = try DatabaseQueue(path: rig.localCallsRoot.appending(path: "localcalls.sqlite").path)
+        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "localcalls.sqlite").path)
         let wordCount = try await callsDB.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM words") ?? 0
         }
         var audioFiles: [String: UInt64] = [:]
-        if let enumerator = FileManager.default.enumerator(at: rig.localCallsRoot, includingPropertiesForKeys: [.fileSizeKey]) {
+        if let enumerator = FileManager.default.enumerator(at: rig.engineRoot, includingPropertiesForKeys: [.fileSizeKey]) {
             while let url = enumerator.nextObject() as? URL {
                 let ext = url.pathExtension.lowercased()
                 guard ext == "wav" || ext == "m4a" else { continue }
                 let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize).map(UInt64.init) ?? 0
-                let relative = url.path.replacingOccurrences(of: rig.localCallsRoot.path, with: "")
+                let relative = url.path.replacingOccurrences(of: rig.engineRoot.path, with: "")
                 audioFiles[relative] = size
             }
         }
@@ -75,7 +75,7 @@ import WhisprCore
     }
 
     private func setVerifiedAt(_ timestamp: TimeInterval, for recordingID: UUID, in rig: MacRig) throws {
-        let callsDB = try DatabaseQueue(path: rig.localCallsRoot.appending(path: "localcalls.sqlite").path)
+        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "localcalls.sqlite").path)
         try callsDB.write { db in
             try db.execute(
                 sql: "UPDATE packedAudio SET verifiedAt = ? WHERE meeting = ?",
@@ -87,7 +87,7 @@ import WhisprCore
     private func recordAndProcess(
         in rig: MacRig,
         recordingID: UUID = UUID(),
-        calendarMeeting: MeetMeeting? = nil,
+        calendarMeeting: CalendarMeeting? = nil,
         startedAt: Date = Date(timeIntervalSince1970: 1_798_538_400),
         callApp: String? = "Zoom",
         syncEligible: Bool? = nil,
@@ -139,7 +139,7 @@ import WhisprCore
         )
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSec), text: transcript)
         return (recordingID, RecordingNote.id(recordingID))
@@ -149,7 +149,7 @@ import WhisprCore
         externalID: String,
         title: String,
         start: Date
-    ) -> MeetMeeting {
+    ) -> CalendarMeeting {
         let participants = [
             CalendarParticipant(email: "nora.lin@example.test", name: "Nora Lin", declined: false, organizer: true),
             CalendarParticipant(email: "owen.park@example.test", name: "Owen Park", declined: false, organizer: false)
@@ -170,7 +170,7 @@ import WhisprCore
             participants: participants,
             ownerEmails: ["nora.lin@example.test"]
         )
-        return MeetMeeting(event: event)
+        return CalendarMeeting(event: event)
     }
 
     private func renderGeneralText(_ model: GeneralSettingsModel, scheme: ColorScheme) throws -> String {
@@ -846,8 +846,8 @@ import WhisprCore
             stage: .synced,
             deletedAt: nil,
             lastAccepted: nil,
-            sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_528_000)),
-            updatedAt: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_528_000))
+            sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_528_000)),
+            updatedAt: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_528_000))
         ))
 
         // Seed packedAudio with verifiedAt timestamps and stale archived server records.
@@ -1017,7 +1017,7 @@ import WhisprCore
             lines: [(nil, 0, 2, "Must survive iCloud deletion")]
         )
 
-        let model = MeetModel(
+        let model = AppModel(
             source: U14PlaudSource(),
             database: macA.db,
             preferences: U14FeedPreferences()
@@ -1332,7 +1332,7 @@ import WhisprCore
             lines: [(nil, 0, 2, "Recorded during temporary outage after switching to B")]
         )
         let queuedRow = try XCTUnwrap(try mac.db.syncMeeting(noteDuringOutage))
-        XCTAssertEqual(queuedRow.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(queuedRow.accountHash, AppDatabase.pendingSyncAccountHash)
         XCTAssertEqual(queuedRow.stage, .pending)
 
         // Verification later confirms Account B -> claims the meeting for B and uploads once to B!
@@ -1553,7 +1553,7 @@ import WhisprCore
             syncAccountHash: activeDuringNetworkError,
             lines: [(nil, 0, 2, "Recorded after re-enable before B verified")]
         )
-        XCTAssertEqual(try mac.db.syncMeeting(noteDuringToggleOutage)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(noteDuringToggleOutage)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         // 3. Network recovers and confirms Account B -> claims and uploads the recording to B once!
         await service.syncNow()
@@ -1652,7 +1652,7 @@ import WhisprCore
             syncAccountHash: activeOffline,
             lines: [(nil, 0, 3, "Recorded offline after launch")]
         )
-        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
         XCTAssertEqual(try mac.db.syncMeeting(noteID)?.stage, .pending)
 
         // Network appears -> retry triggers past backoff -> confirms Account A, claims noteID, uploads once!
@@ -1716,7 +1716,7 @@ import WhisprCore
             }
         )
 
-        let model = MeetModel(
+        let model = AppModel(
             source: U14PlaudSource(),
             databaseResult: .success(mac.db),
             preferences: U14FeedPreferences(),
@@ -1771,7 +1771,7 @@ import WhisprCore
         try await queue.process(meeting: recID)
         try await controller.reconcile(recID, in: mac.store)
 
-        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         // Now account check completes past backoff -> claims and uploads once!
         clock.mutate { $0 = $0.addingTimeInterval(10) }
@@ -1821,7 +1821,7 @@ import WhisprCore
         )
         await service.recordingBecameReady(noteID: noteID)
         await service.waitForIdle()
-        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
         let countWhileOut = await serverA.recordCount()
         XCTAssertEqual(countWhileOut, 0)
 
@@ -1875,13 +1875,13 @@ import WhisprCore
             syncAccountHash: nil,
             lines: [(nil, 0, 2, "Recorded before app restart")]
         )
-        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try mac.db.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
         await service1.setEnabled(false)
         await service1.waitForIdle()
 
         // Session 2: App restarts (fresh database handle & service) after network returns -> claims and uploads once!
-        let reopenedDB = try MeetDatabase(url: mac.dir.appending(path: "meet.sqlite"))
-        XCTAssertEqual(try reopenedDB.syncMeeting(noteID)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "meet.sqlite"))
+        XCTAssertEqual(try reopenedDB.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         let transport2 = FakeCloudTransport(server: serverA, clientID: "mac-s2", accountState: .available(accountHash: hashA))
         let service2 = CloudSyncService(
@@ -1949,7 +1949,7 @@ import WhisprCore
         // 2. While closed, user signs into Account B. App relaunches with toggle ON,
         //    but initial account check fails with a transient error.
         let clock = U14Box<Date>(Date(timeIntervalSince1970: 1_798_625_000))
-        let reopenedDB = try MeetDatabase(url: mac.dir.appending(path: "meet.sqlite"))
+        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "meet.sqlite"))
         let transportB = FakeCloudTransport(server: serverB, clientID: "mac-b", accountState: .available(accountHash: hashB))
         await transportB.queueAccountErrors([
             CloudSyncTransportError(domain: "ck", code: CKError.networkUnavailable.rawValue, category: .networkTransient)
@@ -1973,13 +1973,13 @@ import WhisprCore
 
         // 3. New recording starts during initial outage -> stored as pending-account (NOT Account A!).
         let (_, noteB) = try await recordAndProcess(
-            in: MacRig(dir: mac.dir, db: reopenedDB, store: mac.store, defaults: mac.defaults, suiteName: mac.suiteName, localCallsRoot: mac.localCallsRoot),
+            in: MacRig(dir: mac.dir, db: reopenedDB, store: mac.store, defaults: mac.defaults, suiteName: mac.suiteName, engineRoot: mac.engineRoot),
             startedAt: Date(timeIntervalSince1970: 1_798_625_500),
             syncEligible: true,
             syncAccountHash: activeDuringFailure,
             lines: [(nil, 0, 2, "Meeting recorded under Account B during initial check failure")]
         )
-        XCTAssertEqual(try reopenedDB.syncMeeting(noteB)?.accountHash, MeetDatabase.pendingSyncAccountHash)
+        XCTAssertEqual(try reopenedDB.syncMeeting(noteB)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         // 4. Account B is now confirmed -> claims noteB and uploads it to Server B once (never to Server A),
         //    while noteA remains bound to Account A and never uploads to Server B.
@@ -2056,7 +2056,7 @@ import WhisprCore
 
         // Empty and sentinel queries return nothing; Account A sees only its own row; Account B sees nothing yet.
         let emptyQueue = try await mac.db.pendingAudioUploadSyncMeetings(accountHash: "")
-        let sentinelQueue = try await mac.db.pendingAudioUploadSyncMeetings(accountHash: MeetDatabase.pendingSyncAccountHash)
+        let sentinelQueue = try await mac.db.pendingAudioUploadSyncMeetings(accountHash: AppDatabase.pendingSyncAccountHash)
         let queueA = try await mac.db.pendingAudioUploadSyncMeetings(accountHash: hashA)
         let queueBBefore = try await mac.db.pendingAudioUploadSyncMeetings(accountHash: hashB)
         XCTAssertTrue(emptyQueue.isEmpty)

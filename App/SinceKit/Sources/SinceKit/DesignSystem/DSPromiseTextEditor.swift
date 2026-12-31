@@ -27,7 +27,7 @@ struct InPlaceEditSession<Field: Hashable> {
 ///
 /// Single line: Return saves, line breaks become spaces. Multiline: Return is a new line,
 /// ⌘Return saves. Both: Tab / Shift-Tab and leaving the field save, Esc cancels.
-struct MeetInPlaceTextEditor: View {
+struct DSInPlaceTextEditor: View {
     enum LimitMode: Equatable {
         /// Cuts typed or pasted text to `limit` characters and shows `MeetLimitCaption` from 90%.
         case truncate
@@ -44,8 +44,8 @@ struct MeetInPlaceTextEditor: View {
     }
 
     @Binding var text: String
-    let style: MeetDocumentType
-    var color: MeetColor = .textPrimary
+    let style: DSDocumentType
+    var color: DSColor = .textPrimary
     var placeholder = ""
     var multiline = false
     var limit = PromiseLimit.text
@@ -55,9 +55,9 @@ struct MeetInPlaceTextEditor: View {
     var commit: (String, CommitKind) -> Bool
     var cancel: () -> Void
     @State private var limitRejected = false
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
 
-    init(text: Binding<String>, style: MeetDocumentType, color: MeetColor = .textPrimary,
+    init(text: Binding<String>, style: DSDocumentType, color: DSColor = .textPrimary,
          placeholder: String = "", multiline: Bool = false, limit: Int = PromiseLimit.text,
          limitMode: LimitMode = .truncate, accessibilityName: String = "",
          accessibilityIdentifier: String? = nil,
@@ -75,7 +75,7 @@ struct MeetInPlaceTextEditor: View {
         self.cancel = cancel
     }
 
-    init(text: Binding<String>, style: MeetDocumentType, color: MeetColor = .textPrimary,
+    init(text: Binding<String>, style: DSDocumentType, color: DSColor = .textPrimary,
          placeholder: String = "", multiline: Bool = false, limit: Int = PromiseLimit.text,
          limitMode: LimitMode = .truncate, accessibilityName: String = "",
          accessibilityIdentifier: String? = nil,
@@ -87,7 +87,7 @@ struct MeetInPlaceTextEditor: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s050) {
+        VStack(alignment: .leading, spacing: DSSpace.s050) {
             editor
             limitCaption
         }
@@ -97,28 +97,28 @@ struct MeetInPlaceTextEditor: View {
         switch limitMode {
         case .truncate:
             // The limit shows before the editor cuts the text.
-            MeetLimitCaption(count: text.count, limit: limit)
+            DSLimitCaption(count: text.count, limit: limit)
         case .reject:
             if text.count == limit || limitRejected {
-                Text("\(limit) characters max").meetText(.caption).foregroundStyle(MeetColor.textSecondary.color)
-                    .meetShellMeasurement("card-text-limit-caption")
+                Text("\(limit) characters max").dsText(.caption).foregroundStyle(DSColor.textSecondary.color)
+                    .dsShellMeasurement("card-text-limit-caption")
             }
         }
     }
 
     private var editor: some View {
-        let leading = MeetInPlaceTextView.TextView.extraLeading(style) / 2
+        let leading = DSInPlaceTextView.TextView.extraLeading(style) / 2
         let fractionalOffset = leading - leading.rounded(.down)
         return Group {
             if nativeControls {
-                Text(MeetInPlaceTextEditor.layoutText(text, placeholder: placeholder))
-                    .meetDocumentText(style)
-                    .foregroundStyle(MeetColor.textTertiary.color.opacity(text.isEmpty ? 1 : 0))
+                Text(DSInPlaceTextEditor.layoutText(text, placeholder: placeholder))
+                    .dsDocumentText(style)
+                    .foregroundStyle(DSColor.textTertiary.color.opacity(text.isEmpty ? 1 : 0))
                     .fixedSize(horizontal: false, vertical: true)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .accessibilityHidden(true)
                     .overlay {
-                        MeetInPlaceTextView(text: $text, style: style, color: color, multiline: multiline,
+                        DSInPlaceTextView(text: $text, style: style, color: color, multiline: multiline,
                                             limit: limit, limitMode: limitMode,
                                             accessibilityName: accessibilityName.isEmpty ? placeholder : accessibilityName,
                                             accessibilityIdentifier: accessibilityIdentifier,
@@ -127,13 +127,13 @@ struct MeetInPlaceTextEditor: View {
                             .offset(y: fractionalOffset)
                     }
             } else {
-                Text(MeetInPlaceTextEditor.layoutText(text, placeholder: placeholder))
-                    .meetDocumentText(style)
-                    .foregroundStyle((text.isEmpty ? MeetColor.textTertiary : color).color)
+                Text(DSInPlaceTextEditor.layoutText(text, placeholder: placeholder))
+                    .dsDocumentText(style)
+                    .foregroundStyle((text.isEmpty ? DSColor.textTertiary : color).color)
                     .fixedSize(horizontal: false, vertical: true)
                     .overlay(alignment: text.isEmpty ? .topLeading : .bottomTrailing) {
-                        Rectangle().fill(MeetColor.accentDefault.color)
-                            .frame(width: MeetBorder.thin, height: style.lineHeight)
+                        Rectangle().fill(DSColor.accentDefault.color)
+                            .frame(width: DSBorder.thin, height: style.lineHeight)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
@@ -148,31 +148,31 @@ struct MeetInPlaceTextEditor: View {
     }
 }
 
-struct MeetInPlaceTextView: NSViewRepresentable {
+struct DSInPlaceTextView: NSViewRepresentable {
     @Binding var text: String
-    let style: MeetDocumentType
-    var color: MeetColor
+    let style: DSDocumentType
+    var color: DSColor
     var multiline: Bool
     var limit: Int
-    var limitMode: MeetInPlaceTextEditor.LimitMode = .truncate
+    var limitMode: DSInPlaceTextEditor.LimitMode = .truncate
     var accessibilityName: String
     var accessibilityIdentifier: String? = nil
     var onLimitRejected: (Bool) -> Void = { _ in }
-    var commit: (String, MeetInPlaceTextEditor.CommitKind) -> Bool
+    var commit: (String, DSInPlaceTextEditor.CommitKind) -> Bool
     var cancel: () -> Void
 
-    init(text: Binding<String>, style: MeetDocumentType, color: MeetColor, multiline: Bool, limit: Int,
-         limitMode: MeetInPlaceTextEditor.LimitMode = .truncate, accessibilityName: String,
+    init(text: Binding<String>, style: DSDocumentType, color: DSColor, multiline: Bool, limit: Int,
+         limitMode: DSInPlaceTextEditor.LimitMode = .truncate, accessibilityName: String,
          accessibilityIdentifier: String? = nil, onLimitRejected: @escaping (Bool) -> Void = { _ in },
-         tryCommit: @escaping (String, MeetInPlaceTextEditor.CommitKind) -> Bool, cancel: @escaping () -> Void) {
+         tryCommit: @escaping (String, DSInPlaceTextEditor.CommitKind) -> Bool, cancel: @escaping () -> Void) {
         _text = text; self.style = style; self.color = color; self.multiline = multiline; self.limit = limit
         self.limitMode = limitMode; self.accessibilityName = accessibilityName
         self.accessibilityIdentifier = accessibilityIdentifier; self.onLimitRejected = onLimitRejected
         self.commit = tryCommit; self.cancel = cancel
     }
 
-    init(text: Binding<String>, style: MeetDocumentType, color: MeetColor, multiline: Bool, limit: Int,
-         limitMode: MeetInPlaceTextEditor.LimitMode = .truncate, accessibilityName: String,
+    init(text: Binding<String>, style: DSDocumentType, color: DSColor, multiline: Bool, limit: Int,
+         limitMode: DSInPlaceTextEditor.LimitMode = .truncate, accessibilityName: String,
          accessibilityIdentifier: String? = nil, onLimitRejected: @escaping (Bool) -> Void = { _ in },
          commit: @escaping () -> Void, cancel: @escaping () -> Void) {
         self.init(text: text, style: style, color: color, multiline: multiline, limit: limit, limitMode: limitMode,
@@ -224,12 +224,12 @@ struct MeetInPlaceTextView: NSViewRepresentable {
     enum Ending { case commit, cancel }
 
     @MainActor final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: MeetInPlaceTextView
+        var parent: DSInPlaceTextView
         private(set) var finished = false
         private(set) var refusedCommit = false
         private var ending: Ending = .commit
-        private var pendingCommitKind: MeetInPlaceTextEditor.CommitKind = .blur
-        init(_ parent: MeetInPlaceTextView) { self.parent = parent }
+        private var pendingCommitKind: DSInPlaceTextEditor.CommitKind = .blur
+        init(_ parent: DSInPlaceTextView) { self.parent = parent }
 
         static func singleLine(_ value: String) -> String {
             value.components(separatedBy: .newlines).joined(separator: " ")
@@ -311,15 +311,15 @@ struct MeetInPlaceTextView: NSViewRepresentable {
             case #selector(NSResponder.insertNewline(_:)):
                 if view.hasMarkedText() { return false }
                 if parent.multiline { return false }
-                if MeetOpenDialogs.isPresented(in: view.window) { return true }
+                if DSOpenDialogs.isPresented(in: view.window) { return true }
                 end(.commit, view, kind: .submit); return true
             case #selector(NSResponder.insertTab(_:)), #selector(NSResponder.insertBacktab(_:)):
                 if view.hasMarkedText() { return false }
-                if MeetOpenDialogs.isPresented(in: view.window) { return true }
+                if DSOpenDialogs.isPresented(in: view.window) { return true }
                 end(.commit, view, kind: .submit); return true
             case #selector(NSResponder.cancelOperation(_:)):
                 if view.hasMarkedText() { return true }
-                if MeetOpenDialogs.dismissTopmost(in: view.window) { return true }
+                if DSOpenDialogs.dismissTopmost(in: view.window) { return true }
                 end(.cancel, view); return true
             default: return false
             }
@@ -329,12 +329,12 @@ struct MeetInPlaceTextView: NSViewRepresentable {
             finish(ending, in: view, kind: pendingCommitKind)
         }
         /// Esc, ⌘Return and Tab end the edit by resigning the view; `textDidEndEditing` finishes it.
-        func end(_ how: Ending, _ view: TextView, kind: MeetInPlaceTextEditor.CommitKind = .blur) {
+        func end(_ how: Ending, _ view: TextView, kind: DSInPlaceTextEditor.CommitKind = .blur) {
             ending = how
             pendingCommitKind = how == .commit ? kind : .blur
             if view.window?.firstResponder === view { view.window?.makeFirstResponder(nil) } else { finish(how, in: view, kind: pendingCommitKind) }
         }
-        func finish(_ how: Ending, in view: TextView, kind: MeetInPlaceTextEditor.CommitKind = .blur, dismantling: Bool = false) {
+        func finish(_ how: Ending, in view: TextView, kind: DSInPlaceTextEditor.CommitKind = .blur, dismantling: Bool = false) {
             guard !finished else { return }
             finished = true
             pendingCommitKind = .blur
@@ -368,19 +368,19 @@ struct MeetInPlaceTextView: NSViewRepresentable {
 
     final class TextView: NSTextView {
         weak var coordinator: Coordinator?
-        private var style = MeetType.docBody
-        private var colorRole: MeetColor = .textPrimary
+        private var style = DSType.docBody
+        private var colorRole: DSColor = .textPrimary
         private var appliedOnce = false
         private var monitors: [Any] = []
         private var pendingClickInWindow: NSPoint?
 
-        func apply(style: MeetDocumentType, color: MeetColor) {
+        func apply(style: DSDocumentType, color: DSColor) {
             guard !appliedOnce || style != self.style || color != self.colorRole else { return }
             appliedOnce = true
             self.style = style; self.colorRole = color
             applyAttributes()
         }
-        func apply(style: MeetDocumentType, color: NSColor) {
+        func apply(style: DSDocumentType, color: NSColor) {
             self.appliedOnce = true
             self.style = style
             self.customColor = color
@@ -390,14 +390,14 @@ struct MeetInPlaceTextView: NSViewRepresentable {
         private var resolvedNSColor: NSColor { customColor ?? NSColor(colorRole.color) }
 
         var attributes: [NSAttributedString.Key: Any] {
-            let font = MeetTypography.font(size: style.size, weight: style.weight) as NSFont
+            let font = DSTypography.font(size: style.size, weight: style.weight) as NSFont
             let paragraph = NSMutableParagraphStyle()
             paragraph.lineSpacing = Self.extraLeading(style)
             return [.font: font, .kern: style.tracking, .paragraphStyle: paragraph, .foregroundColor: resolvedNSColor]
         }
         /// The leading `meetDocumentText` adds: the same lines as the resting `Text`.
-        static func extraLeading(_ style: MeetDocumentType) -> CGFloat {
-            let font = MeetTypography.font(size: style.size, weight: style.weight) as NSFont
+        static func extraLeading(_ style: DSDocumentType) -> CGFloat {
+            let font = DSTypography.font(size: style.size, weight: style.weight) as NSFont
             return max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: font))
         }
         func applyAttributes() {
@@ -411,7 +411,7 @@ struct MeetInPlaceTextView: NSViewRepresentable {
                 storage.endEditing()
             }
             typingAttributes = attributes
-            insertionPointColor = NSColor(MeetColor.accentDefault.color)
+            insertionPointColor = NSColor(DSColor.accentDefault.color)
             selectedTextAttributes = [.backgroundColor: NSColor.selectedTextBackgroundColor]
         }
         override func viewDidChangeEffectiveAppearance() {
@@ -428,7 +428,7 @@ struct MeetInPlaceTextView: NSViewRepresentable {
             super.viewDidMoveToWindow()
             stopMonitoring()
             guard let window else { return }
-            pendingClickInWindow = MeetEditClickPoint.consume(for: window)
+            pendingClickInWindow = DSEditClickPoint.consume(for: window)
             startMonitoring()
             DispatchQueue.main.async { [weak self, weak window] in
                 guard let self, let window, self.window === window, !(self.coordinator?.finished ?? true) else { return }
@@ -454,7 +454,7 @@ struct MeetInPlaceTextView: NSViewRepresentable {
             if let monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: { [weak self] event in
                 guard let self, let coordinator = self.coordinator, event.window === self.window,
                       self.window?.firstResponder === self, !self.hasMarkedText(),
-                      !MeetOpenDialogs.isPresented(in: self.window) else { return event }
+                      !DSOpenDialogs.isPresented(in: self.window) else { return event }
                 if event.keyCode == 53 { coordinator.end(.cancel, self); return nil }
                 if (event.keyCode == 36 || event.keyCode == 76), event.modifierFlags.contains(.command) {
                     coordinator.end(.commit, self, kind: .submit); return nil

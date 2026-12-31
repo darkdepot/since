@@ -1,5 +1,5 @@
 import Foundation
-import WhisprMeetings
+import SinceMeetings
 
 /// One scheduler per open catalog. Model work runs on ProcessingQueue.
 @MainActor

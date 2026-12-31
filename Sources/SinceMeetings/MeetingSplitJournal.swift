@@ -1,7 +1,7 @@
 import Darwin
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// The Meet transaction is retried by operation ID. Only an explicit rejection rolls back the engine.
 public struct PendingSplit: Sendable {
@@ -14,20 +14,20 @@ public struct PendingSplit: Sendable {
     public let cutUS: Int64
     public let people: [String: String]
     /// The engine has already rolled back. Only file cleanup needs a retry.
-    public let meetRejected: Bool
+    public let appRejected: Bool
     /// Meet has already committed. Only file and shadow-table cleanup needs a retry.
-    public let meetCommitted: Bool
+    public let appCommitted: Bool
 
     public init(kind: Kind, operation: UUID, source: UUID, meetingID: UUID, cutUS: Int64,
-                people: [String: String], meetRejected: Bool, meetCommitted: Bool = false) {
+                people: [String: String], appRejected: Bool, appCommitted: Bool = false) {
         self.kind = kind
         self.operation = operation
         self.source = source
         self.meetingID = meetingID
         self.cutUS = cutUS
         self.people = people
-        self.meetRejected = meetRejected
-        self.meetCommitted = meetCommitted
+        self.appRejected = appRejected
+        self.appCommitted = appCommitted
     }
 }
 
@@ -107,7 +107,7 @@ extension MeetingStore {
                                                try JSONEncoder().encode(split.runs), operation.uuidString])
                     return PendingSplit(kind: trim == nil ? .split : (trim == .before ? .before : .after),
                                         operation: operation, source: meeting, meetingID: target, cutUS: cut,
-                                        people: people, meetRejected: false)
+                                        people: people, appRejected: false)
                 }
             } catch {
                 try disk.db.writeWithoutTransaction {
@@ -133,13 +133,13 @@ extension MeetingStore {
                 let state: String = row["state"]
                 return PendingSplit(kind: kind, operation: operation, source: source, meetingID: target, cutUS: row["cutUS"],
                                     people: try JSONDecoder().decode([String: String].self, from: people),
-                                    meetRejected: state == "prepared",
-                                    meetCommitted: state == "done")
+                                    appRejected: state == "prepared",
+                                    appCommitted: state == "done")
             }
         }
     }
 
-    public func finishSplit(_ operation: UUID, meetCommitted: Bool) async throws {
+    public func finishSplit(_ operation: UUID, appCommitted: Bool) async throws {
         try await Self.io {
             guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
             defer { try? lease.close() }
@@ -150,13 +150,13 @@ extension MeetingStore {
                 let state: String = row["state"]
                 if state == "pending-meet" {
                     try db.inTransaction {
-                        if !meetCommitted { try MeetingDatabase.undoSplit(db, row) }
+                        if !appCommitted { try MeetingDatabase.undoSplit(db, row) }
                         // Persist the decision before touching either set of files.
                         try db.execute(sql: "UPDATE splitJournal SET state=? WHERE id=?",
-                                       arguments: [meetCommitted ? "done" : "prepared", operation.uuidString])
+                                       arguments: [appCommitted ? "done" : "prepared", operation.uuidString])
                         return .commit
                     }
-                } else if (state == "done") != meetCommitted {
+                } else if (state == "done") != appCommitted {
                     throw MeetingAudioError.busy
                 }
                 do {

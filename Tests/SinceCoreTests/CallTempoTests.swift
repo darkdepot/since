@@ -1,5 +1,5 @@
 import Testing
-@testable import WhisprCore
+@testable import SinceCore
 
 private func span(_ start: Double, _ end: Double) -> Span {
     Span(Int64((start * 1e6).rounded()), Int64((end * 1e6).rounded()))!

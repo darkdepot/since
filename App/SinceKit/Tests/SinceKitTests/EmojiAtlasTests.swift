@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import ImageIO
 import UniformTypeIdentifiers
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class EmojiAtlasTests: XCTestCase {
     func testTheGridUsesOneAtlasImageAcrossDifferentEmojiInsteadOfAllocatingAnImagePerGlyph() throws {
@@ -76,8 +76,8 @@ import UniformTypeIdentifiers
         }
         XCTAssertEqual(loads, 1); XCTAssertEqual(fallbacks, 0); XCTAssertEqual(cache.preparationCount, 3)
         XCTAssertEqual(EmojiAtlasManifest.fontPoints, 20); XCTAssertEqual(EmojiAtlasManifest.scale, 2)
-        XCTAssertEqual(CGFloat(EmojiAtlasManifest.fontPoints), MeetSize.iconLg)
-        XCTAssertEqual(CGFloat(EmojiAtlasManifest.cellPoints), MeetIconPickerMetrics.cell)
+        XCTAssertEqual(CGFloat(EmojiAtlasManifest.fontPoints), DSSize.iconLg)
+        XCTAssertEqual(CGFloat(EmojiAtlasManifest.cellPoints), DSIconPickerMetrics.cell)
     }
 
     func testTheCropCacheNeverExceeds256EvenIfTheCallerRequestsMore() throws {

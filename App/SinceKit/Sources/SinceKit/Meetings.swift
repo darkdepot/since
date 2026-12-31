@@ -1,7 +1,7 @@
 import Foundation
 
 /// One length format for every screen (`N6`): «45 s», «36 min», «1 h», «1 h 50 min».
-enum MeetDuration {
+enum DurationFormat {
     static func text(_ seconds: Double) -> String {
         if seconds < 59.5 { return "\(max(1, Int(seconds.rounded()))) s" }
         let minutes = Int((seconds + 30) / 60)
@@ -12,7 +12,7 @@ enum MeetDuration {
     static func text(microseconds: Int64) -> String { text(Double(microseconds) / 1_000_000) }
 }
 
-public struct MeetMeeting: Identifiable, Equatable, Sendable {
+public struct CalendarMeeting: Identifiable, Equatable, Sendable {
     public let id: UUID
     public let calendarItemExternalID: String
     public let occurrenceStart: String
@@ -31,10 +31,10 @@ public struct MeetMeeting: Identifiable, Equatable, Sendable {
     public let endDate: Date
     public init(event: CalendarEvent) {
         calendarItemExternalID = event.calendarItemExternalID
-        occurrenceStart = (event.hasRecurrenceRules || event.isDetached) ? event.occurrenceStart.map(MeetDatabase.timestamp) ?? "" : ""
-        id = MeetDatabase.noteID(for: calendarItemExternalID + "|" + occurrenceStart)
+        occurrenceStart = (event.hasRecurrenceRules || event.isDetached) ? event.occurrenceStart.map(AppDatabase.timestamp) ?? "" : ""
+        id = AppDatabase.noteID(for: calendarItemExternalID + "|" + occurrenceStart)
         calendarID = event.calendarID; calendarTitle = event.calendarTitle; title = event.title
-        start = MeetDatabase.timestamp(event.start); end = MeetDatabase.timestamp(event.end)
+        start = AppDatabase.timestamp(event.start); end = AppDatabase.timestamp(event.end)
         attendees = event.attendees.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
         participants = event.participants.isEmpty ? nil : event.participants
         // From the stored text, as for a database row, so equal meetings stay equal.
@@ -56,8 +56,8 @@ public struct NoteMeeting: Equatable, Sendable {
     public let link: MeetingLink
 }
 public struct MeetingSnapshot: Equatable, Sendable {
-    public var notes: [MeetNoteSummary]
-    public var meetings: [MeetMeeting]
+    public var notes: [NoteRow]
+    public var meetings: [CalendarMeeting]
     public var links: [NoteMeeting]
     public var profiles: [UUID: NoteProfile] = [:]
     public var titles: [UUID: String] = [:]
@@ -66,8 +66,8 @@ public struct MeetingSnapshot: Equatable, Sendable {
 }
 public struct NoteFeedItem: Identifiable, Equatable, Sendable {
     public var id: UUID { recording?.id ?? meeting!.id }
-    public let recording: MeetNoteSummary?
-    public let meeting: MeetMeeting?
+    public let recording: NoteRow?
+    public let meeting: CalendarMeeting?
     /// A Plaud recording of a calendar meeting that also has a local recording.
     /// Hidden from lists and counts, while still reachable by exact id, search, promises and the meeting page.
     public let isSecondaryRecording: Bool
@@ -97,8 +97,8 @@ public struct NoteFeedItem: Identifiable, Equatable, Sendable {
         }
         return result
     }
-    static func length(_ seconds: Int) -> String { MeetDuration.text(Double(seconds)) }
-    init(recording: MeetNoteSummary?, meeting: MeetMeeting?, profile: NoteProfile? = nil,
+    static func length(_ seconds: Int) -> String { DurationFormat.text(Double(seconds)) }
+    init(recording: NoteRow?, meeting: CalendarMeeting?, profile: NoteProfile? = nil,
          meetingProfile: NoteProfile? = nil, manualTitle: String? = nil, isSecondaryRecording: Bool = false) {
         precondition(recording != nil || meeting != nil)
         self.recording = recording; self.meeting = meeting; self.isSecondaryRecording = isSecondaryRecording
@@ -128,7 +128,7 @@ public enum MeetingRules {
         }
         return DateInterval(start: start, end: c.date(byAdding: .day, value: reconcileDays + paddingDays, to: today)!)
     }
-    public static func canDelete(_ meeting: MeetMeeting, now: Date) -> Bool {
+    public static func canDelete(_ meeting: CalendarMeeting, now: Date) -> Bool {
         meeting.date > now.addingTimeInterval(-Double(reconcileDays) * 86_400) && meeting.date < now.addingTimeInterval(Double(reconcileDays) * 86_400)
     }
     /// Prefer an eligible enabled copy; retain other copies for existence/deletion checks.
@@ -200,13 +200,13 @@ enum MeetingReconciliation {
         var deleted = Set<UUID>()
         for meeting in state.meetings {
             let event = found[meeting.id] ?? input.lookups[meeting.calendarItemExternalID].flatMap { copies in
-                MeetingRules.representatives(copies.filter { MeetMeeting(event: $0).id == meeting.id }, enabledIDs: input.enabledIDs)[meeting.id]
+                MeetingRules.representatives(copies.filter { CalendarMeeting(event: $0).id == meeting.id }, enabledIDs: input.enabledIDs)[meeting.id]
             }
             if let event {
                 events[meeting.id] = event
                 if !event.isMeeting && MeetingRules.canDelete(meeting, now: input.now) && !manual.contains(meeting.id) && input.availableIDs.contains(meeting.calendarID) {
                     deleted.insert(meeting.id)
-                } else { meetings[meeting.id] = MeetMeeting(event: event) }
+                } else { meetings[meeting.id] = CalendarMeeting(event: event) }
             } else if MeetingRules.canDelete(meeting, now: input.now), input.availableIDs.contains(meeting.calendarID) {
                 if !meeting.occurrenceStart.isEmpty {
                     if !manual.contains(meeting.id) { deleted.insert(meeting.id) }
@@ -214,7 +214,7 @@ enum MeetingReconciliation {
             }
         }
         for (id, event) in found where original[id] == nil && event.isMeeting && input.enabledIDs.contains(event.calendarID) && event.end <= input.now && event.start >= input.firstDay {
-            meetings[id] = MeetMeeting(event: event)
+            meetings[id] = CalendarMeeting(event: event)
         }
         deleted.subtract(protected)
         for id in deleted { meetings[id] = nil }
@@ -228,7 +228,7 @@ enum MeetingReconciliation {
                 if let meeting = original[old.meetingID], !input.availableIDs.contains(meeting.calendarID) { continue }
             }
             if let event = MeetingRules.automaticMeeting(recordingStart: note.date, candidates: candidates) {
-                let meeting = MeetMeeting(event: event)
+                let meeting = CalendarMeeting(event: event)
                 meetings[meeting.id] = meeting
                 links[note.id] = NoteMeeting(noteID: note.id, meetingID: meeting.id, link: .auto)
             } else { links[note.id] = nil }
@@ -241,7 +241,7 @@ enum MeetingReconciliation {
 
 extension CalendarEvent {
     var meetingID: UUID {
-        let occurrence = (hasRecurrenceRules || isDetached) ? occurrenceStart.map(MeetDatabase.timestamp) ?? "" : ""
-        return MeetDatabase.noteID(for: calendarItemExternalID + "|" + occurrence)
+        let occurrence = (hasRecurrenceRules || isDetached) ? occurrenceStart.map(AppDatabase.timestamp) ?? "" : ""
+        return AppDatabase.noteID(for: calendarItemExternalID + "|" + occurrence)
     }
 }

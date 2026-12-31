@@ -1,12 +1,12 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteTitleRenderTests: XCTestCase {
     func testNativeHeaderTitleInkMatchesRestingTextExactlyInBothThemes() async throws {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             let resting = try await capture(renaming: false, scheme: scheme)
             let editing = try await capture(renaming: true, scheme: scheme)
@@ -24,9 +24,9 @@ import AppKit
     private func capture(renaming: Bool, scheme: ColorScheme) async throws -> (active: CGRect, inactive: CGRect) {
         let appearance = try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))
         let title = "Встреча Quarry"
-        let view = MeetNoteHeader(title: title, date: "Nov 10 · 14:00", renaming: renaming, titleDraft: .constant(title))
-            .environment(\.meetNativeControls, true).environment(\.colorScheme, scheme)
-            .frame(width: 700, height: 200, alignment: .topLeading).padding(20).background(MeetColor.bgMain.color)
+        let view = DSNoteHeader(title: title, date: "Nov 10 · 14:00", renaming: renaming, titleDraft: .constant(title))
+            .environment(\.dsNativeControls, true).environment(\.colorScheme, scheme)
+            .frame(width: 700, height: 200, alignment: .topLeading).padding(20).background(DSColor.bgMain.color)
         let host = NSHostingView(rootView: view)
         host.appearance = appearance
         let window = RetinaWindow(contentRect: NSRect(x: 0, y: 0, width: 740, height: 240), styleMask: .borderless, backing: .buffered, defer: false)
@@ -48,8 +48,8 @@ import AppKit
         let inactive = try titleInk(host, scheme: scheme, name: renaming ? "cell" : "resting-inactive")
         return (active, inactive)
     }
-    private func findEditor(_ view: NSView) -> MeetInPlaceTextView.TextView? {
-        if let editor = view as? MeetInPlaceTextView.TextView { return editor }
+    private func findEditor(_ view: NSView) -> DSInPlaceTextView.TextView? {
+        if let editor = view as? DSInPlaceTextView.TextView { return editor }
         return view.subviews.compactMap { findEditor($0) }.first
     }
     private func titleInk(_ host: NSView, scheme: ColorScheme, name: String) throws -> CGRect {

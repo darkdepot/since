@@ -1,7 +1,7 @@
 import Foundation
 import Observation
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 /// The entry that opened «Trim or split»: it sets the first boundary and the leading action.
 enum TrimEntry: Equatable, Sendable {
@@ -56,7 +56,7 @@ enum TrimRules {
     /// Requires an own recording on this Mac with its audio, recording and processing finished,
     /// not being recorded now; voice references and synced received recordings have no entry.
     /// `continuing`: why a «Continue» of this meeting blocks it (recorded now or still being joined).
-    static func availability(recording: MeetNoteSummary?, recordingID: UUID?, source: TrimSourceState?,
+    static func availability(recording: NoteRow?, recordingID: UUID?, source: TrimSourceState?,
                              continuing: String?, libraryReady: Bool, editing: Bool,
                              receivedMeetingEditsEnabled: Bool = ItemSync.enabled) -> TrimAvailability {
         guard let recording else { return .hidden }
@@ -76,7 +76,7 @@ enum TrimRules {
             guard facts.ready else { return .unavailable(MeetingRecording.processingReason) }
             guard facts.audioOnDisk else { return .unavailable(audioMissingReason) }
         }
-        if editing { return .unavailable(MeetDatabase.editInProgress) }
+        if editing { return .unavailable(AppDatabase.editInProgress) }
         return .available
     }
 

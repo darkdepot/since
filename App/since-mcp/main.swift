@@ -1,3 +1,3 @@
-import MeetKit
+import SinceKit
 
-MeetMCPServer.run()
+MCPServer.run()

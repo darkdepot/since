@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Which views re-run `body` when one piece of window state changes. The model is
 /// observed per property: typing a title, a sync progress step or an agent write
@@ -12,10 +12,10 @@ import GRDB
     private var window: NSWindow?
 
     struct Fixture {
-        let db: MeetDatabase
-        let model: MeetModel
-        let first: MeetNote
-        let second: MeetNote
+        let db: AppDatabase
+        let model: AppModel
+        let first: NoteRecord
+        let second: NoteRecord
         let host: NSHostingView<AnyView>
         let people: PeopleModel
         let promises: PromisesModel
@@ -23,14 +23,14 @@ import GRDB
 
     override func tearDown() {
         window?.contentView = nil; window = nil
-        MeetRenderProbe.stop()
+        RenderProbe.stop()
         super.tearDown()
     }
 
     private func fixture(tab: NoteTab = .notes, open: Bool = true) async throws -> Fixture {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
-        let db = try MeetDatabase(url: nil, profileColor: { .teal })
+        TextRendering.configure()
+        let db = try AppDatabase(url: nil, profileColor: { .teal })
         let notes = NotesModel(database: db, now: { self.now }, schedule: { _, _ in {} })
         db.notesModel = notes
         let first = try XCTUnwrap(db.save(recording: PlaudRecording(id: "scope-a", name: "First meeting", start: now.addingTimeInterval(-7200), duration: 1800),
@@ -38,17 +38,17 @@ import GRDB
         let second = try XCTUnwrap(db.save(recording: PlaudRecording(id: "scope-b", name: "Second meeting", start: now.addingTimeInterval(-3600), duration: 1800),
                                            transcript: "Speaker 1 00:00:01\nAnother one."))
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-86400)); preferences.automaticSync = false
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
         try await settle { model.feedItems.count == 2 }
         if open {
             model.selectedID = first.id
             model.selectedTab = tab
         }
-        let size = NSSize(width: MeetWindowDimensions.width, height: MeetWindowDimensions.height)
+        let size = NSSize(width: DSWindowDimensions.width, height: DSWindowDimensions.height)
         // The window's own People and Promises models: both follow the database.
         let people = PeopleModel.app(), promises = PromisesModel.app()
-        let host = NSHostingView(rootView: AnyView(MeetView(model: model, people: people, promises: promises)
-            .environment(\.meetNativeControls, false).frame(width: size.width, height: size.height)))
+        let host = NSHostingView(rootView: AnyView(AppView(model: model, people: people, promises: promises)
+            .environment(\.dsNativeControls, false).frame(width: size.width, height: size.height)))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)
@@ -74,10 +74,10 @@ import GRDB
     }
 
     private func record(_ name: String, _ host: NSView, _ action: () async throws -> Void) async throws -> [String: Int] {
-        MeetRenderProbe.start()
+        RenderProbe.start()
         try await action()
         try await pump(host)
-        let counts = MeetRenderProbe.stop()
+        let counts = RenderProbe.stop()
         let line = counts.sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: " ")
         print("RENDERSCOPE [\(name)] total=\(counts.values.reduce(0, +)) \(line)")
         return counts
@@ -197,14 +197,14 @@ import GRDB
     /// The same at 2,000 meetings (Debug): Meetings open, then a meeting page with Notes.
     func testLayoutTimeAtTwoThousandMeetings() async throws {
         _ = NSApplication.shared
-        MeetTextRendering.configure()
+        TextRendering.configure()
         let (db, now) = try FeedPerformanceTests.fixture()
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-3 * 365 * 86_400)); preferences.automaticSync = false
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { now })
         try await settle { model.feedItems.count == 2_000 }
-        let size = NSSize(width: MeetWindowDimensions.width, height: MeetWindowDimensions.height)
-        let host = NSHostingView(rootView: AnyView(MeetView(model: model, people: PeopleModel(store: InMemoryPeopleStore(), timeZone: .gmt, now: { now }))
-            .environment(\.meetNativeControls, false).frame(width: size.width, height: size.height)))
+        let size = NSSize(width: DSWindowDimensions.width, height: DSWindowDimensions.height)
+        let host = NSHostingView(rootView: AnyView(AppView(model: model, people: PeopleModel(store: InMemoryPeopleStore(), timeZone: .gmt, now: { now }))
+            .environment(\.dsNativeControls, false).frame(width: size.width, height: size.height)))
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         host.frame = NSRect(origin: .zero, size: size)

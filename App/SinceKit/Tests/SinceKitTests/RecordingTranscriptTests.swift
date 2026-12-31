@@ -1,10 +1,10 @@
 import AVFoundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class RecordingTranscriptTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
@@ -14,7 +14,7 @@ import WhisprCore
         super.tearDown()
     }
 
-    private func controller(_ db: MeetDatabase) -> MeetingRecording {
+    private func controller(_ db: AppDatabase) -> MeetingRecording {
         let preferences = RecordingPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!)
         return MeetingRecording(database: db, settings: RecordingSettings(root: root, preferences: preferences,
             models: SpeechModels(inspect: { [] }, prepare: { _ in })))
@@ -44,8 +44,8 @@ import WhisprCore
     }
 
     func testRenameUpdatesLinkedRecordingsAndSearchWithoutMatchingAnImportedName() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let person = try db.savePerson(email: "maple@isle.test", PersonChanges(name: "Maple")).person
         let first = try await call(in: store)
         let second = try await call(in: store)
@@ -64,7 +64,7 @@ import WhisprCore
         for key in [first, second] {
             let note = try XCTUnwrap(db.note(RecordingNote.id(key.meetingID)))
             XCTAssertTrue(note.transcript.contains("**Cypress** · 00:04\nHarbor"))
-            XCTAssertEqual(note.transcriptSHA256, MeetDatabase.hash(note.transcript))
+            XCTAssertEqual(note.transcriptSHA256, AppDatabase.hash(note.transcript))
         }
         task.cancel()
         await task.value
@@ -74,8 +74,8 @@ import WhisprCore
 
 extension RecordingTranscriptTests {
     func testBothDeletionPathsForgetHistoryAndRestorePreviousAssignmentAcrossRestart() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let key = try await call(in: store)
         let noteID = RecordingNote.id(key.meetingID)
         let previous = try db.savePerson(email: "kelp@bay.test", PersonChanges(name: "Kelp")).person
@@ -98,7 +98,7 @@ extension RecordingTranscriptTests {
 
         // Calendar cleanup while the recording controller is offline.
         let event = peopleEvent("owner", Date(), participants: [], owner: [previous.email])
-        try await db.writer.write { try MeetDatabase.reconcilePeople([event], enabledIDs: ["a"], in: $0) }
+        try await db.writer.write { try AppDatabase.reconcilePeople([event], enabledIDs: ["a"], in: $0) }
         XCTAssertNil(try db.person(previous.id))
         let second = controller(db)
         let resumed = Task { await second.run(store: store) }
@@ -108,7 +108,7 @@ extension RecordingTranscriptTests {
         XCTAssertTrue(review.meeting.people.isEmpty)
         XCTAssertFalse(review.canUndo)
         let note = try XCTUnwrap(db.note(noteID))
-        XCTAssertEqual(note.transcriptSHA256, MeetDatabase.hash(note.transcript))
+        XCTAssertEqual(note.transcriptSHA256, AppDatabase.hash(note.transcript))
         XCTAssertTrue(try db.search("Kelp").isEmpty)
         resumed.cancel()
         await resumed.value
@@ -118,7 +118,7 @@ extension RecordingTranscriptTests {
 
 extension RecordingTranscriptTests {
     func testRecreatedAddressWaitsForOldAssignmentsToBeForgotten() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let person = try db.savePerson(email: "stream@lake.test", PersonChanges(name: "Brook")).person
         try db.deletePerson(person.id)
         let recreated = try db.savePerson(email: person.email, PersonChanges(name: "Grove")).person
@@ -127,12 +127,12 @@ extension RecordingTranscriptTests {
             _ = try await db.recordingPerson(recreated.id)
             XCTFail("An assignment must not race an outstanding deletion.")
         } catch PersonError.notFound {}
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let session = controller(db)
         let worker = Task { await session.run(store: store) }
         defer { worker.cancel() }
         try await waitFor {
-            try db.writer.read { try !MeetDatabase.hasMarker(MeetDatabase.forgetPrefix + person.id.uuidString, in: $0) }
+            try db.writer.read { try !AppDatabase.hasMarker(AppDatabase.forgetPrefix + person.id.uuidString, in: $0) }
         }
         let ready = try await db.recordingPerson(recreated.id)
         XCTAssertEqual(ready, recreated)
@@ -142,8 +142,8 @@ extension RecordingTranscriptTests {
     }
 
     func testGroupLineAndUndoUseMeetIDsAndRefreshTheSameIndexedText() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let key = try await call(in: store)
         let note = RecordingNote.id(key.meetingID)
         let guest = try db.savePerson(email: "mist@reef.test", PersonChanges(name: "Mist")).person
@@ -196,7 +196,7 @@ extension RecordingTranscriptTests {
         XCTAssertEqual(reopened.talks.count, 3)
         try db.deletePerson(delta.id)
         try await waitFor {
-            try db.writer.read { try !MeetDatabase.hasMarker(MeetDatabase.forgetPrefix + delta.id.uuidString, in: $0) }
+            try db.writer.read { try !AppDatabase.hasMarker(AppDatabase.forgetPrefix + delta.id.uuidString, in: $0) }
         }
         let remaining = try await session.transcript(for: key.meetingID)
         XCTAssertEqual(remaining.lines.map(\.speaker), named.lines.map(\.speaker))
@@ -210,9 +210,9 @@ extension RecordingTranscriptTests {
     /// A line still playing stops quietly when the «Trim or split» window plays «5 s before» or «5 s after».
     func testTrimWindowExcerptStopsALineStillPlaying() async throws {
         let output = HoldingOutput()
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root), outputs: PlaybackOutputs { _ in output }, turnLeadUS: 0)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root), outputs: PlaybackOutputs { _ in output }, turnLeadUS: 0)
         let key = try await call(in: store)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let session = controller(db)
         let worker = Task { await session.run(store: store) }
         defer { worker.cancel() }
@@ -247,9 +247,9 @@ extension RecordingTranscriptTests {
             guard id == 74 else { throw MeetingAudioError.unavailable }
             return output
         }
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root), outputs: outputs, turnLeadUS: 0)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root), outputs: outputs, turnLeadUS: 0)
         let key = try await call(in: store)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let session = controller(db)
         let worker = Task { await session.run(store: store) }
         defer { worker.cancel() }
@@ -334,21 +334,21 @@ extension RecordingTranscriptTests {
         XCTAssertEqual(SpeakerMenu.choices(participants: [guest], people: all, query: ""), [guest, first, other])
         XCTAssertEqual(SpeakerMenu.choices(participants: [guest], people: all, query: "Cove"), [guest, other])
         XCTAssertTrue(SpeakerMenu.choices(participants: [], people: all, query: "invalid").isEmpty)
-        XCTAssertEqual(MeetNoteSidebar.duration(960_000_000), "16 min")
-        XCTAssertEqual(MeetNoteSidebar.duration(180_000_000), "3 min")
-        XCTAssertEqual(MeetNoteSidebar.duration(16_000_000), "16 sec")
-        XCTAssertEqual(MeetNoteSidebar.duration(12_500_000), "12 sec")
-        XCTAssertEqual(MeetNoteSidebar.duration(0), "—")
+        XCTAssertEqual(DSNoteSidebar.duration(960_000_000), "16 min")
+        XCTAssertEqual(DSNoteSidebar.duration(180_000_000), "3 min")
+        XCTAssertEqual(DSNoteSidebar.duration(16_000_000), "16 sec")
+        XCTAssertEqual(DSNoteSidebar.duration(12_500_000), "12 sec")
+        XCTAssertEqual(DSNoteSidebar.duration(0), "—")
     }
 
     func testRefusedDeletionLeavesTheSpeakerLinkedAndPlaudSearchUnchanged() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let event = peopleEvent("Harbor", Date(), participants: [person("fin@ocean.test", "Finch")])
         let recording = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00", title: "Cloud")
         let plaud = try XCTUnwrap(db.save(recording: recording, transcript: "**Finch** · 01:24\nClouds"))
         let key = try await call(in: store)
-        try await db.beginRecording(key.meetingID, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(key.meetingID, for: CalendarMeeting(event: event), at: event.start)
         let guest = try XCTUnwrap(db.person(email: "fin@ocean.test"))
         try await store.assign(.new("Finch"), to: .group(2), in: key, externalID: guest.id.uuidString)
         let session = controller(db)

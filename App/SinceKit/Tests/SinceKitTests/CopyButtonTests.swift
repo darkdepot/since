@@ -1,13 +1,13 @@
 import AppKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor
 final class CopyButtonTests: XCTestCase {
     func testCopiedStateHugsTheShorterLabel() {
         func size(_ copied: Bool) -> CGSize {
-            NSHostingView(rootView: MeetCopyButton(title: "Copy prompt", copied: copied) {}).fittingSize
+            NSHostingView(rootView: DSCopyButton(title: "Copy prompt", copied: copied) {}).fittingSize
         }
         // No empty space after «Copied»; the pill takes the label's own width.
         XCTAssertLessThan(size(true).width, size(false).width - 10)

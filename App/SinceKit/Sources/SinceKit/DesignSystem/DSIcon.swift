@@ -1,6 +1,6 @@
 import SwiftUI
 
-enum MeetIcon: String, CaseIterable {
+enum DSIcon: String, CaseIterable {
     case actionClose = "action-close"
     case actionEnter = "action-enter"
     case actionMore = "action-more"
@@ -36,9 +36,9 @@ enum MeetIcon: String, CaseIterable {
     var image: Image { Image(rawValue, bundle: Self.bundle) }
 }
 
-struct MeetIconView: View {
-    let icon: MeetIcon
-    var size: CGFloat = MeetSize.iconMd
+struct DSIconView: View {
+    let icon: DSIcon
+    var size: CGFloat = DSSize.iconMd
     var body: some View {
         icon.image.renderingMode(.template).resizable().scaledToFit()
             .frame(width: size, height: size).accessibilityHidden(true)

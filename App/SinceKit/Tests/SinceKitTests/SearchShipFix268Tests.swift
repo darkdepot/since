@@ -3,11 +3,11 @@ import SwiftUI
 import AppKit
 import GRDB
 import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchShipFix268Tests: XCTestCase {
     func testSearchCardReadsOnlyResultIDsAndKeepsMCPResults() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: syntheticRecord("scoped-search", "2026-11-05T12:00:00Z", title: "Plaud"), transcript: "needle"))
         let event = CalendarEvent(calendarItemExternalID: "scoped-search", calendarID: "calendar", title: "Calendar", start: note.date,
                                   end: note.date.addingTimeInterval(3600), attendees: [])

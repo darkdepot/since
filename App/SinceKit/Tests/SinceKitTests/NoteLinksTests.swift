@@ -1,19 +1,19 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteLinksTests: XCTestCase {
     private let now = calendarDate("2026-11-14T08:00:00Z")
-    private func note(_ db: MeetDatabase, _ name: String = "links") throws -> MeetNote {
+    private func note(_ db: AppDatabase, _ name: String = "links") throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: name, name: name, start: now.addingTimeInterval(-3600), duration: 60), transcript: "Text"))
     }
     func testLinksTableIsRegisteredByLatestMigration() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try db.writer.read { database in
             XCTAssertTrue(try database.tableExists("noteLinks"), "The shipped schema must store links")
             XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT strict FROM pragma_table_list WHERE name = 'noteLinks'"), 1)
-            XCTAssertEqual(try String.fetchOne(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid DESC LIMIT 1"), MeetDatabase.latestMigration)
-            XCTAssertTrue(MeetDatabase.latestMigration == expectedLatestMeetMigrationID)
+            XCTAssertEqual(try String.fetchOne(database, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid DESC LIMIT 1"), AppDatabase.latestMigration)
+            XCTAssertTrue(AppDatabase.latestMigration == expectedLatestAppMigrationID)
             let columns = try Row.fetchAll(database, sql: "PRAGMA index_info(noteLinks_card_created)")
             XCTAssertEqual(columns.map { $0["name"] as String }, ["cardID", "createdAt"])
             XCTAssertTrue(try Row.fetchAll(database, sql: "PRAGMA foreign_key_list(noteLinks)").isEmpty)
@@ -68,7 +68,7 @@ import GRDB
         XCTAssertThrowsError(try NormalizedNoteLink.normalize("example.com", title: "a\nb")) { XCTAssertEqual($0 as? NoteLinkError, .titleNotOneLine) }
     }
     func testAddIsIdempotentPreservesTitleAndCreatesStrictlyIncreasingTimes() async throws {
-        let db = try MeetDatabase(url: nil), card = try note(db)
+        let db = try AppDatabase(url: nil), card = try note(db)
         let first = try await db.addLink(meeting: card.id.uuidString, url: "https://github.com/repo", title: "First")
         let duplicate = try await db.addLink(meeting: "LINKS", url: " HTTPS://GitHub.com/repo/ ", title: "Ignored")
         XCTAssertTrue(first.created); XCTAssertFalse(duplicate.created); XCTAssertEqual(first.link, duplicate.link)
@@ -88,7 +88,7 @@ import GRDB
         }
     }
     func testUpdateDuplicateAndUnknownDeleteDoNotModifyRowsOrCreateMissingMeetings() async throws {
-        let db = try MeetDatabase(url: nil), card = try note(db)
+        let db = try AppDatabase(url: nil), card = try note(db)
         let a = try await db.addLink(meeting: card.id.uuidString, url: "example.com/a", title: "Original").link
         let b = try await db.addLink(meeting: card.id.uuidString, url: "example.com/b").link
         do { _ = try await db.updateLink(id: a.id, url: b.url, title: "Bad"); XCTFail("Expected duplicate") }
@@ -106,13 +106,13 @@ import GRDB
                 XCTFail("Unknown id must fail")
             } catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, "link_not_found") }
         }
-        do { _ = try await db.addLink(meeting: UUID().uuidString, url: "example.com"); XCTFail("Must not create meeting") } catch MeetReadError.notFound { }
+        do { _ = try await db.addLink(meeting: UUID().uuidString, url: "example.com"); XCTFail("Must not create meeting") } catch CardReadError.notFound { }
         do { _ = try await db.addLink(meeting: card.id.uuidString, url: "javascript:alert(1)"); XCTFail("Must reject invalid link") } catch { }
         XCTAssertEqual(try db.links(for: card.id), [b])
     }
     func testAllIdentityChangesMergeDuplicatesAndPreserveIDsTimesAndRowidOrder() async throws {
         for path in ["link", "attach", "import", "reconcile"] {
-            let db = try MeetDatabase(url: nil), recording = try note(db, path)
+            let db = try AppDatabase(url: nil), recording = try note(db, path)
             let event = meetingEvent(path, recording.date)
             try AgentSummaryTests().seed(db, event: event)
             let target = try await db.addLink(meeting: recording.id.uuidString, url: "example.com/duplicate", title: "Target").link
@@ -142,7 +142,7 @@ import GRDB
         }
     }
     func testReconcileKeepsCalendarOnlyLinksAndEraseAllClearsEveryCard() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("kept", now.addingTimeInterval(-7 * 86400)), empty = meetingEvent("empty", now.addingTimeInterval(-7 * 86400))
         for event in [event, empty] { try AgentSummaryTests().seed(db, event: event) }
         let link = try await db.addLink(meeting: event.meetingID.uuidString, url: "example.com").link
@@ -156,7 +156,7 @@ import GRDB
         XCTAssertEqual(count, 0)
     }
     func testFailedMoveAndEraseRollBackLinksWithTheirCard() async throws {
-        let db = try MeetDatabase(url: nil), recording = try note(db)
+        let db = try AppDatabase(url: nil), recording = try note(db)
         let event = meetingEvent("rollback", recording.date)
         try AgentSummaryTests().seed(db, event: event)
         let link = try await db.addLink(meeting: event.meetingID.uuidString, url: "example.com").link

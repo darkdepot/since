@@ -1,10 +1,10 @@
 import XCTest
 import SwiftUI
-import WhisprCapture
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCapture
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 @MainActor final class PlaudNotConnected287Tests: XCTestCase {
     private let now = calendarDate("2026-12-23T10:00:00Z")
@@ -18,11 +18,11 @@ import WhisprCore
             let source = ImportSource([[]])
             await source.setAuth(.notSignedIn)
             await source.setFailure(error)
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
             preferences.plaudEnabled = true
             XCTAssertFalse(preferences.hasConnected)
-            let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
             let calendars = CalendarModel.preview()
 
             await model.sync(manual: true)
@@ -32,9 +32,9 @@ import WhisprCore
             XCTAssertNil(preferences.plaudFailure, "Never-connected \(error) must not persist a Plaud failure")
             XCTAssertNil(model.syncError, "Never-connected \(error) must not set syncError")
             XCTAssertEqual(model.authentication, .notSignedIn)
-            let sources = MeetSyncSources(model: model, calendars: calendars)
+            let sources = DSSyncSources(model: model, calendars: calendars)
             XCTAssertNil(sources.issue, "Sidebar must not show Plaud error for never-connected \(error)")
-            let button = MeetMeetingsSyncButton(model: model)
+            let button = DSMeetingsSyncButton(model: model)
             XCTAssertFalse(button.hasError, "Sync button must not show error dot for never-connected \(error)")
             XCTAssertEqual(button.accessibilityLabel, "Sync now")
             XCTAssertEqual(button.accessibilityValue, "", "VoiceOver value must be empty for never-connected \(error)")
@@ -42,14 +42,14 @@ import WhisprCore
 
             for scheme in [ColorScheme.light, .dark] {
                 let sidebar = try renderedScreenText(
-                    MeetAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue)
-                        .environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)
+                    DSAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue)
+                        .environment(\.dsNativeControls, false).environment(\.dsPreviewState, .normal)
                         .environment(\.colorScheme, scheme).frame(height: 700)
                 )
                 XCTAssertFalse(sidebar.contains("Plaud error"), "Sidebar showed Plaud error in \(scheme): \(sidebar)")
                 let general = try renderedScreenText(
                     GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources)
-                        .environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)
+                        .environment(\.dsNativeControls, false).environment(\.dsPreviewState, .normal)
                         .environment(\.colorScheme, scheme).frame(width: 700)
                 )
                 XCTAssertTrue(general.contains("Sign in to Plaud in Settings › Integrations."), "Missing calm Plaud hint in \(scheme): \(general)")
@@ -57,14 +57,14 @@ import WhisprCore
             }
 
             // Relaunch with the same defaults: still no error.
-            let relaunched = MeetModel(source: source, database: db,
+            let relaunched = AppModel(source: source, database: db,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
             XCTAssertEqual(relaunched.plaudSyncState, .notConnected)
             XCTAssertNil(relaunched.plaudFailure)
             XCTAssertNil(relaunched.syncError)
-            XCTAssertNil(MeetSyncSources(model: relaunched, calendars: calendars).issue)
-            let relaunchedButton = MeetMeetingsSyncButton(model: relaunched)
+            XCTAssertNil(DSSyncSources(model: relaunched, calendars: calendars).issue)
+            let relaunchedButton = DSMeetingsSyncButton(model: relaunched)
             XCTAssertFalse(relaunchedButton.hasError)
             XCTAssertEqual(relaunchedButton.accessibilityValue, "")
         }
@@ -74,10 +74,10 @@ import WhisprCore
         let defaults = suite()
         let first = now.addingTimeInterval(-86_400)
         let source = ThrowingAuthSource(error: .toolMissing)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
         preferences.plaudEnabled = true
-        let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
 
         await model.start()
 
@@ -86,8 +86,8 @@ import WhisprCore
         XCTAssertNil(preferences.plaudFailure)
         XCTAssertNil(model.syncError)
         XCTAssertEqual(model.authentication, .notSignedIn)
-        XCTAssertNil(MeetSyncSources(model: model, calendars: CalendarModel.preview()).issue)
-        let button = MeetMeetingsSyncButton(model: model)
+        XCTAssertNil(DSSyncSources(model: model, calendars: CalendarModel.preview()).issue)
+        let button = DSMeetingsSyncButton(model: model)
         XCTAssertFalse(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "")
     }
@@ -99,8 +99,8 @@ import WhisprCore
         seeded.plaudEnabled = true
         seeded.plaudFailure = SyncFailure(message: PlaudError.notSignedIn.localizedDescription, date: first)
         let source = ThrowingAuthSource(error: .toolMissing)
-        let db = try MeetDatabase(url: nil)
-        let model = MeetModel(source: source, database: db,
+        let db = try AppDatabase(url: nil)
+        let model = AppModel(source: source, database: db,
                               preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                               timeZone: .gmt, now: { self.now })
         XCTAssertEqual(model.plaudSyncState, .notConnected)
@@ -115,8 +115,8 @@ import WhisprCore
         XCTAssertEqual(model.syncError, PlaudError.toolMissing.localizedDescription)
         XCTAssertNil(model.plaudFailure)
         XCTAssertNil(DefaultsFeedPreferences(defaults: defaults, now: first).plaudFailure)
-        XCTAssertNil(MeetSyncSources(model: model, calendars: CalendarModel.preview()).issue)
-        let button = MeetMeetingsSyncButton(model: model)
+        XCTAssertNil(DSSyncSources(model: model, calendars: CalendarModel.preview()).issue)
+        let button = DSMeetingsSyncButton(model: model)
         XCTAssertFalse(button.hasError)
         XCTAssertEqual(button.accessibilityValue, "")
     }
@@ -127,10 +127,10 @@ import WhisprCore
             let first = now.addingTimeInterval(-86_400)
             let source = ImportSource([[]])
             await source.setFailure(error)
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let preferences = DefaultsFeedPreferences(defaults: defaults, now: first)
             preferences.hasConnected = true
-            let model = MeetModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
+            let model = AppModel(source: source, database: db, preferences: preferences, timeZone: .gmt, now: { self.now })
             let calendars = CalendarModel.preview()
 
             await model.sync(manual: true)
@@ -139,9 +139,9 @@ import WhisprCore
             XCTAssertEqual(model.plaudSyncState, .failed(failure))
             XCTAssertEqual(failure.message, error.localizedDescription)
             XCTAssertEqual(preferences.plaudFailure, failure)
-            let sources = MeetSyncSources(model: model, calendars: calendars)
+            let sources = DSSyncSources(model: model, calendars: calendars)
             XCTAssertEqual(sources.issue, .plaud)
-            let button = MeetMeetingsSyncButton(model: model)
+            let button = DSMeetingsSyncButton(model: model)
             XCTAssertTrue(button.hasError)
             XCTAssertEqual(button.accessibilityLabel, "Sync now")
             XCTAssertEqual(button.accessibilityValue, "Sync failed: \(error.localizedDescription)")
@@ -149,26 +149,26 @@ import WhisprCore
 
             for scheme in [ColorScheme.light, .dark] {
                 let sidebar = try renderedScreenText(
-                    MeetAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue)
-                        .environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)
+                    DSAppSidebar(settings: .constant(false), section: .constant(.general), syncIssue: sources.issue)
+                        .environment(\.dsNativeControls, false).environment(\.dsPreviewState, .normal)
                         .environment(\.colorScheme, scheme).frame(height: 700)
                 )
                 XCTAssertTrue(sidebar.contains("Plaud error"), "Sidebar missing Plaud error in \(scheme): \(sidebar)")
                 let general = try renderedScreenText(
                     GeneralScreen(model: GeneralSettingsModel.preview(), sync: sources)
-                        .environment(\.meetNativeControls, false).environment(\.meetPreviewState, .normal)
+                        .environment(\.dsNativeControls, false).environment(\.dsPreviewState, .normal)
                         .environment(\.colorScheme, scheme).frame(width: 700)
                 )
                 XCTAssertTrue(general.contains("Last sync failed ") && general.contains("Try again"), "Settings › General missing failure in \(scheme): \(general)")
             }
 
             // Relaunch keeps the recorded failure until a successful sync.
-            let relaunched = MeetModel(source: source, database: db,
+            let relaunched = AppModel(source: source, database: db,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
             XCTAssertEqual(relaunched.plaudFailure, failure)
-            XCTAssertEqual(MeetSyncSources(model: relaunched, calendars: calendars).issue, .plaud)
-            let relaunchedButton = MeetMeetingsSyncButton(model: relaunched)
+            XCTAssertEqual(DSSyncSources(model: relaunched, calendars: calendars).issue, .plaud)
+            let relaunchedButton = DSMeetingsSyncButton(model: relaunched)
             XCTAssertTrue(relaunchedButton.hasError)
             XCTAssertEqual(relaunchedButton.accessibilityLabel, "Sync now")
             XCTAssertEqual(relaunchedButton.accessibilityValue, "Sync failed: \(error.localizedDescription)")
@@ -178,22 +178,22 @@ import WhisprCore
             await relaunched.sync(manual: true)
             XCTAssertEqual(relaunched.plaudSyncState, .ready)
             XCTAssertNil(relaunched.plaudFailure)
-            XCTAssertNil(MeetSyncSources(model: relaunched, calendars: calendars).issue)
+            XCTAssertNil(DSSyncSources(model: relaunched, calendars: calendars).issue)
             XCTAssertFalse(relaunchedButton.hasError)
             XCTAssertEqual(relaunchedButton.accessibilityValue, "")
         }
     }
 
     func testEmptyMeetingsListShowsNewCopyAndRecordingButtonMatchingRecordingAvailability() async throws {
-        let db = try MeetDatabase(url: nil)
-        let withoutRecording = MeetModel(source: ImportSource([[]]), database: db,
+        let db = try AppDatabase(url: nil)
+        let withoutRecording = AppModel(source: ImportSource([[]]), database: db,
                                          preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now })
         await waitUntil { withoutRecording.feedLoaded }
 
         for scheme in [ColorScheme.light, .dark] {
             let text = try renderedScreenText(
                 HomeScreen(model: withoutRecording)
-                    .environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
+                    .environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
                     .frame(width: 900, height: 600)
             )
             let flat = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -206,7 +206,7 @@ import WhisprCore
         // With recording available on this Mac: button is shown when idle, hidden while recording is active.
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let settings = RecordingSettings(root: root, preferences: .init(defaults: suite()),
                                          models: SpeechModels(inspect: { [] }, prepare: { _ in }))
         let devices = RecordingDevices(microphones: [.init(id: 8, uid: "fixture", name: "Fixture")], outputs: [],
@@ -223,7 +223,7 @@ import WhisprCore
         defer { work.cancel() }
         await waitUntil { controller.canRequestRecording }
 
-        let withRecording = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let withRecording = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                                       preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { self.now },
                                       recordings: controller)
         await waitUntil { withRecording.feedLoaded }
@@ -231,7 +231,7 @@ import WhisprCore
         for scheme in [ColorScheme.light, .dark] {
             let text = try renderedScreenText(
                 HomeScreen(model: withRecording)
-                    .environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
+                    .environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
                     .frame(width: 900, height: 600)
             )
             let flat = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression)
@@ -245,7 +245,7 @@ import WhisprCore
         await waitUntil { !controller.canRequestRecording }
         let whileBusy = try renderedScreenText(
             HomeScreen(model: withRecording)
-                .environment(\.meetNativeControls, false)
+                .environment(\.dsNativeControls, false)
                 .frame(width: 900, height: 600)
         )
         XCTAssertFalse(whileBusy.contains("New recording"), "Button must hide when canRequestRecording is false")

@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprMeetings
+@testable import SinceMeetings
 
 private nonisolated(unsafe) var testCatalogTemplatePath: String?
 
@@ -40,7 +40,7 @@ enum TestCatalog {
         }
     }
 
-    static func directory(at root: URL) throws -> LocalCallsDirectory {
+    static func directory(at root: URL) throws -> EngineDirectory {
         let fm = FileManager.default
         let db = root.appending(path: "localcalls.sqlite")
         if !fm.fileExists(atPath: db.path) {
@@ -53,7 +53,7 @@ enum TestCatalog {
                 try fm.copyItem(at: templateBackups, to: backups)
             }
         }
-        return try LocalCallsDirectory(root: root)
+        return try EngineDirectory(root: root)
     }
 
     /// Runs synchronous blocking work (Process.waitUntilExit, synchronous CoreML

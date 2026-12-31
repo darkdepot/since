@@ -2,14 +2,14 @@ import Foundation
 import GRDB
 import os
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 extension MeetingTrimTests {
     func split(_ store: MeetingStore, _ id: UUID, at cut: Int64) async throws -> (UUID, [String: String]) {
         let operation = UUID(), target = UUID()
         let edit = try await store.splitRecording(id, at: cut, into: target, operation: operation)
-        try await store.finishSplit(operation, meetCommitted: true)
+        try await store.finishSplit(operation, appCommitted: true)
         return (target, edit.people)
     }
 
@@ -18,7 +18,7 @@ extension MeetingTrimTests {
         let edit = try await store.mergeRecording(first, second, people: people, operation: operation,
                                                   now: now.addingTimeInterval(100))
         #expect(edit.kind == .merge && edit.source == first && edit.meetingID == second)
-        try await store.finishSplit(operation, meetCommitted: true)
+        try await store.finishSplit(operation, appCommitted: true)
     }
 
     func expectNames(_ store: MeetingStore, _ key: ReviewKey, _ expected: [String?],
@@ -150,7 +150,7 @@ extension MeetingTrimTests {
         try await store.close()
         store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         #expect(try await store.pendingSplit()?.kind == .merge)
-        try await store.finishSplit(operation, meetCommitted: false)
+        try await store.finishSplit(operation, appCommitted: false)
         try await check(store, key, [0, 1, 2])
         try await check(store, part, [3, 4, 5])
         try await expectNames(store, part, ["Гора", nil, "Гора"])
@@ -190,7 +190,7 @@ extension MeetingTrimTests {
         } else {
             _ = try await store.mergeRecording(id, second, people: people, operation: operation, now: now)
             await #expect(throws: MeetingAudioError.self) {
-                try await store.finishSplit(operation, meetCommitted: true)
+                try await store.finishSplit(operation, appCommitted: true)
             }
             // Meet already shows one meeting. It stays readable while the cleanup waits.
             try await check(store, key, [0, 1, 2, 4, 5])
@@ -292,7 +292,7 @@ extension MeetingTrimTests {
         let operation = UUID()
         _ = try await store.mergeRecording(id, second, people: people, operation: operation, now: now)
         #expect(try await pieceRows().count > before.count)
-        try await store.finishSplit(operation, meetCommitted: false)
+        try await store.finishSplit(operation, appCommitted: false)
         #expect(try await pieceRows() == before)
         // The returned piece follows the second part's current group name, not a pin left by the undo.
         try await store.assign(.new("Река"), to: .group(8), in: part)

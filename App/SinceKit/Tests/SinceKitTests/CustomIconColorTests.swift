@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class CustomIconColorTests: XCTestCase {
     func testHexAppearanceRemainsLucideInsteadOfFallingBackToLetter() {
@@ -12,8 +12,8 @@ import GRDB
     }
 
     func testMCPAdvertisesExactHexPatternInsteadOfEnum() throws {
-        let db = try MeetDatabase(url: nil)
-        let server = MeetMCPServer(database: db)
+        let db = try AppDatabase(url: nil)
+        let server = MCPServer(database: db)
         let wire = try XCTUnwrap(server.handle(MCPJSON.string(["jsonrpc": "2.0", "id": 1, "method": "tools/list"])))
         let response = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(wire.utf8)) as? [String: Any])
         let tools = try XCTUnwrap((response["result"] as? [String: Any])?["tools"] as? [[String: Any]])
@@ -42,13 +42,13 @@ import GRDB
         let id: UUID
         let schema: [String]
         do {
-            let db = try MeetDatabase(url: url, profileColor: { .teal })
+            let db = try AppDatabase(url: url, profileColor: { .teal })
             id = try XCTUnwrap(db.save(recording: syntheticRecord("hex-reopen", "2026-11-09T08:00:00"), transcript: "Text")).id
             schema = try db.writer.read { try String.fetchAll($0, sql: "SELECT sql FROM sqlite_master WHERE sql IS NOT NULL ORDER BY name") }
             let intent = try MeetingCardUpdate(["meeting": id.uuidString, "icon": "calendar", "iconColor": "#12AB34"])
             try db.updateCard(id, icon: intent.icon)
         }
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         let card = try MeetingCardResolver(snapshot: reopened.meetingSnapshot()).resolve(id.uuidString)
         XCTAssertEqual(card.icon, "lucide:calendar:#12ab34")
         XCTAssertEqual(card.tileColor, .teal)
@@ -56,7 +56,7 @@ import GRDB
         let suite = "test-icon-color-reopen-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), currentIcon: card.icon, tileColor: card.tileColor)
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), currentIcon: card.icon, tileColor: card.tileColor)
         XCTAssertEqual(picker.color.rawValue, "#12ab34")
         XCTAssertNil(picker.color.preset)
         for preset in NoteTileColor.allCases {
@@ -143,9 +143,9 @@ import GRDB
             for hex in ["#121213", "#151516", "#f9f9fa", "#ffffff", "#000000", "#808080", "#12ab34", "#ffff00"] {
                 let color = try XCTUnwrap(NoteIconColor(rawValue: hex))
                 let check = color.checkmarkColor(dark: dark)
-                XCTAssertGreaterThanOrEqual(contrast(check, MeetColor.nsColor(hex: hex)), 3, hex)
-                let preferred = MeetColor.nsColor(hex: bg)
-                if contrast(preferred, MeetColor.nsColor(hex: hex)) >= 3 {
+                XCTAssertGreaterThanOrEqual(contrast(check, DSColor.nsColor(hex: hex)), 3, hex)
+                let preferred = DSColor.nsColor(hex: bg)
+                if contrast(preferred, DSColor.nsColor(hex: hex)) >= 3 {
                     XCTAssertEqual(NoteIconColor(nsColor: check)?.rawValue, bg)
                 }
                 let scale = 2
@@ -176,10 +176,10 @@ import GRDB
 
         let scale = 2
         let actualCheck = try render(NoteIconColorCheckmark(color: .yellow), dark: false, scale: CGFloat(scale))
-        let lucideCheck = try render(MeetIconView(icon: .check, size: MeetSize.iconXs)
+        let lucideCheck = try render(DSIconView(icon: .check, size: DSSize.iconXs)
             .foregroundStyle(Color(nsColor: NoteIconColor.yellow.checkmarkColor(dark: false))), dark: false, scale: CGFloat(scale))
-        let sfCheck = try render(Image(systemName: "checkmark").font(.system(size: MeetSize.iconXs, weight: .medium))
-            .frame(width: MeetSize.iconXs, height: MeetSize.iconXs)
+        let sfCheck = try render(Image(systemName: "checkmark").font(.system(size: DSSize.iconXs, weight: .medium))
+            .frame(width: DSSize.iconXs, height: DSSize.iconXs)
             .foregroundStyle(Color(nsColor: NoteIconColor.yellow.checkmarkColor(dark: false))), dark: false, scale: CGFloat(scale))
         XCTAssertEqual(actualCheck.tiffRepresentation, lucideCheck.tiffRepresentation, "Swatch checkmark must render the Lucide check icon")
         XCTAssertNotEqual(actualCheck.tiffRepresentation, sfCheck.tiffRepresentation, "Swatch checkmark must differ from SF Symbols checkmark")
@@ -190,11 +190,11 @@ import GRDB
         let recents = RecentIcons(defaults: defaults)
         for dark in [false, true] {
             let bg = dark ? "#121213" : "#f9f9fa"
-            let preferred = MeetColor.nsColor(hex: bg)
+            let preferred = DSColor.nsColor(hex: bg)
             for (index, preset) in NoteTileColor.allCases.enumerated() {
                 let iconColor = NoteIconColor(preset)
                 let swatchHex = try XCTUnwrap(preset.token.hex(dark: dark))
-                let swatchNSColor = MeetColor.nsColor(hex: swatchHex)
+                let swatchNSColor = DSColor.nsColor(hex: swatchHex)
                 let check = iconColor.checkmarkColor(dark: dark)
                 XCTAssertGreaterThanOrEqual(contrast(check, swatchNSColor), 3, "\(preset.rawValue) dark=\(dark)")
                 if contrast(preferred, swatchNSColor) >= 3 {
@@ -206,7 +206,7 @@ import GRDB
                     XCTAssertEqual(NoteIconColor(nsColor: check)?.rawValue, "#000000")
                 }
 
-                let bitmap = try render(MeetNoteIconPicker(recents: recents, tileColor: preset, query: "no-matching-icon"),
+                let bitmap = try render(DSNoteIconPicker(recents: recents, tileColor: preset, query: "no-matching-icon"),
                                         dark: dark, scale: CGFloat(scale))
                 let ink = try render(Rectangle().fill(Color(nsColor: check)).frame(width: 1, height: 1), dark: dark)
                 let reference = try XCTUnwrap(ink.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
@@ -231,12 +231,12 @@ import GRDB
 
     func testCustomLucideTileRendersQuarterOpacityWithFullStrengthGlyphInBothThemes() throws {
         for dark in [false, true] {
-            let bitmap = try render(MeetNoteIcon(title: "Color", icon: "lucide:calendar:#12ab34").background(MeetColor.bgMain.color), dark: dark)
+            let bitmap = try render(DSNoteIcon(title: "Color", icon: "lucide:calendar:#12ab34").background(DSColor.bgMain.color), dark: dark)
             let bg = dark ? [18.0, 18.0, 19.0] : [249.0, 249.0, 250.0]
             let foreground = [18.0, 171.0, 52.0]
             let channels: [Int] = (0..<3).map { index in Int((foreground[index] * 0.25 + bg[index] * 0.75).rounded()) }
             let hex = String(format: "#%02x%02x%02x", channels[0], channels[1], channels[2])
-            let reference = try render(Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: hex))).frame(width: 1, height: 1), dark: dark)
+            let reference = try render(Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: hex))).frame(width: 1, height: 1), dark: dark)
             let expected = try XCTUnwrap(reference.colorAt(x: 0, y: 0)?.usingColorSpace(.sRGB))
             let pixel = try XCTUnwrap(bitmap.colorAt(x: 3, y: bitmap.pixelsHigh / 2)?.usingColorSpace(.sRGB))
             for (a, b) in zip([pixel.redComponent, pixel.greenComponent, pixel.blueComponent], [expected.redComponent, expected.greenComponent, expected.blueComponent]) { XCTAssertEqual(a, b, accuracy: 2.0 / 255) }
@@ -248,7 +248,7 @@ import GRDB
         parent.isReleasedWhenClosed = false
         let anchor = NSView(frame: NSRect(x: 30, y: 30, width: 36, height: 36))
         parent.contentView?.addSubview(anchor)
-        let presenter = MeetPopoverPresenter()
+        let presenter = DSPopoverPresenter()
         let controller = NoteIconColorPanel()
         defer { controller.close(); presenter.close(); parent.close() }
         var presented = true
@@ -278,7 +278,7 @@ import GRDB
     private func render<V: View>(_ view: V, dark: Bool, scale: CGFloat = 1) throws -> NSBitmapImageRep {
         var result: CGImage?
         try XCTUnwrap(NSAppearance(named: dark ? .darkAqua : .aqua)).performAsCurrentDrawingAppearance {
-            let renderer = ImageRenderer(content: view.environment(\.meetNativeControls, false).environment(\.colorScheme, dark ? .dark : .light))
+            let renderer = ImageRenderer(content: view.environment(\.dsNativeControls, false).environment(\.colorScheme, dark ? .dark : .light))
             renderer.scale = scale; result = renderer.cgImage
         }
         return NSBitmapImageRep(cgImage: try XCTUnwrap(result))

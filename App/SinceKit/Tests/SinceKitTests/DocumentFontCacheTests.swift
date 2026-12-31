@@ -3,12 +3,12 @@ import AppKit
 import CoreText
 import os
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 final class DocumentFontCacheTests: XCTestCase {
     private func makeDistinctEqualFonts(size: CGFloat = 17.25) throws -> (NSFont, NSFont) {
-        let first = MeetTypography.font(size: size, weight: 400) as NSFont
-        let second = MeetTypography.font(size: size, weight: 400) as NSFont
+        let first = DSTypography.font(size: size, weight: 400) as NSFont
+        let second = DSTypography.font(size: size, weight: 400) as NSFont
         if first !== second && first == second {
             return (first, second)
         }
@@ -127,10 +127,10 @@ final class DocumentFontCacheTests: XCTestCase {
     }
 
     func testDerivedFontHelpersPreserveTraitsAndSupportReentrantLookup() throws {
-        let variable = MeetTypography.font(size: 16, weight: 400) as NSFont
+        let variable = DSTypography.font(size: 16, weight: 400) as NSFont
         let strong = documentStrongFont(variable, weight: 600)
         let variations = try XCTUnwrap(CTFontCopyVariation(strong) as? [NSNumber: NSNumber])
-        XCTAssertEqual(variations[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue, 600)
+        XCTAssertEqual(variations[NSNumber(value: DSTypography.weightAxis)]?.doubleValue, 600)
         XCTAssertEqual(strong.pointSize, 16)
 
         let italic = try XCTUnwrap(NSFont(name: "Helvetica-Oblique", size: 15))
@@ -180,7 +180,7 @@ final class DocumentFontCacheTests: XCTestCase {
             for step in 0..<80 {
                 let size = sizes[(worker + step) % sizes.count]
                 let weight = weights[(worker * 3 + step) % weights.count]
-                let base = MeetTypography.font(size: size, weight: 400) as NSFont
+                let base = DSTypography.font(size: size, weight: 400) as NSFont
                 let weighted = documentFont(base, weight: weight)
                 XCTAssertEqual(weighted.pointSize, size)
                 let strong = documentStrongFont(base, weight: 600)

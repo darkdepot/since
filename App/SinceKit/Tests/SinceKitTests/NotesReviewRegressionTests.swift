@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import GRDB
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesReviewRegressionTests: XCTestCase {
     func testMountedEditorCannotReconnectDuringOrAfterDeleteAndResetCommit() async throws {
@@ -13,7 +13,7 @@ import GRDB
         for reset in [false, true] { try await exerciseDeletion(reset: reset, rollback: true) }
     }
     private func exerciseDeletion(reset: Bool, rollback: Bool) async throws {
-        let db = try MeetDatabase(url: nil), clock = DeletionClock()
+        let db = try AppDatabase(url: nil), clock = DeletionClock()
         let model = NotesModel(database: db, now: Date.init, schedule: clock.schedule)
         db.notesModel = model
         let record = try syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00")
@@ -97,13 +97,13 @@ import GRDB
     func testSharedPageRenderKeepsNarrowTabsAndContentAtTheLeadingEdge() async throws {
         for fills in [false, true] {
             var frames: [String: CGRect] = [:]
-            let page = MeetNotePage(back: {}, fillsViewport: fills) {
+            let page = DSNotePage(back: {}, fillsViewport: fills) {
                 VStack(alignment: .leading) {
-                    MeetTabs(selection: .constant(.notes)).meetShellMeasurement("tabs")
-                    Text("Short content").frame(width: 140, height: 40, alignment: .leading).meetShellMeasurement("narrow")
+                    DSTabs(selection: .constant(.notes)).dsShellMeasurement("tabs")
+                    Text("Short content").frame(width: 140, height: 40, alignment: .leading).dsShellMeasurement("narrow")
                 }
-            }.environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            }.environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -123,7 +123,7 @@ import GRDB
         }
     }
     func testEditableOpeningFenceRevealsRawMarkersAndRestoresCaptionAfterCaretLeaves() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
         let source = "```csv\na,b\n```\n\nTail"
         let (window, editor) = try await NotesEditorTests().mount(model, id: id, text: source)
         defer { window.close() }

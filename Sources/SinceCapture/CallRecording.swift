@@ -2,8 +2,8 @@ import AVFoundation
 import CoreAudio
 import Foundation
 import os
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 public enum RecordingFailure: Error {
     case microphoneDenied, sourceLost, invalidPacket, admissionStopped(AdmissionStop)

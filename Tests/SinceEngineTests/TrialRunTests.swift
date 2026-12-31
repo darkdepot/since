@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 @Test func trialRebuildsBothTracksWithoutRecognitionAndStaysOutOfMeetingReads() async throws {
     let f = ReviewFixture()

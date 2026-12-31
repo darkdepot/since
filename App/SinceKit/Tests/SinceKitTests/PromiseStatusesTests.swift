@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Settings › Promise statuses: Linear-style statuses by stage, the v17 migration, the
 /// app model (both stores) and the MCP read and write paths.
@@ -10,7 +10,7 @@ import GRDB
     // MARK: Order
 
     func testDefaultsAreSeededInStageOrderWithTodoAsDefault() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let statuses = try db.promiseStatuses()
         XCTAssertEqual(statuses.map(\.name), ["New", "Backlog", "Todo", "In Progress", "Done", "Canceled"])
         XCTAssertEqual(statuses.map(\.stage), PromiseStage.allCases)
@@ -21,7 +21,7 @@ import GRDB
     }
 
     func testListsGroupByStageThenPositionInBothStores() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let waiting = try db.addPromiseStatus(stage: .started, name: "Waiting")
         for (title, status) in [("started", PromiseStatus.inProgress), ("todo", .todo), ("triage", .new), ("backlog", .backlog), ("waiting", waiting)] {
             try db.createPromise(PromiseDraft(title: title, status: status, direction: .owe, personName: "Alex"))
@@ -44,7 +44,7 @@ import GRDB
     // MARK: Add, rename, colour, description
 
     func testAddPutsAUniqueNameAtTheEndOfTheStage() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try db.addPromiseStatus(stage: .unstarted)
         let second = try db.addPromiseStatus(stage: .unstarted)
         XCTAssertEqual([first.name, second.name], ["New status", "New status 2"])
@@ -54,7 +54,7 @@ import GRDB
     }
 
     func testRenameColorAndDescription() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let renamed = try db.updatePromiseStatus("todo", name: "  Planned ", color: "#4CB782", description: "Agreed, not started")
         XCTAssertEqual(renamed.name, "Planned"); XCTAssertEqual(renamed.hex, "#4cb782"); XCTAssertEqual(renamed.description, "Agreed, not started")
         let promise = try db.createPromise(PromiseDraft(title: "Send deck", status: .todo, direction: .owe, personName: "Alex")).promise
@@ -67,7 +67,7 @@ import GRDB
     }
 
     func testRenameStatusReportsRefusalKeepsDatabaseNameAndClearsErrorOnSuccess() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let model = PromisesModel(store: DatabasePromisesStore(database: db), now: { self.now })
         XCTAssertFalse(model.renameStatus("todo", to: "Backlog"))
         XCTAssertEqual(try db.promiseStatuses().first { $0.id == "todo" }?.name, "Todo")
@@ -88,7 +88,7 @@ import GRDB
     // MARK: Reorder
 
     func testMoveRenumbersOnlyItsStageAndClamps() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try db.addPromiseStatus(stage: .backlog, name: "Someday")
         let b = try db.addPromiseStatus(stage: .backlog, name: "Ideas")
         try db.movePromiseStatus(b.id, to: 0)
@@ -103,7 +103,7 @@ import GRDB
     // MARK: Delete with reassignment
 
     func testDeleteMovesPromisesWithHistoryAndKeepsAStageNonEmpty() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let waiting = try db.addPromiseStatus(stage: .started, name: "Waiting")
         let open = try db.createPromise(PromiseDraft(title: "Open", status: waiting, direction: .owe, personName: "Alex")).promise
         let other = try db.createPromise(PromiseDraft(title: "Other", status: .todo, direction: .owe, personName: "Alex")).promise
@@ -153,7 +153,7 @@ import GRDB
     // MARK: Default for new promises
 
     func testDefaultStatusStartsNewOwnerPromisesAndReopen() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let model = PromisesModel(store: DatabasePromisesStore(database: db), now: { self.now })
         model.startNew()
         XCTAssertEqual(model.draft?.status.id, "todo")
@@ -188,7 +188,7 @@ import GRDB
         let raw = ["new", "todo", "in_progress", "backlog", "done", "canceled", "unknown"]
         do {
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v16-promise-comments")
+            try AppDatabase.migrator.migrate(writer, upTo: "v16-promise-comments")
             try writer.write { db in
                 for status in raw {
                     try db.execute(sql: "INSERT INTO promises(id, title, status, direction, personName, createdAt, updatedAt) VALUES (?, ?, ?, 'owe', 'Alex', 't', 't')",
@@ -196,7 +196,7 @@ import GRDB
                 }
             }
         }
-        let db = try MeetDatabase(url: url)
+        let db = try AppDatabase(url: url)
         let rows = try db.promises()
         XCTAssertEqual(rows.count, raw.count, "every promise reads through its status")
         let byTitle = Dictionary(uniqueKeysWithValues: rows.map { ($0.promise.title, $0.promise.status) })
@@ -209,18 +209,18 @@ import GRDB
     // MARK: MCP read and write
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase) throws -> Rig {
+    private func rig(_ db: AppDatabase) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("ps-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot"),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot"),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -233,7 +233,7 @@ import GRDB
     }
 
     func testMCPListsStatusesAndReadsCustomOnes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let waiting = try db.addPromiseStatus(stage: .started, name: "Waiting")
         _ = try db.updatePromiseStatus(waiting.id, color: "#bb87fc", description: "Blocked on the other side")
         try db.movePromiseStatus(waiting.id, to: 0)
@@ -241,9 +241,9 @@ import GRDB
         try db.createPromise(PromiseDraft(title: "Deck", status: .todo, direction: .owe, personName: "Alex"))
         let rig = try rig(db); defer { rig.stop() }
 
-        let tools = Dictionary(uniqueKeysWithValues: MeetMCPServer.tools.map { ($0["name"] as! String, $0) })
+        let tools = Dictionary(uniqueKeysWithValues: MCPServer.tools.map { ($0["name"] as! String, $0) })
         XCTAssertEqual((tools["list_promise_statuses"]?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, true)
-        XCTAssertTrue(MeetMCPServer.instructions.contains("list_promise_statuses"))
+        XCTAssertTrue(MCPServer.instructions.contains("list_promise_statuses"))
         let statusList = try await call(rig, "list_promise_statuses", [:])
         let listed = try XCTUnwrap(statusList["statuses"] as? [[String: Any]])
         XCTAssertEqual(listed.compactMap { $0["name"] as? String }, ["New", "Backlog", "Todo", "Waiting", "In Progress", "Done", "Canceled"])
@@ -273,7 +273,7 @@ import GRDB
     }
 
     func testMCPSaveAcceptsAnyStatusNameWithStageRules() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let shipped = try db.addPromiseStatus(stage: .completed, name: "Shipped")
         _ = try db.addPromiseStatus(stage: .canceled, name: "Dropped")

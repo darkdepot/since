@@ -2,12 +2,12 @@ import Foundation
 import GRDB
 import os
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
-private actor MeetVoiceFixtureCall: MeetingCapture {
+private actor VoiceFixtureCall: MeetingCapture {
     let writer: MeetingRecorder
     init(writer: MeetingRecorder) { self.writer = writer }
     func pause() {}
@@ -16,7 +16,7 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
     func stop() async throws -> StoredRecording { try await writer.close(endUS: 100_000) }
 }
 
-@MainActor final class VoiceMemoryMeetTests: XCTestCase {
+@MainActor final class VoiceMemoryAppTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
 
     override func tearDown() {
@@ -34,7 +34,7 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
     }
 
     func testWeSpeakerCCBYLicenseIsBundledWithRequiredAttribution() throws {
-        let url = try XCTUnwrap(MeetIcon.bundle.url(forResource: "WeSpeaker-LICENSE", withExtension: "txt"))
+        let url = try XCTUnwrap(DSIcon.bundle.url(forResource: "WeSpeaker-LICENSE", withExtension: "txt"))
         let text = try String(contentsOf: url, encoding: .utf8)
         for required in ["WeSpeaker", "pyannote", "Fluid Inference", "https://creativecommons.org/licenses/by/4.0/", "Core ML"] {
             XCTAssertTrue(text.contains(required), "Missing \(required) in WeSpeaker-LICENSE.txt")
@@ -42,8 +42,8 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
     }
 
     func testMeetDevDownloadsVoiceModelWithoutPrepareAndNeverInterruptsRecording() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let startedDownload = expectation(description: "background voice download started")
         let (hold, release) = AsyncStream<Void>.makeStream()
         defer { release.finish() }
@@ -77,7 +77,7 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
                 for ch in [Channel.mic, .remote] {
                     _ = try await writer.accept(Array(repeating: 100, count: 2_400), channel: ch, startUS: 0)
                 }
-                return MeetVoiceFixtureCall(writer: writer)
+                return VoiceFixtureCall(writer: writer)
             }
         )
         let queue = ProcessingQueue(store: store, transcribe: { _, _ in ([], 0) }, diarize: { _, _, _ in [] })
@@ -87,7 +87,7 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
         await fulfillment(of: [startedDownload], timeout: 2)
 
         // Recording starts and stops cleanly while the background voice model download is still in flight.
-        let meeting = MeetMeeting(event: meetingEvent("DevCall", Date()))
+        let meeting = CalendarMeeting(event: meetingEvent("DevCall", Date()))
         let recordedID = await controller.start(meeting)
         XCTAssertNotNil(recordedID)
         let outcome = await controller.stop()
@@ -101,8 +101,8 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
     }
 
     func testMCPResponsesNeverContainVoiceFingerprints() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let sec: Int64 = 1_000_000
         let totalUS: Int64 = 15 * sec
         let totalFrames = Int(totalUS * 3 / 125)
@@ -138,7 +138,7 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
         let text = try await RecordingTranscript(review: review, names: [person.id: person.displayName]).text()
         try await db.updateRecording(writer.id, status: .ready, seconds: 15, text: text, revision: 1)
 
-        let mcp = MeetMCPServer(database: db, now: { Date() }, timeZone: .gmt)
+        let mcp = MCPServer(database: db, now: { Date() }, timeZone: .gmt)
         let noteID = RecordingNote.id(writer.id).uuidString
         let responses: [[String: Any]] = [
             try mcp.call("list_meetings", [:]),
@@ -157,8 +157,8 @@ private actor MeetVoiceFixtureCall: MeetingCapture {
     }
 
     func testReleaseModeNeverDownloadsVoiceModelOrComputesFingerprints() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let sec: Int64 = 1_000_000
         let totalUS: Int64 = 15 * sec
         let totalFrames = Int(totalUS * 3 / 125)

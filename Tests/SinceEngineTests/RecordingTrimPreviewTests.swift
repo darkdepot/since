@@ -2,8 +2,8 @@ import AVFoundation
 import Foundation
 import GRDB
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 /// The «Trim or split» window reads the wave, long silences and a mix of both tracks.
 struct RecordingTrimPreviewTests {

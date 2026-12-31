@@ -195,7 +195,7 @@ public enum CompanyError: LocalizedError, Equatable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     static let labelNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b812-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.labels")
     /// Default labels (the orange one is «Friend» rather than «Personal» to avoid colliding with a seeded space:
     /// «Personal» is also the seeded space, and both sit side by side on the person page).
@@ -761,12 +761,12 @@ struct PeopleCounting {
     private let byMeeting: [UUID: [MeetingCard]]
 
     init(in db: Database, now: Date, disabledIDs: Set<String>, firstLaunch: Date?, timeZone: TimeZone, people only: Set<UUID>? = nil) throws {
-        var people = try MeetDatabase.allPeople(in: db)
+        var people = try AppDatabase.allPeople(in: db)
         if let only { people = people.filter { only.contains($0.id) } }
-        var attended = try MeetDatabase.attendedMeetings(in: db)
+        var attended = try AppDatabase.attendedMeetings(in: db)
         if let only { attended = attended.filter { only.contains($0.key) } }
         let all = Set(attended.values.flatMap { $0 })
-        let cards = all.isEmpty ? [] : PersonMeetings.cards(meetingIDs: all, in: MeetingCardResolver(snapshot: try MeetDatabase.fetchMeetingSnapshot(db)).cards,
+        let cards = all.isEmpty ? [] : PersonMeetings.cards(meetingIDs: all, in: MeetingCardResolver(snapshot: try AppDatabase.fetchMeetingSnapshot(db)).cards,
                                                            now: now, disabledIDs: disabledIDs, firstLaunch: firstLaunch, timeZone: timeZone)
         var byMeeting: [UUID: [MeetingCard]] = [:]
         for card in cards { if let meeting = card.meeting { byMeeting[meeting.id, default: []].append(card) } }
@@ -787,7 +787,7 @@ struct PeopleCounting {
     }
     static func byMeetings(_ a: PersonSummary, _ b: PersonSummary) -> Bool {
         if a.meetingsCount != b.meetingsCount { return a.meetingsCount > b.meetingsCount }
-        let x = MeetDatabase.sortKey(a.person), y = MeetDatabase.sortKey(b.person)
+        let x = AppDatabase.sortKey(a.person), y = AppDatabase.sortKey(b.person)
         return x == y ? a.person.id.uuidString < b.person.id.uuidString : x < y
     }
 }
@@ -803,12 +803,12 @@ public struct PeopleDirectory: Equatable, Sendable {
     public init() {}
     static func load(in db: Database) throws -> PeopleDirectory {
         var directory = PeopleDirectory()
-        directory.labels = try MeetDatabase.allLabels(in: db)
-        for company in try MeetDatabase.allCompanies(in: db) {
+        directory.labels = try AppDatabase.allLabels(in: db)
+        for company in try AppDatabase.allCompanies(in: db) {
             directory.companies[company.id] = company
             for domain in company.domains { directory.domainCompany[domain] = company.id }
         }
-        directory.ownDomains = try MeetDatabase.ownDomains(in: db)
+        directory.ownDomains = try AppDatabase.ownDomains(in: db)
         return directory
     }
     public func label(_ id: UUID?) -> LabelRecord? { id.flatMap { id in labels.first { $0.id == id } } }

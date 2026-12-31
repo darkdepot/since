@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class BackgroundEmojiAtlasTests: XCTestCase {
     func testMainActorOpenInstallsTheBackgroundDecodedAtlasWithoutDecodingAgain() async throws {
@@ -22,8 +22,8 @@ import UniformTypeIdentifiers
         let suite = "test-background-atlas-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let host = NSHostingView(rootView: AnyView(MeetNoteIconPicker(recents: RecentIcons(defaults: defaults),
-            tab: .emojis, preparation: preparation).environment(\.meetNativeControls, false)))
+        let host = NSHostingView(rootView: AnyView(DSNoteIconPicker(recents: RecentIcons(defaults: defaults),
+            tab: .emojis, preparation: preparation).environment(\.dsNativeControls, false)))
         host.frame.size = NSSize(width: 412, height: 640)
         defer {
             host.rootView = AnyView(EmptyView()); host.layoutSubtreeIfNeeded(); preparation.cancel()

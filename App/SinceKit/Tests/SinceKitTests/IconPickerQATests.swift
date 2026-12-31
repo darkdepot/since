@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class IconPickerQATests: XCTestCase {
     func testSectionsArePreparedOffMainOncePerQueryAndTheRendererUsesThemWithoutCatalogScans() async throws {
@@ -21,7 +21,7 @@ import PDFKit
         let suite = "test-picker-sections-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis,
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tab: .emojis,
                                        query: " ", preparation: preparation)
         let sections = try XCTUnwrap(preparation.state.emojiSections)
         // The picker's native collection; no atlas, so it keeps every prepared emoji.
@@ -59,7 +59,7 @@ import PDFKit
         let recents = RecentIcons(defaults: defaults)
         var writes = 0, closes = 0
         for current in [nil, "", "emoji:😀"] as [String?] {
-            let picker = MeetNoteIconPicker(recents: recents, currentIcon: current,
+            let picker = DSNoteIconPicker(recents: recents, currentIcon: current,
                 select: { value in if case .clear = value { writes += 1 }; return true }, close: { closes += 1 })
             picker.resetIcon()
         }
@@ -75,8 +75,8 @@ import PDFKit
         let recents = RecentIcons(defaults: defaults)
         let preparation = NoteIconPickerPreparation()
         await preparation.prepareEmojis()
-        let host = NSHostingView(rootView: MeetNoteIconPicker(recents: recents, tab: .emojis, preparation: preparation)
-            .environment(\.meetNativeControls, false).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: DSNoteIconPicker(recents: recents, tab: .emojis, preparation: preparation)
+            .environment(\.dsNativeControls, false).environment(\.colorScheme, .dark))
         host.frame = CGRect(x: 0, y: 0, width: 412, height: 740)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -117,7 +117,7 @@ import PDFKit
             .init(query: query, icons: [], emojis: [], iconHint: "")
         })
         await preparation.updateQuery("zzqx")
-        let host = NSHostingView(rootView: MeetNoteIconPicker(recents: RecentIcons(defaults: defaults),
+        let host = NSHostingView(rootView: DSNoteIconPicker(recents: RecentIcons(defaults: defaults),
             query: "zzqx", preparation: preparation).environment(\.colorScheme, .dark))
         host.frame = CGRect(x: 0, y: 0, width: 412, height: 500)
         host.layoutSubtreeIfNeeded()
@@ -161,14 +161,14 @@ import PDFKit
         let suite = "test-picker-reset-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let picker = MeetNoteIconPicker(recents: RecentIcons(defaults: defaults))
+        let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults))
         XCTAssertTrue(try pdfText(picker).contains("Reset icon"))
     }
 
     private func pdfText<V: View>(_ view: V) throws -> String {
         let data = NSMutableData()
         let consumer = try XCTUnwrap(CGDataConsumer(data: data))
-        ImageRenderer(content: view.environment(\.meetNativeControls, false)).render { size, render in
+        ImageRenderer(content: view.environment(\.dsNativeControls, false)).render { size, render in
             var bounds = CGRect(origin: .zero, size: size)
             guard let context = CGContext(consumer: consumer, mediaBox: &bounds, nil) else { return }
             context.beginPDFPage(nil); render(context); context.endPDFPage(); context.closePDF()

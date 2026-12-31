@@ -1,36 +1,36 @@
 import XCTest
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentNotesTests: XCTestCase {
     private let now = calendarDate("2026-11-18T08:00:00Z")
-    private func note(_ db: MeetDatabase, _ key: String = "agent-notes", title: String = "Notes meeting") throws -> MeetNote {
+    private func note(_ db: AppDatabase, _ key: String = "agent-notes", title: String = "Notes meeting") throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: title, start: now.addingTimeInterval(-3600), duration: 60), transcript: "Stored transcript"))
     }
-    private func service(_ db: MeetDatabase, events: [CalendarEvent] = [], at date: Date? = nil) -> AgentMeetingService {
+    private func service(_ db: AppDatabase, events: [CalendarEvent] = [], at date: Date? = nil) -> AgentMeetingService {
         AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(date ?? now)))
     }
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("an-" + UUID().uuidString.prefix(8)) }
-    private func call(_ server: MeetMCPServer, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
+    private func call(_ server: MCPServer, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
         try await Task.detached { try server.call(name, args) }.value
     }
-    private func body(_ db: MeetDatabase, _ id: UUID) throws -> String? {
+    private func body(_ db: AppDatabase, _ id: UUID) throws -> String? {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) }
     }
-    private func seed(_ db: MeetDatabase, _ event: CalendarEvent) throws {
+    private func seed(_ db: AppDatabase, _ event: CalendarEvent) throws {
         try AgentSummaryTests().seed(db, event: event)
     }
 
     func testSaveNotesAppendsTrimsAndDeduplicatesOnlyWhileTextIsLast() async throws {
-        let db = try MeetDatabase(url: nil), recording = try note(db)
+        let db = try AppDatabase(url: nil), recording = try note(db)
         try db.notesModel.setBody("Owner **text**", for: recording.id)
         let app = service(db), dir = directory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { try await app.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: dir)
+        let server = MCPServer(database: db, socketDirectory: dir)
         let first = try await call(server, "save_notes", ["meeting": recording.id.uuidString.lowercased(), "text": " \n\tAgent\nblock\n "])
         XCTAssertEqual(first["status"] as? String, "added")
         XCTAssertEqual(first["id"] as? String, recording.id.uuidString)
@@ -49,7 +49,7 @@ import GRDB
     }
 
     func testSocketAppendUpdatesUnsavedNativeEditorAndSurvivesAutosaveCloseAndReopen() async throws {
-        let db = try MeetDatabase(url: nil), clock = AppendTestClock()
+        let db = try AppDatabase(url: nil), clock = AppendTestClock()
         let model = NotesModel(database: db, now: Date.init, schedule: clock.schedule)
         db.notesModel = model
         let recording = try note(db), editor = NSTextView()
@@ -61,7 +61,7 @@ import GRDB
         defer { try? FileManager.default.removeItem(at: dir) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { try await app.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: dir)
+        let server = MCPServer(database: db, socketDirectory: dir)
         for text in ["First", "Second"] {
             let result = try await call(server, "save_notes", ["meeting": recording.id.uuidString, "text": text])
             XCTAssertEqual(result["status"] as? String, "added")
@@ -80,14 +80,14 @@ import GRDB
     }
 
     func testEmptyInvalidAmbiguousAndMissingReferencesNeverMutateNotes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try note(db, "daily-a", title: "Daily"), b = try note(db, "daily-b", title: "Daily")
         try db.notesModel.setBody("Owner", for: a.id)
         let app = service(db), dir = directory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { try await app.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: dir)
+        let server = MCPServer(database: db, socketDirectory: dir)
         for args: [String: Any] in [[:], ["meeting": a.id.uuidString], ["meeting": a.id.uuidString, "text": " \n\t"],
             ["meeting": a.id.uuidString, "text": NSNull()], ["meeting": a.id.uuidString, "text": 1],
             ["meeting": a.id.uuidString, "text": "New", "replace": true], ["meeting": a.id.uuidString, "content": "New"]] {
@@ -101,7 +101,7 @@ import GRDB
         }
         for raw: Any in [" \n", 1, NSNull()] {
             do { _ = try await app.respond(["operation": "append_notes", "meeting": a.id.uuidString, "text": raw,
-                "protocol": AgentChannel.version, "migration": MeetDatabase.latestMigration]); XCTFail("Channel accepted empty/non-string text") } catch {}
+                "protocol": AgentChannel.version, "migration": AppDatabase.latestMigration]); XCTFail("Channel accepted empty/non-string text") } catch {}
         }
         XCTAssertEqual(try body(db, a.id), "Owner"); XCTAssertNil(try body(db, b.id))
         let count = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM noteBodies") }
@@ -111,10 +111,10 @@ import GRDB
     func testClosedAppRejectsSaveWhileReadOnlyHelperReturnsNotesAndFlags() async throws {
         let dir = directory(); defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let path = dir.appendingPathComponent("meet.sqlite"), db = try MeetDatabase(url: path)
+        let path = dir.appendingPathComponent("meet.sqlite"), db = try AppDatabase(url: path)
         let recording = try XCTUnwrap(db.save(recording: syntheticRecord("closed-notes", "2026-11-10T08:00:00"), transcript: "Read while closed"))
         try db.notesModel.setBody("Owner notes", for: recording.id)
-        let server = MeetMCPServer(url: path, socketDirectory: dir)
+        let server = MCPServer(url: path, socketDirectory: dir)
         do { _ = try await call(server, "save_notes", ["meeting": recording.id.uuidString, "text": "No write"]); XCTFail("Closed app wrote") }
         catch let error as AgentChannelError { XCTAssertEqual(error.code, "open_since"); XCTAssertTrue(error.message.contains("Open Since")) }
         XCTAssertEqual(try body(db, recording.id), "Owner notes")
@@ -130,7 +130,7 @@ import GRDB
 
     func testCalendarOnlyNotesAreListedByTitleAndFollowAllIdentityMovesIntoGetAndUpcoming() async throws {
         for operation in ["link", "attach", "import", "reconcile"] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let event = meetingEvent("notes-\(operation)", now.addingTimeInterval(-1800), title: "Calendar хранилища")
             let empty = meetingEvent("empty-\(operation)", now.addingTimeInterval(-2400), title: event.title)
             try seed(db, event); try seed(db, empty)
@@ -139,7 +139,7 @@ import GRDB
             defer { try? FileManager.default.removeItem(at: dir) }
             let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { try await app.respond($0) }
             defer { socket.stop() }
-            let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: dir)
+            let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: dir)
             _ = try await call(server, "save_notes", ["meeting": event.meetingID.uuidString, "text": "Calendar-only notes secretword"])
             for query in ["", "хранил* calendar"] {
                 let rows = try XCTUnwrap(server.call("list_meetings", ["query": query])["meetings"] as? [[String: Any]])
@@ -188,8 +188,8 @@ import GRDB
     }
 
     func testAppendProtocolMismatchAndLostAcknowledgementNeverRetryOrBypassVersionCheck() async throws {
-        let db = try MeetDatabase(url: nil), recording = try note(db), app = service(db)
-        for fields: [String: Any] in [[:], ["protocol": 999, "migration": MeetDatabase.latestMigration], ["protocol": AgentChannel.version, "migration": "future"]] {
+        let db = try AppDatabase(url: nil), recording = try note(db), app = service(db)
+        for fields: [String: Any] in [[:], ["protocol": 999, "migration": AppDatabase.latestMigration], ["protocol": AgentChannel.version, "migration": "future"]] {
             var request = fields
             request["operation"] = "append_notes"; request["meeting"] = recording.id.uuidString; request["text"] = "Must not write"
             do { _ = try await app.respond(request); XCTFail("Stale channel wrote") }
@@ -201,7 +201,7 @@ import GRDB
             let operations = NotesOperations()
             let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { request in
                 operations.add(request["operation"] as? String ?? "")
-                if mode == "stale-ping" { return ["ok": true, "protocol": 999, "migration": MeetDatabase.latestMigration] }
+                if mode == "stale-ping" { return ["ok": true, "protocol": 999, "migration": AppDatabase.latestMigration] }
                 var result = try await app.respond(request)
                 if request["operation"] as? String == "append_notes" {
                     if mode == "bad-ok" { result["ok"] = "true" }
@@ -211,7 +211,7 @@ import GRDB
                 return result
             }
             defer { socket.stop() }
-            let server = MeetMCPServer(database: db, socketDirectory: dir)
+            let server = MCPServer(database: db, socketDirectory: dir)
             do { _ = try await call(server, "save_notes", ["meeting": recording.id.uuidString, "text": mode]); XCTFail("Invalid acknowledgement succeeded") }
             catch let error as AgentChannelError {
                 XCTAssertEqual(error.code, mode == "stale-ping" ? "version_mismatch" : "outcome_unknown")
@@ -223,27 +223,27 @@ import GRDB
     }
 
     func testNotesReadProjectionsAreBoundedAndPreserveEmptyVersusMissingBodies() async throws {
-        let db = try MeetDatabase(url: nil)
-        let ids = (0..<1201).map { MeetDatabase.noteID(for: "agent-body-\($0)") }
+        let db = try AppDatabase(url: nil)
+        let ids = (0..<1201).map { AppDatabase.noteID(for: "agent-body-\($0)") }
         try await db.writer.write { database in
             let insert = try database.makeStatement(sql: "INSERT INTO noteBodies VALUES (?, ?, '')")
             for (index, id) in ids.enumerated() { try insert.execute(arguments: [id.uuidString, index.isMultiple(of: 2) ? "Notes \(index)" : ""]) }
         }
         let requested = ids + [ids[0], UUID()]
-        let bodies = try await db.writer.read { try MeetDatabase.noteBodies(for: requested, in: $0) }
+        let bodies = try await db.writer.read { try AppDatabase.noteBodies(for: requested, in: $0) }
         let flags = try db.noteBodyIDs(for: requested)
         XCTAssertEqual(Set(bodies.keys), Set(ids))
         for (index, id) in ids.enumerated() {
             XCTAssertEqual(bodies[id], index.isMultiple(of: 2) ? "Notes \(index)" : "")
             XCTAssertEqual(flags.contains(id), index.isMultiple(of: 2))
         }
-        let empty = try await db.writer.read { try MeetDatabase.noteBodies(for: [], in: $0) }
+        let empty = try await db.writer.read { try AppDatabase.noteBodies(for: [], in: $0) }
         XCTAssertTrue(empty.isEmpty); XCTAssertTrue(try db.noteBodyIDs(for: []).isEmpty)
     }
 
     func testToolSchemaExposesOnlyAppendIntentAndJSONRPCErrorsDoNotMutate() throws {
-        let db = try MeetDatabase(url: nil), recording = try note(db), server = MeetMCPServer(database: db)
-        let tool = try XCTUnwrap(MeetMCPServer.tools.first { $0["name"] as? String == "save_notes" })
+        let db = try AppDatabase(url: nil), recording = try note(db), server = MCPServer(database: db)
+        let tool = try XCTUnwrap(MCPServer.tools.first { $0["name"] as? String == "save_notes" })
         let schema = try XCTUnwrap(tool["inputSchema"] as? [String: Any])
         XCTAssertEqual(Set(try XCTUnwrap(schema["properties"] as? [String: Any]).keys), ["meeting", "text"])
         XCTAssertEqual(schema["required"] as? [String], ["meeting", "text"])

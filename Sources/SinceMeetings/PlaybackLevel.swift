@@ -1,6 +1,6 @@
 import Accelerate
 import Foundation
-import WhisprCore
+import SinceCore
 
 /// Each RMS window is aligned to the meeting clock. Only recorded frames
 /// contribute energy or duration, including in windows that straddle a gap.

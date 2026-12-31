@@ -2,9 +2,9 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 private let trimSec: Int64 = 1_000_000
 
@@ -119,7 +119,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Trim `.before` at 1.5s (inside part 1): part 2 (original number 2 -> new number 1) is untouched!
         let op1 = UUID()
         let pending1 = try await store.trimRecording(id, .before, at: 1_500_000, operation: op1, now: now, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(op1, meetCommitted: true)
+        try await store.finishSplit(op1, appCommitted: true)
 
         let afterTrim1 = try await store.recording(id)
         #expect(afterTrim1.durationUS == 1_500_000)
@@ -150,7 +150,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Trim `.after` at 1.0s (leaving 0..1.0s = original 1.5s..2.5s).
         let op2 = UUID()
         let pending2 = try await store.trimRecording(id, .after, at: 1_000_000, operation: op2, now: now.addingTimeInterval(60), editedAt: 2000, writer: "mac-b")
-        try await store.finishSplit(op2, meetCommitted: true)
+        try await store.finishSplit(op2, appCommitted: true)
         #expect(try await store.recording(id).durationUS == 1_000_000)
         let wordsAfter2 = try await store.transcript(key).map(\.text).joined(separator: " ")
         #expect(wordsAfter2.contains("эпсилон") && wordsAfter2.contains("гамма") && !wordsAfter2.contains("дзета"))
@@ -158,7 +158,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Restore the first cut piece (0..1.5s): audio and words return seamlessly without WAVs.
         let op3 = UUID()
         _ = try await store.restorePiece(pending1.meetingID, to: id, operation: op3, editedAt: 3000, writer: "mac-b")
-        try await store.finishSplit(op3, meetCommitted: true)
+        try await store.finishSplit(op3, appCommitted: true)
         #expect(try await store.recording(id).durationUS == 2_500_000)
         let wordsAfter3 = try await store.transcript(key).map(\.text).joined(separator: " ")
         #expect(wordsAfter3.contains("альфа") && wordsAfter3.contains("дельта") && wordsAfter3.contains("бета")
@@ -192,7 +192,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let splitOp = UUID()
         let secondTarget = UUID()
         let pending = try await store.splitRecording(id, at: 1_500_000, into: secondTarget, operation: splitOp, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(splitOp, meetCommitted: true)
+        try await store.finishSplit(splitOp, appCommitted: true)
         let secondID = pending.meetingID
 
         #expect(try await store.isSplitChild(id) == false)
@@ -220,7 +220,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Undo split (`mergeRecording`) restores full 3s meeting with playable `.m4a` and removes second part.
         let mergeOp = UUID()
         _ = try await store.mergeRecording(id, secondID, people: pending.people, operation: mergeOp, now: now.addingTimeInterval(30), editedAt: 2000, writer: "mac-b")
-        try await store.finishSplit(mergeOp, meetCommitted: true)
+        try await store.finishSplit(mergeOp, appCommitted: true)
 
         #expect(try await store.closedMeetingIDs() == [id])
         #expect(try await store.recording(id).durationUS == 3 * trimSec)
@@ -258,10 +258,10 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
             _ = try await store.trimRecording(id, .before, at: 1_500_000, operation: op, now: now, editedAt: 1000, writer: "mac-b")
             if point == .splitFileRemoved && !commit {
                 // Rollback deletes only staged files (via `.splitCleanup`) and never touches active source files.
-                try await store.finishSplit(op, meetCommitted: commit)
+                try await store.finishSplit(op, appCommitted: commit)
             } else {
                 await #expect(throws: MeetingAudioError.unavailable) {
-                    try await store.finishSplit(op, meetCommitted: commit)
+                    try await store.finishSplit(op, appCommitted: commit)
                 }
             }
         }
@@ -289,7 +289,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         if expectedDuration == 3 * trimSec {
             let retryOp = UUID()
             _ = try await recovered.trimRecording(id, .before, at: 1_500_000, operation: retryOp, now: now, editedAt: 2000, writer: "mac-b")
-            try await recovered.finishSplit(retryOp, meetCommitted: true)
+            try await recovered.finishSplit(retryOp, appCommitted: true)
             #expect(try await recovered.recording(id).durationUS == 1_500_000)
         }
     }
@@ -319,10 +319,10 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
             let pending = try await store.splitRecording(id, at: 1_500_000, into: splitTarget, operation: op, editedAt: 1000, writer: "mac-b")
             targetID = pending.meetingID
             if point == .splitFileRemoved && !commit {
-                try await store.finishSplit(op, meetCommitted: commit)
+                try await store.finishSplit(op, appCommitted: commit)
             } else {
                 await #expect(throws: MeetingAudioError.unavailable) {
-                    try await store.finishSplit(op, meetCommitted: commit)
+                    try await store.finishSplit(op, appCommitted: commit)
                 }
             }
         }
@@ -372,7 +372,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // First trim `.before` so we have a packed cut piece to restore.
         let trimOp = UUID()
         let trimPending = try await store.trimRecording(id, .before, at: 1_500_000, operation: trimOp, now: now, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(trimOp, meetCommitted: true)
+        try await store.finishSplit(trimOp, appCommitted: true)
 
         let restoreOp = UUID()
         armed.withLock { $0 = true }
@@ -383,7 +383,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         } else {
             _ = try await store.restorePiece(trimPending.meetingID, to: id, operation: restoreOp, editedAt: 2000, writer: "mac-b")
             await #expect(throws: MeetingAudioError.unavailable) {
-                try await store.finishSplit(restoreOp, meetCommitted: true)
+                try await store.finishSplit(restoreOp, appCommitted: true)
             }
         }
         try await store.close()
@@ -415,7 +415,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let splitOp = UUID()
         let second = UUID()
         let splitPending = try await store.splitRecording(id, at: 1_500_000, into: second, operation: splitOp, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(splitOp, meetCommitted: true)
+        try await store.finishSplit(splitOp, appCommitted: true)
 
         let mergeOp = UUID()
         armed.withLock { $0 = true }
@@ -426,7 +426,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         } else {
             _ = try await store.mergeRecording(id, second, people: splitPending.people, operation: mergeOp, now: now, editedAt: 2000, writer: "mac-b")
             await #expect(throws: MeetingAudioError.unavailable) {
-                try await store.finishSplit(mergeOp, meetCommitted: true)
+                try await store.finishSplit(mergeOp, appCommitted: true)
             }
         }
         try await store.close()
@@ -488,10 +488,10 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Offline divergence: Mac A trims `.before` 1.0s (editedAt = 1000); Mac B trims `.after` 2.0s (editedAt = 2000, WINS).
         let trimA = UUID()
         _ = try await sA.trimRecording(mid, .before, at: 1_000_000, operation: trimA, now: now, editedAt: 1000, writer: "mac-a")
-        try await sA.finishSplit(trimA, meetCommitted: true)
+        try await sA.finishSplit(trimA, appCommitted: true)
         let trimB = UUID()
         _ = try await sB.trimRecording(mid, .after, at: 2_000_000, operation: trimB, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(trimB, meetCommitted: true)
+        try await sB.finishSplit(trimB, appCommitted: true)
 
         let snapA = try await sA.exportSyncRecording(mid, writer: "mac-a")
         let snapB = try await sB.exportSyncRecording(mid, writer: "mac-b")
@@ -576,7 +576,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let trimOp = UUID()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         _ = try await sB.trimRecording(id, .before, at: 1_000_000, operation: trimOp, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(trimOp, meetCommitted: true)
+        try await sB.finishSplit(trimOp, appCommitted: true)
 
         let snapA = try await sA.exportSyncRecording(id, writer: "mac-a")
         let snapB = try await sB.exportSyncRecording(id, writer: "mac-b")
@@ -630,7 +630,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // 1. Trim `.before` 1.5s -> kept tail [36000..<72000] decodes bit-for-bit identically (0 LSB difference!).
         let op1 = UUID()
         let p1 = try await store.trimRecording(id, .before, at: 1_500_000, operation: op1, now: now, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(op1, meetCommitted: true)
+        try await store.finishSplit(op1, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let trimmed = try await readRenderedSamples(store, meetingID: id, channel: ch, range: Span(0, 1_500_000)!)
             #expect(trimmed == Array(origByChannel[ch]![36_000..<72_000]))
@@ -639,7 +639,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // 2. Trim `.after` 1.0s -> kept [36000..<60000] decodes bit-for-bit identically.
         let op2 = UUID()
         let p2 = try await store.trimRecording(id, .after, at: 1_000_000, operation: op2, now: now, editedAt: 2000, writer: "mac-b")
-        try await store.finishSplit(op2, meetCommitted: true)
+        try await store.finishSplit(op2, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let trimmed = try await readRenderedSamples(store, meetingID: id, channel: ch, range: Span(0, 1_000_000)!)
             #expect(trimmed == Array(origByChannel[ch]![36_000..<60_000]))
@@ -648,10 +648,10 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // 3. Restore both pieces -> exact original 72,000 samples bit-for-bit identically (0 re-encoding!).
         let op3 = UUID()
         _ = try await store.restorePiece(p1.meetingID, to: id, operation: op3, editedAt: 3000, writer: "mac-b")
-        try await store.finishSplit(op3, meetCommitted: true)
+        try await store.finishSplit(op3, appCommitted: true)
         let op4 = UUID()
         _ = try await store.restorePiece(p2.meetingID, to: id, operation: op4, editedAt: 4000, writer: "mac-b")
-        try await store.finishSplit(op4, meetCommitted: true)
+        try await store.finishSplit(op4, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let restored = try await readRenderedSamples(store, meetingID: id, channel: ch, range: Span(0, 3 * trimSec)!)
             #expect(restored == origByChannel[ch]!)
@@ -661,7 +661,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let splitOp = UUID()
         let second = UUID()
         let pendingSplit = try await store.splitRecording(id, at: 1_500_000, into: second, operation: splitOp, editedAt: 5000, writer: "mac-b")
-        try await store.finishSplit(splitOp, meetCommitted: true)
+        try await store.finishSplit(splitOp, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let left = try await readRenderedSamples(store, meetingID: id, channel: ch, range: Span(0, 1_500_000)!)
             let right = try await readRenderedSamples(store, meetingID: second, channel: ch, range: Span(0, 1_500_000)!)
@@ -670,7 +670,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         }
         let mergeOp = UUID()
         _ = try await store.mergeRecording(id, second, people: pendingSplit.people, operation: mergeOp, now: now, editedAt: 6000, writer: "mac-b")
-        try await store.finishSplit(mergeOp, meetCommitted: true)
+        try await store.finishSplit(mergeOp, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let merged = try await readRenderedSamples(store, meetingID: id, channel: ch, range: Span(0, 3 * trimSec)!)
             #expect(merged == origByChannel[ch]!)
@@ -698,7 +698,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Mac A trims `.before` 1.0s (keeping [1s..3s], cutting piece1 = [0..1s] for 30 days) and syncs to Mac B.
         let opA = UUID()
         let pieceA = try await sA.trimRecording(id, .before, at: 1_000_000, operation: opA, now: now, editedAt: 1000, writer: "mac-a")
-        try await sA.finishSplit(opA, meetCommitted: true)
+        try await sA.finishSplit(opA, appCommitted: true)
         _ = try await sA.packMeeting(id)
 
         let snapA1 = try await sA.exportSyncRecording(id, writer: "mac-a")
@@ -717,7 +717,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Mac B sequentially trims `.after` 1.0s (leaving original [1s..2s]) and sends back to Mac A the same day.
         let opB = UUID()
         _ = try await sB.trimRecording(id, .after, at: 1_000_000, operation: opB, now: now.addingTimeInterval(60), editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(opB, meetCommitted: true)
+        try await sB.finishSplit(opB, appCommitted: true)
         let snapB = try await sB.exportSyncRecording(id, writer: "mac-b")
 
         let onA = try await sA.importSyncRecordingWithOutcome(snapB, lastAccepted: acceptedFP, localWriter: "mac-a", mergePolicy: .lastWriteWins)
@@ -739,7 +739,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
 
         let restoreOp = UUID()
         _ = try await sA.restorePiece(pieceA.meetingID, to: id, operation: restoreOp, editedAt: 3000, writer: "mac-a")
-        try await sA.finishSplit(restoreOp, meetCommitted: true)
+        try await sA.finishSplit(restoreOp, appCommitted: true)
         #expect(try await sA.recording(id).durationUS == 2_000_000)
         let restoredText = try await sA.transcript(kA).map(\.text).joined(separator: " ")
         #expect(restoredText.contains("альфа") && restoredText.contains("дельта") && restoredText.contains("эпсилон"))
@@ -785,7 +785,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let trimOp = UUID()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         _ = try await sB.trimRecording(id, .before, at: 1_000_000, operation: trimOp, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(trimOp, meetCommitted: true)
+        try await sB.finishSplit(trimOp, appCommitted: true)
 
         let snapA = try await sA.exportSyncRecording(id, writer: "mac-a")
         let snapB = try await sB.exportSyncRecording(id, writer: "mac-b")
@@ -837,7 +837,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
 
         let opA = UUID()
         let cutPieceA = try await sA.trimRecording(id, .before, at: 1_000_000, operation: opA, now: now, editedAt: 1000, writer: "mac-a")
-        try await sA.finishSplit(opA, meetCommitted: true)
+        try await sA.finishSplit(opA, appCommitted: true)
 
         let snapA1 = try await sA.exportSyncRecording(id, writer: "mac-a")
         let initRes = try await sB.importSyncRecordingWithOutcome(snapA1, localWriter: "mac-b", mergePolicy: .lastWriteWins)
@@ -855,7 +855,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Mac B sequentially trims `.after` 1.0s (disjoint from Mac A's front cut piece).
         let opB = UUID()
         _ = try await sB.trimRecording(id, .after, at: 1_000_000, operation: opB, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(opB, meetCommitted: true)
+        try await sB.finishSplit(opB, appCommitted: true)
 
         let snapB2 = try await sB.exportSyncRecording(id, writer: "mac-b")
         let onA = try await sA.importSyncRecordingWithOutcome(snapB2, lastAccepted: acceptedFP, localWriter: "mac-a", mergePolicy: .lastWriteWins)
@@ -870,7 +870,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Mac A restores its retained first cut piece within 30 days: must succeed AND restore "Нина"!
         let opRestore = UUID()
         _ = try await sA.restorePiece(cutPieceA.meetingID, to: id, operation: opRestore, now: now, editedAt: 3000, writer: "mac-a")
-        try await sA.finishSplit(opRestore, meetCommitted: true)
+        try await sA.finishSplit(opRestore, appCommitted: true)
         let revAfter = try await sA.review(kA)
         let restoredDelta = try #require(revAfter.meeting.turns.first { $0.text.contains("дельта") })
         #expect(revAfter.author(of: restoredDelta) == "Нина")
@@ -920,7 +920,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         }
         let opA = UUID()
         _ = try await store.trimRecording(idA, .before, at: 1_000_041, operation: opA, now: now, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(opA, meetCommitted: true)
+        try await store.finishSplit(opA, appCommitted: true)
         let cutFrame = try PCMClock.frame(1_000_041) // 24_001
         let trimmedAudioEnd = 3 * trimSec - 1_000_041
         for ch in [Channel.mic, .remote] {
@@ -964,15 +964,15 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
 
         let opB1 = UUID()
         let p1 = try await store.trimRecording(idB, .before, at: trimSec, operation: opB1, now: now, editedAt: 1000, writer: "mac-b")
-        try await store.finishSplit(opB1, meetCommitted: true)
+        try await store.finishSplit(opB1, appCommitted: true)
         let opB2 = UUID()
         let p2 = try await store.trimRecording(idB, .before, at: trimSec, operation: opB2, now: now, editedAt: 2000, writer: "mac-b")
-        try await store.finishSplit(opB2, meetCommitted: true)
+        try await store.finishSplit(opB2, appCommitted: true)
 
         // Restore p1 ([0..1s]) onto remaining [2s..4s] while leaving p2 ([1s..2s]) cut.
         let opRestore1 = UUID()
         _ = try await store.restorePiece(p1.meetingID, to: idB, operation: opRestore1, now: now, editedAt: 3000, writer: "mac-b")
-        try await store.finishSplit(opRestore1, meetCommitted: true)
+        try await store.finishSplit(opRestore1, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let decoded = try await readRenderedSamples(store, meetingID: idB, channel: ch, range: Span(0, 3 * trimSec)!)
             #expect(decoded.count == 72_000)
@@ -984,7 +984,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         // Now restore the middle piece p2 ([1s..2s]): untouched suffix [2s..4s] stays bit-for-bit identical!
         let opRestore2 = UUID()
         _ = try await store.restorePiece(p2.meetingID, to: idB, operation: opRestore2, now: now, editedAt: 4000, writer: "mac-b")
-        try await store.finishSplit(opRestore2, meetCommitted: true)
+        try await store.finishSplit(opRestore2, appCommitted: true)
         for ch in [Channel.mic, .remote] {
             let full = try await readRenderedSamples(store, meetingID: idB, channel: ch, range: Span(0, 4 * trimSec)!)
             #expect(full.count == 96_000)
@@ -1036,7 +1036,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let trimOp = UUID()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         _ = try await sB.trimRecording(id, .before, at: 625_000, operation: trimOp, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(trimOp, meetCommitted: true)
+        try await sB.finishSplit(trimOp, appCommitted: true)
 
         let snapA = try await sA.exportSyncRecording(id, writer: "mac-a")
         let snapB = try await sB.exportSyncRecording(id, writer: "mac-b")
@@ -1126,7 +1126,7 @@ private func readRenderedSamples(_ store: MeetingStore, meetingID: UUID, channel
         let trimOp = UUID()
         let now = Date(timeIntervalSince1970: 1_800_000_000)
         _ = try await sB.trimRecording(id, .after, at: 2_800_000, operation: trimOp, now: now, editedAt: 2000, writer: "mac-b")
-        try await sB.finishSplit(trimOp, meetCommitted: true)
+        try await sB.finishSplit(trimOp, appCommitted: true)
         let snapB = try await sB.exportSyncRecording(id, writer: "mac-b")
         let packedMicB = try #require(try await sB.packedAudio(for: id, channel: .mic))
         let packedRemB = try #require(try await sB.packedAudio(for: id, channel: .remote))

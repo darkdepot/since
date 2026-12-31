@@ -1,6 +1,6 @@
 import CryptoKit
 import Foundation
-import WhisprCore
+import SinceCore
 
 public struct ModelFileIssue: Hashable, Sendable {
     public enum Reason: Hashable, Sendable { case missing, damaged, notExecutable }

@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummarySourceCopyTests: XCTestCase {
     private let raw = "# Heading\r\n\r\n👩🏽‍💻 e\u{301} Before[^b] after. [Plan][doc] Inline ![Tiny](tiny.png)\r\n\r\n![Схема \\(v2\\)][asset]\r\n\r\n[^a]: Alpha\r\n[^b]: Beta **strong**.\r\n    Second [Plan][doc].\r\n[asset]: https://example.com/a.png \"Title\"\r\n[doc]: /plan\r\n"
@@ -105,7 +105,7 @@ import AppKit
     }
 
     func testNotesStillUsesItsRawEditorSourceAndOriginalCopyGrammar() async throws {
-        let database = try MeetDatabase(url: nil), id = UUID()
+        let database = try AppDatabase(url: nil), id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(database.notesModel, id: id, text: raw)
         defer { window.close() }
         let native = try XCTUnwrap(editor as? NativeTextView)
@@ -113,7 +113,7 @@ import AppKit
         native.setSelectedRange(NSRange(location: 0, length: raw.utf16.count))
         let actual = try XCTUnwrap(native.markdownSelectionRepresentations())
         XCTAssertEqual(actual[.string], Data(raw.utf8))
-        XCTAssertEqual(actual[.html], MarkdownPasteboardWriter.representations(markdown: raw, extensions: MeetMarkdownTheme.configuration().extensions)[.html])
+        XCTAssertEqual(actual[.html], MarkdownPasteboardWriter.representations(markdown: raw, extensions: DSMarkdownTheme.configuration().extensions)[.html])
         try database.notesModel.closeEditor()
         XCTAssertEqual(try database.notesModel.body(for: id), raw)
     }
@@ -136,7 +136,7 @@ import AppKit
         _ = NSApplication.shared
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(document.markdown),
             configuration: SummaryMarkdownTheme.configuration(copySource: document),
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size, isEditable: false)
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size, isEditable: false)
             .frame(width: 700, height: 900))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 700, height: 900), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host

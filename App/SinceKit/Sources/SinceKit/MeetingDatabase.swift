@@ -65,7 +65,7 @@ struct ReconcileInput: Sendable {
     let firstDay: Date
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     public func meetingSnapshot() throws -> MeetingSnapshot { try writer.read(Self.fetchMeetingSnapshot) }
     @MainActor public func observeMeetingSnapshot(onError: @escaping @MainActor @Sendable (Error) -> Void,
         onChange: @escaping @MainActor @Sendable (MeetingSnapshot) -> Void) -> AnyDatabaseCancellable {
@@ -117,10 +117,10 @@ extension MeetDatabase {
     private static func snapshot(_ db: Database, meetings meetingFilter: String, links linkFilter: String, notes noteFilter: String,
                                  _ values: [String]) throws -> MeetingSnapshot {
         let arguments = StatementArguments(values)
-        let meetings = try Row.fetchAll(db, sql: "SELECT id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees FROM meetings\(meetingFilter) ORDER BY id", arguments: arguments).compactMap { row -> MeetMeeting? in
+        let meetings = try Row.fetchAll(db, sql: "SELECT id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees FROM meetings\(meetingFilter) ORDER BY id", arguments: arguments).compactMap { row -> CalendarMeeting? in
             guard let id = UUID(uuidString: row["id"]) else { return nil }
             let text: String = row["attendees"]
-            return MeetMeeting(id: id, calendarItemExternalID: row["calendarItemExternalID"], occurrenceStart: row["occurrenceStart"], calendarID: row["calendarID"], calendarTitle: row["calendarTitle"], title: row["title"], start: row["start"], end: row["end"], attendees: (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? [])
+            return CalendarMeeting(id: id, calendarItemExternalID: row["calendarItemExternalID"], occurrenceStart: row["occurrenceStart"], calendarID: row["calendarID"], calendarTitle: row["calendarTitle"], title: row["title"], start: row["start"], end: row["end"], attendees: (try? JSONDecoder().decode([String].self, from: Data(text.utf8))) ?? [])
         }
         let links = try Row.fetchAll(db, sql: "SELECT noteID, meetingID, link FROM noteMeetings\(linkFilter) ORDER BY rowid", arguments: arguments).compactMap { row -> NoteMeeting? in
             guard let note = UUID(uuidString: row["noteID"]), let meeting = UUID(uuidString: row["meetingID"]), let link = MeetingLink(rawValue: row["link"]) else { return nil }
@@ -145,7 +145,7 @@ extension MeetDatabase {
         let syncDirty = OSAllocatedUnfairLock(initialState: false)
         try await notesModel.changeCards { db, texts in
             guard try Self.noteExists(noteID, db) else { return }
-            let meeting = MeetMeeting(event: event)
+            let meeting = CalendarMeeting(event: event)
             if try Self.store(meeting, in: db, profileColor: self.profileColor(), syncClock: self.syncClock) {
                 syncDirty.withLock { $0 = true }
             }
@@ -161,9 +161,9 @@ extension MeetDatabase {
     /// `reconcile` update the same row. Moves no card text. Returns the card id: a
     /// meeting a recording already occupies opens the recording's card.
     @discardableResult public func openMeeting(_ event: CalendarEvent) throws -> UUID {
-        try openMeeting(MeetMeeting(event: event))
+        try openMeeting(CalendarMeeting(event: event))
     }
-    @discardableResult public func openMeeting(_ meeting: MeetMeeting) throws -> UUID {
+    @discardableResult public func openMeeting(_ meeting: CalendarMeeting) throws -> UUID {
         let color = profileColor()
         return try writer.write { db in
             try Self.store(meeting, in: db, profileColor: color)
@@ -264,7 +264,7 @@ extension MeetDatabase {
             guard !snapshot.links.contains(where: { $0.noteID == noteID }),
                   let note = snapshot.notes.first(where: { $0.id == noteID }), note.recordingID == nil,
                   let event = MeetingRules.automaticMeeting(recordingStart: note.date, events: events, enabledIDs: enabledIDs) else { return }
-            let meeting = MeetMeeting(event: event)
+            let meeting = CalendarMeeting(event: event)
             try Self.store(meeting, in: db, profileColor: self.profileColor())
             try Self.store(NoteMeeting(noteID: noteID, meetingID: meeting.id, link: .auto), in: db, texts: texts)
         }
@@ -340,7 +340,7 @@ extension MeetDatabase {
     /// live events) gives a new meeting, or one whose invitees changed, an automatic space;
     /// a card that already has a row keeps it.
     @discardableResult
-    static func store(_ meeting: MeetMeeting, in db: Database, profileColor: NoteTileColor,
+    static func store(_ meeting: CalendarMeeting, in db: Database, profileColor: NoteTileColor,
                       owner: Set<String>? = nil, syncClock: @Sendable () -> Date = { Date() }) throws -> Bool {
         let attendees = String(decoding: try JSONEncoder().encode(meeting.attendees), as: UTF8.self)
         let values: [(String, DatabaseValue)] = [("calendarItemExternalID", meeting.calendarItemExternalID.databaseValue), ("occurrenceStart", meeting.occurrenceStart.databaseValue), ("calendarID", meeting.calendarID.databaseValue), ("calendarTitle", meeting.calendarTitle.databaseValue), ("title", meeting.title.databaseValue), ("start", meeting.start.databaseValue), ("end", meeting.end.databaseValue), ("attendees", attendees.databaseValue)]

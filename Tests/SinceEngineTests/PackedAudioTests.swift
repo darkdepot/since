@@ -3,15 +3,15 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 private let secUS: Int64 = 1_000_000
 
 private struct PackedFixture {
     let root = FileManager.default.temporaryDirectory.appending(path: "packed-audio-\(UUID().uuidString)")
-    var dir: LocalCallsDirectory { get throws { try TestCatalog.directory(at: root) } }
+    var dir: EngineDirectory { get throws { try TestCatalog.directory(at: root) } }
     func remove() { try? FileManager.default.removeItem(at: root) }
 }
 
@@ -719,7 +719,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let splitRejectOp = UUID()
     _ = try await store.splitRecording(recording.id, at: 3 * secUS, into: UUID(), operation: splitRejectOp)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == nil)
-    try await store.finishSplit(splitRejectOp, meetCommitted: false)
+    try await store.finishSplit(splitRejectOp, appCommitted: false)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == packed[.remote]?.audio)
     #expect(FileManager.default.fileExists(atPath: remoteM4A.path))
     #expect(FileManager.default.fileExists(atPath: micM4A.path))
@@ -727,7 +727,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     // 2. Trim(.before) succeeds without FK failure; confirming removes stale m4a files.
     let trimBeforeOp = UUID()
     let trimPending = try await store.trimRecording(recording.id, .before, at: 2 * secUS, operation: trimBeforeOp)
-    try await store.finishSplit(trimBeforeOp, meetCommitted: true)
+    try await store.finishSplit(trimBeforeOp, appCommitted: true)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == nil)
     #expect(!FileManager.default.fileExists(atPath: remoteM4A.path))
     #expect(!FileManager.default.fileExists(atPath: micM4A.path))
@@ -737,7 +737,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     #expect(FileManager.default.fileExists(atPath: try #require(repacked[.remote]?.audio.file.path)))
     let restoreOp = UUID()
     _ = try await store.restorePiece(trimPending.meetingID, to: recording.id, operation: restoreOp)
-    try await store.finishSplit(restoreOp, meetCommitted: true)
+    try await store.finishSplit(restoreOp, appCommitted: true)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == nil)
     #expect(!FileManager.default.fileExists(atPath: remoteM4A.path))
 
@@ -746,7 +746,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let targetID = UUID()
     let splitCommitOp = UUID()
     _ = try await store.splitRecording(recording.id, at: 3 * secUS, into: targetID, operation: splitCommitOp)
-    try await store.finishSplit(splitCommitOp, meetCommitted: true)
+    try await store.finishSplit(splitCommitOp, appCommitted: true)
     try await store.deleteMeeting(targetID)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == nil)
     #expect(!FileManager.default.fileExists(atPath: remoteM4A.path))
@@ -957,7 +957,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     // 1. Trim(.before) with both recordingJoins and packedAudio present.
     let trimOp = UUID()
     _ = try await store.trimRecording(base.id, .before, at: 2 * secUS, operation: trimOp)
-    try await store.finishSplit(trimOp, meetCommitted: true)
+    try await store.finishSplit(trimOp, appCommitted: true)
     #expect(try await store.packedAudio(for: base.id, channel: .remote) == nil)
     #expect(!FileManager.default.fileExists(atPath: remoteM4A.path))
     #expect(try await store.hasJoined(continuation.id, to: base.id))
@@ -967,7 +967,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let secondID = UUID()
     let splitOp = UUID()
     _ = try await store.splitRecording(base.id, at: 2 * secUS, into: secondID, operation: splitOp)
-    try await store.finishSplit(splitOp, meetCommitted: true)
+    try await store.finishSplit(splitOp, appCommitted: true)
     #expect(try await store.packedAudio(for: base.id, channel: .remote) == nil)
     #expect(!FileManager.default.fileExists(atPath: remoteM4A.path))
     #expect(try await store.hasJoined(continuation.id, to: base.id))

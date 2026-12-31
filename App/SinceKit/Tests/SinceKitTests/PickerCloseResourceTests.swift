@@ -3,7 +3,7 @@ import AppKit
 import SwiftUI
 import Darwin
 import ImageIO
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class PickerCloseResourceTests: XCTestCase {
     func testCloseDetachesTheDocumentAndReleasesTheCollectionAndItsLayoutWithARetainedCoordinator() throws {

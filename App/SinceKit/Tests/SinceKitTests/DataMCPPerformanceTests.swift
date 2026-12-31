@@ -1,19 +1,19 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Regression guards for the data/MCP paths at 2,000 cards (Debug build).
 /// Limits are generous (about 10x the measured cost) so a loaded machine stays green.
 /// `MEET_PERF_DB=<copy of meet.sqlite>` also prints the same numbers for a real database.
 @MainActor final class DataMCPPerformanceTests: XCTestCase {
     /// The fixture's newest recording, with a long transcript and a promise on it.
-    static func fixture() throws -> (MeetDatabase, card: UUID, promise: UUID) {
+    static func fixture() throws -> (AppDatabase, card: UUID, promise: UUID) {
         let (db, now) = try FeedPerformanceTests.fixture()
-        let card = MeetDatabase.noteID(for: "plaud-0"), promise = UUID()
+        let card = AppDatabase.noteID(for: "plaud-0"), promise = UUID()
         try db.writer.write { db in
             try db.execute(sql: "UPDATE notes SET transcript = ? WHERE id = ?", arguments: [Self.transcript(utterances: 1_500), card.uuidString])
             try db.execute(sql: "INSERT INTO noteSummaries(id, body, writtenAt) VALUES (?, ?, ?)",
-                           arguments: [card.uuidString, "# Decisions\n\n**Next** step", MeetDatabase.timestamp(now)])
+                           arguments: [card.uuidString, "# Decisions\n\n**Next** step", AppDatabase.timestamp(now)])
             try db.execute(sql: """
                 INSERT INTO promises(id, title, direction, cardID, quote, quoteAt, createdAt, updatedAt)
                 VALUES (?, 'Send the deck', 'owe', ?, 'deck', 19, '2026-11-20T10:00:00.000Z', '2026-11-20T10:00:00.000Z')
@@ -32,7 +32,7 @@ import GRDB
 
     func testMCPReadsByIDDoNotResolveEveryCard() throws {
         let (db, card, promise) = try Self.fixture()
-        let server = MeetMCPServer(database: db)
+        let server = MCPServer(database: db)
         let meeting = try best(of: 5) { _ = try server.call("get_meeting", ["meeting": card.uuidString]) }
         let transcript = try best(of: 5) { _ = try server.call("get_transcript", ["meeting": card.uuidString]) }
         let documents = try best(of: 5) { _ = try server.call("list_documents", ["meeting": card.uuidString]) }
@@ -78,7 +78,7 @@ import GRDB
     /// Selecting a meeting returns at once; the 150k transcript arrives parsed a moment later.
     func testSelectingALongTranscriptDoesNotParseOnTheMainActor() async throws {
         let (db, card, _) = try Self.fixture()
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
         for _ in 0..<2000 where model.feedItems.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         PreparedTranscript.cache.removeAll()
         let start = CFAbsoluteTimeGetCurrent()
@@ -95,7 +95,7 @@ import GRDB
     /// The summary is parsed once per write, not on every render of the page.
     func testSummaryIsPreparedOncePerWrite() async throws {
         let (db, card, _) = try Self.fixture()
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
         for _ in 0..<2000 where model.feedItems.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
         model.selectedID = card
         let first = try XCTUnwrap(model.preparedSummary)
@@ -113,11 +113,11 @@ import GRDB
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("meet-perf-\(UUID().uuidString).sqlite")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
-        try MeetDatabase(url: url).writer.close()
-        let db = try MeetDatabase(readOnlyAt: url)
+        try AppDatabase(url: url).writer.close()
+        let db = try AppDatabase(readOnlyAt: url)
         let longest = try XCTUnwrap(db.writer.read { try String.fetchOne($0, sql: "SELECT id FROM notes ORDER BY length(transcript) DESC LIMIT 1") })
-        let helper = MeetMCPServer(url: url, socketDirectory: URL(fileURLWithPath: "/nonexistent-meet-test"))
-        let server = MeetMCPServer(database: db)
+        let helper = MCPServer(url: url, socketDirectory: URL(fileURLWithPath: "/nonexistent-meet-test"))
+        let server = MCPServer(database: db)
         let meeting = try best(of: 5) { _ = try server.call("get_meeting", ["meeting": longest]) }
         let helperMeeting = try best(of: 5) { _ = try helper.call("get_meeting", ["meeting": longest]) }
         let transcript = try best(of: 5) { _ = try helper.call("get_transcript", ["meeting": longest]) }
@@ -128,7 +128,7 @@ import GRDB
     }
 
     /// Time from starting the observation to its first value on the main actor.
-    private func firstSearch(_ db: MeetDatabase, _ query: String) throws -> Double {
+    private func firstSearch(_ db: AppDatabase, _ query: String) throws -> Double {
         var result = Double.infinity
         for _ in 0..<3 {
             let done = expectation(description: query)

@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Meet Promises MCP: list_promises, get_promise, save_promise
 /// through the helper, the socket and the app.
@@ -8,18 +8,18 @@ import GRDB
     private let now = calendarDate("2026-11-20T08:00:00Z")
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, agent: String? = "Dot") throws -> Rig {
+    private func rig(_ db: AppDatabase, agent: String? = "Dot") throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("pr-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: agent),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: agent),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any]) async throws -> [String: Any] {
@@ -32,7 +32,7 @@ import GRDB
     }
 
     func testToolsAnnotationsChannelAndInstructions() {
-        let tools = Dictionary(uniqueKeysWithValues: MeetMCPServer.tools.map { ($0["name"] as! String, $0) })
+        let tools = Dictionary(uniqueKeysWithValues: MCPServer.tools.map { ($0["name"] as! String, $0) })
         for name in ["list_promises", "get_promise"] {
             XCTAssertEqual((tools[name]?["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, true, name)
         }
@@ -41,22 +41,22 @@ import GRDB
         XCTAssertNil(tools["delete_promise"], "agents never delete promises")
         XCTAssertTrue(AgentChannel.isWrite(["operation": "save_promise"]))
         XCTAssertEqual(AgentChannel.version, 6, "6 since Meet Spaces")
-        for text in ["list_promises", "save_promise", "mention", "proof", "reason"] { XCTAssertTrue(MeetMCPServer.instructions.contains(text), text) }
-        XCTAssertLessThanOrEqual(MeetMCPServer.instructions.unicodeScalars.count, 4096)
+        for text in ["list_promises", "save_promise", "mention", "proof", "reason"] { XCTAssertTrue(MCPServer.instructions.contains(text), text) }
+        XCTAssertLessThanOrEqual(MCPServer.instructions.unicodeScalars.count, 4096)
         XCTAssertTrue(AgentChannelError.unknownWriteOutcome(for: "save_promise").message.contains("list_promises"))
     }
 
     func testAgentNameComesFromArgumentThenClientInfoThenDefault() throws {
-        XCTAssertEqual(MeetMCPServer.agentArgument(["since-mcp", "--agent", "Dot"]), "Dot")
-        XCTAssertEqual(MeetMCPServer.agentArgument(["since-mcp", "--agent=Claude"]), "Claude")
-        XCTAssertNil(MeetMCPServer.agentArgument(["since-mcp", "--ping-app"]))
-        XCTAssertNil(MeetMCPServer.agentArgument(["since-mcp", "--agent"]))
-        let db = try MeetDatabase(url: nil)
-        let plain = MeetMCPServer(database: db)
+        XCTAssertEqual(MCPServer.agentArgument(["since-mcp", "--agent", "Dot"]), "Dot")
+        XCTAssertEqual(MCPServer.agentArgument(["since-mcp", "--agent=Claude"]), "Claude")
+        XCTAssertNil(MCPServer.agentArgument(["since-mcp", "--ping-app"]))
+        XCTAssertNil(MCPServer.agentArgument(["since-mcp", "--agent"]))
+        let db = try AppDatabase(url: nil)
+        let plain = MCPServer(database: db)
         XCTAssertEqual(plain.agentName, "Agent")
         _ = plain.handle(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","clientInfo":{"name":"claude-code","version":"2.1"}}}"#)
         XCTAssertEqual(plain.agentName, "claude-code")
-        let pinned = MeetMCPServer(database: db, agentName: "Dot")
+        let pinned = MCPServer(database: db, agentName: "Dot")
         _ = pinned.handle(#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"codex-mcp-client"}}}"#)
         XCTAssertEqual(pinned.agentName, "Dot", "--agent wins over clientInfo")
         XCTAssertEqual(PromiseActor.agentName(String(repeating: "x", count: 60)).count, 40)
@@ -64,7 +64,7 @@ import GRDB
     }
 
     func testFullPromiseFlowThroughTheSocket() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, second) = try PromisesTests.recordings(db)
         let kevin = try db.savePerson(email: "kevin@example.com", PersonChanges(name: "Кевин")).person
         let rig = try rig(db); defer { rig.stop() }
@@ -168,9 +168,9 @@ import GRDB
     }
 
     func testReadsWorkAndWritesNeedRunningMeet() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let promise = try db.createPromise(PromiseDraft(title: "Closed app read", direction: .owe, personName: "Лора")).promise
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         let list = try await Task.detached { try server.call("list_promises", [:]) }.value
         XCTAssertEqual((list["promises"] as? [[String: Any]])?.count, 1)
         await assertCode("open_since") {
@@ -180,12 +180,12 @@ import GRDB
     }
 
     func testPersonFilterMatchesCardAndNameOnlyPromises() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ira = try db.savePerson(email: "emma@example.com", PersonChanges(name: "Эмма")).person
         let byCard = try db.createPromise(PromiseDraft(title: "Repo", direction: .owe, personID: ira.id)).promise.id
         let byName = try db.createPromise(PromiseDraft(title: "Bank data", direction: .owe, personName: "Эмма")).promise.id
         _ = try db.createPromise(PromiseDraft(title: "Other", direction: .owe, personName: "Лора"))
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         for person in ["Эмма", "emma@example.com", ira.id.uuidString] {
             let list = try await Task.detached { try server.call("list_promises", ["person": person]) }.value
             XCTAssertEqual(Set((list["promises"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }),
@@ -194,7 +194,7 @@ import GRDB
     }
 
     func testAgentWithoutNameIsWrittenAsAgent() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db, agent: nil); defer { rig.stop() }
         let saved = try await call(rig, "save_promise", ["title": "Без имени", "direction": "owe", "personName": "Эмма"])
         let id = try XCTUnwrap(saved["id"] as? String)

@@ -17,7 +17,7 @@ public actor EventKitCalendarSource: CalendarSource {
         }
     }
     public func requestAccess() async throws { _ = try await store.requestFullAccessToEvents() }
-    public func calendars() throws -> [MeetCalendar] {
+    public func calendars() throws -> [SourceCalendar] {
         guard accessStatus() == .fullAccess else { return [] }
         return store.calendars(for: .event).map {
             .init(id: $0.calendarIdentifier, title: $0.title, account: $0.source.title, accountID: $0.source.sourceIdentifier,

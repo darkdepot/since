@@ -3,11 +3,11 @@ import SwiftUI
 import AppKit
 import CoreText
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesOwnerTests: XCTestCase {
     func testBracketsAndRussianInputAreStoredExactlyAsTyped() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(model, id: id)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -18,7 +18,7 @@ import CoreText
         XCTAssertEqual(try model.body(for: id), typed)
     }
     func testAutomaticSubstitutionsAndCapitalizationAreDisabledPerEditor() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+        let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(model, id: id)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -42,7 +42,7 @@ import CoreText
             ]
             for (open, close, bold) in forms {
                 let source = open + word + close + "\n\nTail"
-                let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+                let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
                 let (window, editor) = try await NotesEditorTests().mount(model, id: id, text: source)
                 defer { window.close() }
                 editor.setSelectedRange(NSRange(location: (source as NSString).length, length: 0))
@@ -77,13 +77,13 @@ import CoreText
     }
     func testItalicFontSynthesisIsOptInAndDoesNotShearANativeItalicFace() throws {
         func styledFont(_ family: String, shear: CGFloat?) throws -> NSFont {
-            var config = MeetMarkdownTheme.configuration(); config.italicObliqueness = shear
+            var config = DSMarkdownTheme.configuration(); config.italicObliqueness = shear
             let text = NSMutableAttributedString(string: "***word***")
             for (range, attributes) in MarkdownASTStyler.styleAttributes(text: text.string, fontName: family,
-                fontSize: MeetType.docBody.size, configuration: config) { text.addAttributes(attributes, range: range) }
+                fontSize: DSType.docBody.size, configuration: config) { text.addAttributes(attributes, range: range) }
             return try XCTUnwrap(text.attribute(.font, at: 3, effectiveRange: nil) as? NSFont)
         }
-        XCTAssertTrue(CTFontGetMatrix(try styledFont(MeetTypography.fontName, shear: nil)).isIdentity)
+        XCTAssertTrue(CTFontGetMatrix(try styledFont(DSTypography.fontName, shear: nil)).isIdentity)
         let native = try styledFont("Helvetica", shear: 0.2)
         XCTAssertTrue(native.fontDescriptor.symbolicTraits.contains(.italic))
         XCTAssertTrue(native.fontDescriptor.symbolicTraits.contains(.bold))
@@ -121,7 +121,7 @@ import CoreText
         return Data(bytes: pixels, count: count)
     }
     func testBodyTableParticipatesInTheExistingCardTextTransaction() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let from = UUID(), to = UUID()
         try model.setBody("source", for: from); try model.setBody("target", for: to)
         let editor = NSTextView(); editor.string = "source"
@@ -135,15 +135,15 @@ import CoreText
     }
     func testEmptyHintsStayAboveBottomPaddingAtBothWindowHeights() async throws {
         for height in [CGFloat(900), 1400] {
-            let db = try MeetDatabase(url: nil), model = db.notesModel, id = UUID()
+            let db = try AppDatabase(url: nil), model = db.notesModel, id = UUID()
             var frames: [String: CGRect] = [:]
-            let page = MeetNotePage(back: {}, fillsViewport: true, showsNotesHints: true) {
+            let page = DSNotePage(back: {}, fillsViewport: true, showsNotesHints: true) {
                 VStack(alignment: .leading, spacing: .zero) {
-                    MeetNoteHeader(title: "Note", date: "Nov 13 · 14:00 – 15:00", selectedTab: .constant(.notes))
-                    NotesTabContent(model: model, id: id).padding(.top, MeetSpace.docContentTop)
+                    DSNoteHeader(title: "Note", date: "Nov 13 · 14:00 – 15:00", selectedTab: .constant(.notes))
+                    NotesTabContent(model: model, id: id).padding(.top, DSSpace.docContentTop)
                 }
-            }.environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            }.environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -156,7 +156,7 @@ import CoreText
             defer { window.close() }
             for _ in 0..<12 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
             let hints = try XCTUnwrap(frames["notes-hints"])
-            XCTAssertEqual(hints.maxY, height - MeetSpace.s300, accuracy: 1, "Window height \(height)")
+            XCTAssertEqual(hints.maxY, height - DSSpace.s300, accuracy: 1, "Window height \(height)")
         }
     }
 }

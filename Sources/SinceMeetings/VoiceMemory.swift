@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// Stored voice fingerprints and per-person voice memory assembly.
 public enum VoiceMemory {

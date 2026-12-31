@@ -24,9 +24,9 @@ struct RecordingPlate: Identifiable {
 
     init(id: String, message: String) {
         self.init(id: id) {
-            Text(message).meetText(.footnote)
-                .foregroundStyle(MeetColor.textPrimary.color)
-                .padding(MeetSpace.s150)
+            Text(message).dsText(.footnote)
+                .foregroundStyle(DSColor.textPrimary.color)
+                .padding(DSSpace.s150)
         }
     }
 }
@@ -36,19 +36,19 @@ private struct PanelContent: View {
     let plates: [RecordingPlate]
 
     var body: some View {
-        HStack(alignment: .top, spacing: MeetSpace.s100) {
+        HStack(alignment: .top, spacing: DSSpace.s100) {
             if !plates.isEmpty {
-                VStack(alignment: .trailing, spacing: MeetSpace.s100) {
+                VStack(alignment: .trailing, spacing: DSSpace.s100) {
                     ForEach(plates) { plate in
-                        let shape = RoundedRectangle(cornerRadius: MeetRadius.popover)
+                        let shape = RoundedRectangle(cornerRadius: DSRadius.popover)
                         plate.content
                             .background(.white, in: shape)
-                            .overlay(shape.strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.thin))
+                            .overlay(shape.strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.thin))
                     }
                 }.environment(\.colorScheme, .light)
             }
             if let capsule {
-                capsule.padding(.top, plates.isEmpty ? .zero : MeetSpace.s050)
+                capsule.padding(.top, plates.isEmpty ? .zero : DSSpace.s050)
             }
         }.fixedSize()
     }
@@ -76,7 +76,7 @@ final class RecordingPanel: NSPanel {
     }
 
     func layout(capsule: AnyView?, plates: [RecordingPlate], in screen: NSRect) {
-        let top = plates.isEmpty ? MeetSpace.s150 : MeetSpace.s100
+        let top = plates.isEmpty ? DSSpace.s150 : DSSpace.s100
         let content = PanelContent(capsule: capsule, plates: plates)
         let host: PanelHost
         if let current = contentView as? PanelHost {
@@ -87,7 +87,7 @@ final class RecordingPanel: NSPanel {
             contentView = host
         }
         let size = host.fittingSize
-        let right = capsule == nil ? MeetSpace.s125 : MeetSpace.s050
+        let right = capsule == nil ? DSSpace.s125 : DSSpace.s050
         setFrame(NSRect(x: screen.maxX - size.width - right, y: screen.maxY - size.height - top,
                         width: size.width, height: size.height), display: true)
         invalidateShadow()
@@ -107,7 +107,7 @@ private struct LiveCapsule: View {
     }
 }
 
-extension MeetModel {
+extension AppModel {
     public func updateRecordingPanel(openMain: @escaping () -> Void) {
         recordingPanel.connect(model: self, openMain: openMain)
     }
@@ -154,14 +154,14 @@ extension MeetModel {
 @MainActor @Observable final class RecordingPanelController {
     private(set) var showInWindow = true
     private let visibleFrame: () -> NSRect?
-    @ObservationIgnored private weak var model: MeetModel?
+    @ObservationIgnored private weak var model: AppModel?
     @ObservationIgnored private weak var window: NSWindow?
     @ObservationIgnored private var openMain: (() -> Void)?
     @ObservationIgnored private var subscriptions = Set<AnyCancellable>()
     @ObservationIgnored private var windowSubscriptions = Set<AnyCancellable>()
     @ObservationIgnored private(set) var panel: RecordingPanel?
     /// The plate the panel shows now, which can lag the model by one observation pass.
-    @ObservationIgnored private(set) var shownPlate: MeetModel.PanelPlate?
+    @ObservationIgnored private(set) var shownPlate: AppModel.PanelPlate?
 
     var visibleMainWindow: NSWindow? {
         guard let window, window.isVisible, !window.isMiniaturized, window.isOnActiveSpace else { return nil }
@@ -172,7 +172,7 @@ extension MeetModel {
         self.visibleFrame = visibleFrame
     }
 
-    func connect(model: MeetModel, openMain: @escaping () -> Void) {
+    func connect(model: AppModel, openMain: @escaping () -> Void) {
         self.openMain = openMain
         guard self.model == nil else { refresh(); return }
         self.model = model
@@ -281,7 +281,7 @@ extension MeetModel {
         overlay.orderFrontRegardless()
     }
 
-    private func reminderPlate(_ event: CalendarEvent, model: MeetModel) -> RecordingPlate {
+    private func reminderPlate(_ event: CalendarEvent, model: AppModel) -> RecordingPlate {
         let controller = model.recordings
         let activeID = controller?.activeID
         let enabled = activeID == nil ? controller?.canRequestRecording == true

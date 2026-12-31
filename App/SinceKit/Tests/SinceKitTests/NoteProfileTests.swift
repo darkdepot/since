@@ -1,34 +1,34 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteProfileTests: XCTestCase {
     private let now = calendarDate("2026-11-14T08:00:00Z")
-    private func note(_ db: MeetDatabase, _ id: String = "profile") throws -> MeetNote {
+    private func note(_ db: AppDatabase, _ id: String = "profile") throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: id, name: "Plaud original", start: now.addingTimeInterval(-7200), duration: 60), transcript: "Transcript"))
     }
-    private func card(_ db: MeetDatabase, _ id: UUID) throws -> NoteFeedItem {
+    private func card(_ db: AppDatabase, _ id: UUID) throws -> NoteFeedItem {
         try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(id.uuidString)
     }
-    private func profile(_ db: MeetDatabase, _ id: UUID) throws -> NoteProfile {
+    private func profile(_ db: AppDatabase, _ id: UUID) throws -> NoteProfile {
         try XCTUnwrap(db.meetingSnapshot().profiles[id])
     }
-    private func counter(_ db: MeetDatabase) throws -> Int64 {
+    private func counter(_ db: AppDatabase) throws -> Int64 {
         try db.writer.read { try XCTUnwrap(Int64.fetchOne($0, sql: "SELECT value FROM writeCounter WHERE id = 1")) }
     }
-    private func titleSeq(_ db: MeetDatabase, _ id: UUID) throws -> Int64? {
+    private func titleSeq(_ db: AppDatabase, _ id: UUID) throws -> Int64? {
         try db.writer.read { try Int64.fetchOne($0, sql: "SELECT seq FROM noteTitles WHERE id = ?", arguments: [id.uuidString]) }
     }
-    private func invariant(_ db: MeetDatabase, file: StaticString = #filePath, line: UInt = #line) throws {
+    private func invariant(_ db: AppDatabase, file: StaticString = #filePath, line: UInt = #line) throws {
         try db.writer.read { database in
             XCTAssertEqual(try Int.fetchOne(database, sql: "SELECT count(*) FROM (SELECT id FROM notes UNION SELECT id FROM meetings) AS cards LEFT JOIN noteProfiles USING(id) WHERE noteProfiles.id IS NULL"), 0, file: file, line: line)
         }
     }
-    private func materialize(_ db: MeetDatabase, _ event: CalendarEvent) throws {
-        try db.updateCard(event.meetingID, materializing: MeetMeeting(event: event))
+    private func materialize(_ db: AppDatabase, _ event: CalendarEvent) throws {
+        try db.updateCard(event.meetingID, materializing: CalendarMeeting(event: event))
         try invariant(db)
     }
-    private func link(_ path: String, _ db: MeetDatabase, _ note: MeetNote, _ event: CalendarEvent) async throws {
+    private func link(_ path: String, _ db: AppDatabase, _ note: NoteRecord, _ event: CalendarEvent) async throws {
         switch path {
         case "link": try await db.link(noteID: note.id, to: event)
         case "attach": try await db.attach(noteID: note.id, to: event.meetingID)
@@ -40,7 +40,7 @@ import GRDB
     }
 
     func testFreshSchemaStoresProfilesAndCounter() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         try database.writer.read { db in
             for table in ["noteProfiles", "writeCounter"] {
                 XCTAssertTrue(try db.tableExists(table))
@@ -56,7 +56,7 @@ import GRDB
     func testAllLinkPathsMergeEachFieldBySequenceIncludingExplicitClears() async throws {
         for path in ["link", "attach", "import", "reconcile"] {
             for scenario in ["untouched", "cleared", "sourceLater", "targetLater", "split"] {
-                let db = try MeetDatabase(url: nil, profileColor: { .red })
+                let db = try AppDatabase(url: nil, profileColor: { .red })
                 let note = try note(db, path + scenario), event = meetingEvent(path + scenario, note.date)
                 try materialize(db, event)
                 try db.updateCard(event.meetingID, title: "Meeting title", description: "Meeting description", icon: .emoji("📅"))
@@ -89,7 +89,7 @@ import GRDB
     }
 
     func testConsecutiveWritesAndRenameUseOneStrictlyIncreasingCounterAndOmissionDoesNotWrite() throws {
-        let db = try MeetDatabase(url: nil), note = try note(db)
+        let db = try AppDatabase(url: nil), note = try note(db)
         let initial = try profile(db, note.id)
         XCTAssertNil(initial.description); XCTAssertNil(initial.icon); XCTAssertEqual(initial.descriptionSeq, 0)
         try db.updateCard(note.id, title: "First", description: "First", icon: .emoji("🇮🇩"))
@@ -112,12 +112,12 @@ import GRDB
     }
 
     func testMaterializationAndClearTitleAreAtomicAndLucideDefaultsToDisplayedColor() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .blue })
+        let db = try AppDatabase(url: nil, profileColor: { .blue })
         let event = meetingEvent("Future", now.addingTimeInterval(3600))
-        XCTAssertThrowsError(try db.updateCard(event.meetingID, title: "Ghost")) { guard case MeetReadError.notFound = $0 else { return XCTFail("\($0)") } }
+        XCTAssertThrowsError(try db.updateCard(event.meetingID, title: "Ghost")) { guard case CardReadError.notFound = $0 else { return XCTFail("\($0)") } }
         XCTAssertTrue(try db.meetingSnapshot().meetings.isEmpty)
         XCTAssertEqual(try counter(db), 0)
-        let cleared = try db.updateCard(event.meetingID, title: "", icon: .lucide("calendar"), materializing: MeetMeeting(event: event))
+        let cleared = try db.updateCard(event.meetingID, title: "", icon: .lucide("calendar"), materializing: CalendarMeeting(event: event))
         XCTAssertEqual(cleared.title, "Future"); XCTAssertEqual(cleared.icon, "lucide:calendar:blue"); XCTAssertEqual(cleared.tileColor, .blue)
         XCTAssertGreaterThan(try XCTUnwrap(titleSeq(db, event.meetingID)), 0)
         try db.updateCard(event.meetingID, title: "Owner title")
@@ -133,17 +133,17 @@ import GRDB
         XCTAssertEqual(try card(db, note.id).title, "Future")
         try invariant(db)
         let absent = UUID()
-        XCTAssertThrowsError(try db.updateCard(absent, title: "Wrong", materializing: MeetMeeting(event: event)))
+        XCTAssertThrowsError(try db.updateCard(absent, title: "Wrong", materializing: CalendarMeeting(event: event)))
         XCTAssertNil(try titleSeq(db, absent))
     }
 
     func testInvalidTextRejectsWholeUpdateWithoutMaterializingOrAdvancingCounter() throws {
-        let db = try MeetDatabase(url: nil), note = try note(db)
+        let db = try AppDatabase(url: nil), note = try note(db)
         let event = meetingEvent("Invalid", now)
         for text in ["a\nb", "a\rb", "tail\n", "\u{2028}", String(repeating: "я", count: 201)] {
             for field in ["title", "description"] {
                 let before = try counter(db)
-                XCTAssertThrowsError(try db.updateCard(event.meetingID, title: field == "title" ? text : "Valid", description: field == "description" ? text : "Valid", materializing: MeetMeeting(event: event))) {
+                XCTAssertThrowsError(try db.updateCard(event.meetingID, title: field == "title" ? text : "Valid", description: field == "description" ? text : "Valid", materializing: CalendarMeeting(event: event))) {
                     XCTAssertEqual(($0 as? CardUpdateError)?.code, "invalid_request")
                 }
                 XCTAssertEqual(try counter(db), before)
@@ -158,7 +158,7 @@ import GRDB
     }
 
     func testColorLifecycleRelinkTwoRecordingsAndDeletionNeverRewriteStoredColors() async throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .red })
+        let db = try AppDatabase(url: nil, profileColor: { .red })
         let note = try note(db), second = try self.note(db, "second")
         let a = meetingEvent("A", note.date), b = meetingEvent("B", now.addingTimeInterval(-3600))
         try materialize(db, a); try materialize(db, b)
@@ -192,7 +192,7 @@ import GRDB
     }
 
     func testReimportPreservesAllFieldsAndSequenceWithRecursiveDeleteTriggersEnabled() throws {
-        let db = try MeetDatabase(url: nil, profileColor: { .purple }), note = try note(db)
+        let db = try AppDatabase(url: nil, profileColor: { .purple }), note = try note(db)
         try db.writer.write { try $0.execute(sql: "PRAGMA recursive_triggers = ON") }
         try db.updateCard(note.id, title: "Custom", description: "Description", icon: .lucide("book", color: .yellow))
         let before = try profile(db, note.id), seq = try titleSeq(db, note.id)
@@ -209,7 +209,7 @@ import GRDB
     }
 
     func testReconcileRetainsDecoratedCalendarRowsButColorAloneDoesNotKeepDeletedEvents() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = ["description", "icon", "title", "color", "cleared"].map { meetingEvent($0, now.addingTimeInterval(-7200)) }
         for event in events { try materialize(db, event) }
         try db.updateCard(events[0].meetingID, description: "Keep")
@@ -226,30 +226,30 @@ import GRDB
 
     func testProfilesCreatedOnEveryInsertionPathAndRejectedInsertionRollsBackCard() async throws {
         for path in ["link", "import", "reconcile"] {
-            let db = try MeetDatabase(url: nil, profileColor: { .teal }), note = try note(db, path)
+            let db = try AppDatabase(url: nil, profileColor: { .teal }), note = try note(db, path)
             let event = meetingEvent(path, note.date)
             try invariant(db)
             try await link(path, db, note, event)
             XCTAssertEqual(try profile(db, event.meetingID).tileColor, .teal)
         }
-        let reconciled = try MeetDatabase(url: nil, profileColor: { .indigo })
+        let reconciled = try AppDatabase(url: nil, profileColor: { .indigo })
         let unrecorded = meetingEvent("No recording", now.addingTimeInterval(-7200))
         _ = try await MeetingReconciler(source: MeetingTestSource([unrecorded]), database: reconciled).reconcile(.init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-86400), lastReconcile: nil, startup: true, disabledIDs: []))
         XCTAssertEqual(try card(reconciled, unrecorded.meetingID).tileColor, .indigo)
         try invariant(reconciled)
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await db.writer.write { try $0.execute(sql: "CREATE TRIGGER reject_profile BEFORE INSERT ON noteProfiles BEGIN SELECT RAISE(ABORT, 'reject profile'); END") }
         XCTAssertThrowsError(try db.save(recording: PlaudRecording(id: "rejected", name: "Rejected", start: now, duration: 60), transcript: "Text"))
         XCTAssertTrue(try db.notes().isEmpty)
         let event = meetingEvent("Rollback", now)
-        XCTAssertThrowsError(try db.updateCard(event.meetingID, title: "Fail", materializing: MeetMeeting(event: event)))
+        XCTAssertThrowsError(try db.updateCard(event.meetingID, title: "Fail", materializing: CalendarMeeting(event: event)))
         XCTAssertTrue(try db.meetingSnapshot().meetings.isEmpty)
         XCTAssertTrue(try db.meetingSnapshot().profiles.isEmpty)
         XCTAssertEqual(try counter(db), 0)
     }
 
     func testFieldFailureRollsBackEarlierFieldAndCounter() throws {
-        let db = try MeetDatabase(url: nil), note = try note(db)
+        let db = try AppDatabase(url: nil), note = try note(db)
         try db.writer.write { try $0.execute(sql: "CREATE TRIGGER reject_icon BEFORE UPDATE OF icon ON noteProfiles BEGIN SELECT RAISE(ABORT, 'reject icon'); END") }
         XCTAssertThrowsError(try db.updateCard(note.id, title: "No commit", description: "No commit", icon: .clear))
         XCTAssertNil(try titleSeq(db, note.id)); XCTAssertNil(try profile(db, note.id).description)
@@ -258,7 +258,7 @@ import GRDB
 
     func testLegacyTitleZeroTiePrefersRecordingAndAbsentRowLosesToMeetingTitle() async throws {
         for legacyTarget in [false, true] {
-            let db = try MeetDatabase(url: nil), note = try note(db)
+            let db = try AppDatabase(url: nil), note = try note(db)
             let event = meetingEvent("Calendar", note.date)
             try materialize(db, event)
             try await db.writer.write { database in
@@ -278,7 +278,7 @@ import GRDB
         let url = directory.appendingPathComponent("meet.sqlite"), noteID = UUID(), meetingID = UUID()
         do {
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v7-note-links")
+            try AppDatabase.migrator.migrate(writer, upTo: "v7-note-links")
             try writer.write { db in
                 try db.execute(sql: "INSERT INTO notes(id, plaudID, title, transcript) VALUES (?, 'old', 'Plaud', 'Transcript')", arguments: [noteID.uuidString])
                 try db.execute(sql: "INSERT INTO meetings(id, title) VALUES (?, 'Calendar')", arguments: [meetingID.uuidString])
@@ -289,7 +289,7 @@ import GRDB
         }
         var colors: [UUID: NoteProfile] = [:]
         do {
-            let db = try MeetDatabase(url: url)
+            let db = try AppDatabase(url: url)
             colors = try db.meetingSnapshot().profiles
             XCTAssertEqual(Set(colors.keys), [noteID, meetingID])
             XCTAssertEqual(try card(db, noteID).title, "Legacy title"); XCTAssertEqual(try titleSeq(db, noteID), 0)
@@ -298,17 +298,17 @@ import GRDB
             XCTAssertEqual(try db.note(noteID)?.transcript, "Transcript")
             try invariant(db)
         }
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         XCTAssertEqual(try reopened.meetingSnapshot().profiles, colors)
     }
 
     func testExternallyInsertedRowsReadGrayWithoutCreatingProfilesAndSnapshotsAreBounded() throws {
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         try db.writer.write { try $0.execute(sql: "INSERT INTO meetings(id, title) VALUES (?, 'External')", arguments: [id.uuidString]) }
         XCTAssertEqual(try card(db, id).tileColor, .gray)
         XCTAssertNil(try card(db, id).description); XCTAssertTrue(try db.meetingSnapshot().profiles.isEmpty)
         let note = try note(db)
-        let snapshot = try db.writer.read { try MeetDatabase.fetchMeetingSnapshot($0, matching: note.id) }
+        let snapshot = try db.writer.read { try AppDatabase.fetchMeetingSnapshot($0, matching: note.id) }
         XCTAssertEqual(Set(snapshot.profiles.keys), [note.id])
     }
 }

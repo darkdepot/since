@@ -16,9 +16,9 @@ struct SpacePageScreen: View {
     var openPromise: (UUID) -> Void = { _ in }
     var body: some View {
         // Delete confirmation asks over the whole window (`SpacesOverlays`), as the New space sheet does.
-        MeetNotePage(back: {}, scrollIdentity: space.id,
+        DSNotePage(back: {}, scrollIdentity: space.id,
                      sidebar: AnyView(SpaceSidebar(spaces: spaces, space: space, openPerson: openPerson)),
-                     topBar: AnyView(MeetSpaceTopBar(space: space, collapsed: collapsed, fullScreen: fullScreen,
+                     topBar: AnyView(DSSpaceTopBar(space: space, collapsed: collapsed, fullScreen: fullScreen,
                                                     rename: { spaces.startRename(space.id) }, delete: { spaces.pendingDeletion = space.id }))) {
             SpaceColumn(spaces: spaces, space: space, openMeeting: openMeeting, openPromise: openPromise)
         }
@@ -34,8 +34,8 @@ struct SpaceColumn: View {
     var openPromise: (UUID) -> Void = { _ in }
     /// Renders: the icon picker open (F1a).
     var iconOpen = false
-    @Environment(\.meetPromises) private var promisesModel
-    @Environment(\.meetNarrowPanel) private var narrowPanel
+    @Environment(\.appPromises) private var promisesModel
+    @Environment(\.dsNarrowPanel) private var narrowPanel
     @State private var edit = InPlaceEditSession<SpaceEditField>()
     @State private var nameDraft = ""
     @State private var descriptionDraft = ""
@@ -56,17 +56,17 @@ struct SpaceColumn: View {
         let narrowEmpty = narrowPanel != nil && promises.isEmpty && days.isEmpty
         VStack(alignment: .leading, spacing: .zero) {
             if let error = spaces.loadError {
-                MeetErrorBanner(title: "Cannot load spaces", detail: error, retry: spaces.retryLoad).padding(.bottom, MeetSpace.s250)
+                DSErrorBanner(title: "Cannot load spaces", detail: error, retry: spaces.retryLoad).padding(.bottom, DSSpace.s250)
             }
             header
             // Only this page's writes: the New space sheet over it keeps its own error.
-            MeetInlineError(message: spaces.error(for: .space(space.id))).padding(.top, MeetSpace.s100)
+            DSInlineError(message: spaces.error(for: .space(space.id))).padding(.top, DSSpace.s100)
             if narrowEmpty, spaces.isLoaded(space.id) {
-                narrowEmptyState.padding(.top, MeetPeopleMetrics.headerToFeed)
+                narrowEmptyState.padding(.top, DSPeopleMetrics.headerToFeed)
             }
-            MeetNarrowPanelSlot()
+            DSNarrowPanelSlot()
             if !narrowEmpty {
-                content(promises: promises, days: days).padding(.top, MeetPeopleMetrics.headerToFeed)
+                content(promises: promises, days: days).padding(.top, DSPeopleMetrics.headerToFeed)
             }
         }
         .onChange(of: space.id) { oldID, _ in flushOnLeave(ownerID: oldID) }
@@ -83,67 +83,67 @@ struct SpaceColumn: View {
     private var header: some View {
         let ownerID = space.id, token = edit.token
         return VStack(alignment: .leading, spacing: .zero) {
-            MeetPageIconButton(label: "Change icon", open: iconPresented || iconOpen, action: { iconPresented.toggle() }) {
-                MeetSpaceGlyph(space: space, size: MeetSpacesMetrics.headerGlyph)
-            }.meetShellMeasurement("space-icon").padding(.bottom, MeetSpace.s100).padding(.trailing, MeetSpace.s100)
-                .meetPopover(isPresented: $iconPresented, constrainToWindow: true) {
-                    MeetNoteIconPicker(recents: recents, cardID: space.id, currentIcon: space.noteIcon, tileColor: space.tileColor,
+            DSPageIconButton(label: "Change icon", open: iconPresented || iconOpen, action: { iconPresented.toggle() }) {
+                DSSpaceGlyph(space: space, size: DSSpacesMetrics.headerGlyph)
+            }.dsShellMeasurement("space-icon").padding(.bottom, DSSpace.s100).padding(.trailing, DSSpace.s100)
+                .dsPopover(isPresented: $iconPresented, constrainToWindow: true) {
+                    DSNoteIconPicker(recents: recents, cardID: space.id, currentIcon: space.noteIcon, tileColor: space.tileColor,
                                        select: { spaces.setIcon($0, for: space.id) }, close: { iconPresented = false })
                 }
             Group {
                 if edit.field == .name {
-                    MeetInPlaceTextEditor(text: $nameDraft, style: MeetType.docTitle, color: .textPrimary,
+                    DSInPlaceTextEditor(text: $nameDraft, style: DSType.docTitle, color: .textPrimary,
                                           placeholder: "Space name", limit: SpaceFieldLimit.name,
                                           accessibilityName: "Space name",
                                           tryCommit: { text, kind in commit(.name, ownerID: ownerID, token: token, text: text, kind: kind) },
                                           cancel: { cancel(.name, ownerID: ownerID, token: token) })
                 } else {
-                    Text(space.name).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
+                    Text(space.name).dsDocumentText(DSType.docTitle).foregroundStyle(DSColor.textPrimary.color)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        .meetEditTrigger("Rename") { begin(.name, space.name) }
+                        .dsEditTrigger("Rename") { begin(.name, space.name) }
                 }
-            }.padding(.top, MeetSpace.s150).meetShellMeasurement("space-name")
+            }.padding(.top, DSSpace.s150).dsShellMeasurement("space-name")
             Group {
                 if edit.field == .description {
-                    MeetInPlaceTextEditor(text: $descriptionDraft, style: MeetType.body.documentType, color: .textBody,
+                    DSInPlaceTextEditor(text: $descriptionDraft, style: DSType.body.documentType, color: .textBody,
                                           placeholder: "Add a description…", limit: SpaceFieldLimit.description,
                                           accessibilityName: "Add a description…",
                                           tryCommit: { text, kind in commit(.description, ownerID: ownerID, token: token, text: text, kind: kind) },
                                           cancel: { cancel(.description, ownerID: ownerID, token: token) })
                 } else {
-                    Text(space.description.isEmpty ? "Add a description…" : space.description).meetText(.body)
-                        .foregroundStyle((space.description.isEmpty ? MeetColor.textTertiary : .textBody).color)
+                    Text(space.description.isEmpty ? "Add a description…" : space.description).dsText(.body)
+                        .foregroundStyle((space.description.isEmpty ? DSColor.textTertiary : .textBody).color)
                         .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                        .meetEditTrigger("Edit description") { begin(.description, space.description) }
+                        .dsEditTrigger("Edit description") { begin(.description, space.description) }
                 }
-            }.padding(.top, MeetSpace.s050).meetShellMeasurement("space-description")
+            }.padding(.top, DSSpace.s050).dsShellMeasurement("space-description")
         }
     }
     @ViewBuilder private func content(promises: [Promise], days: [PersonMeetingDay]) -> some View {
         if promises.isEmpty && days.isEmpty {
             if spaces.isLoaded(space.id) { empty }
         } else {
-            VStack(alignment: .leading, spacing: MeetPeopleMetrics.feedGroupGap) {
+            VStack(alignment: .leading, spacing: DSPeopleMetrics.feedGroupGap) {
                 if !promises.isEmpty {
-                    VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                        MeetGroupLabel(title: "Open promises")
+                    VStack(alignment: .leading, spacing: DSSpace.s025) {
+                        DSGroupLabel(title: "Open promises")
                         ForEach(promises) { promise in
-                            MeetPromiseRow(promise: promise, due: promisesModel?.dueChip(promise), urgency: promisesModel?.urgency(promise) ?? .later,
+                            DSPromiseRow(promise: promise, due: promisesModel?.dueChip(promise), urgency: promisesModel?.urgency(promise) ?? .later,
                                            meeting: promisesModel?.meeting(promise),
                                            counterpart: promisesModel?.counterpart(promise) ?? PromiseCounterpart(person: nil, name: promise.personName),
                                            showsMeeting: false, compact: true, statuses: promisesModel?.statuses ?? PromiseStatus.defaults,
                                            open: { if let promisesModel { promisesModel.present(promise.id) } else { openPromise(promise.id) } },
                                            setStatus: { status in promisesModel?.setStatus(status, for: promise.id) })
-                                .padding(.horizontal, -MeetSpace.s150)
+                                .padding(.horizontal, -DSSpace.s150)
                         }
-                    }.meetShellMeasurement("space-promises")
+                    }.dsShellMeasurement("space-promises")
                 }
-                LazyVStack(alignment: .leading, spacing: MeetPeopleMetrics.feedGroupGap) {
+                LazyVStack(alignment: .leading, spacing: DSPeopleMetrics.feedGroupGap) {
                     ForEach(days) { day in
-                        VStack(alignment: .leading, spacing: MeetSpace.s025) {
-                            MeetGroupLabel(title: spaces.dayLabel(day.date))
+                        VStack(alignment: .leading, spacing: DSSpace.s025) {
+                            DSGroupLabel(title: spaces.dayLabel(day.date))
                             ForEach(day.meetings) { meeting in
-                                MeetNoteRow(meeting: meeting, time: spaces.time(meeting.start),
+                                DSNoteRow(meeting: meeting, time: spaces.time(meeting.start),
                                             people: spaces.avatars(card: meeting.id)) { openMeeting(meeting.id) }
                             }
                         }
@@ -161,19 +161,19 @@ struct SpaceColumn: View {
             ("This space is empty for now", "Add meetings, promises and people to this space.")
         }
     }
-    static func emptyState(spaces: SpacesModel, space: SpaceRecord, layout: MeetEmptyState.Layout = .stacked) -> MeetEmptyState {
+    static func emptyState(spaces: SpacesModel, space: SpaceRecord, layout: DSEmptyState.Layout = .stacked) -> DSEmptyState {
         let copy = emptyContent(hasSidebarContent: spaces.hasSidebarContent(space.id))
-        return MeetEmptyState(title: copy.title, detail: copy.detail, lucide: "calendar",
+        return DSEmptyState(title: copy.title, detail: copy.detail, lucide: "calendar",
                               button: "Open Inbox", layout: layout, action: spaces.showInbox)
     }
     private var empty: some View {
         Self.emptyState(spaces: spaces, space: space)
-            .padding(.top, MeetSpace.s600 + MeetSpace.s200)
-            .meetShellMeasurement("space-empty")
+            .padding(.top, DSSpace.s600 + DSSpace.s200)
+            .dsShellMeasurement("space-empty")
     }
     private var narrowEmptyState: some View {
         Self.emptyState(spaces: spaces, space: space, layout: .inline)
-            .meetShellMeasurement("space-empty")
+            .dsShellMeasurement("space-empty")
     }
     private func begin(_ field: SpaceEditField, _ value: String) {
         if let current = edit.field, current != field {
@@ -206,7 +206,7 @@ struct SpaceColumn: View {
         case .context: return true
         }
     }
-    @discardableResult private func commit(_ field: SpaceEditField, ownerID: UUID, token: UUID, text: String, kind: MeetInPlaceTextEditor.CommitKind) -> Bool {
+    @discardableResult private func commit(_ field: SpaceEditField, ownerID: UUID, token: UUID, text: String, kind: DSInPlaceTextEditor.CommitKind) -> Bool {
         guard edit.matches(field, ownerID: ownerID, token: token) else { return true }
         if kind == .blur, edit.refused == field { edit.clear(); return true }
         guard save(field, ownerID: ownerID, text: text) else { edit.refused = field; return false }
@@ -236,70 +236,70 @@ struct SpaceSidebar: View {
     }
     @State private var resourceEditor: ActiveResourceEditor?
     @State private var addingPerson = false
-    @Environment(\.meetLinkDrafts) private var linkDrafts
+    @Environment(\.dsLinkDrafts) private var linkDrafts
     var body: some View {
         let resources = spaces.resources(space.id)
         let people = spaces.peopleRows(space.id)
         let ownerID = space.id
         let session = editSession
-        VStack(alignment: .leading, spacing: MeetNoteSidebarMetrics.cardGap) {
-            MeetSidebarCard {
-                MeetSidebarCardHeader(title: "Context")
+        VStack(alignment: .leading, spacing: DSNoteSidebarMetrics.cardGap) {
+            DSSidebarCard {
+                DSSidebarCardHeader(title: "Context")
                 Group {
                     if editing || editingContext {
-                        MeetInPlaceTextEditor(text: editingContext && !editing ? .constant(space.context) : $draft, style: MeetType.docLabel, color: .textBody,
+                        DSInPlaceTextEditor(text: editingContext && !editing ? .constant(space.context) : $draft, style: DSType.docLabel, color: .textBody,
                                               placeholder: "Add context for you and the agent…", multiline: true, limit: SpaceFieldLimit.context,
                                               accessibilityName: "Context",
                                               tryCommit: { text, kind in commit(ownerID: ownerID, session: session, text: text, kind: kind) },
                                               cancel: { cancelContext(ownerID: ownerID, session: session) })
                     } else {
-                        Text(space.context.isEmpty ? "Add context for you and the agent…" : space.context).meetDocumentText(MeetType.docLabel)
-                            .foregroundStyle((space.context.isEmpty ? MeetColor.textTertiary : .textBody).color)
+                        Text(space.context.isEmpty ? "Add context for you and the agent…" : space.context).dsDocumentText(DSType.docLabel)
+                            .foregroundStyle((space.context.isEmpty ? DSColor.textTertiary : .textBody).color)
                             .fixedSize(horizontal: false, vertical: true).frame(maxWidth: .infinity, alignment: .leading)
-                            .meetEditTrigger("Edit context") {
+                            .dsEditTrigger("Edit context") {
                                 spaces.clearError(.context(space.id))
                                 draft = space.context; base = space.context; editingOwnerID = space.id; editSession = UUID(); refused = false; editing = true
                             }
                     }
-                    MeetInlineError(message: spaces.error(for: .context(space.id)), style: .caption).padding(.top, MeetSpace.s050)
-                }.padding(.horizontal, MeetSpace.s150).padding(.bottom, MeetSpace.s075)
-            }.meetShellMeasurement("space-context")
-            MeetSidebarCard {
-                MeetSpaceCardHeader(title: "Resources", count: resources.count, add: resources.isEmpty ? nil : openAddResource, addLabel: "Add resource")
+                    DSInlineError(message: spaces.error(for: .context(space.id)), style: .caption).padding(.top, DSSpace.s050)
+                }.padding(.horizontal, DSSpace.s150).padding(.bottom, DSSpace.s075)
+            }.dsShellMeasurement("space-context")
+            DSSidebarCard {
+                DSSpaceCardHeader(title: "Resources", count: resources.count, add: resources.isEmpty ? nil : openAddResource, addLabel: "Add resource")
                 ForEach(resources) { resource in
-                    MeetResourceRow(resource: resource, edit: { openEditResource(resource) }, remove: {
+                    DSResourceRow(resource: resource, edit: { openEditResource(resource) }, remove: {
                         linkDrafts?.discard(for: .spaceResource(resource.id))
                         spaces.deleteResource(resource.id, space: space.id)
                     })
                 }
-                if resources.isEmpty { MeetSidebarAddRow(title: "Add resource", action: openAddResource) }
+                if resources.isEmpty { DSSidebarAddRow(title: "Add resource", action: openAddResource) }
             }
-            .meetPopover(isPresented: Binding(get: { resourceEditor != nil },
+            .dsPopover(isPresented: Binding(get: { resourceEditor != nil },
                                               set: { if !$0 { resourceEditor = nil } }),
                          alignment: .trailing, constrainToWindow: true, onCancel: cancelResourceEditor) {
                 if let active = resourceEditor {
-                    MeetResourceEditor(editor: active.editor, editing: active.resourceID != nil, save: { url, title in
+                    DSResourceEditor(editor: active.editor, editing: active.resourceID != nil, save: { url, title in
                         try spaces.saveResource(active.resourceID, url: url, title: title, space: space.id)
                         linkDrafts?.discard(for: active.key)
                         resourceEditor = nil
                     }, cancel: cancelResourceEditor)
                 }
             }
-            .meetShellMeasurement("space-resources")
-            MeetSidebarCard {
-                MeetSpaceCardHeader(title: "People", count: people.count, add: people.isEmpty ? nil : { addingPerson = true }, addLabel: "Add person")
+            .dsShellMeasurement("space-resources")
+            DSSidebarCard {
+                DSSpaceCardHeader(title: "People", count: people.count, add: people.isEmpty ? nil : { addingPerson = true }, addLabel: "Add person")
                 ForEach(people) { row in
-                    MeetSpacePersonRow(row: row, open: { openPerson(row.person.id) },
+                    DSSpacePersonRow(row: row, open: { openPerson(row.person.id) },
                                        remove: spaces.personSpaces[row.person.id] == space.id ? { spaces.removePerson(row.person.id, from: space.id) } : nil)
                 }
-                if people.isEmpty { MeetSidebarAddRow(title: "Add person") { addingPerson = true } }
+                if people.isEmpty { DSSidebarAddRow(title: "Add person") { addingPerson = true } }
             }
-            .meetPopover(isPresented: $addingPerson, alignment: .trailing, constrainToWindow: true) {
-                MeetSpacePersonMenu(people: spaces.candidates(for: space.id)) { id in addingPerson = false; spaces.addPerson(id, to: space.id) }
+            .dsPopover(isPresented: $addingPerson, alignment: .trailing, constrainToWindow: true) {
+                DSSpacePersonMenu(people: spaces.candidates(for: space.id)) { id in addingPerson = false; spaces.addPerson(id, to: space.id) }
             }
-            .meetShellMeasurement("space-people")
+            .dsShellMeasurement("space-people")
         }
-        .frame(width: MeetNoteSidebarMetrics.width - MeetNoteSidebarMetrics.trailing, alignment: .topLeading)
+        .frame(width: DSNoteSidebarMetrics.width - DSNoteSidebarMetrics.trailing, alignment: .topLeading)
         .onChange(of: space.id) { oldID, _ in
             if editing, editingOwnerID == oldID, !refused {
                 let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -330,7 +330,7 @@ struct SpaceSidebar: View {
         editing = false; editingOwnerID = nil; refused = false; editSession = UUID()
         spaces.clearError(.context(ownerID))
     }
-    private func commit(ownerID: UUID, session: UUID, text: String, kind: MeetInPlaceTextEditor.CommitKind) -> Bool {
+    private func commit(ownerID: UUID, session: UUID, text: String, kind: DSInPlaceTextEditor.CommitKind) -> Bool {
         guard editing, editingOwnerID == ownerID, editSession == session else { return true }
         if kind == .blur, refused { editing = false; editingOwnerID = nil; refused = false; editSession = UUID(); return true }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -367,7 +367,7 @@ struct InboxScreen: View {
     /// Bumped on keyboard navigation so boundary presses still scroll a clipped row into view.
     @State private var scrollRequest = 0
     private struct InboxListMode: Hashable { let filter: InboxFilter; let newestFirst: Bool }
-    private var isPageOnTop: Bool { pageActive && MeetOpenDialogs.isPageOnTop() }
+    private var isPageOnTop: Bool { pageActive && DSOpenDialogs.isPageOnTop() }
     var body: some View {
         let items = spaces.inboxItems
         let selected = spaces.selectedInboxItem
@@ -376,16 +376,16 @@ struct InboxScreen: View {
                 InboxListBar(spaces: spaces, collapsed: collapsed, fullScreen: fullScreen)
                 ScrollViewReader { proxy in
                     ScrollView {
-                        LazyVStack(spacing: MeetBorder.thin) {
+                        LazyVStack(spacing: DSBorder.thin) {
                             ForEach(items) { item in
-                                MeetInboxRow(item: item, date: spaces.shortDate(item.date), selected: item.id == selected?.id) {
+                                DSInboxRow(item: item, date: spaces.shortDate(item.date), selected: item.id == selected?.id) {
                                     if item.id != selected?.id { clickedSelectionID = item.id }
                                     spaces.inboxSelection = item.id; listFocused = true
-                                }.id(item.id).meetListRow()
+                                }.id(item.id).dsListRow()
                             }
-                        }.padding(MeetSpace.s075)
+                        }.padding(DSSpace.s075)
                         // A sorted row fades out and the rows below slide up; filter/sort snaps.
-                        .meetListChanges(items.map(\.id), instant: InboxListMode(filter: spaces.inboxFilter, newestFirst: spaces.inboxNewestFirst))
+                        .dsListChanges(items.map(\.id), instant: InboxListMode(filter: spaces.inboxFilter, newestFirst: spaces.inboxNewestFirst))
                     }
                     // Keep the selected row visible for keyboard, triage, undo, filter and order changes.
                     .onChange(of: selected?.id) { _, id in
@@ -420,25 +420,25 @@ struct InboxScreen: View {
                     guard isPageOnTop else { return .ignored }
                     open(selected); return .handled
                 }
-                .background(MeetKeyDownBridge(enabled: isPageOnTop && listFocused, handle: handle).allowsHitTesting(false))
+                .background(DSKeyDownBridge(enabled: isPageOnTop && listFocused, handle: handle).allowsHitTesting(false))
                 .accessibilityLabel("Inbox")
                 .accessibilityHint("Up and down arrows or J and K move, Return opens, A accepts, D declines or keeps, M moves to a space")
-            }.frame(width: MeetSpacesMetrics.inboxList)
-                .overlay(alignment: .trailing) { MeetColor.borderSubtle.color.frame(width: MeetBorder.hairline) }
-                .meetShellMeasurement("inbox-list")
+            }.frame(width: DSSpacesMetrics.inboxList)
+                .overlay(alignment: .trailing) { DSColor.borderSubtle.color.frame(width: DSBorder.hairline) }
+                .dsShellMeasurement("inbox-list")
             VStack(spacing: .zero) {
                 if let error = spaces.loadError {
-                    MeetErrorBanner(title: "Cannot load the Inbox", detail: error, retry: spaces.retryLoad).padding(MeetSpace.s200)
+                    DSErrorBanner(title: "Cannot load the Inbox", detail: error, retry: spaces.retryLoad).padding(DSSpace.s200)
                 }
                 switch selected {
                 case .card(let card)?: InboxCardPane(spaces: spaces, card: card, menuOpen: menuOpen, moveOpen: $moveOpen, openMeeting: openMeeting).id(card.id)
                 case .promise(let item)?:
                     InboxPromisePane(spaces: spaces, item: item, openPromise: openPromise, openMeeting: openMeeting).id(item.id)
                 case nil:
-                    Color.clear.frame(height: MeetSize.topBar)
+                    Color.clear.frame(height: DSSize.topBar)
                     Spacer(minLength: 0)
                     InboxEmptyState(filter: spaces.inboxFilter, inboxIsEmpty: spaces.inboxCount == 0, arrive: hadItems)
-                        .padding(.horizontal, MeetSpacesMetrics.inboxBodyInset)
+                        .padding(.horizontal, DSSpacesMetrics.inboxBodyInset)
                     Spacer(minLength: 0)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -466,7 +466,7 @@ struct InboxScreen: View {
     private func handle(_ event: NSEvent) -> Bool {
         guard isPageOnTop, listFocused,
               event.modifierFlags.intersection([.command, .option, .control]).isEmpty,
-              let key = (MeetGlassMenuController.asciiCharacter(for: event) ?? event.charactersIgnoringModifiers)?.lowercased().first
+              let key = (DSGlassMenuController.asciiCharacter(for: event) ?? event.charactersIgnoringModifiers)?.lowercased().first
         else { return false }
         if event.isARepeat, [SpacesModel.InboxShortcut.accept, SpacesModel.InboxShortcut.decline, SpacesModel.InboxShortcut.move].contains(key) {
             return true
@@ -503,19 +503,19 @@ private struct InboxListBar: View {
     @State private var filterOpen = false
     @State private var displayOpen = false
     var body: some View {
-        MeetPageBar(id: "inbox-list-bar", collapsed: collapsed, fullScreen: fullScreen, divider: true) {
-            Text(spaces.inboxFilter == .all ? "Inbox" : "Inbox · " + spaces.inboxFilter.rawValue).meetText(.footnoteStrong)
-                .foregroundStyle(MeetColor.textPrimary.color).lineLimit(1)
+        DSPageBar(id: "inbox-list-bar", collapsed: collapsed, fullScreen: fullScreen, divider: true) {
+            Text(spaces.inboxFilter == .all ? "Inbox" : "Inbox · " + spaces.inboxFilter.rawValue).dsText(.footnoteStrong)
+                .foregroundStyle(DSColor.textPrimary.color).lineLimit(1)
         } trailing: {
-            MeetIconButton(label: "Filter", size: MeetSize.controlSm, active: filterOpen || spaces.inboxFilter != .all, action: { filterOpen.toggle() }) { MeetFilterGlyph() }
-                .meetGlassMenu(isPresented: $filterOpen, width: MeetSelectMetrics.menuWidth, items: InboxFilter.allCases.map { filter in
-                    MeetGlassMenuItem(id: "filter-" + filter.rawValue, title: filter.rawValue, icon: .check, selected: spaces.inboxFilter == filter) { spaces.inboxFilter = filter }
+            DSIconButton(label: "Filter", size: DSSize.controlSm, active: filterOpen || spaces.inboxFilter != .all, action: { filterOpen.toggle() }) { DSFilterGlyph() }
+                .dsGlassMenu(isPresented: $filterOpen, width: DSSelectMetrics.menuWidth, items: InboxFilter.allCases.map { filter in
+                    DSGlassMenuItem(id: "filter-" + filter.rawValue, title: filter.rawValue, icon: .check, selected: spaces.inboxFilter == filter) { spaces.inboxFilter = filter }
                 }, label: "Filter")
-            MeetIconButton(label: "Display options", size: MeetSize.controlSm, active: displayOpen, action: { displayOpen.toggle() }) {
-                MeetLucideIcon(name: "sliders-horizontal", size: MeetSize.iconMd)
-            }.meetGlassMenu(isPresented: $displayOpen, width: MeetSelectMetrics.menuWidth + MeetSpace.s400, items: [
-                MeetGlassMenuItem(id: "newest", title: "Newest first", icon: .arrowDown, selected: spaces.inboxNewestFirst) { spaces.inboxNewestFirst = true },
-                MeetGlassMenuItem(id: "oldest", title: "Oldest first", icon: .arrowUp, selected: !spaces.inboxNewestFirst) { spaces.inboxNewestFirst = false }
+            DSIconButton(label: "Display options", size: DSSize.controlSm, active: displayOpen, action: { displayOpen.toggle() }) {
+                DSLucideIcon(name: "sliders-horizontal", size: DSSize.iconMd)
+            }.dsGlassMenu(isPresented: $displayOpen, width: DSSelectMetrics.menuWidth + DSSpace.s400, items: [
+                DSGlassMenuItem(id: "newest", title: "Newest first", icon: .arrowDown, selected: spaces.inboxNewestFirst) { spaces.inboxNewestFirst = true },
+                DSGlassMenuItem(id: "oldest", title: "Oldest first", icon: .arrowUp, selected: !spaces.inboxNewestFirst) { spaces.inboxNewestFirst = false }
             ], label: "Display options")
         }
     }
@@ -537,69 +537,69 @@ struct InboxCardPane: View {
         let proposal = spaces.proposal(forCard: card.id)
         let suggested = proposal?.space
         VStack(spacing: .zero) {
-            MeetPageBar(id: "inbox-pane-bar", divider: true, besideSidebar: false) {
+            DSPageBar(id: "inbox-pane-bar", divider: true, besideSidebar: false) {
                 EmptyView()
             } trailing: {
                 if let suggested {
                     Button { spaces.acceptProposal(card: card.id) } label: {
-                        HStack(spacing: MeetSpace.s075) {
-                            MeetIconView(icon: .check, size: MeetSize.iconSm)
+                        HStack(spacing: DSSpace.s075) {
+                            DSIconView(icon: .check, size: DSSize.iconSm)
                             Text("Move to " + suggested.name).lineLimit(1).truncationMode(.tail)
                         }
-                    }.buttonStyle(MeetButtonStyle(variant: .primary, size: .sm, horizontalPadding: MeetSpace.s125))
-                        .help("Move to " + suggested.name + " · A").meetShellMeasurement("inbox-move-suggested")
+                    }.buttonStyle(DSButtonStyle(variant: .primary, size: .sm, horizontalPadding: DSSpace.s125))
+                        .help("Move to " + suggested.name + " · A").dsShellMeasurement("inbox-move-suggested")
                 }
                 Button { moveOpen.toggle() } label: {
-                    HStack(spacing: MeetSpace.s075) {
-                        MeetNoSpaceGlyph().frame(width: MeetSize.iconXs)
+                    HStack(spacing: DSSpace.s075) {
+                        DSNoSpaceGlyph().frame(width: DSSize.iconXs)
                         Text("Move to space").lineLimit(1)
-                        MeetChevronDown().foregroundStyle(MeetColor.textSecondary.color)
+                        DSChevronDown().foregroundStyle(DSColor.textSecondary.color)
                     }
-                }.buttonStyle(MeetButtonStyle(variant: .secondary, size: .sm, active: moveOpen || menuOpen, horizontalPadding: MeetSpace.s125))
+                }.buttonStyle(DSButtonStyle(variant: .secondary, size: .sm, active: moveOpen || menuOpen, horizontalPadding: DSSpace.s125))
                     .fixedSize()
                     .help(suggested == nil ? "Move to space · M" : "Move to space · M, Keep in Inbox · D")
-                    .meetPopover(isPresented: $moveOpen, alignment: .trailing, constrainToWindow: true) {
-                        MeetSpaceMenu(spaces: spaces.spaces, selected: nil, suggested: suggested?.id, clearTitle: "Keep in Inbox") { id in
+                    .dsPopover(isPresented: $moveOpen, alignment: .trailing, constrainToWindow: true) {
+                        DSSpaceMenu(spaces: spaces.spaces, selected: nil, suggested: suggested?.id, clearTitle: "Keep in Inbox") { id in
                             moveOpen = false
                             if let id { spaces.move(card: card.id, to: id) } else { spaces.keepInInbox(card: card.id) }
                         }
                     }
-                    .meetShellMeasurement("inbox-move")
+                    .dsShellMeasurement("inbox-move")
                     .layoutPriority(1)
             }
             InboxPaneBody(scrolls: scrolls) {
-                MeetLucideIcon(name: card.meeting != nil ? "calendar" : "audio-lines", size: MeetSize.iconMd)
-                    .foregroundStyle(MeetColor.textSecondary.color).frame(width: MeetSize.tile, height: MeetSize.tile, alignment: .leading)
+                DSLucideIcon(name: card.meeting != nil ? "calendar" : "audio-lines", size: DSSize.iconMd)
+                    .foregroundStyle(DSColor.textSecondary.color).frame(width: DSSize.tile, height: DSSize.tile, alignment: .leading)
                 Button { openMeeting(card.id) } label: {
-                    Text(card.title).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
+                    Text(card.title).dsDocumentText(DSType.docTitle).foregroundStyle(DSColor.textPrimary.color)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                }.buttonStyle(.plain).padding(.top, MeetSpace.s200).accessibilityHint("Open meeting")
-                MeetPromiseFlow(spacing: MeetSpace.s200) {
-                    MeetInboxMeta(label: "Date", value: spaces.dateTime(card.date))
+                }.buttonStyle(.plain).padding(.top, DSSpace.s200).accessibilityHint("Open meeting")
+                DSPromiseFlow(spacing: DSSpace.s200) {
+                    DSInboxMeta(label: "Date", value: spaces.dateTime(card.date))
                     if let seconds = card.recording.map({ Double($0.durationSeconds) }) {
-                        MeetInboxMeta(label: "Recording", value: SpacesModel.duration(seconds))
+                        DSInboxMeta(label: "Recording", value: SpacesModel.duration(seconds))
                     }
-                }.padding(.top, MeetSpace.s150)
+                }.padding(.top, DSSpace.s150)
                 // Move to space and Keep in Inbox say here why they did not work.
-                MeetInlineError(message: spaces.error(for: .item(card.id))).padding(.top, MeetSpace.s150)
+                DSInlineError(message: spaces.error(for: .item(card.id))).padding(.top, DSSpace.s150)
                 if let proposal {
-                    MeetAgentNote(space: proposal.space, reason: proposal.reason).padding(.top, MeetSpace.s250)
+                    DSAgentNote(space: proposal.space, reason: proposal.reason).padding(.top, DSSpace.s250)
                 }
                 if let description = card.description {
-                    Text(description).meetText(.body).foregroundStyle(MeetColor.textBody.color)
-                        .fixedSize(horizontal: false, vertical: true).padding(.top, MeetSpace.s150)
+                    Text(description).dsText(.body).foregroundStyle(DSColor.textBody.color)
+                        .fixedSize(horizontal: false, vertical: true).padding(.top, DSSpace.s150)
                 }
                 // The meeting's Summary, else how to get one.
                 if let summary = spaces.summary(card.id), summary.hasContent {
                     SummaryDocument(summary: summary, signature: spaces.summarySignature(summary)).id(PreparedSummary.Key(summary))
-                        .padding(.top, MeetSpace.s300).meetShellMeasurement("inbox-summary")
+                        .padding(.top, DSSpace.s300).dsShellMeasurement("inbox-summary")
                 } else {
-                    MeetEmptyState(title: SummaryPresentation.emptyTitle, detail: SummaryPresentation.emptyDetail, icon: .objectDocument,
+                    DSEmptyState(title: SummaryPresentation.emptyTitle, detail: SummaryPresentation.emptyDetail, icon: .objectDocument,
                                    button: "Copy prompt", copied: copied) { copyPrompt() }
-                        .frame(maxWidth: .infinity).padding(.top, MeetSpace.s600 + MeetSpace.s200)
+                        .frame(maxWidth: .infinity).padding(.top, DSSpace.s600 + DSSpace.s200)
                 }
             }
-        }.meetShellMeasurement("inbox-card-pane")
+        }.dsShellMeasurement("inbox-card-pane")
     }
     private func copyPrompt() {
         let prompt = spaces.summaryPrompt?(card) ?? SummaryPresentation.prompt(title: card.title, date: spaces.dateTime(card.date), id: card.id)
@@ -621,85 +621,85 @@ struct InboxPromisePane: View {
         let meeting = item.meetingTitle
         let space = promise.cardID.flatMap(spaces.space(forCard:))
         VStack(spacing: .zero) {
-            MeetPageBar(id: "inbox-pane-bar", divider: true, besideSidebar: false) {
+            DSPageBar(id: "inbox-pane-bar", divider: true, besideSidebar: false) {
                 EmptyView()
             } trailing: {
                 Button { spaces.accept(promise: promise.id) } label: {
-                    HStack(spacing: MeetSpace.s075) { MeetIconView(icon: .check, size: MeetSize.iconSm); Text("Accept").lineLimit(1) }
-                }.buttonStyle(MeetButtonStyle(variant: .primary, size: .sm, horizontalPadding: MeetSpace.s125))
+                    HStack(spacing: DSSpace.s075) { DSIconView(icon: .check, size: DSSize.iconSm); Text("Accept").lineLimit(1) }
+                }.buttonStyle(DSButtonStyle(variant: .primary, size: .sm, horizontalPadding: DSSpace.s125))
                     .fixedSize()
-                    .help("Move to " + (spaces.promises?.acceptStatus.name ?? "Todo") + " · A").meetShellMeasurement("inbox-accept")
+                    .help("Move to " + (spaces.promises?.acceptStatus.name ?? "Todo") + " · A").dsShellMeasurement("inbox-accept")
                 Button { spaces.decline(promise: promise.id) } label: {
-                    HStack(spacing: MeetSpace.s075) { MeetIconView(icon: .actionClose, size: MeetSize.iconSm); Text("Decline").lineLimit(1) }
-                }.buttonStyle(MeetButtonStyle(variant: .secondary, size: .sm, horizontalPadding: MeetSpace.s125))
+                    HStack(spacing: DSSpace.s075) { DSIconView(icon: .actionClose, size: DSSize.iconSm); Text("Decline").lineLimit(1) }
+                }.buttonStyle(DSButtonStyle(variant: .secondary, size: .sm, horizontalPadding: DSSpace.s125))
                     .fixedSize()
-                    .help("Move to " + (spaces.promises?.declineStatus.name ?? "Canceled") + " · D").meetShellMeasurement("inbox-decline")
+                    .help("Move to " + (spaces.promises?.declineStatus.name ?? "Canceled") + " · D").dsShellMeasurement("inbox-decline")
             }
             InboxPaneBody(scrolls: scrolls) {
-                HStack(spacing: MeetSpace.s100) {
-                    MeetPromiseStatusGlyph(status: promise.status, size: MeetSize.iconSm)
-                    Text(promise.status.name + " · " + promise.direction.title).meetText(.footnote).foregroundStyle(MeetColor.textBody.color)
+                HStack(spacing: DSSpace.s100) {
+                    DSPromiseStatusGlyph(status: promise.status, size: DSSize.iconSm)
+                    Text(promise.status.name + " · " + promise.direction.title).dsText(.footnote).foregroundStyle(DSColor.textBody.color)
                 }.accessibilityElement(children: .combine)
                 Button { openPromise(promise.id) } label: {
-                    Text(promise.title).meetDocumentText(MeetType.docTitle).foregroundStyle(MeetColor.textPrimary.color)
+                    Text(promise.title).dsDocumentText(DSType.docTitle).foregroundStyle(DSColor.textPrimary.color)
                         .multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                }.buttonStyle(.plain).padding(.top, MeetSpace.s150).accessibilityHint("Open promise")
+                }.buttonStyle(.plain).padding(.top, DSSpace.s150).accessibilityHint("Open promise")
                 // Accept and Decline say here why they did not work.
-                MeetInlineError(message: spaces.error(for: .item(promise.id))).padding(.top, MeetSpace.s150)
-                MeetSidebarCard {
+                DSInlineError(message: spaces.error(for: .item(promise.id))).padding(.top, DSSpace.s150)
+                DSSidebarCard {
                     property("Person") {
-                        HStack(spacing: MeetSpace.s075) {
+                        HStack(spacing: DSSpace.s075) {
                             let person = promise.personID.flatMap { spaces.people?.store.person(id: $0) } ?? item.person.map { Person(record: $0) }
-                            MeetPersonAvatar(name: promise.personName, person: person, size: MeetSize.iconMd)
-                            Text(promise.personName).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                            DSPersonAvatar(name: promise.personName, person: person, size: DSSize.iconMd)
+                            Text(promise.personName).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
                         }
                     }
                     if let due = promise.dueDate.flatMap(spaces.due) {
                         property("Due") {
-                            HStack(spacing: MeetSpace.s075) {
-                                MeetIconView(icon: .objectCalendar, size: MeetSize.iconMd).foregroundStyle(MeetColor.textSecondary.color)
-                                Text(due).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1)
+                            HStack(spacing: DSSpace.s075) {
+                                DSIconView(icon: .objectCalendar, size: DSSize.iconMd).foregroundStyle(DSColor.textSecondary.color)
+                                Text(due).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1)
                             }
                         }
                     }
                     if let meeting, let card = promise.cardID {
                         property("From meeting") {
                             Button { openMeeting(card) } label: {
-                                HStack(spacing: MeetSpace.s075) {
-                                    MeetLucideIcon(name: spaces.card(card).map { $0.meeting != nil } ?? true ? "calendar" : "audio-lines", size: MeetSize.iconMd)
-                                        .foregroundStyle(MeetColor.textSecondary.color)
-                                    Text(meeting).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1).truncationMode(.tail)
+                                HStack(spacing: DSSpace.s075) {
+                                    DSLucideIcon(name: spaces.card(card).map { $0.meeting != nil } ?? true ? "calendar" : "audio-lines", size: DSSize.iconMd)
+                                        .foregroundStyle(DSColor.textSecondary.color)
+                                    Text(meeting).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1).truncationMode(.tail)
                                 }
                             }.buttonStyle(.plain).accessibilityHint("Open meeting")
                         }
                     }
                     if let space {
                         property("Space") {
-                            HStack(spacing: MeetSpace.s075) {
-                                MeetSpaceGlyph(space: space)
-                                Text(space.name).meetText(.footnote).foregroundStyle(MeetColor.textBody.color).lineLimit(1).truncationMode(.tail)
+                            HStack(spacing: DSSpace.s075) {
+                                DSSpaceGlyph(space: space)
+                                Text(space.name).dsText(.footnote).foregroundStyle(DSColor.textBody.color).lineLimit(1).truncationMode(.tail)
                             }
                         }
                     }
-                }.padding(.top, MeetSpace.s250)
+                }.padding(.top, DSSpace.s250)
                 if let quote = promise.quote {
-                    VStack(alignment: .leading, spacing: MeetSpace.s150) {
+                    VStack(alignment: .leading, spacing: DSSpace.s150) {
                         Text("From the transcript" + (promise.quoteAt.map { " · " + PromiseQuoteTime.text($0) } ?? ""))
-                            .meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
-                        Text("«\(quote)»").meetText(.body).foregroundStyle(MeetColor.textPrimary.color).fixedSize(horizontal: false, vertical: true)
-                            .padding(.leading, MeetSpace.s150)
-                            .overlay(alignment: .leading) { MeetColor.borderStrong.color.frame(width: MeetBorder.thick) }
-                    }.padding(.top, MeetSpace.s300).meetShellMeasurement("inbox-quote")
+                            .dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
+                        Text("«\(quote)»").dsText(.body).foregroundStyle(DSColor.textPrimary.color).fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, DSSpace.s150)
+                            .overlay(alignment: .leading) { DSColor.borderStrong.color.frame(width: DSBorder.thick) }
+                    }.padding(.top, DSSpace.s300).dsShellMeasurement("inbox-quote")
                 }
             }
-        }.meetShellMeasurement("inbox-promise-pane")
+        }.dsShellMeasurement("inbox-promise-pane")
     }
     private func property<Value: View>(_ label: String, @ViewBuilder value: () -> Value) -> some View {
-        HStack(spacing: MeetSpace.s100) {
-            Text(label).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color).frame(width: MeetSpacesMetrics.propertyLabel, alignment: .leading)
+        HStack(spacing: DSSpace.s100) {
+            Text(label).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color).frame(width: DSSpacesMetrics.propertyLabel, alignment: .leading)
             value()
             Spacer(minLength: 0)
-        }.padding(.horizontal, MeetSpace.s150).frame(height: MeetNoteSidebarMetrics.row)
+        }.padding(.horizontal, DSSpace.s150).frame(height: DSNoteSidebarMetrics.row)
     }
 }
 
@@ -722,10 +722,10 @@ struct InboxEmptyState: View {
     var body: some View {
         let content = Self.content(filter: filter, inboxIsEmpty: inboxIsEmpty)
         let caughtUp = content.detail.isEmpty
-        MeetEmptyState(title: content.title, detail: content.detail, lucide: caughtUp ? "circle-check" : "inbox",
+        DSEmptyState(title: content.title, detail: content.detail, lucide: caughtUp ? "circle-check" : "inbox",
                        layout: .stacked, quiet: caughtUp)
-            .meetCaughtUp(caughtUp && arrive)
-            .meetShellMeasurement("inbox-empty")
+            .dsCaughtUp(caughtUp && arrive)
+            .dsShellMeasurement("inbox-empty")
     }
 }
 
@@ -734,26 +734,26 @@ struct InboxEmptyState: View {
 private struct InboxPaneBody<Content: View>: View {
     var scrolls = true
     @ViewBuilder var content: Content
-    @State private var readingWidth = MeetSpacesMetrics.inboxBody
+    @State private var readingWidth = DSSpacesMetrics.inboxBody
     var body: some View {
-        MeetOptionalScroll(scrolls: scrolls) {
+        OptionalScroll(scrolls: scrolls) {
             VStack(alignment: .leading, spacing: .zero) { content }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .environment(\.meetReadingWidth, readingWidth)
+                .environment(\.dsReadingWidth, readingWidth)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
                     if width > 0 { readingWidth = width }
                 }
-                .meetShellMeasurement("inbox-body")
-                .frame(maxWidth: MeetSpacesMetrics.inboxBody, alignment: .leading)
-                .padding(.horizontal, MeetSpacesMetrics.inboxBodyInset)
-                .padding(.top, MeetSpace.s400).padding(.bottom, MeetSpace.s600)
+                .dsShellMeasurement("inbox-body")
+                .frame(maxWidth: DSSpacesMetrics.inboxBody, alignment: .leading)
+                .padding(.horizontal, DSSpacesMetrics.inboxBodyInset)
+                .padding(.top, DSSpace.s400).padding(.bottom, DSSpace.s600)
                 .frame(maxWidth: .infinity)
         }
     }
 }
 
 /// A scroll view, or the content alone for text checks.
-struct MeetOptionalScroll<Content: View>: View {
+struct OptionalScroll<Content: View>: View {
     var scrolls = true
     @ViewBuilder var content: Content
     var body: some View {
@@ -793,9 +793,9 @@ struct SpacesSection: View {
 struct SpacesOverlays: View {
     let spaces: SpacesModel
     var body: some View {
-        MeetModal(spaces.draft) { MeetNewSpaceSheet(spaces: spaces, last: $0) }
-        MeetModal(spaces.space(spaces.pendingDeletion)) { space in
-            MeetSpaceDeleteOverlay(name: space.name, cancel: { spaces.pendingDeletion = nil }) {
+        DSModal(spaces.draft) { DSNewSpaceSheet(spaces: spaces, last: $0) }
+        DSModal(spaces.space(spaces.pendingDeletion)) { space in
+            DSSpaceDeleteOverlay(name: space.name, cancel: { spaces.pendingDeletion = nil }) {
                 spaces.pendingDeletion = nil
                 spaces.delete(space.id)
             }

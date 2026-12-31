@@ -1,9 +1,9 @@
 import AVFoundation
 import CoreAudio
 import os
-import WhisprCaptureHAL
-import WhisprCore
-import WhisprMeetings
+import SinceCaptureHAL
+import SinceCore
+import SinceMeetings
 
 public struct RecordingMicrophone: Identifiable, Hashable, Sendable {
     public let id: UInt32

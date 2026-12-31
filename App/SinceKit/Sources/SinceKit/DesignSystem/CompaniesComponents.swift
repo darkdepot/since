@@ -3,7 +3,7 @@ import SwiftUI
 
 // Companies UI components.
 
-enum MeetCompaniesMetrics {
+enum DSCompaniesMetrics {
     static let listLogo: CGFloat = 28
     static let headerLogo: CGFloat = 48
     static let smallLogo: CGFloat = 16
@@ -25,13 +25,13 @@ enum MeetCompaniesMetrics {
 
 // MARK: - Logo
 
-private struct MeetFaviconStoreKey: EnvironmentKey {
+private struct DSFaviconStoreKey: EnvironmentKey {
     static let defaultValue: FaviconStore = .shared
 }
 extension EnvironmentValues {
-    var meetFaviconStore: FaviconStore {
-        get { self[MeetFaviconStoreKey.self] }
-        set { self[MeetFaviconStoreKey.self] = newValue }
+    var dsFaviconStore: FaviconStore {
+        get { self[DSFaviconStoreKey.self] }
+        set { self[DSFaviconStoreKey.self] = newValue }
     }
 }
 
@@ -39,17 +39,17 @@ extension EnvironmentValues {
 /// source as link icons (`BuiltInLinkIcon`, else `FaviconStore`), in a tile with a
 /// 0.5 border; a letter on the company's palette color until it loads or without one.
 /// The company's own image (Change logo…, save_company logo) comes first everywhere.
-struct MeetCompanyLogo: View {
+struct DSCompanyLogo: View {
     let company: CompanyRecord
-    var size: CGFloat = MeetCompaniesMetrics.listLogo
+    var size: CGFloat = DSCompaniesMetrics.listLogo
     var store: FaviconStore? = nil
-    @Environment(\.meetFaviconStore) private var environmentStore
+    @Environment(\.dsFaviconStore) private var environmentStore
     @Environment(\.colorScheme) private var scheme
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     @State private var image: NSImage?
     private var faviconStore: FaviconStore { store ?? environmentStore }
     private var url: URL? { company.domains.first.flatMap { URL(string: "https://" + $0) } }
-    private var radius: CGFloat { size <= 16 ? MeetRadius.xs : size <= 28 ? MeetRadius.sm : 11 }
+    private var radius: CGFloat { size <= 16 ? DSRadius.xs : size <= 28 ? DSRadius.sm : 11 }
     var body: some View {
         // The company's own image wins over the built-in brand mark and the favicon.
         let own = company.logo.flatMap(FaviconImages.image)
@@ -57,31 +57,31 @@ struct MeetCompanyLogo: View {
         Group {
             if let own {
                 Image(nsImage: own).renderingMode(.original).resizable().interpolation(.high).scaledToFill()
-                    .frame(width: size, height: size).background(MeetColor.bgMain.color)
+                    .frame(width: size, height: size).background(DSColor.bgMain.color)
                     .modifier(Tile(radius: radius, border: true))
             } else if let brand {
                 let backed = brand.hasBacking(dark: scheme == .dark)
                 Group {
                     if let hex = brand.hex {
                         Image(brand.assetName, bundle: .module).renderingMode(.template).resizable().scaledToFit()
-                            .foregroundStyle(Color(nsColor: MeetColor.nsColor(hex: hex)))
+                            .foregroundStyle(Color(nsColor: DSColor.nsColor(hex: hex)))
                     } else {
                         Image(brand.assetName, bundle: .module).renderingMode(.original).resizable().scaledToFit()
                     }
                 }.frame(width: size * 0.72, height: size * 0.72)
                     .frame(width: size, height: size)
-                    .background(backed ? MeetColor.textBody.color : MeetColor.bgMain.color)
+                    .background(backed ? DSColor.textBody.color : DSColor.bgMain.color)
                     .modifier(Tile(radius: radius, border: true))
             } else if let image {
                 Image(nsImage: image).renderingMode(.original).resizable().interpolation(.high).scaledToFill()
-                    .frame(width: size, height: size).background(MeetColor.bgMain.color)
+                    .frame(width: size, height: size).background(DSColor.bgMain.color)
                     .modifier(Tile(radius: radius, border: true))
             } else {
-                MeetAvatarPalette.color(for: company.id.uuidString).overlay {
+                DSAvatarPalette.color(for: company.id.uuidString).overlay {
                     Text(Self.letter(company))
-                        .meetDocumentText(MeetDocumentType(size: Self.letterSize(size), lineHeight: ceil(Self.letterSize(size) * 1.2),
-                                                           weight: MeetWeight.semibold, tracking: 0))
-                        .foregroundStyle(MeetColor.avatarSandFg.color).lineLimit(1).fixedSize()
+                        .dsDocumentText(DSDocumentType(size: Self.letterSize(size), lineHeight: ceil(Self.letterSize(size) * 1.2),
+                                                           weight: DSWeight.semibold, tracking: 0))
+                        .foregroundStyle(DSColor.avatarSandFg.color).lineLimit(1).fixedSize()
                 }.frame(width: size, height: size).modifier(Tile(radius: radius, border: false))
             }
         }
@@ -104,7 +104,7 @@ struct MeetCompanyLogo: View {
         let border: Bool
         func body(content: Content) -> some View {
             content.clipShape(RoundedRectangle(cornerRadius: radius))
-                .overlay { if border { RoundedRectangle(cornerRadius: radius).strokeBorder(MeetColor.borderSubtle.color, lineWidth: MeetBorder.hairline) } }
+                .overlay { if border { RoundedRectangle(cornerRadius: radius).strokeBorder(DSColor.borderSubtle.color, lineWidth: DSBorder.hairline) } }
         }
     }
 }
@@ -112,36 +112,36 @@ struct MeetCompanyLogo: View {
 // MARK: - Labels
 
 extension LabelRecord {
-    var tint: Color { NoteIconColor(rawValue: color)?.color ?? MeetColor.textSecondary.color }
+    var tint: Color { NoteIconColor(rawValue: color)?.color ?? DSColor.textSecondary.color }
 }
 
 /// A label's Lucide glyph in its color (person Properties, menus, Settings › Labels).
-struct MeetLabelIcon: View {
+struct DSLabelIcon: View {
     let label: LabelRecord
-    var size: CGFloat = MeetSize.iconMd
-    var body: some View { MeetLucideIcon(name: label.icon, size: size).foregroundStyle(label.tint) }
+    var size: CGFloat = DSSize.iconMd
+    var body: some View { DSLucideIcon(name: label.icon, size: size).foregroundStyle(label.tint) }
 }
 
 /// «No label» / «No company» glyph: a dashed square, as an empty Linear property.
-struct MeetDashedGlyph: View {
+struct DSDashedGlyph: View {
     var circle = false
     var size: CGFloat = 13
     var body: some View {
         Group {
-            if circle { Circle().strokeBorder(style: StrokeStyle(lineWidth: MeetBorder.thin, dash: [2, 2])) }
-            else { RoundedRectangle(cornerRadius: 3).strokeBorder(style: StrokeStyle(lineWidth: MeetBorder.thin, dash: [2, 2])) }
-        }.foregroundStyle(MeetColor.textTertiary.color).frame(width: size, height: size).frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
+            if circle { Circle().strokeBorder(style: StrokeStyle(lineWidth: DSBorder.thin, dash: [2, 2])) }
+            else { RoundedRectangle(cornerRadius: 3).strokeBorder(style: StrokeStyle(lineWidth: DSBorder.thin, dash: [2, 2])) }
+        }.foregroundStyle(DSColor.textTertiary.color).frame(width: size, height: size).frame(width: DSSize.iconMd, height: DSSize.iconMd)
     }
 }
 
 /// Person page Label menu (S2): filter, labels with their icons, «No label».
-struct MeetLabelMenu: View {
+struct DSLabelMenu: View {
     private enum RowID: Hashable { case label(UUID), none }
     let labels: [LabelRecord]
     var selected: UUID?
     var choose: (UUID?) -> Void
     @State private var query = ""
-    @StateObject private var picker = MeetPickerController()
+    @StateObject private var picker = DSPickerController()
     private var shown: [LabelRecord] {
         let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
         return text.isEmpty ? labels : labels.filter { $0.name.localizedCaseInsensitiveContains(text) }
@@ -149,41 +149,41 @@ struct MeetLabelMenu: View {
     var body: some View {
         let shown = shown
         let initial = AnyHashable(selected.map { RowID.label($0) } ?? RowID.none)
-        let entries = shown.map { label in MeetPickerEntry(RowID.label(label.id)) { choose(label.id) } }
-            + (query.isEmpty ? [MeetPickerEntry(RowID.none) { choose(nil) }] : [])
+        let entries = shown.map { label in DSPickerEntry(RowID.label(label.id)) { choose(label.id) } }
+            + (query.isEmpty ? [DSPickerEntry(RowID.none) { choose(nil) }] : [])
         let active = picker.activeHighlight(in: entries.map(\.id), initial: initial, filter: query)
         VStack(alignment: .leading, spacing: .zero) {
-            MeetPickerSearch(query: $query, prompt: MeetPickerCopy.prompt("label", hasValue: selected != nil))
-            MeetPickerList(picker: picker) {
+            DSPickerSearch(query: $query, prompt: DSPickerCopy.prompt("label", hasValue: selected != nil))
+            DSPickerList(picker: picker) {
                 ForEach(shown) { label in
                     let id = RowID.label(label.id)
-                    MeetPickerRow(title: label.name, selected: label.id == selected,
+                    DSPickerRow(title: label.name, selected: label.id == selected,
                                   highlighted: active == AnyHashable(id), onHighlight: { picker.hover(id) }) {
-                        MeetLabelIcon(label: label)
+                        DSLabelIcon(label: label)
                     } action: { choose(label.id) }.id(id)
                 }
-                if shown.isEmpty { MeetPickerEmptyRow(text: labels.isEmpty ? "No labels yet" : "No results") }
+                if shown.isEmpty { DSPickerEmptyRow(text: labels.isEmpty ? "No labels yet" : "No results") }
             }
             if query.isEmpty {
-                if !labels.isEmpty { MeetPickerSeparator() }
-                MeetPickerRow(title: "No label", selected: selected == nil,
+                if !labels.isEmpty { DSPickerSeparator() }
+                DSPickerRow(title: "No label", selected: selected == nil,
                               highlighted: active == AnyHashable(RowID.none), onHighlight: { picker.hover(RowID.none) },
-                              secondary: true) { MeetDashedGlyph(circle: true) } action: { choose(nil) }
+                              secondary: true) { DSDashedGlyph(circle: true) } action: { choose(nil) }
             }
-        }.modifier(MeetPickerSheet(width: MeetCompaniesMetrics.labelMenuWidth, label: "Label"))
-            .meetPicker(picker, entries: entries, initial: initial, filter: query)
+        }.modifier(DSPickerSheet(width: DSCompaniesMetrics.labelMenuWidth, label: "Label"))
+            .dsPicker(picker, entries: entries, initial: initial, filter: query)
     }
 }
 
 /// Company menu: search, companies (most recent first; namesakes show their domain),
 /// «No company», and «Create company “…”» for a name no company has.
-struct MeetCompanyMenu: View {
+struct DSCompanyMenu: View {
     private enum RowID: Hashable { case company(UUID), none, create }
     let companies: [CompanyRecord]
     var selected: UUID?
     var choose: (PersonCompanyChange) -> Void
     @State private var query: String
-    @StateObject private var picker = MeetPickerController()
+    @StateObject private var picker = DSPickerController()
     init(companies: [CompanyRecord], selected: UUID?, query: String = "", choose: @escaping (PersonCompanyChange) -> Void) {
         self.companies = companies; self.selected = selected; self.choose = choose
         _query = State(initialValue: query)
@@ -205,42 +205,42 @@ struct MeetCompanyMenu: View {
         let canCreate = canCreate
         let names = Dictionary(grouping: companies, by: { $0.displayName.lowercased() })
         let initial = AnyHashable(selected.map { RowID.company($0) } ?? RowID.none)
-        var entries = shown.map { company in MeetPickerEntry(RowID.company(company.id)) { choose(.id(company.id)) } }
-        if text.isEmpty { entries.append(MeetPickerEntry(RowID.none) { choose(.none) }) }
-        else if canCreate { entries.append(MeetPickerEntry(RowID.create) { choose(.create(text)) }) }
+        var entries = shown.map { company in DSPickerEntry(RowID.company(company.id)) { choose(.id(company.id)) } }
+        if text.isEmpty { entries.append(DSPickerEntry(RowID.none) { choose(.none) }) }
+        else if canCreate { entries.append(DSPickerEntry(RowID.create) { choose(.create(text)) }) }
         let active = picker.activeHighlight(in: entries.map(\.id), initial: initial, filter: query)
         return VStack(alignment: .leading, spacing: .zero) {
-            MeetPickerSearch(query: $query, prompt: MeetPickerCopy.prompt("company", hasValue: selected != nil))
-            MeetPickerList(picker: picker) {
+            DSPickerSearch(query: $query, prompt: DSPickerCopy.prompt("company", hasValue: selected != nil))
+            DSPickerList(picker: picker) {
                 ForEach(shown) { company in
                     let id = RowID.company(company.id)
                     let namesake = (names[company.displayName.lowercased()]?.count ?? 0) > 1 && !company.name.isEmpty
-                    MeetPickerRow(title: company.displayName, detail: namesake ? company.domains.first : nil, selected: company.id == selected,
+                    DSPickerRow(title: company.displayName, detail: namesake ? company.domains.first : nil, selected: company.id == selected,
                                   highlighted: active == AnyHashable(id), onHighlight: { picker.hover(id) }) {
-                        MeetCompanyLogo(company: company, size: MeetCompaniesMetrics.smallLogo)
+                        DSCompanyLogo(company: company, size: DSCompaniesMetrics.smallLogo)
                     } action: { choose(.id(company.id)) }.id(id)
                 }
-                if shown.isEmpty && !canCreate { MeetPickerEmptyRow() }
+                if shown.isEmpty && !canCreate { DSPickerEmptyRow() }
             }
             if text.isEmpty {
-                MeetPickerSeparator()
-                MeetPickerRow(title: "No company", selected: selected == nil,
+                DSPickerSeparator()
+                DSPickerRow(title: "No company", selected: selected == nil,
                               highlighted: active == AnyHashable(RowID.none), onHighlight: { picker.hover(RowID.none) },
-                              secondary: true) { MeetDashedGlyph() } action: { choose(.none) }
+                              secondary: true) { DSDashedGlyph() } action: { choose(.none) }
             } else if canCreate {
-                if !shown.isEmpty { MeetPickerSeparator() }
-                MeetPickerRow(title: "Create company “\(text)”", highlighted: active == AnyHashable(RowID.create),
+                if !shown.isEmpty { DSPickerSeparator() }
+                DSPickerRow(title: "Create company “\(text)”", highlighted: active == AnyHashable(RowID.create),
                               onHighlight: { picker.hover(RowID.create) }) {
-                    MeetLucideIcon(name: "plus", size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color)
+                    DSLucideIcon(name: "plus", size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color)
                 } action: { choose(.create(text)) }
             }
-        }.modifier(MeetPickerSheet(width: MeetCompaniesMetrics.companyMenuWidth, label: "Company"))
-            .meetPicker(picker, entries: entries, initial: initial, filter: query)
+        }.modifier(DSPickerSheet(width: DSCompaniesMetrics.companyMenuWidth, label: "Company"))
+            .dsPicker(picker, entries: entries, initial: initial, filter: query)
     }
 }
 
 /// A small glass menu with Lucide glyphs (Settings › Labels row: Rename, Icon and color, Delete label…).
-struct MeetLucideMenu: View {
+struct DSLucideMenu: View {
     struct Item: Identifiable {
         let id: String
         let title: String
@@ -254,17 +254,17 @@ struct MeetLucideMenu: View {
     var body: some View {
         VStack(alignment: .leading, spacing: .zero) {
             ForEach(items) { item in
-                if item.separated { MeetPickerSeparator() }
-                MeetPickerRow(title: item.title) {
-                    MeetLucideIcon(name: item.icon, size: MeetSize.iconSm).foregroundStyle(MeetColor.textSecondary.color)
+                if item.separated { DSPickerSeparator() }
+                DSPickerRow(title: item.title) {
+                    DSLucideIcon(name: item.icon, size: DSSize.iconSm).foregroundStyle(DSColor.textSecondary.color)
                 } action: { dismiss(); item.action() }
             }
-        }.modifier(MeetPickerSheet(width: MeetCompaniesMetrics.labelRowMenuWidth, label: label))
+        }.modifier(DSPickerSheet(width: DSCompaniesMetrics.labelRowMenuWidth, label: label))
     }
 }
 
 /// «Icon and color»: the curated Lucide set and the `update_meeting` palette.
-struct MeetLabelLookPicker: View {
+struct DSLabelLookPicker: View {
     let label: LabelRecord
     var choose: (_ icon: String?, _ color: String?) -> Void
     static let icons = ["users", "user", "briefcase", "handshake", "building", "bookmark", "circle", "star", "heart", "flag", "crown",
@@ -272,34 +272,34 @@ struct MeetLabelLookPicker: View {
                         .filter { IconCatalog.shared.containsIcon($0) }
     static let colors = ["gray", "slate", "indigo", "blue", "teal", "green", "yellow", "#e78f41", "purple", "red"]
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s100) {
-            LazyVGrid(columns: Array(repeating: GridItem(.fixed(MeetSize.controlSm), spacing: MeetSpace.s025), count: 7), spacing: MeetSpace.s025) {
+        VStack(alignment: .leading, spacing: DSSpace.s100) {
+            LazyVGrid(columns: Array(repeating: GridItem(.fixed(DSSize.controlSm), spacing: DSSpace.s025), count: 7), spacing: DSSpace.s025) {
                 ForEach(Self.icons, id: \.self) { icon in
                     Button { choose(icon, nil) } label: {
-                        MeetLucideIcon(name: icon, size: MeetSize.iconMd).foregroundStyle(label.tint)
-                            .frame(width: MeetSize.controlSm, height: MeetSize.controlSm)
-                            .background(icon == label.icon ? MeetColor.accentTint.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                            .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
+                        DSLucideIcon(name: icon, size: DSSize.iconMd).foregroundStyle(label.tint)
+                            .frame(width: DSSize.controlSm, height: DSSize.controlSm)
+                            .background(icon == label.icon ? DSColor.accentTint.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                            .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
                     }.buttonStyle(.plain).accessibilityLabel(icon).accessibilityAddTraits(icon == label.icon ? .isSelected : [])
                 }
             }
-            MeetPickerSeparator()
-            HStack(spacing: MeetSpace.s075) {
+            DSPickerSeparator()
+            HStack(spacing: DSSpace.s075) {
                 ForEach(Self.colors, id: \.self) { color in
                     Button { choose(nil, color) } label: {
                         Circle().fill(NoteIconColor(rawValue: color)?.color ?? .gray).frame(width: 18, height: 18)
-                            .overlay { if color == label.color { Circle().strokeBorder(MeetColor.textPrimary.color, lineWidth: 1.5).padding(-3) } }
+                            .overlay { if color == label.color { Circle().strokeBorder(DSColor.textPrimary.color, lineWidth: 1.5).padding(-3) } }
                             .frame(width: 22, height: 22).contentShape(Circle())
                     }.buttonStyle(.plain).accessibilityLabel(color).accessibilityAddTraits(color == label.color ? .isSelected : [])
                 }
-            }.padding(.horizontal, MeetSpace.s050)
-        }.padding(.vertical, MeetSpace.s050)
-            .modifier(MeetPickerSheet(width: MeetCompaniesMetrics.lookWidth, label: "Icon and color"))
+            }.padding(.horizontal, DSSpace.s050)
+        }.padding(.vertical, DSSpace.s050)
+            .modifier(DSPickerSheet(width: DSCompaniesMetrics.lookWidth, label: "Icon and color"))
     }
 }
 
 /// «Delete label “Partner”?» with the number of people who lose it.
-struct MeetLabelDeleteOverlay: View {
+struct DSLabelDeleteOverlay: View {
     let name: String
     let people: Int
     var cancel: () -> Void = {}
@@ -312,9 +312,9 @@ struct MeetLabelDeleteOverlay: View {
         }
     }
     var body: some View {
-        MeetConfirmDialog(title: "Delete label “\(name)”?", message: Self.message(people), confirmTitle: "Delete label",
-                          label: "Delete label", width: MeetCompaniesMetrics.deleteDialogWidth, identifier: "label-delete", cancel: cancel, confirm: delete)
-            .meetShellMeasurement("label-delete-dialog")
+        DSConfirmDialog(title: "Delete label “\(name)”?", message: Self.message(people), confirmTitle: "Delete label",
+                          label: "Delete label", width: DSCompaniesMetrics.deleteDialogWidth, identifier: "label-delete", cancel: cancel, confirm: delete)
+            .dsShellMeasurement("label-delete-dialog")
     }
 }
 
@@ -322,22 +322,22 @@ struct MeetLabelDeleteOverlay: View {
 
 /// Companies list column header: 13 medium tertiary; Name, People, Meetings and Last met sort on click,
 /// the selected column in text/secondary with a chevron.
-struct MeetCompaniesTableHeader: View {
+struct DSCompaniesTableHeader: View {
     var sort: Binding<CompaniesListSort>? = nil
     var body: some View {
-        HStack(spacing: MeetCompaniesMetrics.columnGap) {
+        HStack(spacing: DSCompaniesMetrics.columnGap) {
             column("Name", .name).frame(maxWidth: .infinity, alignment: .leading)
-            column("People", .people).frame(width: MeetCompaniesMetrics.peopleColumn, alignment: .leading)
-            column("Meetings", .meetings, trailing: true).frame(width: MeetCompaniesMetrics.countColumn, alignment: .trailing)
-            column("Last met", .lastMet, trailing: true).frame(width: MeetCompaniesMetrics.lastMetColumn, alignment: .trailing)
-        }.meetText(.captionStrong).foregroundStyle(MeetColor.textTertiary.color).lineLimit(1)
-            .frame(height: MeetPeopleMetrics.headerRow)
+            column("People", .people).frame(width: DSCompaniesMetrics.peopleColumn, alignment: .leading)
+            column("Meetings", .meetings, trailing: true).frame(width: DSCompaniesMetrics.countColumn, alignment: .trailing)
+            column("Last met", .lastMet, trailing: true).frame(width: DSCompaniesMetrics.lastMetColumn, alignment: .trailing)
+        }.dsText(.captionStrong).foregroundStyle(DSColor.textTertiary.color).lineLimit(1)
+            .frame(height: DSPeopleMetrics.headerRow)
             .accessibilityElement(children: .contain).accessibilityAddTraits(.isHeader)
-            .meetShellMeasurement("companies-header")
+            .dsShellMeasurement("companies-header")
     }
     @ViewBuilder private func column(_ title: String, _ order: CompaniesListSort, trailing: Bool = false) -> some View {
         if let sort {
-            MeetSortColumnTitle(title: title, selected: sort.wrappedValue == order, trailing: trailing,
+            DSSortColumnTitle(title: title, selected: sort.wrappedValue == order, trailing: trailing,
                                 id: "companies-sort-\(order.rawValue)") { sort.wrappedValue = order }
         } else {
             Text(title)
@@ -346,24 +346,24 @@ struct MeetCompaniesTableHeader: View {
 }
 
 /// People column: five avatars (20, 1.5 ring), then a round «+N», or «—» when empty.
-struct MeetCompanyPeopleStack: View {
+struct DSCompanyPeopleStack: View {
     let people: [Person]
     var body: some View {
         if people.isEmpty {
-            MeetTableEmptyCell()
+            DSTableEmptyCell()
         } else {
-            let shown = Array(people.prefix(MeetCompaniesMetrics.stackLimit)), overflow = people.count - shown.count
-            HStack(spacing: -MeetSpace.s075) {
+            let shown = Array(people.prefix(DSCompaniesMetrics.stackLimit)), overflow = people.count - shown.count
+            HStack(spacing: -DSSpace.s075) {
                 ForEach(shown) { person in
-                    MeetPersonAvatar(person: person, size: MeetCompaniesMetrics.stackAvatar)
-                        .overlay { Circle().strokeBorder(MeetColor.bgMain.color, lineWidth: MeetHomeMetrics.avatarRing) }
+                    DSPersonAvatar(person: person, size: DSCompaniesMetrics.stackAvatar)
+                        .overlay { Circle().strokeBorder(DSColor.bgMain.color, lineWidth: DSHomeMetrics.avatarRing) }
                 }
                 if overflow > 0 {
-                    Text("+\(overflow)").meetDocumentText(MeetDocumentType(size: 9, lineHeight: 9, weight: MeetWeight.semibold, tracking: -0.2))
-                        .foregroundStyle(MeetColor.textSecondary.color).lineLimit(1).fixedSize()
-                        .frame(width: MeetCompaniesMetrics.stackAvatar, height: MeetCompaniesMetrics.stackAvatar)
-                        .background(MeetColor.bgActive.color, in: Circle())
-                        .overlay { Circle().strokeBorder(MeetColor.bgMain.color, lineWidth: MeetHomeMetrics.avatarRing) }
+                    Text("+\(overflow)").dsDocumentText(DSDocumentType(size: 9, lineHeight: 9, weight: DSWeight.semibold, tracking: -0.2))
+                        .foregroundStyle(DSColor.textSecondary.color).lineLimit(1).fixedSize()
+                        .frame(width: DSCompaniesMetrics.stackAvatar, height: DSCompaniesMetrics.stackAvatar)
+                        .background(DSColor.bgActive.color, in: Circle())
+                        .overlay { Circle().strokeBorder(DSColor.bgMain.color, lineWidth: DSHomeMetrics.avatarRing) }
                         .help(people.dropFirst(shown.count).map(\.displayName).joined(separator: ", "))
                 }
             }.accessibilityElement(children: .ignore)
@@ -373,13 +373,13 @@ struct MeetCompanyPeopleStack: View {
 }
 
 /// Companies list row: logo 28, name 14 medium, people stack, meetings and last met (relative, exact on hover).
-struct MeetCompanyListRow: View {
+struct DSCompanyListRow: View {
     static func spokenLabel(row: CompanyListRow, lastMet: String) -> String {
-        let spokenPeople = row.people.isEmpty ? MeetTableEmptyCell.spoken : MeetCount.people(row.people.count)
-        let spokenMeetings = row.meetingCount > 0 ? MeetCount.meetings(row.meetingCount) : MeetTableEmptyCell.spoken
+        let spokenPeople = row.people.isEmpty ? DSTableEmptyCell.spoken : CountFormat.people(row.people.count)
+        let spokenMeetings = row.meetingCount > 0 ? CountFormat.meetings(row.meetingCount) : DSTableEmptyCell.spoken
         let trimmedLastMet = lastMet.trimmingCharacters(in: .whitespacesAndNewlines)
-        let spokenLastMet = trimmedLastMet.isEmpty ? MeetTableEmptyCell.spoken : "last met " + trimmedLastMet
-        return MeetSpoken.label([row.company.displayName, spokenPeople, spokenMeetings, spokenLastMet])
+        let spokenLastMet = trimmedLastMet.isEmpty ? DSTableEmptyCell.spoken : "last met " + trimmedLastMet
+        return DSSpoken.label([row.company.displayName, spokenPeople, spokenMeetings, spokenLastMet])
     }
     let row: CompanyListRow
     let lastMet: String
@@ -389,107 +389,107 @@ struct MeetCompanyListRow: View {
     @FocusState private var focus: Bool
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MeetCompaniesMetrics.columnGap) {
-                MeetCompanyLogo(company: row.company, size: MeetCompaniesMetrics.listLogo)
-                Text(row.company.displayName).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+            HStack(spacing: DSCompaniesMetrics.columnGap) {
+                DSCompanyLogo(company: row.company, size: DSCompaniesMetrics.listLogo)
+                Text(row.company.displayName).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                     .lineLimit(1).truncationMode(.tail).frame(maxWidth: .infinity, alignment: .leading)
-                MeetCompanyPeopleStack(people: row.people).frame(width: MeetCompaniesMetrics.peopleColumn, alignment: .leading)
+                DSCompanyPeopleStack(people: row.people).frame(width: DSCompaniesMetrics.peopleColumn, alignment: .leading)
                 Group {
                     if row.meetingCount > 0 {
-                        Text("\(row.meetingCount)").meetText(.caption).monospacedDigit()
-                            .foregroundStyle(MeetColor.textSecondary.color)
+                        Text("\(row.meetingCount)").dsText(.caption).monospacedDigit()
+                            .foregroundStyle(DSColor.textSecondary.color)
                     } else {
-                        MeetTableEmptyCell()
+                        DSTableEmptyCell()
                     }
-                }.frame(width: MeetCompaniesMetrics.countColumn, alignment: .trailing)
+                }.frame(width: DSCompaniesMetrics.countColumn, alignment: .trailing)
                 Group {
                     if !lastMet.isEmpty {
-                        Text(lastMet).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color).lineLimit(1)
+                        Text(lastMet).dsText(.caption).foregroundStyle(DSColor.textSecondary.color).lineLimit(1)
                     } else {
-                        MeetTableEmptyCell()
+                        DSTableEmptyCell()
                     }
-                }.frame(width: MeetCompaniesMetrics.lastMetColumn, alignment: .trailing)
+                }.frame(width: DSCompaniesMetrics.lastMetColumn, alignment: .trailing)
                     .help(exactDate)
             }
-            .padding(.horizontal, MeetSpace.s150).frame(height: MeetSize.noteRow)
-            .background(hover ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.card))
-            .contentShape(RoundedRectangle(cornerRadius: MeetRadius.card))
-            .meetFocus(focus, radius: MeetRadius.card)
-            .padding(.horizontal, -MeetSpace.s150)
-        }.buttonStyle(.plain).meetHover($hover).focused($focus).focusEffectDisabled()
+            .padding(.horizontal, DSSpace.s150).frame(height: DSSize.noteRow)
+            .background(hover ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.card))
+            .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+            .dsFocus(focus, radius: DSRadius.card)
+            .padding(.horizontal, -DSSpace.s150)
+        }.buttonStyle(.plain).dsHover($hover).focused($focus).focusEffectDisabled()
             .accessibilityLabel(Self.spokenLabel(row: row, lastMet: lastMet))
-            .meetShellMeasurement("company-row")
+            .dsShellMeasurement("company-row")
     }
 }
 
 // MARK: - Company page
 
 /// Company page top bar: «Companies / logo Name», the More menu and the panel toggle.
-struct MeetCompanyTopBar: View {
+struct DSCompanyTopBar: View {
     let company: CompanyRecord
     var canDelete = false
     var collapsed = false
     var fullScreen = false
     var back: () -> Void = {}
     var delete: () -> Void = {}
-    @AppStorage(MeetNoteSidebarMetrics.storageKey) private var sidebarVisible = true
+    @AppStorage(DSNoteSidebarMetrics.storageKey) private var sidebarVisible = true
     @State private var hover = false
     @State private var moreOpen = false
     var body: some View {
-        MeetPageBar(id: "company-top-bar", collapsed: collapsed, fullScreen: fullScreen) {
-            HStack(spacing: MeetSpace.s025) {
+        DSPageBar(id: "company-top-bar", collapsed: collapsed, fullScreen: fullScreen) {
+            HStack(spacing: DSSpace.s025) {
                 Button(action: back) {
-                    HStack(spacing: MeetSpace.s075) {
-                        MeetLucideIcon(name: "building-2", size: MeetSize.iconSm).frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-                            .foregroundStyle(MeetColor.textSecondary.color)
-                        Text("Companies").meetText(.footnote).foregroundStyle((hover ? MeetColor.textPrimary : .textSecondary).color)
-                    }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
-                        .background(hover ? MeetColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                        .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
-                }.buttonStyle(.plain).meetHover($hover)
+                    HStack(spacing: DSSpace.s075) {
+                        DSLucideIcon(name: "building-2", size: DSSize.iconSm).frame(width: DSSize.iconMd, height: DSSize.iconMd)
+                            .foregroundStyle(DSColor.textSecondary.color)
+                        Text("Companies").dsText(.footnote).foregroundStyle((hover ? DSColor.textPrimary : .textSecondary).color)
+                    }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
+                        .background(hover ? DSColor.bgHover.color : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                        .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
+                }.buttonStyle(.plain).dsHover($hover)
                     .accessibilityLabel("Companies").accessibilityHint("Back to the list")
-                MeetIconView(icon: .chevronRight, size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
-                    .frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-                HStack(spacing: MeetSpace.s075) {
-                    MeetCompanyLogo(company: company, size: MeetCompaniesMetrics.smallLogo)
-                    Text(company.displayName).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color).lineLimit(1)
-                }.padding(.horizontal, MeetSpace.s075).frame(height: MeetDocumentMetrics.crumbHeight)
+                DSIconView(icon: .chevronRight, size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
+                    .frame(width: DSSize.iconMd, height: DSSize.iconMd)
+                HStack(spacing: DSSpace.s075) {
+                    DSCompanyLogo(company: company, size: DSCompaniesMetrics.smallLogo)
+                    Text(company.displayName).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color).lineLimit(1)
+                }.padding(.horizontal, DSSpace.s075).frame(height: DSDocumentMetrics.crumbHeight)
                     .accessibilityElement(children: .combine)
             }
         } trailing: {
-            MeetButton(variant: .ghost, size: .sm, icon: .actionMore, active: moreOpen) { moreOpen.toggle() }
+            DSButton(variant: .ghost, size: .sm, icon: .actionMore, active: moreOpen) { moreOpen.toggle() }
                 .accessibilityLabel("Company actions")
-                .meetGlassMenu(isPresented: $moreOpen, width: MeetGlassMenuMetrics.noteWidth, items: [
-                    MeetGlassMenuItem(id: "company-delete", title: canDelete ? "Delete company…" : "Delete company (move its people first)",
+                .dsGlassMenu(isPresented: $moreOpen, width: DSGlassMenuMetrics.noteWidth, items: [
+                    DSGlassMenuItem(id: "company-delete", title: canDelete ? "Delete company…" : "Delete company (move its people first)",
                                       icon: .trash2, enabled: canDelete, action: delete)
                 ], label: "Company actions")
-            MeetNoteSidebarToggle(visible: $sidebarVisible, subject: "details")
+            DSNoteSidebarToggle(visible: $sidebarVisible, subject: "details")
         }
     }
 }
 
 /// Company People card row: avatar 28, name 14 medium and role 13, the bare count on the right.
-struct MeetCompanyPersonRow: View {
+struct DSCompanyPersonRow: View {
     let row: CompanyPersonRow
     var action: () -> Void = {}
     @State private var hover = false
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MeetSpace.s125) {
-                MeetPersonAvatar(person: row.person, size: MeetCompaniesMetrics.personAvatar)
+            HStack(spacing: DSSpace.s125) {
+                DSPersonAvatar(person: row.person, size: DSCompaniesMetrics.personAvatar)
                 VStack(alignment: .leading, spacing: 0) {
-                    Text(row.person.displayName).meetText(.footnoteStrong).foregroundStyle(MeetColor.textPrimary.color)
+                    Text(row.person.displayName).dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                         .lineLimit(1).truncationMode(.tail)
                     if let role = row.person.role {
-                        Text(role).meetText(.caption).foregroundStyle(MeetColor.textSecondary.color).lineLimit(1).truncationMode(.tail)
+                        Text(role).dsText(.caption).foregroundStyle(DSColor.textSecondary.color).lineLimit(1).truncationMode(.tail)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-                Text(row.meetingCount > 0 ? "\(row.meetingCount)" : "").meetText(.caption).monospacedDigit()
-                    .foregroundStyle(MeetColor.textSecondary.color)
-            }.padding(.horizontal, MeetSpace.s150 + MeetSpace.s050).frame(height: MeetCompaniesMetrics.personRow)
-                .meetCardRow(hover).contentShape(Rectangle())
-        }.buttonStyle(.plain).meetHover($hover)
-            .accessibilityLabel(MeetSpoken.label([row.person.displayName, row.person.role, row.meetingCount > 0 ? MeetCount.meetings(row.meetingCount) : nil]))
-            .meetShellMeasurement("company-person-row")
+                Text(row.meetingCount > 0 ? "\(row.meetingCount)" : "").dsText(.caption).monospacedDigit()
+                    .foregroundStyle(DSColor.textSecondary.color)
+            }.padding(.horizontal, DSSpace.s150 + DSSpace.s050).frame(height: DSCompaniesMetrics.personRow)
+                .dsCardRow(hover).contentShape(Rectangle())
+        }.buttonStyle(.plain).dsHover($hover)
+            .accessibilityLabel(DSSpoken.label([row.person.displayName, row.person.role, row.meetingCount > 0 ? CountFormat.meetings(row.meetingCount) : nil]))
+            .dsShellMeasurement("company-person-row")
     }
 }

@@ -3,12 +3,12 @@ import SwiftUI
 import AppKit
 import GRDB
 import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NotesEditorTests: XCTestCase {
-    private var databases: [MeetDatabase] = []
-    private func retainedModel(database: MeetDatabase? = nil) throws -> NotesModel {
-        let db = try database ?? MeetDatabase(url: nil)
+    private var databases: [AppDatabase] = []
+    private func retainedModel(database: AppDatabase? = nil) throws -> NotesModel {
+        let db = try database ?? AppDatabase(url: nil)
         databases.append(db)
         return db.notesModel
     }
@@ -42,7 +42,7 @@ import MarkdownEngine
             (.bulletedList, "- hello"), (.numberedList, "1. hello"), (.quote, "> hello")
         ]
         for (action, expected) in cases {
-            let db = try MeetDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
+            let db = try AppDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
             let (window, editor) = try await mount(model, id: id, text: "hello")
             defer { window.close() }
             XCTAssertTrue(window.makeFirstResponder(editor))
@@ -106,7 +106,7 @@ import MarkdownEngine
         XCTAssertFalse(model.isDirty)
     }
     func testNativeUndoAndRedoSaveTextStorageRatherThanStaleBinding() async throws {
-        let db = try MeetDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
+        let db = try AppDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
         let (window, editor) = try await mount(model, id: id)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -145,7 +145,7 @@ import MarkdownEngine
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = try retainedModel(database: MeetDatabase(url: directory.appendingPathComponent("meet.sqlite"))), id = UUID()
+        let model = try retainedModel(database: AppDatabase(url: directory.appendingPathComponent("meet.sqlite"))), id = UUID()
         let text = String(repeating: "Meeting notes and decisions.\n", count: 370)
         XCTAssertGreaterThanOrEqual(text.utf8.count, 10_000)
         let (window, editor) = try await mount(model, id: id, text: text)
@@ -176,14 +176,14 @@ import MarkdownEngine
         editor.insertText(markdown, replacementRange: NSRange(location: 0, length: 0))
         XCTAssertEqual(editor.string, markdown)
         let headingFont = try XCTUnwrap(editor.textStorage?.attribute(.font, at: 3, effectiveRange: nil) as? NSFont)
-        XCTAssertEqual(headingFont.pointSize, MeetType.docH1.size, accuracy: 0.1)
+        XCTAssertEqual(headingFont.pointSize, DSType.docH1.size, accuracy: 0.1)
         let boldRange = (markdown as NSString).range(of: "Bold")
         let boldFont = try XCTUnwrap(editor.textStorage?.attribute(.font, at: boldRange.location, effectiveRange: nil) as? NSFont)
         XCTAssertTrue(NSFontManager.shared.traits(of: boldFont).contains(.boldFontMask))
         try model.closeEditor(); XCTAssertEqual(try model.body(for: id), markdown)
     }
     func testReturningToNotesLoadsSavedBodyBeforeCreatingNewEngine() async throws {
-        let db = try MeetDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
+        let db = try AppDatabase(url: nil), model = try retainedModel(database: db), id = UUID()
         let host = NSHostingView(rootView: AnyView(NotesTabContent(model: model, id: id)))
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 600),
                               styleMask: [.titled], backing: .buffered, defer: false)
@@ -258,7 +258,7 @@ import MarkdownEngine
     private func connectionHost(_ model: NotesModel, page: NotesPage,
                                 state: Binding<NotesEditorConnection>) -> (NSWindow, NSHostingView<NativeTextViewWrapper>, NotesEditorAttachment.AttachmentView) {
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(""),
-            configuration: MeetMarkdownTheme.configuration(), documentId: page.id.uuidString,
+            configuration: DSMarkdownTheme.configuration(), documentId: page.id.uuidString,
             isEditable: false, isFocused: .constant(false)))
         let attachment = NotesEditorAttachment.AttachmentView(model: model, owner: page.owner, id: page.id,
             document: page.document, state: state, generation: 0)
@@ -322,7 +322,7 @@ import MarkdownEngine
         XCTAssertTrue(model.isAttached(to: currentEditor, owner: currentOwner, id: currentID, document: currentPage.document))
     }
     func testConfigurationKeepsLiveMarkupAndEmptyPlaceholder() {
-        let config = MeetMarkdownTheme.configuration()
+        let config = DSMarkdownTheme.configuration()
         XCTAssertFalse(config.rawSourceMode)
         XCTAssertEqual(NotesEditorStyle.placeholder.string, "Write your notes…")
         XCTAssertEqual(NotesEmptyHints.hints.map(\.0), ["#", "-", "[ ]", "**", "`"])

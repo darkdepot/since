@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SummaryPromptSettingsTests: XCTestCase {
     private let id = UUID(uuidString: "ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB")!
@@ -8,7 +8,7 @@ import SwiftUI
     private let legacyPrompt = "Read the meeting «Встреча Quarry» (2026-10-28, id: ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB) through the Since MCP: open it with get_meeting and read the transcript with get_transcript. Then write a summary of the meeting in GitHub-flavored markdown, in the language of the meeting, and save it with save_summary for this meeting (title: «Встреча Quarry», date: 2026-10-28, id: ABCDEFAB-CDEF-ABCD-EFAB-CDEFABCDEFAB). Saving replaces any earlier summary of this meeting. If the Since MCP is not available, tell me instead of guessing."
 
     func testSummarySectionHasDocumentIcon() {
-        XCTAssertEqual(MeetSettingsSection.allCases.first { $0.rawValue == "Summary" }?.icon, .objectDocument)
+        XCTAssertEqual(DSSettingsSection.allCases.first { $0.rawValue == "Summary" }?.icon, .objectDocument)
     }
 
     func testDefaultThroughMeetingConsumerIsByteForByteLegacyPrompt() throws {
@@ -94,7 +94,7 @@ import SwiftUI
             let settings = settings(domain)
             let host = NSHostingView(rootView: SummarySettingsScreen(model: settings)
                 .padding(.top, 18).frame(width: 700)
-                .background(MeetColor.bgMain.color).environment(\.colorScheme, scheme))
+                .background(DSColor.bgMain.color).environment(\.colorScheme, scheme))
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             host.frame = CGRect(origin: .zero, size: host.fittingSize)
             host.layoutSubtreeIfNeeded()
@@ -183,14 +183,14 @@ import SwiftUI
     private func settings(_ defaults: UserDefaults? = nil) -> GeneralSettingsModel {
         GeneralSettingsModel(defaults: defaults ?? self.defaults(), login: FakeLoginController())
     }
-    private func model(_ settings: GeneralSettingsModel) throws -> MeetModel {
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(date), timeZone: .gmt, now: { self.date })
+    private func model(_ settings: GeneralSettingsModel) throws -> AppModel {
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(date), timeZone: .gmt, now: { self.date })
         model.configureTimeSettings(settings)
         model.configureSummarySettings(settings)
         return model
     }
     private func note(title: String = "Встреча Quarry") -> NoteFeedItem {
-        NoteFeedItem(recording: MeetNoteSummary(id: id, plaudID: "sample-recording", title: title, plaudTitle: title, manualTitle: nil,
+        NoteFeedItem(recording: NoteRow(id: id, plaudID: "sample-recording", title: title, plaudTitle: title, manualTitle: nil,
             start: "2026-10-28T23:30:00Z", durationSeconds: 600, transcriptStatus: .ready), meeting: nil)
     }
     private func textView(in view: NSView) -> NSTextView? {

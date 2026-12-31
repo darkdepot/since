@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Meet Companies data layer and MCP.
 @MainActor final class CompaniesTests: XCTestCase {
@@ -8,29 +8,29 @@ import GRDB
     private func context() -> ReconcileContext {
         .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: [])
     }
-    private func reconcile(_ db: MeetDatabase, _ events: [CalendarEvent]) async throws {
+    private func reconcile(_ db: AppDatabase, _ events: [CalendarEvent]) async throws {
         _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(context())
     }
-    nonisolated private func owner(_ db: MeetDatabase, _ email: String) throws {
+    nonisolated private func owner(_ db: AppDatabase, _ email: String) throws {
         try db.writer.write { try $0.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES (?)", arguments: [email]) }
     }
-    private func company(_ db: MeetDatabase, of email: String) throws -> CompanyRecord? {
+    private func company(_ db: AppDatabase, of email: String) throws -> CompanyRecord? {
         try db.person(email: email)?.companyID.flatMap { try db.company($0) }
     }
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, events: [CalendarEvent] = []) throws -> Rig {
+    private func rig(_ db: AppDatabase, events: [CalendarEvent] = []) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("co-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -46,7 +46,7 @@ import GRDB
 
     func testMigrationMovesCompanyTextAndTypesWithoutLosingText() throws {
         let queue = try DatabaseQueue()
-        try MeetDatabase.migrator.migrate(queue, upTo: "v13-lookup-indexes")
+        try AppDatabase.migrator.migrate(queue, upTo: "v13-lookup-indexes")
         try queue.write { db in
             try db.execute(sql: "INSERT INTO ownerEmails(email) VALUES ('robin@silverline.test')")
             var rows: [(String, String, String)] = (0..<22).map { ("p\($0)@silverline.test", "team", "Silverline Studio") }
@@ -55,20 +55,20 @@ import GRDB
                      ("x@silverline.test", "", "silverline studio")]
             for (email, type, company) in rows {
                 try db.execute(sql: "INSERT INTO people(id, email, type, company, createdAt, updatedAt) VALUES (?, ?, ?, ?, '', '')",
-                               arguments: [MeetDatabase.personID(for: email).uuidString, email, type, company])
+                               arguments: [AppDatabase.personID(for: email).uuidString, email, type, company])
             }
         }
-        try MeetDatabase.migrator.migrate(queue)
-        let db = try MeetDatabase(url: nil)
+        try AppDatabase.migrator.migrate(queue)
+        let db = try AppDatabase(url: nil)
         _ = db
         try queue.read { db in
             let columns = try db.columns(in: "people").map(\.name)
             XCTAssertFalse(columns.contains("type")); XCTAssertFalse(columns.contains("company"))
-            XCTAssertEqual(try MeetDatabase.allLabels(in: db).map(\.name), ["Team", "Client", "Partner", "Friend"])
-            let companies = try MeetDatabase.allCompanies(in: db)
+            XCTAssertEqual(try AppDatabase.allLabels(in: db).map(\.name), ["Team", "Client", "Partner", "Friend"])
+            let companies = try AppDatabase.allCompanies(in: db)
             let silverline = try XCTUnwrap(companies.first { $0.domains == ["silverline.test"] })
             XCTAssertEqual(silverline.name, "Silverline Studio", "the most frequent text names the domain company")
-            let people = try MeetDatabase.allPeople(in: db)
+            let people = try AppDatabase.allPeople(in: db)
             func record(_ email: String) -> PersonRecord { people.first { $0.email == email }! }
             XCTAssertEqual(record("p3@silverline.test").companyID, silverline.id); XCTAssertFalse(record("p3@silverline.test").companyManual)
             XCTAssertEqual(record("blank@silverline.test").companyID, silverline.id, "empty text follows the domain")
@@ -81,12 +81,12 @@ import GRDB
             XCTAssertNil(record("mitch@gmail.com").companyID)
             XCTAssertEqual(try XCTUnwrap(companies.first { $0.domains == ["trellis.example"] }).name, "", "an unnamed domain company")
             XCTAssertFalse(companies.contains { $0.domains.contains("gmail.com") }, "AE1: personal mail makes no company")
-            let team = MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "team")
+            let team = AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "team")
             XCTAssertEqual(record("p1@silverline.test").labelID, team)
-            XCTAssertEqual(record("mitch@gmail.com").labelID, MeetDatabase.uuidV5(namespace: MeetDatabase.labelNamespace, name: "personal"))
+            XCTAssertEqual(record("mitch@gmail.com").labelID, AppDatabase.uuidV5(namespace: AppDatabase.labelNamespace, name: "personal"))
             XCTAssertNil(record("vs@trellis.example").labelID)
         }
-        XCTAssertTrue(MeetDatabase.migrator.migrations.contains("v15-company-logos"))
+        XCTAssertTrue(AppDatabase.migrator.migrations.contains("v15-company-logos"))
     }
 
     func testPersonalDomainListHasTheRequiredMailboxes() {
@@ -108,7 +108,7 @@ import GRDB
     // MARK: Automatic linking
 
     func testWorkDomainCreatesAndJoinsCompanyPersonalMailDoesNot() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("m", now.addingTimeInterval(-3600), participants: [
             person("a@silverline.test", "Ana"), person("e@silverline.test", "Ellen"), person("vs@trellis.example"), person("will@gmail.com", "Victor")])])
         let silverline = try XCTUnwrap(company(db, of: "a@silverline.test"))
@@ -125,7 +125,7 @@ import GRDB
     }
 
     func testManualChoiceAndRemovalSurviveReconcile() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let events = [peopleEvent("m", now.addingTimeInterval(-3600), participants: [person("vs@trellis.example"), person("will@gmail.com")])]
         try await reconcile(db, events)
         let trellis = try XCTUnwrap(company(db, of: "vs@trellis.example"))
@@ -141,7 +141,7 @@ import GRDB
     }
 
     func testRemovingADomainKeepsPeopleAndNamesakesAreAmbiguous() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("m", now.addingTimeInterval(-3600), participants: [person("vs@trellis.example")])])
         let trellis = try XCTUnwrap(company(db, of: "vs@trellis.example"))
         try db.updateCompany(trellis.id, CompanyChanges(name: "Trellis", removeDomains: ["trellis.example"]))
@@ -163,7 +163,7 @@ import GRDB
     }
 
     func testOwnersSecondAddressAsGuestLeavesNoCompany() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let early = peopleEvent("early", now.addingTimeInterval(-3 * 86_400), participants: [person("robin@second.dev"), person("vs@trellis.example")], owner: [])
         try await reconcile(db, [early])
         XCTAssertNotNil(try company(db, of: "robin@second.dev"), "a guest with a work domain first gets a company")
@@ -175,7 +175,7 @@ import GRDB
     }
 
     func testMeetingCountsEachMeetingOnceAndMergeMovesEverything() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin@silverline.test")
         try await reconcile(db, [
             peopleEvent("internal", now.addingTimeInterval(-7200), participants: [person("a@silverline.test"), person("b@silverline.test"), person("c@silverline.test")]),
@@ -202,7 +202,7 @@ import GRDB
     }
 
     func testLabelsDeleteClearsPeopleAndNamesAreUnique() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let label = try db.createLabel(name: "Investor", icon: "star", color: "yellow")
         XCTAssertThrowsError(try db.createLabel(name: "investor")) { XCTAssertEqual(($0 as? CompanyError)?.code, "label_taken") }
         XCTAssertThrowsError(try db.createLabel(name: "Bad", icon: "no-such-icon")) { XCTAssertEqual(($0 as? CompanyError)?.code, "invalid_request") }
@@ -218,7 +218,7 @@ import GRDB
     // MARK: App store (DatabaseCompaniesStore)
 
     func testDatabaseStoreCountsOnlyWhileListedAndFollowsAgentWrites() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin@silverline.test")
         try await reconcile(db, [peopleEvent("m", now.addingTimeInterval(-3600), participants: [person("a@silverline.test", "Ana"), person("vs@trellis.example", "Victor")])])
         func wait(_ condition: () -> Bool) async throws {
@@ -258,7 +258,7 @@ import GRDB
     // MARK: MCP
 
     func testMeetingAnswerCarriesEachCompanyOnce() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("daily", now.addingTimeInterval(-3600), title: "Утренняя планёрка", participants: [
             person("natalie@silverline.test", "Натали"), person("ellen@silverline.test", "Эллен"), person("emma@silverline.test", "Эмма")])])
         let silverline = try XCTUnwrap(company(db, of: "ellen@silverline.test"))
@@ -279,14 +279,14 @@ import GRDB
     }
 
     func testCompanyToolsReadWriteMergeDeleteAndLabels() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin@silverline.test")
         try await reconcile(db, [
             peopleEvent("brightmark", now.addingTimeInterval(-7200), title: "Созвон: Brightmark <> SL", participants: [person("toby@silverline.test", "Toby"), person("vs@trellis.example")]),
             peopleEvent("io", now.addingTimeInterval(-3600), participants: [person("kim@trellis.test", "Kim")])
         ])
         let rig = try rig(db); defer { rig.stop() }
-        let tools = Set(MeetMCPServer.tools.compactMap { $0["name"] as? String })
+        let tools = Set(MCPServer.tools.compactMap { $0["name"] as? String })
         XCTAssertTrue(tools.isSuperset(of: ["list_companies", "get_company", "save_company", "merge_companies", "delete_company", "list_labels"]))
         for name in ["save_company", "merge_companies", "delete_company"] { XCTAssertTrue(AgentChannel.isWrite(["operation": name]), name) }
 
@@ -333,7 +333,7 @@ import GRDB
         XCTAssertEqual((byCompany["people"] as? [[String: Any]])?.count, 3, "query matches the linked company name")
     }
     /// A namesake as older data may hold one: written directly, past the uniqueness check.
-    nonisolated private func insertNamesake(_ db: MeetDatabase, _ name: String) throws {
+    nonisolated private func insertNamesake(_ db: AppDatabase, _ name: String) throws {
         try db.writer.write { try $0.execute(sql: "INSERT INTO companies(id, name, auto, createdAt, updatedAt) VALUES (?, ?, 0, '2026-11-01T00:00:00.000Z', '2026-11-01T00:00:00.000Z')",
                                              arguments: [UUID().uuidString, name]) }
     }

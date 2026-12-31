@@ -6,14 +6,14 @@ public enum AgentChannel {
     /// 2: save_promise (Meet Promises). 3: companies and labels (Meet Companies). 4: save_promise_comment.
     /// 5: editable promise statuses. 6: Meet Spaces (save_space, update_meeting space, save_person space).
     public static let version = 6
-    public static let directory = MeetApplication.dataDirectory
+    public static let directory = AppIdentity.dataDirectory
     public static var pingResponse: [String: Any] {
-        ["ok": true, "protocol": version, "migration": MeetDatabase.latestMigration]
+        ["ok": true, "protocol": version, "migration": AppDatabase.latestMigration]
     }
     static func isCurrent(_ response: [String: Any]) -> Bool {
         guard let protocolNumber = response["protocol"] as? NSNumber,
               CFGetTypeID(protocolNumber) != CFBooleanGetTypeID() else { return false }
-        return protocolNumber.doubleValue == Double(version) && response["migration"] as? String == MeetDatabase.latestMigration
+        return protocolNumber.doubleValue == Double(version) && response["migration"] as? String == AppDatabase.latestMigration
     }
     static func isWrite(_ request: [String: Any]) -> Bool {
         ["append_notes", "set_summary", "update_meeting", "save_link", "delete_link", "save_document",
@@ -23,13 +23,13 @@ public enum AgentChannel {
         let channel = error as? AgentChannelError
         let code = (error as? CardUpdateError)?.code ?? (error as? DocumentError)?.code ?? (error as? DocumentEditError)?.code
             ?? (error as? PersonError)?.code ?? (error as? PromiseError)?.code ?? (error as? PromiseCommentError)?.code ?? (error as? CompanyError)?.code ?? (error as? SpaceError)?.code
-            ?? (error as? NoteLinkError)?.code ?? (error as? MeetReadError)?.code
+            ?? (error as? NoteLinkError)?.code ?? (error as? CardReadError)?.code
             ?? channel?.code ?? "request_failed"
         var result: [String: Any] = ["ok": false, "code": code, "message": error.localizedDescription]
         // The app's refusal details (space, companyId, candidates, id…) reach the agent unchanged.
         for (key, value) in channel?.details ?? [:] where result[key] == nil { result[key] = value }
         if case .exists(let id)? = error as? NoteLinkError { result["id"] = id.uuidString }
-        if case .ambiguous(let cards)? = error as? MeetReadError {
+        if case .ambiguous(let cards)? = error as? CardReadError {
             result["candidates"] = cards.map { ["id": $0.id.uuidString, "title": $0.title, "date": $0.meeting?.start ?? $0.start] as [String: Any] }
         }
         if case .ambiguous(let documents)? = error as? DocumentError {
@@ -71,9 +71,9 @@ public struct AgentChannelError: LocalizedError {
     public var errorDescription: String? { message }
     public init(code: String, message: String) { self.code = code; self.message = message }
     /// The app the helper belongs to is closed: "Open Since." or "Open Since Dev.".
-    static func closed(_ app: String = MeetApplication.displayName) -> Self { Self(code: "open_since", message: "\(app) is not running. Open \(app) and try again: writes and upcoming meetings need it.") }
+    static func closed(_ app: String = AppIdentity.displayName) -> Self { Self(code: "open_since", message: "\(app) is not running. Open \(app) and try again: writes and upcoming meetings need it.") }
     /// The app is launching and its channel is not serving yet. Retrying soon works.
-    static func starting(_ app: String = MeetApplication.displayName) -> Self { Self(code: "since_starting", message: "\(app) is starting. Retry in a few seconds; nothing was written.") }
+    static func starting(_ app: String = AppIdentity.displayName) -> Self { Self(code: "since_starting", message: "\(app) is starting. Retry in a few seconds; nothing was written.") }
     /// The app runs, but its channel failed to start (the owner sees why in Settings › General).
     static func unavailable(_ app: String, reason: String) -> Self {
         let reason = reason.isEmpty ? "agent.sock could not be created." : reason.hasSuffix(".") ? reason : reason + "."
@@ -329,7 +329,7 @@ public struct AgentSocketClient {
         self.directory = directory; self.expectedFileUID = expectedFileUID; self.expectedPeerUID = expectedPeerUID; self.responseTimeoutSeconds = responseTimeoutSeconds
     }
     /// The app this helper talks to ("Since" or "Since Dev"), named in "Open …".
-    var appName: String { MeetApplication.displayName(forDataDirectory: directory) }
+    var appName: String { AppIdentity.displayName(forDataDirectory: directory) }
     public func request(_ request: [String: Any]) throws -> [String: Any] {
         // Measured before connecting: the app refuses a frame over the limit by closing
         // the connection, which would read as outcome_unknown although nothing was written.
@@ -455,7 +455,7 @@ public struct AgentSocketClient {
               let created = response["created"] as? NSNumber, CFGetTypeID(created) == CFBooleanGetTypeID(),
               id == nil || !created.boolValue else { throw AgentChannelError.unknownWriteOutcome(for: "save_person") }
         if let email = response["email"] as? String {
-            guard MeetDatabase.personID(for: email) == saved else { throw AgentChannelError.unknownWriteOutcome(for: "save_person") }
+            guard AppDatabase.personID(for: email) == saved else { throw AgentChannelError.unknownWriteOutcome(for: "save_person") }
         } else {
             // A named speaker has no public email. Correlate the update by its requested ID.
             guard response["email"] == nil, id == saved, let name = response["name"] as? String, !name.isEmpty
@@ -498,7 +498,7 @@ public struct AgentSocketClient {
     /// `args` are save_document tool arguments, already validated by `DocumentSave`.
     public func saveDocument(_ args: [String: Any]) throws -> [String: Any] {
         let id = (args["id"] as? String).flatMap(UUID.init(uuidString:))
-        let requestedAt = MeetDatabase.timestamp(Date())
+        let requestedAt = AppDatabase.timestamp(Date())
         var intent = args.filter { DocumentSave.fields.contains($0.key) }
         intent["operation"] = "save_document"
         let response: [String: Any]
@@ -521,7 +521,7 @@ public struct AgentSocketClient {
             throw AgentChannelError(code: "version_mismatch", message: "Update Since and its helper: their protocol or database versions differ. Restart the helper after updating Since.")
         }
         var intent = intent
-        intent["protocol"] = AgentChannel.version; intent["migration"] = MeetDatabase.latestMigration
+        intent["protocol"] = AgentChannel.version; intent["migration"] = AppDatabase.latestMigration
         return try request(intent)
     }
 }

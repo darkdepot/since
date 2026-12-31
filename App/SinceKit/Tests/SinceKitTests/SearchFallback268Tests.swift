@@ -1,7 +1,7 @@
 import XCTest
 import AppKit
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchFallback268Tests: XCTestCase {
     func testOddMarkdownKeepsEveryVisibleCharacterInSnippetAndSummaryAX() throws {
@@ -31,16 +31,16 @@ import SwiftUI
             parsed.append(source)
             return SearchText(source).displayPlainText.text
         }
-        let first = MeetTranscriptText(text: "**First**", accessibility: cache)
+        let first = DSTranscriptText(text: "**First**", accessibility: cache)
         _ = TranscriptScreenContent(text: "**First**", utterances: nil)
         XCTAssertTrue(parsed.isEmpty, "Fallback initialization must not parse AX text")
         XCTAssertEqual(first.accessibilityText, "First")
         for _ in 0..<10 {
-            let rebuilt = MeetTranscriptText(text: "**First**", accessibility: cache)
+            let rebuilt = DSTranscriptText(text: "**First**", accessibility: cache)
             XCTAssertEqual(rebuilt.accessibilityText, "First")
         }
         XCTAssertEqual(parsed, ["**First**"])
-        XCTAssertEqual(MeetTranscriptText(text: "# Second", accessibility: cache).accessibilityText, "Second")
+        XCTAssertEqual(DSTranscriptText(text: "# Second", accessibility: cache).accessibilityText, "Second")
         XCTAssertEqual(parsed, ["**First**", "# Second"])
     }
 
@@ -48,17 +48,17 @@ import SwiftUI
         var originalParses = 0, rebuiltParses = 0
         let firstCache = TranscriptAccessibilityText { text in originalParses += 1; return text }
         let rebuiltCache = TranscriptAccessibilityText { text in rebuiltParses += 1; return text }
-        let host = NSHostingView(rootView: MeetTranscriptText(text: "First", accessibility: firstCache))
+        let host = NSHostingView(rootView: DSTranscriptText(text: "First", accessibility: firstCache))
         host.frame = NSRect(x: 0, y: 0, width: 300, height: 100)
         _ = host.fittingSize
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(originalParses, 1)
-        host.rootView = MeetTranscriptText(text: "First", accessibility: rebuiltCache)
+        host.rootView = DSTranscriptText(text: "First", accessibility: rebuiltCache)
         _ = host.fittingSize
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(originalParses, 1)
         XCTAssertEqual(rebuiltParses, 0, "SwiftUI must keep the installed cache across parent rebuilds")
-        host.rootView = MeetTranscriptText(text: "Second", accessibility: rebuiltCache)
+        host.rootView = DSTranscriptText(text: "Second", accessibility: rebuiltCache)
         _ = host.fittingSize
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(originalParses, 2)

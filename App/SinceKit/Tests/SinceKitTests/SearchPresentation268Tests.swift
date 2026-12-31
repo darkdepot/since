@@ -3,11 +3,11 @@ import SwiftUI
 import AppKit
 import GRDB
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchPresentation268Tests: XCTestCase {
     func testAppSearchCleansMarkdownAndUsesHomeCardWithoutChangingEitherMCPResponseOrSchema() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let recording = try XCTUnwrap(db.save(recording: syntheticRecord("presentation", "2026-11-05T23:59:00Z", title: "Plaud title"),
             transcript: "**Speaker 2** · 48:14\n# Fees\n- Read [card fees](https://example.com) and `pricing` with __care__"))
         let date = recording.date
@@ -41,9 +41,9 @@ import Combine
     }
 
     func testActiveSearchRefreshesCalendarManualTitleAndProfileWithoutQueryEdit() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let recording = try XCTUnwrap(db.save(recording: syntheticRecord("live-presentation", "2026-11-05T23:59:00Z", title: "Plaud title"), transcript: "needle"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "needle"
         await wait(model) { $0.first?.title.text == "Plaud title" }
         let event = CalendarEvent(calendarItemExternalID: "live", calendarID: "calendar", title: "Calendar title",
@@ -60,7 +60,7 @@ import Combine
     }
 
     func testCalendarTitleHighlightsUseTheSameUnicodePrefixRulesAsFTS() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let recording = try XCTUnwrap(db.save(recording: syntheticRecord("title-highlights", "2026-11-05T23:59:00Z", title: "Café встречи"), transcript: "needle"))
         let event = CalendarEvent(calendarItemExternalID: "title-highlights", calendarID: "calendar", title: "Planning: Café встречи",
                                   start: recording.date, end: recording.date.addingTimeInterval(3600), attendees: [])
@@ -73,14 +73,14 @@ import Combine
     }
 
     func testNotesNativeEditorHasAnAccessibleName() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: UUID(), text: "hello")
         defer { window.close() }
         XCTAssertEqual(editor.accessibilityLabel(), "Notes")
         XCTAssertEqual(editor.string, "hello")
     }
 
-    private func appResult(_ db: MeetDatabase, query: String) async throws -> NoteSearchResult {
+    private func appResult(_ db: AppDatabase, query: String) async throws -> NoteSearchResult {
         let delivered = expectation(description: "app presentation")
         var values: [NoteSearchResult] = []
         let observation = db.observeSearch(query, onError: { XCTFail("\($0)") }, onChange: { values = $0; delivered.fulfill() })
@@ -88,7 +88,7 @@ import Combine
         observation.cancel()
         return try XCTUnwrap(values.first)
     }
-    private func wait(_ model: MeetModel, _ predicate: @escaping ([NoteSearchResult]) -> Bool) async {
+    private func wait(_ model: AppModel, _ predicate: @escaping ([NoteSearchResult]) -> Bool) async {
         let delivered = observedExpectation("updated presentation") { predicate(model.searchResults) }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertTrue(predicate(model.searchResults))

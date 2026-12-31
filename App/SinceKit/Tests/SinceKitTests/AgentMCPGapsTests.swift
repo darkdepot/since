@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// MCP gaps after the agent audit: company outcomes, due/company/sort filters,
 /// promise links, meeting promises, error codes, title references, hints, instructions.
@@ -8,18 +8,18 @@ import GRDB
     private let now = calendarDate("2026-11-21T12:00:00Z")
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase, events: [CalendarEvent] = []) throws -> Rig {
+    private func rig(_ db: AppDatabase, events: [CalendarEvent] = []) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(events),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gp-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot"),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Dot"),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -34,11 +34,11 @@ import GRDB
         do { _ = try await body(); XCTFail("Expected \(code)", file: file, line: line) }
         catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, code, error.localizedDescription, file: file, line: line) }
     }
-    private func reconcile(_ db: MeetDatabase, _ events: [CalendarEvent]) async throws {
+    private func reconcile(_ db: AppDatabase, _ events: [CalendarEvent]) async throws {
         _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(
             .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: []))
     }
-    nonisolated private func owner(_ db: MeetDatabase, _ email: String) throws {
+    nonisolated private func owner(_ db: AppDatabase, _ email: String) throws {
         try db.writer.write { try $0.execute(sql: "INSERT INTO ownerEmails(email) VALUES (?)", arguments: [email]) }
     }
     /// Pages through a list tool and returns one string field of every row.
@@ -64,7 +64,7 @@ import GRDB
         }
         XCTAssertTrue(AgentChannelError.unknownWriteOutcome(for: "save_company").message.contains("list_companies"))
         // A response lost after sending (timeout) is a transport failure, not a malformed reply.
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("gl-" + UUID().uuidString.prefix(8))
@@ -89,7 +89,7 @@ import GRDB
     // MARK: 2. list_promises due filters
 
     func testListPromisesDueFilters() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         for (title, due, status) in [("Past open", "2026-11-18", PromiseStatus.todo), ("Yesterday", "2026-11-20", .new), ("Today", "2026-11-21", .new),
                                      ("Next week", "2026-11-28", .new), ("Past done", "2026-11-10", .done), ("Undated", "", .new)] {
             _ = try db.createPromise(PromiseDraft(title: title, status: status, direction: .owe, personName: "Лора", dueDate: due))
@@ -121,7 +121,7 @@ import GRDB
     // MARK: 3. list_meetings(company)
 
     func testListMeetingsByCompanyCountsLikeGetCompanyAndPagesWithCursor() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try owner(db, "robin@silverline.test")
         let day: TimeInterval = 86_400
         try await reconcile(db, [
@@ -167,7 +167,7 @@ import GRDB
     // MARK: 4, 5, 8. promise links, meeting promises, title references
 
     func testRemoveLinksMeetingPromisesAndTitleReferences() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let (first, _) = try PromisesTests.recordings(db)
         let rig = try rig(db); defer { rig.stop() }
         let created = try await call(rig, "save_promise", ["title": "Отправить таблицу ремонта", "direction": "owed", "personName": "Кевин",
@@ -222,7 +222,7 @@ import GRDB
     // MARK: 7. meeting and link error codes
 
     func testMeetingReadErrorsAndLinkErrorsHaveCodes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         _ = try XCTUnwrap(db.save(recording: PlaudRecording(id: "twin-1", name: "Weekly", start: now.addingTimeInterval(-7200), duration: 60), transcript: "a"))
         _ = try XCTUnwrap(db.save(recording: PlaudRecording(id: "twin-2", name: "Weekly", start: now.addingTimeInterval(-3600), duration: 60), transcript: "b"))
         let rig = try rig(db); defer { rig.stop() }
@@ -242,7 +242,7 @@ import GRDB
     // MARK: 9, 10. descriptions, hints, instructions
 
     func testDescriptionsLeadWithTheRuleAndHintsAreSet() {
-        let tools = Dictionary(uniqueKeysWithValues: MeetMCPServer.tools.map { ($0["name"] as! String, $0) })
+        let tools = Dictionary(uniqueKeysWithValues: MCPServer.tools.map { ($0["name"] as! String, $0) })
         XCTAssertEqual(tools.count, 30)
         func lead(_ name: String) -> String {
             String(String.UnicodeScalarView((tools[name]?["description"] as? String ?? "").unicodeScalars.prefix(512)))
@@ -273,7 +273,7 @@ import GRDB
     }
 
     func testInstructionsKeepThreeHundredScalarsSpareAndNameCompanyTools() {
-        let instructions = MeetMCPServer.instructions
+        let instructions = MCPServer.instructions
         XCTAssertLessThanOrEqual(instructions.unicodeScalars.count, 4096 - 300)
         for text in ["list_companies", "get_company", "list_meetings(company)", "overdue", "dueBefore", "removeLinks", "meeting_not_found"] {
             XCTAssertTrue(instructions.contains(text), text)

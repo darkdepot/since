@@ -1,6 +1,6 @@
 import Foundation
 import Observation
-import WhisprMeetings
+import SinceMeetings
 
 /// A single page owns its listener. Switching rows cancels just this page's range.
 @MainActor @Observable final class RecordingPlayback {

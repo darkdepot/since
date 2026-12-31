@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprCore
+import SinceCore
 
 /// One remote voice the owner named, in the visible run of a real meeting.
 package struct SignedVoice: Sendable {

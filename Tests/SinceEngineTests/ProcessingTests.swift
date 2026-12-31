@@ -3,9 +3,9 @@ import CryptoKit
 import Foundation
 import GRDB
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 /// A synthetic WAV containing a distinct sample at each position modulo 997.
 private func fixture(_ root: URL, seconds: Int = 2) throws -> URL {

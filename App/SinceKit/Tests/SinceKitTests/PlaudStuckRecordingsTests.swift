@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// Recordings that stayed "processing" forever, and the sync that kept failing with
 /// "Plaud stopped responding". Synthetic fixtures match the @plaud-ai/mcp 0.3.14 reply shapes:
@@ -25,7 +25,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
     func testRecordingsPlaudNeverTranscribedEndAsNoTranscript() async throws {
         let notTranscribed = try reply("plaud-no-transcript")
         let transport = StubTransport(try [listReply("plaud-untranscribed-list")] + Array(repeating: notTranscribed, count: 4))
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
         _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00"))
         let notes = try store.noteSummaries()
@@ -42,7 +42,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
     func testEmptyTranscriptRightAfterTheRecordingStaysProcessing() async throws {
         // 14 s recording, Plaud answers [] an hour later: it may still be transcribing.
         let transport = StubTransport(try [list([("of_fresh", "2026-11-22T08:00:00", 14_000)]), reply("plaud-no-transcript")])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
         _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00"))
         XCTAssertEqual(try store.noteSummaries().map(\.transcriptStatus), [.processing])
@@ -50,7 +50,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
     }
 
     func testNoTranscriptIsCheckedAgainOnlyOnTheDailyFullScan() async throws {
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let start = try date("2026-10-04T09:00:00.000")
         let recording = try PlaudRecording(id: "of_synthetic_short_2", name: "Synthetic Short 2", start: start, duration: 180)
         try store.save(recording: recording, transcript: nil, empty: .notTranscribed)
@@ -74,7 +74,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
     /// Meet Dev's failing sync: the full scan refreshed a recent note whose recording was
     /// deleted in Plaud; the 404 became "Plaud stopped responding" and failed every sync.
     func testRecordingDeletedInPlaudKeepsItsNoteAndDoesNotFailTheSync() async throws {
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let now = try date("2026-11-22T09:00:00")
         let gone = try PlaudRecording(id: "f_gone", name: "Deleted in Plaud", start: now.addingTimeInterval(-2 * 86_400), duration: 1_600)
         try store.save(recording: gone, transcript: "**Speaker 1** · 00:00\nKept text.\n")
@@ -105,7 +105,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
         let transport = StubTransport(try [
             list([("f_broken", "2026-11-22T06:00:00", 60_000), ("f_fine", "2026-11-22T05:00:00", 60_000)]),
             toolResult("Failed to get transcript: Error: API error: 500 ", isError: true), text("Fine.")])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: store)
         _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00"))
         let status = Dictionary(uniqueKeysWithValues: try store.noteSummaries().map { ($0.plaudID, $0.transcriptStatus) })
@@ -119,7 +119,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
     func testSignInFailureOnARecordingStillFailsTheSync() async throws {
         let transport = StubTransport(try [list([("f_one", "2026-11-22T06:00:00", 60_000)]),
                                            toolResult("Failed to get transcript: Not authenticated", isError: true)])
-        let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: try MeetDatabase(url: nil))
+        let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: try AppDatabase(url: nil))
         do { _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00")); XCTFail("Expected an error") }
         // The list call signed in first, so Meet reads it as an expired sign-in.
         catch { XCTAssertEqual(error as? PlaudError, .authenticationExpired) }
@@ -130,7 +130,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
         let source = SlowSource(records: [
             try PlaudRecording(id: "slow", name: "Slow", start: now.addingTimeInterval(-3_600), duration: 60),
             try PlaudRecording(id: "fast", name: "Fast", start: now.addingTimeInterval(-7_200), duration: 60)], slowID: "slow")
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: source, database: store, recordingTimeout: 0.2)
         let started = Date()
         _ = try await importer.sync(policy: fullScan, now: now)
@@ -154,7 +154,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
             let cursor = page + 1 < pages ? "\"c\(page + 1)\"" : "null"
             replies.append(try toolResult(#"{"total":\#(total),"offset":\#(page * perPage),"limit":500,"next_cursor":\#(cursor),"segments":["# + rows.joined(separator: ",") + "]}"))
         }
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: MCPPlaudSource(transport: StubTransport(replies)), database: store)
         _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00"))
         let note = try XCTUnwrap(try store.notes().first)

@@ -1,6 +1,6 @@
 import Foundation
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class ItemSyncMergeTests: XCTestCase {
 

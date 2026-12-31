@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteCopyTests: XCTestCase {
     func testEachTabReturnsOriginalTextAndUnavailableTabsNeverWrite() throws {
@@ -37,7 +37,7 @@ import Combine
     }
 
     func testNotesCopyReadsUnsavedNativeTextAndPublishesWhitespaceAvailabilityChanges() throws {
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let notes = NotesModel(database: db, now: Date.init, schedule: { _, _ in {} })
         try notes.setBody("Saved body", for: id)
         let editor = NSTextView()
@@ -70,7 +70,7 @@ import Combine
     }
 
     func testNotesCopyPayloadKeepsWhitespaceRuleWhileButtonStaysEnabled() throws {
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let notes = NotesModel(database: db, now: Date.init, schedule: { _, _ in {} })
         let editor = NSTextView()
         try notes.mountTestEditor(editor, to: id)
@@ -114,10 +114,10 @@ import Combine
     func testTopBarCopyFollowsMoreAndUsesMeetButtonTokensOnEveryTab() throws {
         for tab in NoteTab.allCases {
             var frames: [String: CGRect] = [:]
-            let view = MeetWindowTopBar(back: {}, copyTranscript: .init(transcript: .processing),
+            let view = DSWindowTopBar(back: {}, copyTranscript: .init(transcript: .processing),
                 copy: NoteCopy(noteID: UUID(), tab: tab))
-                .frame(width: 960).environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .frame(width: 960).environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -129,16 +129,16 @@ import Combine
             XCTAssertGreaterThan(copy.minX, more.maxX)
             XCTAssertEqual(copy.maxX, 948)
         }
-        let normal = MeetButtonStyle(variant: .secondary, size: .sm).colors(.normal)
+        let normal = DSButtonStyle(variant: .secondary, size: .sm).colors(.normal)
         XCTAssertEqual(normal.bg, .bgHover)
         XCTAssertEqual(normal.border, .borderStrong)
-        XCTAssertEqual(MeetSize.iconMd, 16)
-        XCTAssertEqual(MeetType.footnoteStrong.size, 14)
-        XCTAssertEqual(MeetBorder.hairline, 0.5)
+        XCTAssertEqual(DSSize.iconMd, 16)
+        XCTAssertEqual(DSType.footnoteStrong.size, 14)
+        XCTAssertEqual(DSBorder.hairline, 0.5)
     }
 
     func testEmptyNotesRenderEnabledAndOtherEmptyTabsRenderDisabled() throws {
-        let db = try MeetDatabase(url: nil), id = UUID(), notes = db.notesModel
+        let db = try AppDatabase(url: nil), id = UUID(), notes = db.notesModel
         try notes.mountPage(owner: UUID(), id: id)
         let summary = NoteSummary(id: id, body: "# Summary", writtenAt: "2026-11-13T12:00:00.000Z")
         // The Promises tab has no Copy payload (always disabled).
@@ -171,12 +171,12 @@ import Combine
     }
 
     func testMountedNotesButtonStaysEnabledForUnsavedWhitespaceEdits() async throws {
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let notes = NotesModel(database: db, now: Date.init, schedule: { _, _ in {} })
         let editor = NSTextView()
         try notes.mountTestEditor(editor, to: id)
         let host = NSHostingView(rootView: NoteCopyButton(copy: NoteCopy(noteID: id, tab: .notes, notes: notes))
-            .environment(\.colorScheme, .dark).frame(width: 200, height: 60).background(MeetColor.bgMain.color))
+            .environment(\.colorScheme, .dark).frame(width: 200, height: 60).background(DSColor.bgMain.color))
         host.appearance = NSAppearance(named: .darkAqua)
         host.frame = CGRect(x: 0, y: 0, width: 200, height: 60)
         func capture() async throws -> NSBitmapImageRep {
@@ -201,7 +201,7 @@ import Combine
 
     private func bitmap<V: View>(_ view: V) throws -> NSBitmapImageRep {
         NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: view.environment(\.colorScheme, .dark)
-            .frame(width: 200, height: 60).background(MeetColor.bgMain.color)).cgImage))
+            .frame(width: 200, height: 60).background(DSColor.bgMain.color)).cgImage))
     }
     private func differences(_ a: NSBitmapImageRep, _ b: NSBitmapImageRep) -> Int {
         XCTAssertEqual(a.pixelsWide, b.pixelsWide)

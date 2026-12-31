@@ -2,21 +2,21 @@ import XCTest
 import SwiftUI
 import AppKit
 import PDFKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MeetingTerminologyTests: XCTestCase {
     func testSearchUsesMeetingWordingForPlaceholderCountsAndEmptyResult() throws {
-        let input = try visibleText(MeetSearchInput(query: .constant(""), clear: {})
-            .environment(\.meetNativeControls, false).frame(width: 640))
+        let input = try visibleText(DSSearchInput(query: .constant(""), clear: {})
+            .environment(\.dsNativeControls, false).frame(width: 640))
         XCTAssertTrue(input.contains("Search meetings and transcripts"), input)
         XCTAssertFalse(input.contains("Search notes"))
 
-        let one = try visibleText(MeetSearchCount(count: 1).frame(width: 640))
+        let one = try visibleText(DSSearchCount(count: 1).frame(width: 640))
         XCTAssertTrue(one.contains("1 meeting") && !one.contains("note"), one)
-        let three = try visibleText(MeetSearchCount(count: 3).frame(width: 640))
+        let three = try visibleText(DSSearchCount(count: 3).frame(width: 640))
         XCTAssertTrue(three.contains("3 meetings") && !three.contains("note"), three)
 
-        let empty = try visibleText(MeetSearchNoResults(query: "beacon").frame(width: 640))
+        let empty = try visibleText(DSSearchNoResults(query: "beacon").frame(width: 640))
         XCTAssertTrue(empty.contains("No meetings match “beacon”"), empty)
         XCTAssertFalse(empty.contains("No notes match"))
     }
@@ -26,15 +26,15 @@ import PDFKit
         let meetingSummary = try visibleText(SummaryEmptyState(prompt: "prompt").frame(width: 640))
         XCTAssertTrue(meetingSummary.contains(expected) && !meetingSummary.contains("this note"), meetingSummary)
 
-        let card = MeetingCard(recording: MeetNoteSummary(id: UUID(), plaudID: "p-1", title: "Weekly Sync", plaudTitle: "Weekly Sync",
+        let card = MeetingCard(recording: NoteRow(id: UUID(), plaudID: "p-1", title: "Weekly Sync", plaudTitle: "Weekly Sync",
             manualTitle: nil, start: "2026-11-20T10:00:00Z", durationSeconds: 900, transcriptStatus: .ready), meeting: nil)
         let inbox = try visibleText(InboxCardPane(spaces: SpacesPreview.model(people: SpacesPreview.peopleModel()),
             card: card, moveOpen: .constant(false), openMeeting: { _ in }, scrolls: false).frame(width: 700))
         XCTAssertTrue(inbox.contains(expected) && !inbox.contains("this note"), inbox)
 
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let start = calendarDate("2026-11-20T10:00:00Z")
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start), timeZone: .gmt)
         var saved = 0
         for (count, label) in [(0, "0 recordings"), (1, "1 recording"), (3, "3 recordings")] {
             while saved < count {
@@ -50,10 +50,10 @@ import PDFKit
     }
 
     func testDuplicateMeetingLinkAndDeletedPromiseLinkMessages() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let start = calendarDate("2026-11-20T10:00:00Z")
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "link-rec", name: "Sync", start: start, duration: 60), transcript: "Hi"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start), timeZone: .gmt)
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(start), timeZone: .gmt)
         let first = try await db.addLink(meeting: note.id.uuidString, url: "https://example.com/one").link
         let second = try await db.addLink(meeting: note.id.uuidString, url: "https://example.com/two").link
 
@@ -74,9 +74,9 @@ import PDFKit
     }
 
     func testVoiceOverLabelsAndOtherVisibleStringsUseMeetingWording() throws {
-        XCTAssertEqual(MeetSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}).placeholder, "Search meetings and transcripts")
-        XCTAssertEqual(MeetTitleField(text: .constant(""), commit: {}).accessibilityName, "Meeting title")
-        XCTAssertEqual(MeetMenuButton(action: {}).label, "Meeting actions")
+        XCTAssertEqual(DSSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}).placeholder, "Search meetings and transcripts")
+        XCTAssertEqual(DSTitleField(text: .constant(""), commit: {}).accessibilityName, "Meeting title")
+        XCTAssertEqual(DSMenuButton(action: {}).label, "Meeting actions")
 
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/DesignSystem")
@@ -86,7 +86,7 @@ import PDFKit
         XCTAssertTrue(rows.contains("accessibilityName: \"Meeting description\""))
         XCTAssertTrue(try String(contentsOf: sources.appendingPathComponent("Navigation.swift"), encoding: .utf8).contains("\"Meeting actions\""))
 
-        let calendarRow = try visibleText(MeetCalendarSetupRow(access: .notDetermined, allow: {}, openSettings: {}).frame(width: 700))
+        let calendarRow = try visibleText(DSCalendarSetupRow(access: .notDetermined, allow: {}, openSettings: {}).frame(width: 700))
         XCTAssertTrue(calendarRow.contains("See upcoming meetings and match recordings to them."), calendarRow)
         XCTAssertEqual(PlaudError.incompleteRange.errorDescription,
             "Plaud could not finish loading this period. Saved meetings are kept. Try a smaller date range.")

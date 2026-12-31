@@ -2,19 +2,19 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteLinksWonderTests: XCTestCase {
     func testHoverActionsStayInsideRoundedRightCorners() throws {
         let helper = NoteLinksUITests()
         let source = try helper.link(title: "Open resource")
         for scheme in [ColorScheme.dark, .light] {
-            let view = MeetLinkChip(link: source).environment(\.meetPreviewState, .hover)
-                .meetShellMeasurement("hover-chip")
+            let view = DSLinkChip(link: source).environment(\.dsPreviewState, .hover)
+                .dsShellMeasurement("hover-chip")
             let frames = try helper.measure(view, scheme: scheme, name: "rounded-link-hover")
             let chip = try XCTUnwrap(frames["hover-chip"])
             let image = try rendered("rounded-link-hover", scheme: scheme)
-            let background = try bitmap(MeetColor.bgMain.color.frame(width: 8, height: 8).environment(\.colorScheme, scheme))
+            let background = try bitmap(DSColor.bgMain.color.frame(width: 8, height: 8).environment(\.colorScheme, scheme))
             let expected = try XCTUnwrap(background.colorAt(x: 4, y: 4)?.usingColorSpace(.sRGB))
             for y in [Int(chip.minY) + 1, Int(chip.maxY) - 2] {
                 let corner = try XCTUnwrap(image.colorAt(x: Int(chip.maxX) - 2, y: y)?.usingColorSpace(.sRGB))
@@ -28,7 +28,7 @@ import GRDB
         _ = NSApplication.shared
         let source = NoteLink(id: UUID(), cardID: UUID(), url: "https://[", urlKey: "https://[",
             title: "Legacy accessible link", createdAt: "2026-11-14T00:00:00.000Z")
-        let host = NSHostingView(rootView: MeetLinkChip(link: source).environment(\.meetNativeControls, false)
+        let host = NSHostingView(rootView: DSLinkChip(link: source).environment(\.dsNativeControls, false)
             .frame(width: 320, height: 64))
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 320, height: 64),
             styleMask: .borderless, backing: .buffered, defer: false)
@@ -47,7 +47,7 @@ import GRDB
         XCTAssertNil(URL(string: source.url))
         let helper = NoteLinksUITests()
         for scheme in [ColorScheme.dark, .light] {
-            let view = MeetLinkChip(link: source).environment(\.meetNativeControls, false).environment(\.colorScheme, scheme)
+            let view = DSLinkChip(link: source).environment(\.dsNativeControls, false).environment(\.colorScheme, scheme)
             XCTAssertTrue(try helper.renderedText(view).contains("Legacy resource"))
             let frames = try helper.measure(view, scheme: scheme)
             XCTAssertGreaterThan(try XCTUnwrap(frames["note-link-title-\(source.id)"]).width, 0)
@@ -55,7 +55,7 @@ import GRDB
         }
         var copied: String?
         var edited = false, deleted = false, opened = false
-        let menu = MeetLinkMenu(link: source, write: { copied = $0 }, edit: { edited = true }, delete: { deleted = true })
+        let menu = DSLinkMenu(link: source, write: { copied = $0 }, edit: { edited = true }, delete: { deleted = true })
         menu.items.forEach { $0.perform() }
         XCTAssertEqual(copied, source.url)
         XCTAssertTrue(edited); XCTAssertTrue(deleted)
@@ -80,11 +80,11 @@ import GRDB
         XCTAssertEqual(editor.url, "")
         XCTAssertFalse(editor.canSubmit)
         for scheme in [ColorScheme.dark, .light] {
-            let empty = MeetNoteLinksRow().frame(width: 700).environment(\.meetNativeControls, false)
+            let empty = DSNoteLinksRow().frame(width: 700).environment(\.dsNativeControls, false)
             XCTAssertTrue(try helper.renderedText(empty).contains("Add resource"), "D1: the empty row reads Add resource")
 
             editor.url = ""
-            let view = MeetLinkEditor(editor: editor, cancel: {}, save: {}).environment(\.meetNativeControls, false)
+            let view = DSLinkEditor(editor: editor, cancel: {}, save: {}).environment(\.dsNativeControls, false)
             let text = try helper.renderedText(view)
             XCTAssertTrue(text.contains("Paste a link"))
             XCTAssertTrue(text.contains("Cancel")); XCTAssertTrue(text.contains("Add"))
@@ -94,7 +94,7 @@ import GRDB
             XCTAssertEqual(field.height, 36)
             XCTAssertEqual(try XCTUnwrap(frames["link-editor-title"]).minY - field.maxY, 38, accuracy: 0.1) // 12 gap + 20 label + 6.
             XCTAssertEqual(try bitmap(view).pixelsWide, 400)
-            let focus = try helper.measure(view.environment(\.meetPreviewState, .focus), scheme: scheme, name: "wonder-focus")
+            let focus = try helper.measure(view.environment(\.dsPreviewState, .focus), scheme: scheme, name: "wonder-focus")
             XCTAssertEqual(focus["link-editor-url"], field)
             try assertFieldBorder(name: "wonder-focus", scheme: scheme, frame: field, equals: .accentDefault)
             editor.url = "notaurl"
@@ -122,13 +122,13 @@ import GRDB
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("note-links-renders/\(name)-\(scheme).png")
         return try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: file)))
     }
-    private func assertFieldBorder(name: String, scheme: ColorScheme, frame: CGRect, equals role: MeetColor) throws {
+    private func assertFieldBorder(name: String, scheme: ColorScheme, frame: CGRect, equals role: DSColor) throws {
         // Compare with the specified 0.5pt stroke at the same subpixel position.
         let image = try rendered(name, scheme: scheme)
         let actual = try XCTUnwrap(image.colorAt(x: Int(frame.midX), y: Int(frame.minY))?.usingColorSpace(.sRGB))
-        let reference = MeetColor.glassSheet.color.frame(width: 400, height: frame.maxY + 4)
+        let reference = DSColor.glassSheet.color.frame(width: 400, height: frame.maxY + 4)
             .overlay(alignment: .topLeading) {
-                RoundedRectangle(cornerRadius: 9).fill(MeetColor.bgMain.color)
+                RoundedRectangle(cornerRadius: 9).fill(DSColor.bgMain.color)
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(role.color, lineWidth: 0.5))
                     .frame(width: frame.width, height: 36).offset(x: frame.minX, y: frame.minY)
             }.environment(\.colorScheme, scheme)
@@ -139,7 +139,7 @@ import GRDB
     private func assertSubmitFill(name: String, scheme: ColorScheme, frame: CGRect, opacity: Double) throws {
         let image = try rendered(name, scheme: scheme)
         let actual = try XCTUnwrap(image.colorAt(x: Int(frame.midX), y: Int(frame.minY + 4))?.usingColorSpace(.sRGB))
-        let swatch = try bitmap(MeetColor.buttonPrimaryBg.color.opacity(opacity).background(MeetColor.glassSheet.color).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
+        let swatch = try bitmap(DSColor.buttonPrimaryBg.color.opacity(opacity).background(DSColor.glassSheet.color).frame(width: 8, height: 8).environment(\.colorScheme, scheme))
         assertColor(actual, try XCTUnwrap(swatch.colorAt(x: 4, y: 4)?.usingColorSpace(.sRGB)))
     }
     private func assertColor(_ actual: NSColor, _ expected: NSColor, accuracy: CGFloat = 0.03,
@@ -153,23 +153,23 @@ import GRDB
         let helper = NoteLinksUITests()
         let links = try ["Смета выезда", "CSV export spec", "github.com", "Export settings"].map { try helper.link(title: $0) }
         for scheme in [ColorScheme.dark, .light] {
-            let frames = try helper.measure(MeetNoteLinksRow(links: links).frame(width: 700), scheme: scheme)
+            let frames = try helper.measure(DSNoteLinksRow(links: links).frame(width: 700), scheme: scheme)
             let boxes = try links.map { try XCTUnwrap(frames["note-link-\($0.id)"]) }
             XCTAssertTrue(boxes.allSatisfy { abs($0.minY - boxes[0].minY) < 0.1 })
             for index in 0..<3 {
                 XCTAssertEqual(boxes[index + 1].minX - boxes[index].maxX, 2, accuracy: 0.1)
             }
             let long = try helper.link(title: String(repeating: "Long title ", count: 18))
-            let measured = try helper.measure(MeetLinkChip(link: long), scheme: scheme)
+            let measured = try helper.measure(DSLinkChip(link: long), scheme: scheme)
             XCTAssertEqual(try XCTUnwrap(measured["note-link-title-\(long.id)"]).width, 240, accuracy: 0.1)
-            let size = try XCTUnwrap(ImageRenderer(content: MeetLinkChip(link: long).environment(\.meetNativeControls, false)).cgImage)
+            let size = try XCTUnwrap(ImageRenderer(content: DSLinkChip(link: long).environment(\.dsNativeControls, false)).cgImage)
             XCTAssertEqual(size.width, 284)
             XCTAssertEqual(size.height, 32)
         }
     }
 
     func testLegacyUnchangedAddressCanBeRenamedButNewAddressIsValidated() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try AgentSummaryTests().note(db, "legacy-links")
         let source = try await db.addLink(meeting: note.id.uuidString, url: "example.com").link
         try await db.writer.write { database in
@@ -202,14 +202,14 @@ import GRDB
     func testMCPSaveRejectsNewInvalidHostsAndReadsAndRenamesLegacyLink() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("wl-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: directory) }
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try AgentSummaryTests().note(db, "mcp-domain")
         let now = calendarDate("2026-11-14T08:00:00Z")
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: directory)
+        let server = MCPServer(database: db, socketDirectory: directory)
         func save(_ arguments: [String: Any]) async throws -> [String: Any] {
             try await Task.detached { try server.call("save_link", arguments) }.value
         }

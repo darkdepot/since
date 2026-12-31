@@ -1,6 +1,6 @@
-import WhisprCapture
+import SinceCapture
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class CallHintTests: XCTestCase {
     private let start = SuspendingClock.Instant.now

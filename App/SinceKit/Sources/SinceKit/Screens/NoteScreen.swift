@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct NotePageScreen: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     let note: NoteFeedItem
     @State private var review: RecordingTranscript?
     @State private var reviewFailed = false
@@ -24,7 +24,7 @@ struct NotePageScreen: View {
     var scrollIdentity: ScrollKey { ScrollKey(note: note.id, tab: model.selectedTab) }
     struct ScrollKey: Hashable { let note: UUID; let tab: NoteTab }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NotePageScreen")
+        let _ = RenderProbe.hit("NotePageScreen")
         if let notes = model.notesModel {
             NotesHintsPageState(model: notes, id: note.id) { page(showsNotesHints: $0) }
         } else {
@@ -35,11 +35,11 @@ struct NotePageScreen: View {
         let transcript = TranscriptCopy(transcript: model.selectedTranscript, error: model.transcriptError)
         let jump = model.transcriptJump.flatMap { jump in
             jump.cardID == note.id && model.selectedTab == .transcript
-                ? MeetNoteJump(token: jump.id, target: Self.jumpTarget(jump.utterance, own: ownTranscript,
+                ? DSNoteJump(token: jump.id, target: Self.jumpTarget(jump.utterance, own: ownTranscript,
                                                                     loading: model.transcriptLoading, utterances: model.selectedUtterances))
                 : nil
         }
-        return MeetNotePage(back: { model.selectedID = nil }, copyTranscript: transcript,
+        return DSNotePage(back: { model.selectedID = nil }, copyTranscript: transcript,
             rename: { model.beginRenaming() }, record: recordAction, deleteRecording: deleteRecordingAction,
             editActions: [model.continueMenuItem(for: note), model.trimMenuItem(for: note, transcript: transcriptReview)]
                 .compactMap { $0 } + model.recordingEditActions(for: note),
@@ -91,9 +91,9 @@ extension NotePageScreen {
     /// Where «Said at the meeting» lands once the transcript that will show stays:
     /// its line, or the top when the line or the anchor is missing.
     static func jumpTarget(_ utterance: Int?, own: OwnTranscript, loading: Bool,
-                           utterances: [TranscriptUtterance]?) -> MeetNoteJump.Target {
+                           utterances: [TranscriptUtterance]?) -> DSNoteJump.Target {
         guard let utterance else { return .top }
-        let line = MeetNoteJump.Target.line(TranscriptScreenContent.rowID(utterance))
+        let line = DSNoteJump.Target.line(TranscriptScreenContent.rowID(utterance))
         switch own {
         case .loading: return .waiting
         case .lines(let lines): return lines.contains(utterance) ? line : .top
@@ -120,7 +120,7 @@ extension NotePageScreen {
         return { model.record(meeting) }
     }
 
-    private static func recordingSource(for recording: MeetNoteSummary) -> MeetSidebarRecording.Source {
+    private static func recordingSource(for recording: NoteRow) -> DSSidebarRecording.Source {
         guard recording.recordingID != nil else { return .plaud }
         return recording.isReceivedSync ? .anotherMac : .thisMac
     }
@@ -128,15 +128,15 @@ extension NotePageScreen {
     var sidebar: some View {
         let plaudEnabled = model.plaudEnabled
         let recordings = model.meetingRecordings(for: note).map { card in
-            MeetSidebarRecording(
+            DSSidebarRecording(
                 id: card.id,
                 source: card.recording.map(Self.recordingSource) ?? .plaud,
-                length: card.recording.flatMap { $0.transcriptStatus == .recording ? nil : MeetDuration.text(Double($0.durationSeconds)) },
+                length: card.recording.flatMap { $0.transcriptStatus == .recording ? nil : DurationFormat.text(Double($0.durationSeconds)) },
                 isCurrent: card.id == note.id,
                 showPlaudName: plaudEnabled
             )
         }
-        return MeetNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
+        return DSNoteSidebar(date: NoteDateLine.text(note, model: model), meeting: note.meeting, editable: !note.isEmpty, chooseMeeting: {
             if model.picker != nil { model.closeNotePicker() } else { model.openMeetingPicker() }
         }, pickerPresented: Binding(get: { model.picker == .meeting(note.id) }, set: { if !$0 { model.closeNotePicker() } }),
             pickerContent: AnyView(NotePickerScreen(model: model)),
@@ -149,7 +149,7 @@ extension NotePageScreen {
     }
 }
 enum NoteDateLine {
-    @MainActor static func text(_ note: NoteFeedItem, model: MeetModel) -> String {
+    @MainActor static func text(_ note: NoteFeedItem, model: AppModel) -> String {
         let start = model.formatted(note.date, "MMM d · HH:mm")
         if note.meeting == nil, note.recording?.recordingID != nil { return start }
         return start + " – " + model.formatted(note.endDate, "HH:mm")
@@ -163,7 +163,7 @@ private struct NotesHintsPageState<Content: View>: View {
     let id: UUID
     @ViewBuilder var content: (Bool) -> Content
     var body: some View {
-        let _ = MeetRenderProbe.hit("NotesHintsPageState")
+        let _ = RenderProbe.hit("NotesHintsPageState")
         content(model.page?.id == id && model.page?.editorText != nil
             && (model.cardID == id ? model.isEmpty : model.page?.editorText?.isEmpty == true))
     }
@@ -171,29 +171,29 @@ private struct NotesHintsPageState<Content: View>: View {
 
 struct NoteScreen: View {
     static let recordingUnavailable = "Recording unavailable. Reopen Since to play or change names."
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     let note: NoteFeedItem
-    @Environment(\.meetPromises) private var promisesModel
+    @Environment(\.appPromises) private var promisesModel
     /// Once the Notes tab has been opened on this page its editor stays mounted
     /// (hidden) while another tab shows, so switching back does not rebuild and
     /// re-style the whole note. The page is keyed by note id, so this resets per note.
     @State private var keepsNotesEditor = false
     private var review: RecordingTranscript?
     private var reviewFailed = false
-    init(model: MeetModel, note: NoteFeedItem, review: RecordingTranscript? = nil, reviewFailed: Bool = false) {
+    init(model: AppModel, note: NoteFeedItem, review: RecordingTranscript? = nil, reviewFailed: Bool = false) {
         self.model = model
         self.note = note
         self.review = review
         self.reviewFailed = reviewFailed
     }
-    init(model: MeetModel, note: MeetNoteSummary) {
+    init(model: AppModel, note: NoteRow) {
         self.model = model
         self.note = model.feedItems.first { $0.id == note.id } ?? NoteFeedItem(recording: note, meeting: nil)
     }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NoteScreen")
+        let _ = RenderProbe.hit("NoteScreen")
         if let promisesModel {
-            MeetPromisesReader(promises: promisesModel) { content(promises: $0) }
+            PromisesReader(promises: promisesModel) { content(promises: $0) }
         } else {
             content(promises: nil)
         }
@@ -205,7 +205,7 @@ struct NoteScreen: View {
             if let notesModel = model.notesModel, keepsNotesEditor || model.selectedTab == .notes {
                 let active = model.selectedTab == .notes
                 NotesTabContent(model: notesModel, id: note.id, isActive: active)
-                    .padding(.top, MeetSpace.docContentTop)
+                    .padding(.top, DSSpace.docContentTop)
                     .frame(height: active ? nil : .zero, alignment: .top)
                     .clipped()
                     .opacity(active ? 1 : 0)
@@ -216,7 +216,7 @@ struct NoteScreen: View {
             case .summary: SummaryScreen(model: model, note: note)
             case .notes: EmptyView()
             case .promises:
-                if let promises { MeetingPromisesTab(promises: promises, cardID: note.id).padding(.top, MeetSpace.s250) }
+                if let promises { MeetingPromisesTab(promises: promises, cardID: note.id).padding(.top, DSSpace.s250) }
             case .transcript: transcript(promises: promises)
             }
         }.onExitCommand(perform: model.escapeHeaderEditing)
@@ -227,8 +227,8 @@ struct NoteScreen: View {
             if let controller = model.recordings, let recording = note.recording,
                let id = recording.recordingID, controller.skippedRecordings.contains(id) {
                 // Recovery couldn't read this interrupted recording: it isn't live, reopening retries.
-                MeetInlineError(message: Self.recordingUnavailable, style: .caption)
-                    .padding(.top, MeetSpace.s250)
+                DSInlineError(message: Self.recordingUnavailable, style: .caption)
+                    .padding(.top, DSSpace.s250)
             } else if let controller = model.recordings, let recording = note.recording,
                let id = recording.recordingID, recording.transcriptStatus != .ready {
                 let failedUpdate = controller.failedUpdates.contains(id)
@@ -246,53 +246,53 @@ struct NoteScreen: View {
                         model.openTrimEditor(note: note, transcript: review, entry: entry)
                     })
                     .id(review.key.runID)
-                    .padding(.top, MeetSpace.s250)
+                    .padding(.top, DSSpace.s250)
             } else if note.isEmpty, model.recordings != nil {
-                VStack(spacing: MeetSpace.s200) {
-                    Text("No recording yet").meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+                VStack(spacing: DSSpace.s200) {
+                    Text("No recording yet").dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                     if model.notes.contains(where: { $0.recordingID == nil }) {
-                        MeetButton(title: "Attach recording", size: .sm, action: model.openRecordingPicker)
-                            .meetPopover(isPresented: presentation(.recording(note.id))) { NotePickerScreen(model: model) }
+                        DSButton(title: "Attach recording", size: .sm, action: model.openRecordingPicker)
+                            .dsPopover(isPresented: presentation(.recording(note.id))) { NotePickerScreen(model: model) }
                     }
                 }
                 .frame(maxWidth: .infinity)
-                .padding(.top, MeetLayout.transcriptEmptyTop)
-                .meetShellMeasurement("transcript-state")
+                .padding(.top, DSLayout.transcriptEmptyTop)
+                .dsShellMeasurement("transcript-state")
             } else if note.isEmpty {
-                MeetEmptyPlacement {
-                    MeetNoRecordingState(time: model.formatted(note.date, "HH:mm"), plaudEnabled: model.plaudEnabled, attach: model.openRecordingPicker)
-                        .meetPopover(isPresented: presentation(.recording(note.id))) { NotePickerScreen(model: model) }
-                        .meetShellMeasurement("transcript-state")
-                }.padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
+                DSEmptyPlacement {
+                    DSNoRecordingState(time: model.formatted(note.date, "HH:mm"), plaudEnabled: model.plaudEnabled, attach: model.openRecordingPicker)
+                        .dsPopover(isPresented: presentation(.recording(note.id))) { NotePickerScreen(model: model) }
+                        .dsShellMeasurement("transcript-state")
+                }.padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop)
             } else if let error = model.transcriptError {
-                MeetEmptyPlacement { MeetEmptyState(title: "Cannot open transcript", detail: error, icon: .statusAlert,
-                button: model.canRetryDatabaseObservation ? "Try again" : nil, action: model.retryDatabaseObservation).meetShellMeasurement("transcript-state") }
-                    .padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
+                DSEmptyPlacement { DSEmptyState(title: "Cannot open transcript", detail: error, icon: .statusAlert,
+                button: model.canRetryDatabaseObservation ? "Try again" : nil, action: model.retryDatabaseObservation).dsShellMeasurement("transcript-state") }
+                    .padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop)
             } else if model.transcriptLoading {
                 // The first read and parse run off the main actor (a few frames at most):
                 // no «Processing» flash while switching meetings.
-                Color.clear.frame(height: MeetSpace.s250)
+                Color.clear.frame(height: DSSpace.s250)
             } else {
                 switch model.selectedTranscript {
                 case .ready(let text):
                     if note.recording?.recordingID != nil && (reviewFailed || model.recordings?.libraryUnavailable == true) {
-                        MeetInlineError(message: Self.recordingUnavailable, style: .caption)
-                            .padding(.top, MeetSpace.s250)
+                        DSInlineError(message: Self.recordingUnavailable, style: .caption)
+                            .padding(.top, DSSpace.s250)
                     }
                     TranscriptScreenContent(text: text, utterances: model.selectedUtterances,
                         marks: promises.flatMap { promises in model.selectedUtterances.map { promises.marks(cardID: note.id, utterances: $0) } } ?? [:],
                         openPromise: { promises?.present($0) })
-                        .padding(.top, MeetSpace.s250)
-                case .processing, .noRecording: MeetEmptyPlacement {
-                    (model.plaudEnabled ? MeetEmptyState.processing : .noTranscriptWithoutPlaud).meetShellMeasurement("transcript-state")
+                        .padding(.top, DSSpace.s250)
+                case .processing, .noRecording: DSEmptyPlacement {
+                    (model.plaudEnabled ? DSEmptyState.processing : .noTranscriptWithoutPlaud).dsShellMeasurement("transcript-state")
                 }
-                    .padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
-                case .unavailable: MeetEmptyPlacement {
+                    .padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop)
+                case .unavailable: DSEmptyPlacement {
                     (note.recording?.recordingID == nil
-                        ? (model.plaudEnabled ? MeetEmptyState.noTranscript : .noTranscriptWithoutPlaud)
-                        : .noSpeech).meetShellMeasurement("transcript-state")
+                        ? (model.plaudEnabled ? DSEmptyState.noTranscript : .noTranscriptWithoutPlaud)
+                        : .noSpeech).dsShellMeasurement("transcript-state")
                 }
-                    .padding(.top, MeetLayout.transcriptEmptyTop - MeetLayout.emptyTop)
+                    .padding(.top, DSLayout.transcriptEmptyTop - DSLayout.emptyTop)
                 }
             }
     }
@@ -315,32 +315,32 @@ private struct RecordingPauseReader<Content: View>: View {
 /// The meeting header with its error lines. Title and description drafts, links,
 /// documents and header errors are read here, so typing re-renders only this.
 private struct NoteHeaderSection: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     let note: NoteFeedItem
     let promises: PromisesModel?
     @State private var iconPresented = false
     @StateObject private var recents: RecentIcons
-    init(model: MeetModel, note: NoteFeedItem, promises: PromisesModel?) {
+    init(model: AppModel, note: NoteFeedItem, promises: PromisesModel?) {
         self.model = model
         self.note = note
         self.promises = promises
         _recents = StateObject(wrappedValue: RecentIcons(defaults: model.defaults))
     }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NoteHeaderSection")
+        let _ = RenderProbe.hit("NoteHeaderSection")
         VStack(alignment: .leading, spacing: .zero) {
             header
             if let error = model.linksError {
-                MeetErrorBanner(title: "Cannot load links", detail: error, retry: model.retryDatabaseObservation).padding(.top, MeetSpace.s100)
+                DSErrorBanner(title: "Cannot load links", detail: error, retry: model.retryDatabaseObservation).padding(.top, DSSpace.s100)
             }
             if let error = model.renameError {
-                MeetErrorBanner(title: "Cannot rename meeting", detail: error, retry: model.retryTitle).padding(.top, MeetSpace.s250)
+                DSErrorBanner(title: "Cannot rename meeting", detail: error, retry: model.retryTitle).padding(.top, DSSpace.s250)
             }
             if let error = model.descriptionError {
-                MeetErrorBanner(title: "Cannot save description", detail: error, retry: model.retryDescription).padding(.top, MeetSpace.s150)
+                DSErrorBanner(title: "Cannot save description", detail: error, retry: model.retryDescription).padding(.top, DSSpace.s150)
             }
-            MeetInlineError(message: model.documentsError ?? model.documentError).padding(.top, MeetSpace.s100)
-            MeetInlineError(message: model.iconError).padding(.top, MeetSpace.s100)
+            DSInlineError(message: model.documentsError ?? model.documentError).padding(.top, DSSpace.s100)
+            DSInlineError(message: model.iconError).padding(.top, DSSpace.s100)
         }
     }
     private var renameAction: (() -> Void)? {
@@ -350,9 +350,9 @@ private struct NoteHeaderSection: View {
         let noteID = note.id
         let titleSession = model.titleEditSession
         let descriptionSession = model.descriptionEditSession
-        return MeetNoteHeader(title: model.renamingNoteID == note.id ? (model.titleDraft.isEmpty ? (note.meeting?.title ?? note.recording?.plaudTitle ?? note.title) : model.titleDraft) : note.title, date: dateLine,
+        return DSNoteHeader(title: model.renamingNoteID == note.id ? (model.titleDraft.isEmpty ? (note.meeting?.title ?? note.recording?.plaudTitle ?? note.title) : model.titleDraft) : note.title, date: dateLine,
                 icon: note.icon, tileColor: note.tileColor, iconPresented: $iconPresented,
-                iconPickerContent: AnyView(MeetNoteIconPicker(recents: recents, cardID: note.id, currentIcon: note.icon, tileColor: note.tileColor,
+                iconPickerContent: AnyView(DSNoteIconPicker(recents: recents, cardID: note.id, currentIcon: note.icon, tileColor: note.tileColor,
                     select: model.setCardIcon, close: { iconPresented = false })),
                 description: note.description ?? "", editingDescription: model.editingDescriptionID == note.id,
                 descriptionDraft: $model.descriptionDraft, editDescription: model.beginDescriptionEditing,
@@ -371,7 +371,7 @@ private struct NoteHeaderSection: View {
                 links: model.selectedLinks, saveLink: { id, url, title in
                     try await model.saveLink(cardID: note.id, id: id, url: url, title: title)
                 }, deleteLink: { id in try await model.deleteLink(id: id) },
-                documents: model.selectedDocuments, documentActions: MeetNoteDocumentActions(
+                documents: model.selectedDocuments, documentActions: DSNoteDocumentActions(
                     create: model.createDocument, open: { model.openDocument($0.id) },
                     remove: { document in Task { await model.removeDocumentFromMeeting(document) } },
                     delete: model.requestDocumentDeletion),
@@ -388,11 +388,11 @@ private struct NoteHeaderSection: View {
     private var dateLine: String { NoteDateLine.text(note, model: model) }
 }
 struct NotePickerScreen: View {
-    @Bindable var model: MeetModel
+    @Bindable var model: AppModel
     /// Hover and arrow keys change only these, so they re-render the popover alone.
     @ObservedObject private var highlight: ListHighlight<CalendarEvent.Identity>
     @ObservedObject private var recordingHighlight: ListHighlight<UUID>
-    init(model: MeetModel) {
+    init(model: AppModel) {
         self.model = model
         highlight = model.meetingHighlight
         recordingHighlight = model.recordingHighlight
@@ -404,11 +404,11 @@ struct NotePickerScreen: View {
         return attaching ? (model.recordingOptions.isEmpty ? "No recordings found" : nil) : (model.filteredMeetingOptions.isEmpty ? "No meetings found" : nil)
     }
     var body: some View {
-        let _ = MeetRenderProbe.hit("NotePickerScreen")
-        MeetMeetingPicker(query: $model.pickerQuery, placeholder: attaching ? "Find a recording" : "Find a meeting",
+        let _ = RenderProbe.hit("NotePickerScreen")
+        DSMeetingPicker(query: $model.pickerQuery, placeholder: attaching ? "Find a recording" : "Find a meeting",
             loading: model.pickerLoading, message: message,
             rowCount: attaching ? model.recordingOptions.count : model.filteredMeetingOptions.count,
-            rowHeight: attaching ? MeetSize.controlMd : MeetMeetingMetrics.pickerRowHeight,
+            rowHeight: attaching ? DSSize.controlMd : DSMeetingMetrics.pickerRowHeight,
             scrollTarget: attaching ? recordingHighlight.id.map(AnyHashable.init) : highlight.id.map(AnyHashable.init),
             move: { if attaching { model.moveRecordingHighlight($0) } else { model.moveMeetingHighlight($0) } },
             open: {
@@ -417,7 +417,7 @@ struct NotePickerScreen: View {
             }, close: model.closeNotePicker) {
             if attaching {
                 ForEach(model.recordingOptions) { recording in
-                    MeetOption(title: recording.title, detail: model.formatted(recording.date, "MMM d · HH:mm"),
+                    DSOption(title: recording.title, detail: model.formatted(recording.date, "MMM d · HH:mm"),
                                highlighted: recordingHighlight.id == recording.id,
                                onHighlight: { model.highlightRecording(recording.id) }) {
                         Task { await model.attachRecording(recording.id) }
@@ -425,7 +425,7 @@ struct NotePickerScreen: View {
                 }
             } else {
                 ForEach(model.filteredMeetingOptions) { event in
-                    MeetMeetingOption(event: event,
+                    DSMeetingOption(event: event,
                         detail: model.formatted(event.start, "HH:mm") + " – " + model.formatted(event.end, "HH:mm") + " · " + event.calendarTitle,
                         selected: highlight.id == event.id,
                         highlight: { model.highlightMeeting(event.id) }) { Task { await model.chooseMeeting(event) } }
@@ -441,10 +441,10 @@ struct TranscriptScreenContent: View {
     /// Promises anchored to a line: a plain line under it.
     var marks: [Int: [Promise]] = [:]
     var openPromise: (UUID) -> Void = { _ in }
-    private let fallback: MeetTranscriptText?
+    private let fallback: DSTranscriptText?
     init(text: String, utterances: [TranscriptUtterance]?, marks: [Int: [Promise]] = [:], openPromise: @escaping (UUID) -> Void = { _ in }) {
         self.text = text; self.utterances = utterances; self.marks = marks; self.openPromise = openPromise
-        fallback = utterances == nil ? MeetTranscriptText(text: text) : nil
+        fallback = utterances == nil ? DSTranscriptText(text: text) : nil
     }
     init(text: String) { self.init(text: text, utterances: TranscriptUtterance.parse(text)) }
     static func rowID(_ utterance: Int) -> String { "transcript-line-\(utterance)" }
@@ -452,15 +452,15 @@ struct TranscriptScreenContent: View {
         if let utterances {
             LazyVStack(alignment: .leading, spacing: .zero) {
                 ForEach(utterances) { utterance in
-                    VStack(alignment: .leading, spacing: MeetSpace.s050) {
-                        MeetTranscriptUtterance(speaker: utterance.speaker, initials: utterance.initials, timecode: utterance.timecode,
+                    VStack(alignment: .leading, spacing: DSSpace.s050) {
+                        DSTranscriptUtterance(speaker: utterance.speaker, initials: utterance.initials, timecode: utterance.timecode,
                             text: utterance.content, accessibilityText: utterance.accessibilityText, continuation: utterance.continuation)
                         ForEach(marks[utterance.id] ?? []) { promise in
-                            MeetTranscriptPromiseLine(promise: promise) { openPromise(promise.id) }
+                            DSTranscriptPromiseLine(promise: promise) { openPromise(promise.id) }
                         }
                     }
                     // A new speaker starts a group; the same speaker continues it closely.
-                    .padding(.top, utterance.id == utterances.first?.id ? .zero : utterance.continuation ? MeetSpace.s100 : MeetLayout.utteranceGap)
+                    .padding(.top, utterance.id == utterances.first?.id ? .zero : utterance.continuation ? DSSpace.s100 : DSLayout.utteranceGap)
                     .id(Self.rowID(utterance.id))
                 }
             }.textSelection(.enabled)

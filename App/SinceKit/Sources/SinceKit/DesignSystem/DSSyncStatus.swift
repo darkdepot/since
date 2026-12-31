@@ -6,22 +6,22 @@ import SwiftUI
 // (the calendar and Plaud failures are stored; the channel is checked at every start).
 
 /// The background sources the app keeps running while Meet runs, window or not.
-@MainActor struct MeetSyncSources {
-    let model: MeetModel
+@MainActor struct DSSyncSources {
+    let model: AppModel
     let calendars: CalendarModel
     var agent: AgentConnection? = nil
     /// The first broken source, for the sidebar row; nil while everything works.
-    var issue: MeetSyncIssue? {
+    var issue: SyncIssue? {
         if agent?.failure != nil { return .agent }
         if calendars.reconcileFailure != nil { return .calendar }
         if model.plaudEnabled, model.plaudFailure != nil { return .plaud }
         return nil
     }
     static func failureText(_ failure: SyncFailure, now: Date = Date()) -> String {
-        "Failed \(MeetDisplay.relative(failure.date, now: now)): \(failure.message)"
+        "Failed \(DisplayFormat.relative(failure.date, now: now)): \(failure.message)"
     }
     static func plaudFailureText(_ failure: SyncFailure, now: Date = Date()) -> String {
-        "Last sync failed \(MeetDisplay.relative(failure.date, now: now)). \(plaudFailureReason(failure.message))"
+        "Last sync failed \(DisplayFormat.relative(failure.date, now: now)). \(plaudFailureReason(failure.message))"
     }
     static func plaudFailureReason(_ message: String) -> String {
         if message.contains("@plaud-ai/mcp")
@@ -39,66 +39,66 @@ import SwiftUI
 }
 
 /// Settings › General «Sync»: one row per source.
-struct MeetSyncStatusCard: View {
-    let sources: MeetSyncSources
+struct DSSyncStatusCard: View {
+    let sources: DSSyncSources
     var body: some View {
-        MeetSettingsCard {
-            Text("Sync").meetText(.captionStrong).foregroundStyle(MeetColor.textSecondary.color)
-                .padding(.horizontal, MeetSpace.s250).padding(.top, MeetSettingsMetrics.accountTop).padding(.bottom, MeetSpace.s100)
-            MeetCardDivider()
+        DSSettingsCard {
+            Text("Sync").dsText(.captionStrong).foregroundStyle(DSColor.textSecondary.color)
+                .padding(.horizontal, DSSpace.s250).padding(.top, DSSettingsMetrics.accountTop).padding(.bottom, DSSpace.s100)
+            DSCardDivider()
             calendarRow
             if sources.model.plaudEnabled {
-                MeetCardDivider()
+                DSCardDivider()
                 plaudRow
             }
             if let agent = sources.agent {
-                MeetCardDivider()
-                MeetSyncAgentRow(agent: agent)
+                DSCardDivider()
+                DSSyncAgentRow(agent: agent)
             }
         }
-        .meetShellMeasurement("sync-status")
+        .dsShellMeasurement("sync-status")
     }
     @ViewBuilder private var calendarRow: some View {
         let calendars = sources.calendars
         if let failure = calendars.reconcileFailure {
-            MeetSyncSourceRow(title: "Calendar", status: .failed,
-                              error: MeetSyncSources.failureText(failure)) { Task { await calendars.retryReconcile?() } }
+            DSSyncSourceRow(title: "Calendar", status: .failed,
+                              error: DSSyncSources.failureText(failure)) { Task { await calendars.retryReconcile?() } }
         } else if calendars.access != .fullAccess {
-            MeetSyncSourceRow(title: "Calendar", status: .disconnected, detail: "Allow Calendar access in Settings › Calendars.")
+            DSSyncSourceRow(title: "Calendar", status: .disconnected, detail: "Allow Calendar access in Settings › Calendars.")
         } else {
-            MeetSyncSourceRow(title: "Calendar", status: .connected,
-                              detail: calendars.preferences.lastReconcile.map { "Meetings updated \(MeetDisplay.relative($0))" } ?? "Meetings follow your calendars.")
+            DSSyncSourceRow(title: "Calendar", status: .connected,
+                              detail: calendars.preferences.lastReconcile.map { "Meetings updated \(DisplayFormat.relative($0))" } ?? "Meetings follow your calendars.")
         }
     }
     @ViewBuilder private var plaudRow: some View {
         let model = sources.model
         switch model.plaudSyncState {
         case .failed(let failure):
-            MeetSyncSourceRow(title: "Plaud", status: model.busy ? .syncing : .failed,
-                              error: MeetSyncSources.plaudFailureText(failure)) { model.syncNow() }
+            DSSyncSourceRow(title: "Plaud", status: model.busy ? .syncing : .failed,
+                              error: DSSyncSources.plaudFailureText(failure)) { model.syncNow() }
         case .notConnected:
-            MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
+            DSSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
         case .ready:
             if model.authentication != .signedIn {
-                MeetSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
+                DSSyncSourceRow(title: "Plaud", status: .disconnected, detail: "Sign in to Plaud in Settings › Integrations.")
             } else {
-                MeetSyncSourceRow(title: "Plaud", status: model.busy && model.progress == nil ? .syncing : .connected,
-                                  detail: model.lastSync.map { "Recordings synced \(MeetDisplay.relative($0))" } ?? "Recordings sync on their own.")
+                DSSyncSourceRow(title: "Plaud", status: model.busy && model.progress == nil ? .syncing : .connected,
+                                  detail: model.lastSync.map { "Recordings synced \(DisplayFormat.relative($0))" } ?? "Recordings sync on their own.")
             }
         }
     }
 }
 
-private struct MeetSyncAgentRow: View {
+private struct DSSyncAgentRow: View {
     let agent: AgentConnection
     var body: some View {
         switch agent.state {
         case .ready:
-            MeetSyncSourceRow(title: "Agent connection", status: .connected, detail: "Agents read and write through the Since MCP.")
+            DSSyncSourceRow(title: "Agent connection", status: .connected, detail: "Agents read and write through the Since MCP.")
         case .starting:
-            MeetSyncSourceRow(title: "Agent connection", status: .syncing, detail: "Starting…")
+            DSSyncSourceRow(title: "Agent connection", status: .syncing, detail: "Starting…")
         case .failed(let reason):
-            MeetSyncSourceRow(title: "Agent connection", status: .failed,
+            DSSyncSourceRow(title: "Agent connection", status: .failed,
                               error: "Agents can't reach Since: \(reason)") { agent.retry() }
         }
     }
@@ -106,48 +106,48 @@ private struct MeetSyncAgentRow: View {
 
 /// One source: a status dot with its name, a quiet detail, or the shared inline error
 /// with Try again (`MeetInlineError`).
-private struct MeetSyncSourceRow: View {
+private struct DSSyncSourceRow: View {
     let title: String
-    let status: MeetConnectionStatus
+    let status: DSConnectionStatus
     var detail: String? = nil
     var error: String? = nil
     var retry: (() -> Void)? = nil
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s025) {
-            MeetStatusIndicator(status: status, title: title)
-            if let error { MeetInlineError(message: error, retry: retry) }
-            else if let detail { MeetRowDescription(text: detail) }
+        VStack(alignment: .leading, spacing: DSSpace.s025) {
+            DSStatusIndicator(status: status, title: title)
+            if let error { DSInlineError(message: error, retry: retry) }
+            else if let detail { DSRowDescription(text: detail) }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, MeetSpace.s250).padding(.vertical, MeetSpace.s200)
+        .padding(.horizontal, DSSpace.s250).padding(.vertical, DSSpace.s200)
         .accessibilityElement(children: .contain)
-        .meetShellMeasurement("sync-\(title)")
+        .dsShellMeasurement("sync-\(title)")
     }
 }
 
 /// The sidebar row above Settings while a background source is broken: muted label,
 /// the alert glyph in the error color, opens Settings › General.
-struct MeetSyncIssueItem: View {
-    let issue: MeetSyncIssue
+struct DSSyncIssueItem: View {
+    let issue: SyncIssue
     var action: () -> Void
     @State private var hover = false
     @FocusState private var focus: Bool
-    @Environment(\.meetPreviewState) private var preview
+    @Environment(\.dsPreviewState) private var preview
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MeetSpace.s125) {
-                MeetIconView(icon: .statusAlert).foregroundStyle(MeetColor.statusError.color)
-                Text(issue.title).meetText(.footnote).foregroundStyle(MeetColor.textSecondary.color)
+            HStack(spacing: DSSpace.s125) {
+                DSIconView(icon: .statusAlert).foregroundStyle(DSColor.statusError.color)
+                Text(issue.title).dsText(.footnote).foregroundStyle(DSColor.textSecondary.color)
                     .lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
-            }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
-                .background(hover || preview == .hover ? MeetColor.sidebarHover : .clear, in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
-        }.buttonStyle(.plain).meetHover($hover).focused($focus).focusEffectDisabled()
-            .meetFocus(focus || preview == .focus, radius: MeetRadius.item)
+            }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
+                .background(hover || preview == .hover ? DSColor.sidebarHover : .clear, in: RoundedRectangle(cornerRadius: DSRadius.item))
+                .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
+        }.buttonStyle(.plain).dsHover($hover).focused($focus).focusEffectDisabled()
+            .dsFocus(focus || preview == .focus, radius: DSRadius.item)
             .accessibilityLabel(issue.title)
             .accessibilityHint("Opens Settings › General")
-            .meetArrive()
-            .meetShellMeasurement("sync-issue")
+            .dsArrive()
+            .dsShellMeasurement("sync-issue")
     }
 }

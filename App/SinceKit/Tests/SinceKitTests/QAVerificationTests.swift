@@ -1,7 +1,7 @@
 import Foundation
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class QAVerificationTests: XCTestCase {
     private var tempRoot: URL!
@@ -50,13 +50,13 @@ import XCTest
         )
         XCTAssertEqual(directLibrary, .failure(.forbiddenLocation(fakeLibrary.path)))
 
-        let nestedMeet = fakeLibrary.appendingPathComponent("Application Support/Meet Dev/qa", isDirectory: true)
+        let nestedApp = fakeLibrary.appendingPathComponent("Application Support/Meet Dev/qa", isDirectory: true)
         let nestedResult = QAVerificationConfiguration.validate(
-            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": nestedMeet.path],
+            environment: ["MEET_QA_MODE": "1", "MEET_QA_DIR": nestedApp.path],
             homeDirectory: fakeHome
         )
-        XCTAssertEqual(nestedResult, .failure(.forbiddenLocation(nestedMeet.path)))
-        XCTAssertFalse(FileManager.default.fileExists(atPath: nestedMeet.path))
+        XCTAssertEqual(nestedResult, .failure(.forbiddenLocation(nestedApp.path)))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: nestedApp.path))
 
         let symlinkToLibrary = tempRoot.appendingPathComponent("link-lib")
         try FileManager.default.createSymbolicLink(at: symlinkToLibrary, withDestinationURL: fakeLibrary)
@@ -141,8 +141,8 @@ import XCTest
         try FileManager.default.createDirectory(at: dirA, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: dirB, withIntermediateDirectories: true)
 
-        let dbA = try MeetDatabase(url: dirA.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
-        let dbB = try MeetDatabase(url: dirB.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
+        let dbA = try AppDatabase(url: dirA.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
+        let dbB = try AppDatabase(url: dirB.appendingPathComponent("meet.sqlite"), profileColor: { .blue })
 
         let referenceNow = QAVerificationConfiguration.defaultReferenceDate
         try await QAVerificationFixtures.seed(database: dbA, referenceNow: referenceNow)
@@ -225,7 +225,7 @@ import XCTest
             }
         }
 
-        let controller = MeetSplitViewController(
+        let controller = DSSplitViewController(
             sidebar: AnyView(EmptyView()),
             content: AnyView(ProbeView(key: key)),
             appStorage: defaults
@@ -278,8 +278,8 @@ import XCTest
             .deletingLastPathComponent() // Meet
         let schemesDir = packageRoot.appendingPathComponent("Meet.xcodeproj/xcshareddata/xcschemes", isDirectory: true)
 
-        let meetScheme = try String(contentsOf: schemesDir.appendingPathComponent("Meet.xcscheme"), encoding: .utf8)
-        XCTAssertFalse(meetScheme.contains("MeetUITests"), "Default Meet scheme must not run UI tests")
+        let sinceScheme = try String(contentsOf: schemesDir.appendingPathComponent("Meet.xcscheme"), encoding: .utf8)
+        XCTAssertFalse(sinceScheme.contains("MeetUITests"), "Default Meet scheme must not run UI tests")
 
         let uiScheme = try String(contentsOf: schemesDir.appendingPathComponent("MeetUITests.xcscheme"), encoding: .utf8)
         XCTAssertTrue(uiScheme.contains("MeetUITests.xctest"))

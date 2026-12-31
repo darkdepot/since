@@ -2,7 +2,7 @@
 import SwiftUI
 import AppKit
 
-enum MeetColor: String, CaseIterable {
+enum DSColor: String, CaseIterable {
     case accentDefault = "accent/default"
     case accentTint = "accent/tint"
     case avatarSandFg = "avatar/sand-fg"
@@ -128,15 +128,15 @@ enum MeetColor: String, CaseIterable {
 
     func hex(dark: Bool) -> String? {
         if self == .calendarBlue && dark { return pair.light }
-        if self == .toggleKnob && dark { return MeetColor.textPrimary.pair.dark }
-        if self == .avatarUnknownBg && dark { return MeetColor.bgHover.pair.dark }
+        if self == .toggleKnob && dark { return DSColor.textPrimary.pair.dark }
+        if self == .avatarUnknownBg && dark { return DSColor.bgHover.pair.dark }
         return dark ? pair.dark : pair.light
     }
 
     /// One dynamic Color per role, built once. A new NSColor (and a hex parse per resolve)
     /// on every access made every Color unequal, so SwiftUI re-rendered leaves needlessly.
     var color: Color { Self.colors[self]! }
-    private static let colors: [MeetColor: Color] = Dictionary(uniqueKeysWithValues: allCases.map { role in
+    private static let colors: [DSColor: Color] = Dictionary(uniqueKeysWithValues: allCases.map { role in
         // Unpaired legacy roles have no invented opposite-theme color.
         let light = role.hex(dark: false).map(nsColor(hex:)) ?? .clear
         let dark = role.hex(dark: true).map(nsColor(hex:)) ?? .clear
@@ -169,7 +169,7 @@ enum MeetColor: String, CaseIterable {
 }
 
 // Theme-independent system colors from tokens.json/systemColor.
-enum MeetSystemColor: String, CaseIterable {
+enum DSSystemColor: String, CaseIterable {
     case trafficClose = "#ff5f57", trafficMinimize = "#febc2e", trafficZoom = "#28c840"
-    var color: Color { Color(nsColor: MeetColor.nsColor(hex: rawValue)) }
+    var color: Color { Color(nsColor: DSColor.nsColor(hex: rawValue)) }
 }

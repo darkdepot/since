@@ -92,7 +92,7 @@ public struct NormalizedNoteLink: Equatable, Sendable {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     public func links(for id: UUID) throws -> [NoteLink] {
         try writer.read { try Self.links(for: id, in: $0) }
     }

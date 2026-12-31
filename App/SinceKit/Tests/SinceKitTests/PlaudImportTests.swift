@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 func syntheticRecord(_ id: String, _ start: String, title: String = "Synthetic") throws -> PlaudRecording {
     let bytes = try JSONSerialization.data(withJSONObject: ["id": id, "name": title, "start_at": start, "duration": 60000])
@@ -53,7 +53,7 @@ final class PlaudImportTests: XCTestCase {
             let record = try syntheticRecord("matching-once", "2026-11-03T08:00:00")
             let source = ImportSource([[record]])
             if ready { await source.setTranscript(record.id, [syntheticTranscript()]) }
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let probe = MatchingInvocationProbe()
             let importer = PlaudImporter(source: source, database: database, matchRecording: { recording in
                 if let status = try? database.notes().first?.transcriptStatus {
@@ -76,7 +76,7 @@ final class PlaudImportTests: XCTestCase {
         let record = try syntheticRecord("late-id", "2026-10-28T08:29:00")
         let source = ImportSource([[record, record]])
         await source.setTranscript(record.id, [syntheticTranscript()])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: source, database: store)
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T00:00:00"))
         let first = try XCTUnwrap(PlaudTime.parseUTC("2026-10-01T00:00:00"))
@@ -100,7 +100,7 @@ final class PlaudImportTests: XCTestCase {
         for mode in ["incremental", "daily", "manual"] {
             let full = mode != "incremental"
             let source = ImportSource([page1, page2, page3, page4])
-            let store = try MeetDatabase(url: nil)
+            let store = try AppDatabase(url: nil)
             let importer = PlaudImporter(source: source, database: store)
             _ = try await importer.sync(policy: SyncPolicy(firstLaunch: first, lastSync: now,
                 lastFullScan: mode == "daily" ? now.addingTimeInterval(-86_400) : now), now: now, manual: mode == "manual")
@@ -118,7 +118,7 @@ final class PlaudImportTests: XCTestCase {
         let old = try syntheticRecord("old-processing", "2026-10-10T00:00:00")
         let recent = try syntheticRecord("recent-ready", "2026-11-03T00:00:00")
         let oldReady = try syntheticRecord("old-ready", "2026-10-11T00:00:00")
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         _ = try store.save(recording: old, transcript: nil)
         _ = try store.save(recording: recent, transcript: "earlier")
         _ = try store.save(recording: oldReady, transcript: "unchanged")
@@ -145,7 +145,7 @@ final class PlaudImportTests: XCTestCase {
             segments: [PlaudSegment(id: "segment-2", startMilliseconds: 3723000, endMilliseconds: 3724000, content: "Closing.", speaker: "Speaker 2")])
         let source = ImportSource([[record]])
         await source.setTranscript(record.id, [first, second])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: source, database: store)
         try await importer.importPeriod(from: record.start, through: record.start, timeZone: .gmt)
         let stored = try store.notes()
@@ -167,7 +167,7 @@ final class PlaudImportTests: XCTestCase {
             syntheticRecord("lower", "2026-08-31T16:00:00"), syntheticRecord("upper", "2026-10-19T15:59:59"),
             syntheticRecord("outside-after", "2026-10-19T16:00:00")]
         let source = ImportSource([records + [records[1]]])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: source, database: store)
         for _ in 0..<2 {
             try await importer.importPeriod(from: records[1].start, through: records[2].start, timeZone: zone)
@@ -183,7 +183,7 @@ final class PlaudImportTests: XCTestCase {
         let records = try [syntheticRecord("first", "2026-10-28T08:29:00"), syntheticRecord("second", "2026-10-28T09:00:00")]
         let source = ImportSource([records])
         await source.setTranscript("first", [syntheticTranscript()])
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let importer = PlaudImporter(source: source, database: store)
         let saved = expectation(description: "first note saved")
         let task = Task {
@@ -210,7 +210,7 @@ final class PlaudImportTests: XCTestCase {
         for rangeImport in [false, true] {
             let record = try syntheticRecord("cached-id", "2026-11-03T08:29:00")
             let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T00:00:00"))
-            let store = try MeetDatabase(url: nil)
+            let store = try AppDatabase(url: nil)
             let original = try XCTUnwrap(store.save(recording: record, transcript: "Saved complete transcript."))
             let source = ImportSource([[record]])
             let importer = PlaudImporter(source: source, database: store)
@@ -237,7 +237,7 @@ final class PlaudImportTests: XCTestCase {
 extension PlaudImportTests {
     @MainActor func testTombstoneSkipsSyncAndPeriodWithoutFetchingTranscript() async throws {
         for range in [false, true] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let record = try syntheticRecord("deleted", "2026-11-03T08:00:00")
             let note = try XCTUnwrap(database.save(recording: record, transcript: "Delete me"))
             try await database.delete(note)

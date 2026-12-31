@@ -2,10 +2,10 @@ import CloudKit
 import Foundation
 import GRDB
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// End-to-end tests for automatic background archive migration of pre-sync meetings
 /// (one at a time, newest-first after new meetings, local m4a eviction, call/processing yield,
@@ -24,11 +24,11 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
         let defaults: UserDefaults
         let suiteName: String
-        let localCallsRoot: URL
+        let engineRoot: URL
 
         func close() async throws {
             defaults.removePersistentDomain(forName: suiteName)
@@ -38,13 +38,13 @@ import WhisprCore
 
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
-        let localCallsRoot = dir.appending(path: "LocalCalls")
+        let engineRoot = dir.appending(path: "LocalCalls")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: localCallsRoot))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: engineRoot))
         let suite = "cloud-sync-archive-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
-        return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite, localCallsRoot: localCallsRoot)
+        return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite, engineRoot: engineRoot)
     }
 
     private func makeToneSamples(frames: Int, frequencyHz: Double, amplitude: Double = 9_000) -> [Int16] {
@@ -62,7 +62,7 @@ import WhisprCore
             CalendarParticipant(email: "clara.reed@example.test", name: "Clara Reed", declined: false, organizer: true),
             CalendarParticipant(email: "david.cho@example.test", name: "David Cho", declined: false, organizer: false)
         ]
-    ) -> MeetMeeting {
+    ) -> CalendarMeeting {
         let event = CalendarEvent(
             calendarItemExternalID: externalID,
             occurrenceStart: start,
@@ -79,13 +79,13 @@ import WhisprCore
             participants: participants,
             ownerEmails: ["clara.reed@example.test"]
         )
-        return MeetMeeting(event: event)
+        return CalendarMeeting(event: event)
     }
 
     private func recordAndProcessTone(
         in rig: MacRig,
         recordingID: UUID = UUID(),
-        calendarMeeting: MeetMeeting? = nil,
+        calendarMeeting: CalendarMeeting? = nil,
         title: String = "Archive Meeting",
         startedAt: Date,
         durationSeconds: Int64 = 4,
@@ -160,7 +160,7 @@ import WhisprCore
         )
         try await rig.db.attachRecording(recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: Int(durationSeconds), text: transcript)
         return (recordingID, RecordingNote.id(recordingID), run.key)
@@ -169,7 +169,7 @@ import WhisprCore
     private func refreshTranscript(in rig: MacRig, recordingID: UUID) async throws {
         let run = try await rig.store.analysisRun(for: recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         let seconds = Int(try await rig.store.recording(recordingID).durationUS / sec)
         try await rig.db.updateRecording(recordingID, status: .ready, seconds: seconds, text: transcript)
@@ -178,9 +178,9 @@ import WhisprCore
     private func m4aFiles(in rig: MacRig, for recordingID: UUID? = nil) -> [URL] {
         let base: URL
         if let recordingID {
-            base = rig.localCallsRoot.appending(path: "Meetings").appending(path: recordingID.uuidString)
+            base = rig.engineRoot.appending(path: "Meetings").appending(path: recordingID.uuidString)
         } else {
-            base = rig.localCallsRoot.appending(path: "Meetings")
+            base = rig.engineRoot.appending(path: "Meetings")
         }
         guard let enumerator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { return [] }
         var found: [URL] = []
@@ -193,12 +193,12 @@ import WhisprCore
     }
 
     private func wavDigests(in rig: MacRig) throws -> [String: String] {
-        let base = rig.localCallsRoot.appending(path: "Meetings")
+        let base = rig.engineRoot.appending(path: "Meetings")
         guard let enumerator = FileManager.default.enumerator(at: base, includingPropertiesForKeys: nil) else { return [:] }
         var result: [String: String] = [:]
         while let url = enumerator.nextObject() as? URL {
             if url.pathExtension.lowercased() == "wav" {
-                let relative = url.path.replacingOccurrences(of: rig.localCallsRoot.path, with: "")
+                let relative = url.path.replacingOccurrences(of: rig.engineRoot.path, with: "")
                 result[relative] = try CloudSyncSchema.fileDigestAndSize(at: url).sha256
             }
         }
@@ -249,14 +249,14 @@ import WhisprCore
             let tag = outgoing.metadata.audio.isEmpty ? "text" : "audioRev"
             eventLog.mutate { $0.append("\(tag):\(outgoing.metadata.noteID.uuidString)") }
         }
-        await transportA.setSaveAudioHook { [localCallsRoot = macA.localCallsRoot] recordName in
+        await transportA.setSaveAudioHook { [engineRoot = macA.engineRoot] recordName in
             let notePrefix = String(recordName.prefix(36))
             eventLog.mutate { $0.append("audio:\(notePrefix)") }
             // Count how many distinct archive recordings have local m4a files on disk simultaneously.
             let archiveRecs = [recOldest, recMiddle, recNewest]
             var count = 0
             for rec in archiveRecs {
-                let dir = localCallsRoot.appending(path: "Meetings").appending(path: rec.uuidString)
+                let dir = engineRoot.appending(path: "Meetings").appending(path: rec.uuidString)
                 let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
                 if files.contains(where: { $0.hasSuffix(".m4a") }) { count += 1 }
             }
@@ -646,7 +646,7 @@ import WhisprCore
             )
             let record = try await mac.db.enqueueArchiveSyncMeeting(
                 noteID: noteID, accountHash: ArchiveFakeCloudTransport.defaultAccountHash,
-                sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000))
+                sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000))
             )
             try await mac.db.updateSyncMeetingStage(record.noteID, stage: .uploading)
 
@@ -727,8 +727,8 @@ import WhisprCore
                 revision: 1, writer: ownWriter, baseRevision: nil, baseWriter: nil,
                 contentSHA256: pkg.metadata.contentSHA256, format: 1, minReader: 1,
                 stage: .audioPending, deletedAt: nil, lastAccepted: nil,
-                sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
-                updatedAt: MeetDatabase.timestamp(Date()), audioRefs: [], archive: true
+                sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
+                updatedAt: AppDatabase.timestamp(Date()), audioRefs: [], archive: true
             ))
             _ = try await mac.store.packMeeting(recID)
             XCTAssertEqual(m4aFiles(in: mac, for: recID).count, 2)
@@ -770,8 +770,8 @@ import WhisprCore
                 revision: 1, writer: ownWriter, baseRevision: nil, baseWriter: nil,
                 contentSHA256: pkg.metadata.contentSHA256, format: 1, minReader: 1,
                 stage: .audioPending, deletedAt: nil, lastAccepted: nil,
-                sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
-                updatedAt: MeetDatabase.timestamp(Date()), audioRefs: [], archive: true
+                sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
+                updatedAt: AppDatabase.timestamp(Date()), audioRefs: [], archive: true
             ))
             let packed = try await mac.store.packMeeting(recID)
             for (ch, track) in packed {
@@ -825,8 +825,8 @@ import WhisprCore
                 revision: 2, writer: "writer-step5", baseRevision: 1, baseWriter: "writer-step5",
                 contentSHA256: "sha-step5", format: 1, minReader: 1,
                 stage: .synced, deletedAt: nil, lastAccepted: nil,
-                sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
-                updatedAt: MeetDatabase.timestamp(Date()), audioRefs: refs, archive: true
+                sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_500_000)),
+                updatedAt: AppDatabase.timestamp(Date()), audioRefs: refs, archive: true
             ))
             XCTAssertEqual(m4aFiles(in: mac, for: recID).count, 2)
 
@@ -944,7 +944,7 @@ import WhisprCore
             in: macA, title: "Missing Folder", startedAt: Date(timeIntervalSince1970: 1_798_520_000), syncEligible: false
         )
         try FileManager.default.removeItem(
-            at: macA.localCallsRoot.appending(path: "Meetings").appending(path: recNoFolder.uuidString)
+            at: macA.engineRoot.appending(path: "Meetings").appending(path: recNoFolder.uuidString)
         )
 
         // 3. All WAV parts corrupted (U5: text-only).
@@ -1053,7 +1053,7 @@ import WhisprCore
         XCTAssertNil(try macA.db.syncMeeting(noteID))
 
         // Finish the trim -> meeting migrates cleanly!
-        try await macA.store.finishSplit(pendingTrim.operation, meetCommitted: true)
+        try await macA.store.finishSplit(pendingTrim.operation, appCommitted: true)
         try await refreshTranscript(in: macA, recordingID: recID)
         await serviceA.syncNow()
         await serviceA.waitForIdle()
@@ -1068,7 +1068,7 @@ import WhisprCore
         // and run `syncNow()` without calling `recordingBecameReady` -> must detect changed `parts` and upload new audio!
         let op2 = UUID()
         let pendingTrim2 = try await macA.store.trimRecording(recID, .after, at: 2 * sec, operation: op2)
-        try await macA.store.finishSplit(pendingTrim2.operation, meetCommitted: true)
+        try await macA.store.finishSplit(pendingTrim2.operation, appCommitted: true)
         try await refreshTranscript(in: macA, recordingID: recID)
 
         await serviceA.syncNow()
@@ -1371,7 +1371,7 @@ import WhisprCore
         try await macA.db.markRecordingEdit(op, source: recB, second: targetRec, startUS: position.startUS, revision: nil)
         let edit = try await macA.store.splitRecording(recB, at: 3 * sec, into: targetRec, operation: op)
         try await macA.db.applyRecordingEdit(edit, in: macA.store, calendar: { _ in .init() }, showVoiceNames: false)
-        try await macA.store.finishSplit(edit.operation, meetCommitted: true)
+        try await macA.store.finishSplit(edit.operation, appCommitted: true)
 
         // Child note must inherit Account B binding immediately!
         XCTAssertEqual(try macA.db.syncMeeting(targetNote)?.accountHash, hashB)
@@ -1485,8 +1485,8 @@ import WhisprCore
             revision: 1, writer: writerA, baseRevision: nil, baseWriter: nil,
             contentSHA256: "old-sha-a", format: 1, minReader: 1,
             stage: .audioPending, deletedAt: nil, lastAccepted: nil,
-            sortTime: MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_798_520_000)),
-            updatedAt: MeetDatabase.timestamp(Date()), audioRefs: [], archive: true
+            sortTime: AppDatabase.timestamp(Date(timeIntervalSince1970: 1_798_520_000)),
+            updatedAt: AppDatabase.timestamp(Date()), audioRefs: [], archive: true
         ))
 
         // Before Mac A publishes audio, Mac B saves Rev 2 (also with empty audioRefs) on the server!
@@ -1557,7 +1557,7 @@ import WhisprCore
 
         // Trim from the start, then inject quotaExceeded on saveAudio.
         let trim = try await macA.store.trimRecording(recID, .before, at: 2 * sec, operation: UUID())
-        try await macA.store.finishSplit(trim.operation, meetCommitted: true)
+        try await macA.store.finishSplit(trim.operation, appCommitted: true)
         try await refreshTranscript(in: macA, recordingID: recID)
 
         let savesBefore = await transportA.saveCalls.count
@@ -1626,7 +1626,7 @@ import WhisprCore
             }
             if shouldEdit {
                 let trim = try await macA.store.trimRecording(recID, .after, at: cutAt, operation: UUID())
-                try await macA.store.finishSplit(trim.operation, meetCommitted: true)
+                try await macA.store.finishSplit(trim.operation, appCommitted: true)
             }
         }
 
@@ -1727,8 +1727,8 @@ import WhisprCore
         let childNoteID = RecordingNote.id(childRecID)
         let grandchildNoteID = RecordingNote.id(grandchildRecID)
         do {
-            let initial = try MeetDatabase(url: dbURL)
-            let startStr = MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_760_100_000))
+            let initial = try AppDatabase(url: dbURL)
+            let startStr = AppDatabase.timestamp(Date(timeIntervalSince1970: 1_760_100_000))
             try await initial.writer.write { db in
                 try db.execute(sql: "DROP INDEX syncMeetings_archive_queue")
                 try db.execute(sql: "ALTER TABLE syncMeetings DROP COLUMN archive")
@@ -1761,7 +1761,7 @@ import WhisprCore
         }
 
         // Reopen DB: `v33-sync-archive` migration must backfill Account B binding onto both split descendants.
-        let upgraded = try MeetDatabase(url: dbURL)
+        let upgraded = try AppDatabase(url: dbURL)
         XCTAssertEqual(try upgraded.syncMeeting(childNoteID)?.accountHash, hashB)
         XCTAssertEqual(try upgraded.syncMeeting(grandchildNoteID)?.accountHash, hashB)
 
@@ -1778,7 +1778,7 @@ import WhisprCore
         // Part 2: Defense-in-depth in `nextArchiveSyncCandidates` even if an un-enqueued split child exists.
         let extraChildRecID = UUID()
         let extraChildNoteID = RecordingNote.id(extraChildRecID)
-        let startStr = MeetDatabase.timestamp(Date(timeIntervalSince1970: 1_760_100_500))
+        let startStr = AppDatabase.timestamp(Date(timeIntervalSince1970: 1_760_100_500))
         try await upgraded.writer.write { db in
             try db.execute(sql: """
                 INSERT INTO notes (id, plaudID, title, start, transcriptStatus)
@@ -1940,7 +1940,7 @@ import WhisprCore
             preTrimAudioRefs.mutate { $0 = outgoing.metadata.audio }
             // Simulate a concurrent trim completing right as the first audio `saveMeeting` hits `zoneNotFound`.
             let trim = try await macA.store.trimRecording(recID, .after, at: cutAt, operation: UUID())
-            try await macA.store.finishSplit(trim.operation, meetCommitted: true)
+            try await macA.store.finishSplit(trim.operation, appCommitted: true)
             throw CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .zoneNotFound)
         }
 
@@ -2128,7 +2128,7 @@ import WhisprCore
         let trimTime = clock.value
         let cutAt = 3 * sec
         let trim = try await macA.store.trimRecording(recID, .after, at: cutAt, operation: UUID())
-        try await macA.store.finishSplit(trim.operation, meetCommitted: true)
+        try await macA.store.finishSplit(trim.operation, appCommitted: true)
         _ = try await macA.db.markOwnSyncMeetingDirty(noteID, at: trimTime)
 
         clock.mutate { $0 = trimTime.addingTimeInterval(65) }

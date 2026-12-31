@@ -2,9 +2,9 @@ import AVFoundation
 import CoreAudio
 import os
 import Foundation
-import WhisprCaptureHAL
-import WhisprCore
-import WhisprMeetings
+import SinceCaptureHAL
+import SinceCore
+import SinceMeetings
 
 public enum ProbeScenario: String, CaseIterable, Sendable {
     case denial, short, hour, silence, initialSilence, revoke, noData, outputChange, microphone, pause, phrase, equipment
@@ -103,7 +103,7 @@ public enum CaptureProbe {
         _ = try ProbeDeviceIO.builtInDevice(scope: kAudioDevicePropertyScopeInput)
     }
 
-    private static func makeDirectory(_ name: String, in directory: LocalCallsDirectory) throws -> URL {
+    private static func makeDirectory(_ name: String, in directory: EngineDirectory) throws -> URL {
         let root = directory.probes.appending(path: "capture-system")
             .appending(path: name).appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true,
@@ -111,7 +111,7 @@ public enum CaptureProbe {
         return root
     }
 
-    public static func permissionInfo(in directory: LocalCallsDirectory) throws -> String {
+    public static func permissionInfo(in directory: EngineDirectory) throws -> String {
         let begin = hostUS()
         let permission = ProbeAudioPermission.read()
         var values = permission.fields
@@ -123,7 +123,7 @@ public enum CaptureProbe {
     }
 
     /// The caller obtains a fresh human start for each invocation.
-    public static func run(in directory: LocalCallsDirectory, scenario: ProbeScenario,
+    public static func run(in directory: EngineDirectory, scenario: ProbeScenario,
                            command: @Sendable () -> ProbeCommand?,
                            started: @Sendable () -> Void) async throws {
         let lock = try await RecordingLock.acquire()
@@ -149,7 +149,7 @@ public enum CaptureProbe {
         await lock.release()
     }
 
-    private static func record(allowed: Bool, selectedInput: AudioObjectID, calls: LocalCallsDirectory, directory: URL,
+    private static func record(allowed: Bool, selectedInput: AudioObjectID, calls: EngineDirectory, directory: URL,
                                journal: ProbeJournal, scenario: ProbeScenario,
                                command: @Sendable () -> ProbeCommand?, started: @Sendable () -> Void) async throws {
         let ae1 = scenario == .short || scenario == .hour

@@ -3,10 +3,10 @@ import SwiftUI
 import AppKit
 import CoreText
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MarkdownDecorationTests: XCTestCase {
-    private var config: MarkdownEditorConfiguration { MeetMarkdownTheme.configuration() }
+    private var config: MarkdownEditorConfiguration { DSMarkdownTheme.configuration() }
 
     func testWonderTextAttributesThroughRealTextKit2() async throws {
         let source = "###### Small\n\n**Strong** and ***Both*** and *PlainItalic* and ~~Gone~~ and `inline`\n\n> **Quote**\n\n- **List**\n- [x] **Done**\n\n```swift\nlet code = 1\n```\n\nTail"
@@ -18,22 +18,22 @@ import CoreText
             func attributes(_ word: String) -> [NSAttributedString.Key: Any] {
                 storage.attributes(at: (source as NSString).range(of: word).location, effectiveRange: nil)
             }
-            XCTAssertEqual(attributes("Small")[.foregroundColor] as? NSColor, NSColor(MeetColor.textSecondary.color))
+            XCTAssertEqual(attributes("Small")[.foregroundColor] as? NSColor, NSColor(DSColor.textSecondary.color))
             let plainItalic = try XCTUnwrap(attributes("PlainItalic")[.font] as? NSFont)
             XCTAssertFalse(plainItalic.fontDescriptor.symbolicTraits.contains(.bold))
-            XCTAssertEqual((CTFontCopyVariation(plainItalic) as? [NSNumber: NSNumber])?[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue ?? 400, 400)
+            XCTAssertEqual((CTFontCopyVariation(plainItalic) as? [NSNumber: NSNumber])?[NSNumber(value: DSTypography.weightAxis)]?.doubleValue ?? 400, 400)
             for word in ["Strong", "Both", "List", "Quote", "Done"] {
                 let font = try XCTUnwrap(attributes(word)[.font] as? NSFont)
                 let variations = try XCTUnwrap(CTFontCopyVariation(font) as? [NSNumber: NSNumber])
-                XCTAssertEqual(variations[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue, 600, word)
+                XCTAssertEqual(variations[NSNumber(value: DSTypography.weightAxis)]?.doubleValue, 600, word)
             }
             for word in ["Strong", "Both", "List"] {
-                XCTAssertEqual(attributes(word)[.foregroundColor] as? NSColor, NSColor(MeetColor.textPrimary.color), word)
+                XCTAssertEqual(attributes(word)[.foregroundColor] as? NSColor, NSColor(DSColor.textPrimary.color), word)
             }
-            XCTAssertEqual(attributes("Quote")[.foregroundColor] as? NSColor, NSColor(MeetColor.textSecondary.color))
+            XCTAssertEqual(attributes("Quote")[.foregroundColor] as? NSColor, NSColor(DSColor.textSecondary.color))
             for word in ["Gone", "Done"] {
-                XCTAssertEqual(attributes(word)[.foregroundColor] as? NSColor, NSColor(MeetColor.textTertiary.color), word)
-                XCTAssertEqual(attributes(word)[.strikethroughColor] as? NSColor, NSColor(MeetColor.textTertiary.color), word)
+                XCTAssertEqual(attributes(word)[.foregroundColor] as? NSColor, NSColor(DSColor.textTertiary.color), word)
+                XCTAssertEqual(attributes(word)[.strikethroughColor] as? NSColor, NSColor(DSColor.textTertiary.color), word)
             }
             for word in ["inline", "let code"] {
                 let a = attributes(word), font = try XCTUnwrap(a[.font] as? NSFont)
@@ -54,9 +54,9 @@ import CoreText
         let restored = documentVariableWeightFont(italic, weight: 400) ?? italic
         XCTAssertEqual(restored.fontName, italic.fontName)
         XCTAssertFalse(restored.fontDescriptor.symbolicTraits.contains(.bold))
-        let inter = MeetTypography.font(size: 16, weight: 600) as NSFont
+        let inter = DSTypography.font(size: 16, weight: 600) as NSFont
         let regular = try XCTUnwrap(documentVariableWeightFont(inter, weight: 400))
-        XCTAssertEqual((CTFontCopyVariation(regular) as? [NSNumber: NSNumber])?[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue ?? 400, 400)
+        XCTAssertEqual((CTFontCopyVariation(regular) as? [NSNumber: NSNumber])?[NSNumber(value: DSTypography.weightAxis)]?.doubleValue ?? 400, 400)
     }
 
     func testWonderPureDocumentGeometry() throws {
@@ -66,7 +66,7 @@ import CoreText
         XCTAssertEqual(quote.textIndent, 16)
         let nested = DocumentDecorationGeometry.blockquote(level: 2, line: line, style: c.blockquote)
         XCTAssertEqual(nested.bars.last?.minX, 16); XCTAssertEqual(nested.textIndent, 32)
-        XCTAssertEqual(c.blockquote.barColor, NSColor(MeetColor.borderTertiary.color))
+        XCTAssertEqual(c.blockquote.barColor, NSColor(DSColor.borderTertiary.color))
         let rect = DocumentDecorationGeometry.checkbox(contentX: 24, line: line, style: c.taskCheckbox)
         XCTAssertEqual(rect, CGRect(x: 0, y: 45, width: 14, height: 14))
         let checked = DocumentDecorationGeometry.taskCheckbox(rect: rect, checked: true, style: c.taskCheckbox)
@@ -75,10 +75,10 @@ import CoreText
         XCTAssertEqual(checked.markPoints, [CGPoint(x: 2 + 20.0 / 24 * 10, y: 47 + 6.0 / 24 * 10),
             CGPoint(x: 2 + 9.0 / 24 * 10, y: 47 + 17.0 / 24 * 10), CGPoint(x: 2 + 4.0 / 24 * 10, y: 52)])
         XCTAssertEqual(DocumentDecorationGeometry.taskCheckbox(rect: rect, checked: false, style: c.taskCheckbox).borderWidth, 1)
-        XCTAssertEqual(c.taskCheckbox.checkedMarkColor, NSColor(MeetColor.textPrimary.color))
+        XCTAssertEqual(c.taskCheckbox.checkedMarkColor, NSColor(DSColor.textPrimary.color))
         let card = try XCTUnwrap(c.codeBlock.card)
         XCTAssertEqual(card.cornerRadius, 7); XCTAssertEqual(card.borderWidth, 0.5)
-        XCTAssertEqual(card.borderColor, NSColor(MeetColor.borderSubtle.color))
+        XCTAssertEqual(card.borderColor, NSColor(DSColor.borderSubtle.color))
         let labeled = DocumentDecorationGeometry.codeCard(width: 700, lines: 2, labelHeight: 18, style: card)
         XCTAssertEqual(labeled.label, CGRect(x: 16, y: 8, width: 668, height: 18))
         XCTAssertEqual(labeled.code, CGRect(x: 16, y: 30, width: 668, height: 42))
@@ -91,7 +91,7 @@ import CoreText
         XCTAssertEqual(DocumentDecorationGeometry.tableCell(origin: CGPoint(x: 0.5, y: 0.5), columnWidth: 200, contentHeight: 24, style: c.table),
             CGRect(x: 12.5, y: 8.5, width: 176, height: 24))
         XCTAssertEqual(c.table.spacingBefore, 0); XCTAssertEqual(c.table.spacingAfter, 12)
-        XCTAssertEqual(c.thematicBreak.spacing, 24); XCTAssertEqual(c.thematicBreak.color, NSColor(MeetColor.borderStrong.color))
+        XCTAssertEqual(c.thematicBreak.spacing, 24); XCTAssertEqual(c.thematicBreak.color, NSColor(DSColor.borderStrong.color))
         XCTAssertEqual(DocumentDecorationGeometry.thematicBreak(line: line, thickness: c.thematicBreak.thickness),
             CGRect(x: 0, y: 51.5, width: 700, height: 1))
     }
@@ -143,7 +143,7 @@ import CoreText
         XCTAssertEqual(try paragraph(heading).paragraphSpacingBefore, 0)
         let table = (source as NSString).range(of: "|").location
         XCTAssertEqual(try paragraph(table).paragraphSpacing, 0, "Rule owns the gap after the table")
-        let tableOnly = MarkdownStyler.styleTableAttributes(text: source, fontName: MeetTypography.fontName,
+        let tableOnly = MarkdownStyler.styleTableAttributes(text: source, fontName: DSTypography.fontName,
             fontSize: 16, activeTokenIndices: [],
             precomputedBlocks: BlockParser.parse(source, registry: config.extensionRegistry),
             scopedRanges: [(source as NSString).paragraphRange(for: NSRange(location: table, length: 0))], configuration: config)
@@ -188,20 +188,20 @@ import CoreText
     }
 
     func testSummaryFooterUsesDocumentLabelWithoutChangingInterfaceFootnote() {
-        let geometry = MeetDocumentGeometry.footer(documentBottom: 100, width: 700)
+        let geometry = DSDocumentGeometry.footer(documentBottom: 100, width: 700)
         XCTAssertEqual(geometry.rule, CGRect(x: 0, y: 132, width: 700, height: 0.5))
         XCTAssertEqual(geometry.label, CGRect(x: 0, y: 144.5, width: 700, height: 20))
         XCTAssertEqual(geometry.labelType.size, 14); XCTAssertEqual(geometry.labelType.weight, 400)
         XCTAssertEqual(geometry.labelType.tracking, -0.13)
-        XCTAssertEqual(MeetType.footnote.size, 14); XCTAssertEqual(MeetType.footnote.lineHeight, 20)
-        XCTAssertEqual(MeetType.footnote.weight, 450); XCTAssertEqual(MeetType.footnote.tracking, -0.08)
-        XCTAssertEqual(MeetType.caption.size, 13); XCTAssertEqual(MeetType.caption.tracking, -0.04)
+        XCTAssertEqual(DSType.footnote.size, 14); XCTAssertEqual(DSType.footnote.lineHeight, 20)
+        XCTAssertEqual(DSType.footnote.weight, 450); XCTAssertEqual(DSType.footnote.tracking, -0.08)
+        XCTAssertEqual(DSType.caption.size, 13); XCTAssertEqual(DSType.caption.tracking, -0.04)
     }
 
     func testGeistMonoRegistersFromMeetKitResources() throws {
-        XCTAssertNotNil(MeetTypography.bundle.url(forResource: "GeistMonoVariable", withExtension: "ttf"))
-        XCTAssertTrue(MeetTypography.monoRegistered)
-        let font = MeetTypography.monoFont(size: 14)
+        XCTAssertNotNil(DSTypography.bundle.url(forResource: "GeistMonoVariable", withExtension: "ttf"))
+        XCTAssertTrue(DSTypography.monoRegistered)
+        let font = DSTypography.monoFont(size: 14)
         XCTAssertEqual(font.familyName, "Geist Mono")
         XCTAssertTrue(font.isFixedPitch)
     }
@@ -229,15 +229,15 @@ import CoreText
         let c = config
         for header in [false, true] {
             let cell = MarkdownStyler.formattedCellString("**Cell** and ***Both*** and ~~**Gone**~~ and `code`",
-                baseFont: MeetTypography.font(size: 16, weight: 400) as NSFont, header: header, theme: c.theme,
+                baseFont: DSTypography.font(size: 16, weight: 400) as NSFont, header: header, theme: c.theme,
                 codeBackgroundColor: c.services.syntaxHighlighter.backgroundColor(), latex: c.services.latex,
                 extensions: c.extensions, tableStyle: c.table, tracking: -0.176, lineHeight: 24)
             for word in ["Cell", "Both", "Gone"] {
                 let attrs = cell.attributes(at: (cell.string as NSString).range(of: word).location, effectiveRange: nil)
                 let font = try XCTUnwrap(attrs[.font] as? NSFont)
-                XCTAssertEqual((CTFontCopyVariation(font) as? [NSNumber: NSNumber])?[NSNumber(value: MeetTypography.weightAxis)]?.doubleValue, 600)
+                XCTAssertEqual((CTFontCopyVariation(font) as? [NSNumber: NSNumber])?[NSNumber(value: DSTypography.weightAxis)]?.doubleValue, 600)
                 XCTAssertEqual(attrs[.kern] as? CGFloat, 0)
-                XCTAssertEqual(attrs[.foregroundColor] as? NSColor, NSColor((word == "Gone" ? MeetColor.textTertiary : header ? MeetColor.textSecondary : MeetColor.textPrimary).color))
+                XCTAssertEqual(attrs[.foregroundColor] as? NSColor, NSColor((word == "Gone" ? DSColor.textTertiary : header ? DSColor.textSecondary : DSColor.textPrimary).color))
             }
             let font = try XCTUnwrap(cell.attribute(.font, at: (cell.string as NSString).range(of: "code").location, effectiveRange: nil) as? NSFont)
             XCTAssertEqual(font.familyName, "Geist Mono"); XCTAssertEqual(font.pointSize, 14)
@@ -248,7 +248,7 @@ import CoreText
                        configuration: MarkdownEditorConfiguration? = nil) async throws -> (NSWindow, NativeTextView) {
         _ = NSApplication.shared
         let host = NSHostingView(rootView: NativeTextViewWrapper(text: .constant(source), configuration: configuration ?? config,
-            fontName: MeetTypography.fontName, fontSize: MeetType.docBody.size, isEditable: editable)
+            fontName: DSTypography.fontName, fontSize: DSType.docBody.size, isEditable: editable)
             .frame(width: width, height: 600, alignment: .top).environment(\.colorScheme, .dark))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: width, height: 600),
             styleMask: [.titled], backing: .buffered, defer: false)
@@ -322,7 +322,7 @@ import CoreText
                 XCTAssertEqual(font.fontDescriptor.symbolicTraits.contains(.bold), bold, label)
                 XCTAssertEqual(CTFontGetMatrix(font).c, italic ? 0.2 : 0, accuracy: 0.0001, label)
                 // Titled and domain-only links share the body text color.
-                XCTAssertEqual(displayAttributes[.foregroundColor] as? NSColor, NSColor(MeetColor.textBody.color), label)
+                XCTAssertEqual(displayAttributes[.foregroundColor] as? NSColor, NSColor(DSColor.textBody.color), label)
                 XCTAssertEqual(storage.attribute(.underlineStyle, at: index, effectiveRange: nil) as? Int, 0, label)
                 XCTAssertNotNil(storage.attribute(.link, at: index, effectiveRange: nil), label)
                 XCTAssertNotNil(storage.attribute(.markdownInlineChip, at: index, effectiveRange: nil), label)
@@ -357,26 +357,26 @@ import CoreText
         let bullet = DocumentDecorationGeometry.bullet(columnX: 48, line: line, style: c.lists)
         XCTAssertEqual(bullet, CGRect(x: 53, y: 50, width: 4, height: 4))
         XCTAssertEqual(c.lists.bulletRingWidth, 1)
-        XCTAssertEqual(c.lists.markerColor, NSColor(MeetColor.textSecondary.color))
+        XCTAssertEqual(c.lists.markerColor, NSColor(DSColor.textSecondary.color))
         let checkbox = DocumentDecorationGeometry.checkbox(contentX: 24, line: line, style: c.taskCheckbox)
         XCTAssertEqual(checkbox, CGRect(x: 0, y: 45, width: 14, height: 14))
         XCTAssertEqual(c.taskCheckbox.cornerRadius, 4)
-        XCTAssertEqual(c.taskCheckbox.borderColor, NSColor(MeetColor.toggleOff.color), "The empty checkbox shares the off toggle")
-        XCTAssertEqual(c.taskCheckbox.checkedMarkColor, NSColor(MeetColor.textPrimary.color))
-        let font = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16))
+        XCTAssertEqual(c.taskCheckbox.borderColor, NSColor(DSColor.toggleOff.color), "The empty checkbox shares the off toggle")
+        XCTAssertEqual(c.taskCheckbox.checkedMarkColor, NSColor(DSColor.textPrimary.color))
+        let font = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16))
         let number = DocumentDecorationGeometry.orderedOrigin(columnX: 0, baseline: 58, width: 14, glyphWidth: 10, font: font)
         XCTAssertEqual(number.x, 2)
         XCTAssertEqual(number.y, 58 - font.ascender)
         let link = try XCTUnwrap(c.link.chip)
         XCTAssertEqual(DocumentDecorationGeometry.chip(startX: 10, endX: 80, line: line, font: font, style: link),
             CGRect(x: 10, y: 41, width: 70, height: 23))
-        XCTAssertEqual(link.borderWidth, 0.5); XCTAssertEqual(link.cornerRadius, MeetRadius.xs)
-        XCTAssertEqual(link.fillColor, NSColor(MeetColor.chipBg.color))
-        XCTAssertEqual(link.hoverFillColor, NSColor(MeetColor.chipHover.color))
+        XCTAssertEqual(link.borderWidth, 0.5); XCTAssertEqual(link.cornerRadius, DSRadius.xs)
+        XCTAssertEqual(link.fillColor, NSColor(DSColor.chipBg.color))
+        XCTAssertEqual(link.hoverFillColor, NSColor(DSColor.chipHover.color))
         let code = try XCTUnwrap(c.inlineCode.chip)
-        XCTAssertEqual(code.fillColor, NSColor(MeetColor.codeBg.color)); XCTAssertEqual(code.borderWidth, 0); XCTAssertEqual(code.cornerRadius, 3)
+        XCTAssertEqual(code.fillColor, NSColor(DSColor.codeBg.color)); XCTAssertEqual(code.borderWidth, 0); XCTAssertEqual(code.cornerRadius, 3)
         XCTAssertEqual(code.horizontalPadding, 3.5); XCTAssertEqual(code.verticalPadding, 0.5)
-        XCTAssertEqual(code.foregroundColor, NSColor(MeetColor.textBody.color))
+        XCTAssertEqual(code.foregroundColor, NSColor(DSColor.textBody.color))
     }
 
     func testRealTextKitListColumnsDepthSpacingAndIndependentOrderedRuns() async throws {
@@ -392,7 +392,7 @@ import CoreText
             for (index, bullet) in bullets.enumerated() {
                 XCTAssertEqual(bullet.rect.minX, CGFloat(index) * 24 + 5, accuracy: 0.15)
                 XCTAssertEqual(bullet.rect.width, 4); XCTAssertEqual(bullet.rect.height, 4)
-                XCTAssertEqual(bullet.color, NSColor(MeetColor.textSecondary.color))
+                XCTAssertEqual(bullet.color, NSColor(DSColor.textSecondary.color))
                 if case .bullet(let ring) = bullet.kind { XCTAssertEqual(ring, index > 0) }
             }
             let ns = source as NSString, storage = try XCTUnwrap(editor.textStorage)
@@ -401,12 +401,12 @@ import CoreText
             let wide = try XCTUnwrap(storage.attribute(.orderedMarkerColumn, at: firstNumber, effectiveRange: nil) as? CGFloat)
             XCTAssertGreaterThan(wide, 14)
             XCTAssertEqual(storage.attribute(.orderedMarkerColumn, at: separate, effectiveRange: nil) as? CGFloat, 14)
-            let font = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16))
+            let font = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16))
             XCTAssertEqual(wide, HeadingHelpers.textWidth("10.", font: font), accuracy: 0.01)
             let numbers = markers.filter { if case .ordered = $0.kind { return true }; return false }
             XCTAssertEqual(numbers.count, 12)
             for number in numbers {
-                XCTAssertEqual(number.font.pointSize, 16); XCTAssertEqual(number.color, NSColor(MeetColor.textSecondary.color))
+                XCTAssertEqual(number.font.pointSize, 16); XCTAssertEqual(number.color, NSColor(DSColor.textSecondary.color))
             }
             XCTAssertEqual(numbers[0].rect.midX, wide / 2, accuracy: 0.15)
             XCTAssertEqual(numbers[9].rect.midX, wide / 2, accuracy: 0.15)
@@ -438,8 +438,8 @@ import CoreText
                 XCTAssertEqual(top - bottom, 8, accuracy: 0.15)
             }
             let done = ns.range(of: "Done").location
-            XCTAssertEqual(storage.attribute(.foregroundColor, at: done, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textTertiary.color))
-            XCTAssertEqual(storage.attribute(.strikethroughColor, at: done, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textTertiary.color))
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: done, effectiveRange: nil) as? NSColor, NSColor(DSColor.textTertiary.color))
+            XCTAssertEqual(storage.attribute(.strikethroughColor, at: done, effectiveRange: nil) as? NSColor, NSColor(DSColor.textTertiary.color))
             XCTAssertEqual(storage.attribute(.strikethroughStyle, at: done, effectiveRange: nil) as? Int, 1)
             XCTAssertEqual(editor.string, source)
         }
@@ -467,10 +467,10 @@ import CoreText
             XCTAssertNil(editor.linkTextAttributes?[.foregroundColor])
             XCTAssertEqual(storage.attribute(.link, at: link, effectiveRange: nil) as? URL, URL(string: "https://example.com"))
             XCTAssertEqual(storage.attribute(.link, at: bare, effectiveRange: nil) as? URL, URL(string: "https://example.org"))
-            XCTAssertEqual(storage.attribute(.foregroundColor, at: link, effectiveRange: nil) as? NSColor, NSColor(MeetColor.textBody.color))
+            XCTAssertEqual(storage.attribute(.foregroundColor, at: link, effectiveRange: nil) as? NSColor, NSColor(DSColor.textBody.color))
             // The URL remains in source while its display is the domain plus icon.
-            let bareFont = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16)) // label keeps the body weight
-            let bareWidth = ("example.org" as NSString).size(withAttributes: [.font: bareFont, .kern: MeetType.docBody.tracking]).width + 27.5
+            let bareFont = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16)) // label keeps the body weight
+            let bareWidth = ("example.org" as NSString).size(withAttributes: [.font: bareFont, .kern: DSType.docBody.tracking]).width + 27.5
             XCTAssertEqual(try XCTUnwrap(links.last).rect.width, bareWidth, accuracy: 0.3)
             // Verify that removing decoration alone changes actual TextKit 2 ink.
             let before = try ink(editor)
@@ -529,7 +529,7 @@ import CoreText
         for suffix in [" tail", ""] {
             let source = "Prefix🙂 " + url + suffix, ns = source as NSString
             let range = ns.range(of: url), end = NSMaxRange(range)
-            let db = try MeetDatabase(url: nil), id = UUID()
+            let db = try AppDatabase(url: nil), id = UUID()
             let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
             defer { window.close() }
             window.makeFirstResponder(editor)
@@ -583,7 +583,7 @@ import CoreText
         let bounds = CGRect(x: 0, y: 0, width: 250, height: 100)
         let bitmap = try XCTUnwrap(editor.oneXBitmapForCachingDisplay(in: bounds))
         editor.cacheDisplay(in: bounds, to: bitmap)
-        let target = try XCTUnwrap(MeetColor.nsColor(hex: MeetColor.accentDefault.hex(dark: true)!).usingColorSpace(.deviceRGB))
+        let target = try XCTUnwrap(DSColor.nsColor(hex: DSColor.accentDefault.hex(dark: true)!).usingColorSpace(.deviceRGB))
         var painted = CGRect.null
         for y in 0..<bitmap.pixelsHigh { for x in 0..<bitmap.pixelsWide {
             guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.deviceRGB),
@@ -606,7 +606,7 @@ import CoreText
 
     func testChipOnlyNativeUndoRestoresMarkdownAndChips() async throws {
         let source = "Prefix `code` [link](https://example.com)\n\nTail"
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -659,7 +659,7 @@ import CoreText
                 XCTAssertEqual(chip.rect.minX, expected, accuracy: 0.1, "Hidden 0.1 pt syntax may retain subpixel rounding")
             }
             XCTAssertGreaterThan(links.count, 2)
-            XCTAssertTrue(links.allSatisfy { $0.rect.minX >= 20 && $0.rect.maxX <= MeetLayout.content + 0.5 }) // glyph-edge rounding
+            XCTAssertTrue(links.allSatisfy { $0.rect.minX >= 20 && $0.rect.maxX <= DSLayout.content + 0.5 }) // glyph-edge rounding
             XCTAssertTrue(links.contains { abs($0.rect.minX - 20) < 0.1 }, "Wrapped link continues at the hanging content indent")
             XCTAssertEqual(editor.string, source)
         }
@@ -698,7 +698,7 @@ import CoreText
             default: break
             }
         }
-        let font = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16))
+        let font = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16))
         let ns = source as NSString
         let metrics = DocumentListMetrics.ordered(blocks: metadata, ns: ns, font: font, style: config.lists)
         XCTAssertEqual(metrics[ns.range(of: "1. [two]").location]?.number, "2.")
@@ -721,7 +721,7 @@ import CoreText
         defer { window.close() }
         for _ in 0..<8 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(5)) }
         let summaryEditor = try XCTUnwrap(NotesEditorTests().findEditor(host))
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let (notesWindow, notes) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
         defer { notesWindow.close() }
         notes.setSelectedRange(NSRange(location: source.utf16.count, length: 0)); try await settle(notes)
@@ -739,7 +739,7 @@ import CoreText
 
     func testLooseListWidensEarlierItemsWhenTenthItemIsInsertedAndRestoresOnUndo() async throws {
         let source = (1...9).map { _ in "1. Item" }.joined(separator: "\n\n") + "\n\nTail"
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -767,7 +767,7 @@ import CoreText
 
     func testLongLooseListUndoRestoresAllColumnsAndTheOriginalMarkdown() async throws {
         let source = (0..<799).map { $0 == 0 ? "201. Item" : "1. Item" }.joined(separator: "\n\n") + "\n\nTail"
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
         defer { window.close() }
         window.makeFirstResponder(editor)
@@ -809,7 +809,7 @@ import CoreText
         let source = "1. Parent\n  9. Child\n  1. Child\n1. Parent\n  1. New child\n\nProse\n\n1. Fresh"
         let ns = source as NSString, c = config
         let blocks = DocumentAST.parse(source)
-        let font = try XCTUnwrap(NSFont(name: MeetTypography.fontName, size: 16))
+        let font = try XCTUnwrap(NSFont(name: DSTypography.fontName, size: 16))
         let metrics = DocumentListMetrics.ordered(blocks: blocks, ns: ns, font: font, style: c.lists)
         let child = ns.range(of: "9. Child").location, second = ns.range(of: "1. Child").location
         let newChild = ns.range(of: "1. New child").location, fresh = ns.range(of: "1. Fresh").location
@@ -818,7 +818,7 @@ import CoreText
         XCTAssertEqual(metrics[newChild]?.number, "1."); XCTAssertEqual(metrics[newChild]?.columnWidth, 14)
         XCTAssertEqual(metrics[fresh]?.number, "1."); XCTAssertEqual(metrics[fresh]?.columnWidth, 14)
         let styled = NSMutableAttributedString(string: source)
-        for (range, attrs) in MarkdownASTStyler.styleAttributes(text: source, fontName: MeetTypography.fontName,
+        for (range, attrs) in MarkdownASTStyler.styleAttributes(text: source, fontName: DSTypography.fontName,
             fontSize: 16, scopedRanges: [ns.paragraphRange(for: NSRange(location: child, length: 0))], configuration: c) {
             styled.addAttributes(attrs, range: range)
         }
@@ -827,7 +827,7 @@ import CoreText
 
     func testNotesRenderingAndCaretTransitionsPersistTheOriginalMarkdown() async throws {
         let source = "- [x] Done\n`code` [link](https://example.com)\n\nTail"
-        let db = try MeetDatabase(url: nil), id = UUID()
+        let db = try AppDatabase(url: nil), id = UUID()
         let (window, editor) = try await NotesEditorTests().mount(db.notesModel, id: id, text: source)
         defer { window.close() }
         editor.setSelectedRange(NSRange(location: source.utf16.count, length: 0)); try await settle(editor)

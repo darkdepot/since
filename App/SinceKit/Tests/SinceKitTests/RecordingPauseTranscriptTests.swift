@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import WhisprAnalysis
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceAnalysis
+@testable import SinceKit
 
 /// The level changes on every read, so each meter poll is a real update.
 private actor LevelCall: MeetingCapture {
@@ -27,7 +27,7 @@ private actor LevelCall: MeetingCapture {
     let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     override func tearDown() {
         try? FileManager.default.removeItem(at: root)
-        MeetRenderProbe.stop()
+        RenderProbe.stop()
         super.tearDown()
     }
 
@@ -37,8 +37,8 @@ private actor LevelCall: MeetingCapture {
     }
 
     func testPauseShowsOnlyOnTheRecordingMeetingAndEmptyTranscriptsNameTheirSource() async throws {
-        let db = try MeetDatabase(url: nil)
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: root))
+        let db = try AppDatabase(url: nil)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let settings = RecordingSettings(root: root, preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
                                          models: SpeechModels(inspect: { [] }, prepare: { _ in }))
         let devices = RecordingDevices(microphones: [.init(id: 8, uid: "fixture", name: "Fixture")], outputs: [],
@@ -56,7 +56,7 @@ private actor LevelCall: MeetingCapture {
         defer { work.cancel() }
         try await waitFor { controller.canStart }
         let plaud = try XCTUnwrap(db.save(recording: PlaudRecording(id: "plaud-337", name: "Plaud talk", start: Date().addingTimeInterval(-7200), duration: 60), transcript: nil, empty: .notTranscribed))
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         try await waitFor { model.feedLoaded }
 
@@ -64,7 +64,7 @@ private actor LevelCall: MeetingCapture {
             let event = meetingEvent(name, Date().addingTimeInterval(600))
             model.openUpcoming(event)
             try await waitFor { model.selectedNote?.meeting?.id == event.meetingID }
-            model.record(MeetMeeting(event: event))
+            model.record(CalendarMeeting(event: event))
             try await waitFor { model.selectedNote?.recording?.transcriptStatus == .recording && !controller.busy }
             return try XCTUnwrap(model.selectedNote?.id)
         }
@@ -78,7 +78,7 @@ private actor LevelCall: MeetingCapture {
             }
             let note = try XCTUnwrap(model.selectedNote)
             return try renderedScreenText(NoteScreen(model: model, note: note)
-                .environment(\.meetNativeControls, false).frame(width: 700, height: 800))
+                .environment(\.dsNativeControls, false).frame(width: 700, height: 800))
                 .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         }
 
@@ -98,7 +98,7 @@ private actor LevelCall: MeetingCapture {
 
         // Level polls re-render only the pause reader, never the meeting page.
         let host = NSHostingView(rootView: NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
-            .environment(\.meetNativeControls, false).frame(width: 700, height: 800))
+            .environment(\.dsNativeControls, false).frame(width: 700, height: 800))
         host.frame = NSRect(x: 0, y: 0, width: 700, height: 800)
         let window = NSWindow(contentRect: host.frame, styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -106,14 +106,14 @@ private actor LevelCall: MeetingCapture {
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         let level = controller.progress.level
-        MeetRenderProbe.start()
+        RenderProbe.start()
         // At least 600 ms of polls, longer until the meter has moved: a busy Mac polls late.
         for tick in 0..<6000 {
             host.layoutSubtreeIfNeeded()
             if tick >= 60, controller.progress.level != level { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        let counts = MeetRenderProbe.stop()
+        let counts = RenderProbe.stop()
         XCTAssertNotEqual(controller.progress.level, level, "the meter must have updated during the check")
         XCTAssertEqual(counts["NoteScreen", default: 0], 0, "\(counts)")
 

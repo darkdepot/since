@@ -1,5 +1,5 @@
 import Foundation
-import WhisprCore
+import SinceCore
 
 private final class StopRedirects: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,

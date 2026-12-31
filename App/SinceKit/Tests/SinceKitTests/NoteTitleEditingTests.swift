@@ -2,29 +2,29 @@ import XCTest
 import SwiftUI
 import AppKit
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class NoteTitleEditingTests: XCTestCase {
     func testTitleGlyphGeometryDoesNotChangeWhenEditingTypingOrPasting() async throws {
         var draft = "Встреча Quarry / Разговор 2026"
-        let style = MeetType.docTitle
-        let adapter = MeetInPlaceTextView(text: Binding(get: { draft }, set: { draft = $0 }), style: style,
+        let style = DSType.docTitle
+        let adapter = DSInPlaceTextView(text: Binding(get: { draft }, set: { draft = $0 }), style: style,
                                           color: .textPrimary, multiline: false, limit: CardTextLimit.maximum,
                                           limitMode: .reject, accessibilityName: "Note title", commit: {}, cancel: {})
         let coordinator = adapter.makeCoordinator()
-        let editor = MeetInPlaceTextView.TextView(usingTextLayoutManager: false)
+        let editor = DSInPlaceTextView.TextView(usingTextLayoutManager: false)
         editor.isRichText = false; editor.importsGraphics = false
         editor.textContainer?.lineFragmentPadding = 0; editor.textContainer?.widthTracksTextView = true
         editor.delegate = coordinator; editor.coordinator = coordinator
         editor.apply(style: style, color: .textPrimary)
         editor.string = draft
         editor.applyAttributes()
-        let font = MeetTypography.font(size: style.size, weight: style.weight) as NSFont
+        let font = DSTypography.font(size: style.size, weight: style.weight) as NSFont
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = MeetDocumentResolvedText.of(style).extraLeading
+        paragraph.lineSpacing = DSDocumentResolvedText.of(style).extraLeading
         // Independent reference for the resting title's existing typography tokens.
         let restingAttributes: [NSAttributedString.Key: Any] = [.font: font, .kern: style.tracking,
-            .paragraphStyle: paragraph, .foregroundColor: NSColor(MeetColor.textPrimary.color)]
+            .paragraphStyle: paragraph, .foregroundColor: NSColor(DSColor.textPrimary.color)]
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         defer { editor.stopMonitoring(); window.close() }
@@ -78,22 +78,22 @@ import GRDB
         for command in [#selector(NSResponder.insertNewline(_:)), #selector(NSResponder.cancelOperation(_:)), nil] as [Selector?] {
           let isEscape = command == #selector(NSResponder.cancelOperation(_:))
           for draft in ["  Edited \n", " \n"] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let record = try syntheticRecord("edit-events", "2026-11-03T08:00:00", title: "Plaud")
             let note = try XCTUnwrap(db.save(recording: record, transcript: "Text"))
             try db.rename(note.id, to: "Existing manual")
             let before = try await db.writer.read { try Int64.fetchOne($0, sql: "SELECT value FROM writeCounter") }
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
             model.selectedID = note.id
             model.beginRenaming()
             var commits = 0, cancels = 0
-            let adapter = MeetInPlaceTextView(text: Binding(get: { model.titleDraft }, set: { model.titleDraft = $0 }),
-                style: MeetType.docTitle, color: .textPrimary, multiline: false, limit: CardTextLimit.maximum,
+            let adapter = DSInPlaceTextView(text: Binding(get: { model.titleDraft }, set: { model.titleDraft = $0 }),
+                style: DSType.docTitle, color: .textPrimary, multiline: false, limit: CardTextLimit.maximum,
                 limitMode: .reject, accessibilityName: "Note title",
                 tryCommit: { _, _ in commits += 1; return model.finishTitleEditing() },
                 cancel: { cancels += 1; model.cancelTitleEditing() })
             let coordinator = adapter.makeCoordinator()
-            let editor = MeetInPlaceTextView.TextView(usingTextLayoutManager: false)
+            let editor = DSInPlaceTextView.TextView(usingTextLayoutManager: false)
             editor.delegate = coordinator; editor.coordinator = coordinator
             editor.string = model.titleDraft
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
@@ -131,12 +131,12 @@ import GRDB
         }
     }
     func testUnchangedEditDoesNotCreateRowAndBlankEditRestoresMeetingTitle() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("linked-title", "2026-11-03T08:00:00", title: "Orchid")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Text"))
         let event = CalendarEvent(calendarItemExternalID: "event", calendarID: "calendar", title: "MeetingOnly", start: record.start, end: record.start.addingTimeInterval(3600), attendees: [])
         try await db.link(noteID: note.id, to: event)
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
         model.selectedID = note.id
         XCTAssertEqual(model.selectedNote?.title, "MeetingOnly")
         model.beginRenaming(); model.saveTitle()
@@ -156,7 +156,7 @@ import GRDB
         XCTAssertTrue(try db.search("MeetingOnly").isEmpty)
     }
     func testFailedRenameStaysOnItsNoteAndNavigationNeverRetriesIt() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("failed-A", "2026-11-03T08:00:00", title: "Note A")
         let a = try XCTUnwrap(db.save(recording: record, transcript: "A"))
         let b = try XCTUnwrap(db.save(recording: syntheticRecord("healthy-B", "2026-11-03T09:00:00", title: "Note B"), transcript: "B"))
@@ -165,7 +165,7 @@ import GRDB
             database.add(function: DatabaseFunction("countFailedRename", argumentCount: 0) { _ in attempts.increment(); return 0 })
             try database.execute(sql: "CREATE TRIGGER fail_A BEFORE INSERT ON noteTitles WHEN new.id = '\(a.id.uuidString)' BEGIN SELECT countFailedRename(); SELECT RAISE(ABORT, 'A rename refused'); END")
         }
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
         model.selectedID = a.id; model.beginRenaming(); model.titleDraft = "Failed draft A"; model.saveTitle()
         let errorA = try XCTUnwrap(model.renameError)
         XCTAssertEqual(attempts.value, 1)
@@ -192,7 +192,7 @@ import GRDB
 
     func testEscapeDismissesOnlyCurrentFailureWithoutRetryingThroughFieldEditor() async throws {
         for focused in [true, false] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let record = try syntheticRecord("escape-error", "2026-11-03T08:00:00", title: "Original")
             let note = try XCTUnwrap(db.save(recording: record, transcript: "Text"))
             let attempts = RenameAttemptCounter()
@@ -200,16 +200,16 @@ import GRDB
                 database.add(function: DatabaseFunction("countFailedRename", argumentCount: 0) { _ in attempts.increment(); return 0 })
                 try database.execute(sql: "CREATE TRIGGER fail_rename BEFORE INSERT ON noteTitles BEGIN SELECT countFailedRename(); SELECT RAISE(ABORT, 'rename refused'); END")
             }
-            let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+            let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
             model.selectedID = note.id; model.beginRenaming(); model.titleDraft = "Rejected draft"; model.saveTitle()
             XCTAssertNotNil(model.renameError); XCTAssertEqual(attempts.value, 1)
             if focused {
-                let adapter = MeetInPlaceTextView(text: Binding(get: { model.titleDraft }, set: { model.titleDraft = $0 }),
-                    style: MeetType.docTitle, color: .textPrimary, multiline: false, limit: CardTextLimit.maximum,
+                let adapter = DSInPlaceTextView(text: Binding(get: { model.titleDraft }, set: { model.titleDraft = $0 }),
+                    style: DSType.docTitle, color: .textPrimary, multiline: false, limit: CardTextLimit.maximum,
                     limitMode: .reject, accessibilityName: "Note title",
                     tryCommit: { _, _ in model.finishTitleEditing() }, cancel: model.cancelTitleEditing)
                 let coordinator = adapter.makeCoordinator()
-                let editor = MeetInPlaceTextView.TextView(usingTextLayoutManager: false)
+                let editor = DSInPlaceTextView.TextView(usingTextLayoutManager: false)
                 editor.delegate = coordinator; editor.coordinator = coordinator
                 editor.string = model.titleDraft
                 let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 700, height: 200), styleMask: .borderless, backing: .buffered, defer: false)
@@ -233,10 +233,10 @@ import GRDB
     }
 
     func testRenameIsOnlyAvailableForAnOpenRecordingAndErrorsRetainDraft() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let record = try syntheticRecord("rename-error", "2026-11-03T08:00:00")
         let note = try XCTUnwrap(db.save(recording: record, transcript: "Text"))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(record.start))
         model.beginRenaming(); XCTAssertNil(model.renamingNoteID)
         model.selectedID = note.id; model.beginRenaming(); model.titleDraft = "Keep draft"
         try db.writer.write { try $0.execute(sql: "CREATE TRIGGER fail_rename BEFORE INSERT ON noteTitles BEGIN SELECT RAISE(ABORT, 'rename refused'); END") }
@@ -248,7 +248,7 @@ import GRDB
     func testMenuRenamePrecedesCopyWithIndependentShortcutsAndPencilImage() throws {
         var renamed = 0
         var copied: [String] = []
-        let menu = MeetActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready("Transcript")), rename: { renamed += 1 }, write: { copied.append($0) })
+        let menu = DSActionsMenu(copyTranscript: TranscriptCopy(transcript: .ready("Transcript")), rename: { renamed += 1 }, write: { copied.append($0) })
         XCTAssertEqual(menu.menu.items.map(\.title), ["Rename", "Copy transcript"])
         let rename = menu.menu.items[0], copy = menu.menu.items[1]
         XCTAssertEqual(rename.keyEquivalent, "r"); XCTAssertEqual(rename.keyEquivalentModifierMask, [.command])

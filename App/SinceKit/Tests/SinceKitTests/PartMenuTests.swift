@@ -2,18 +2,18 @@ import Foundation
 import GRDB
 import SwiftUI
 import XCTest
-import WhisprCore
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceMeetings
+@testable import SinceKit
 
 /// The part's «…» menu, «Restore trimmed» sheet, and the Summary tab of a part
 /// or a trimmed recording and the «Restore until …» link of a cut quote.
 extension PromiseQuoteSourcesTests {
     private func editState(_ rig: Rig, _ recording: UUID) throws -> RecordingEditState {
-        try rig.db.writer.read { try MeetDatabase.recordingEditState(recording: recording, now: Date(), in: $0) }
+        try rig.db.writer.read { try AppDatabase.recordingEditState(recording: recording, now: Date(), in: $0) }
     }
 
-    private func menu(_ state: RecordingEditState) -> [MeetGlassMenuItem] {
+    private func menu(_ state: RecordingEditState) -> [DSGlassMenuItem] {
         state.menuItems(undoSplit: {}, restoreTrimmed: {})
     }
 
@@ -208,7 +208,7 @@ extension PromiseQuoteSourcesTests {
         let task = try await launch(rig)
         defer { task.cancel() }
         _ = try await rig.db.setSummary(id: rig.cardID, markdown: "Old summary")
-        let model = MeetModel(source: ImportSource([[]]), database: rig.db,
+        let model = AppModel(source: ImportSource([[]]), database: rig.db,
                               preferences: MemoryFeedPreferences(Self.baseStart.addingTimeInterval(-86400)),
                               timeZone: .gmt, now: { Self.baseStart.addingTimeInterval(3600) })
         model.selectedID = rig.cardID
@@ -262,9 +262,9 @@ extension PromiseQuoteSourcesTests {
         var frames: [String: CGRect] = [:]
         let measured = RestoreTrimmedSheet(list: list, done: {})
             .frame(width: window.width, height: window.height)
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -294,7 +294,7 @@ extension PromiseQuoteSourcesTests {
         let rig = try await makeRig(words: words, durationUS: 40_000_000)
         let task = try await launch(rig)
         defer { task.cancel() }
-        let model = MeetModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
+        let model = AppModel(source: ImportSource([[]]), databaseResult: .success(rig.db),
                               preferences: MemoryFeedPreferences(Self.baseStart.addingTimeInterval(-86400)),
                               timeZone: .gmt, now: { Self.baseStart.addingTimeInterval(3600) }, recordings: rig.controller)
         let second = try await rig.controller.editRecording(rig.recordingID, .split(at: 20_000_000))
@@ -322,7 +322,7 @@ extension PromiseQuoteSourcesTests {
     func testPartMenuGroupsEditsBetweenRenameAndDeleteLikeScreen10() {
         let state = RecordingEditState(recordingID: UUID(), undo: .unavailable("Undo the later split first"), hasPieces: true)
         let edits = state.menuItems(undoSplit: {}, restoreTrimmed: {})
-        let bar = MeetWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {},
+        let bar = DSWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {},
                                    deleteRecording: {}, editActions: edits)
         let items = bar.noteActions
         XCTAssertEqual(items.map(\.title), ["Rename", "Copy transcript", "Undo split", "Restore trimmed…", "Delete recording"])
@@ -331,10 +331,10 @@ extension PromiseQuoteSourcesTests {
         XCTAssertEqual(items[2].reason, "Undo the later split first")
         XCTAssertTrue(items.allSatisfy { $0.iconColor == .textPrimary }, "Icons take the text colour (owner taste)")
         // Keyboard navigation skips the grey item.
-        XCTAssertEqual(MeetGlassMenuNavigation.next(from: 1, direction: 1, items: items), 3)
+        XCTAssertEqual(DSGlassMenuNavigation.next(from: 1, direction: 1, items: items), 3)
 
         // An ordinary recording keeps its menu as before: no edits, no extra hairlines.
-        let plain = MeetWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {}, deleteRecording: {})
+        let plain = DSWindowTopBar(copyTranscript: TranscriptCopy(transcript: .ready("Text")), rename: {}, deleteRecording: {})
         XCTAssertEqual(plain.noteActions.map(\.title), ["Rename", "Copy transcript", "Delete recording"])
         XCTAssertEqual(plain.noteActions.map(\.separated), [false, false, false])
     }

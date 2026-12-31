@@ -1,6 +1,6 @@
 import XCTest
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 final class IconCatalogTests: XCTestCase {
     func testExactFireNamesLeadPrefixMatchesInBothLanguages() {
@@ -25,13 +25,13 @@ final class IconCatalogTests: XCTestCase {
     }
     @MainActor func testPickerAssetsAndLicenseNoticesAreBundled() throws {
         for icon in IconCatalog.shared.icons {
-            let image = try XCTUnwrap(MeetIcon.bundle.image(forResource: NSImage.Name(icon.assetName)), icon.name)
+            let image = try XCTUnwrap(DSIcon.bundle.image(forResource: NSImage.Name(icon.assetName)), icon.name)
             XCTAssertTrue(image.isTemplate, icon.name)
         }
-        let unicode = try String(contentsOf: XCTUnwrap(MeetIcon.bundle.url(forResource: "Unicode-LICENSE", withExtension: "txt")))
+        let unicode = try String(contentsOf: XCTUnwrap(DSIcon.bundle.url(forResource: "Unicode-LICENSE", withExtension: "txt")))
         XCTAssertTrue(unicode.contains("UNICODE LICENSE V3"))
         XCTAssertTrue(unicode.contains("SPDX-License-Identifier: Unicode-3.0"))
-        let lucide = try String(contentsOf: XCTUnwrap(MeetIcon.bundle.url(forResource: "Lucide-LICENSE", withExtension: "txt")))
+        let lucide = try String(contentsOf: XCTUnwrap(DSIcon.bundle.url(forResource: "Lucide-LICENSE", withExtension: "txt")))
         XCTAssertTrue(lucide.contains("ISC License"))
     }
     func testPinnedRGIListAcceptsEverySequenceAndPreservesFullForm() {

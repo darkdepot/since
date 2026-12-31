@@ -3,7 +3,7 @@ import SwiftUI
 import AppKit
 import GRDB
 @testable import MarkdownEngine
-@testable import MeetKit
+@testable import SinceKit
 
 /// Agent replacements in the real Notes engine NSTextView, in a
 /// window with the Meet theme, next to the owner's native input and undo.
@@ -11,7 +11,7 @@ import GRDB
     private final class KeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
     private let action = "Agent edit"
 
-    private func note(_ db: MeetDatabase) throws -> MeetNote {
+    private func note(_ db: AppDatabase) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: syntheticRecord(UUID().uuidString, "2026-11-03T08:00:00"), transcript: "original"))
     }
     /// Mounts the stored body without overwriting it (NotesEditorTests.mount writes it first).
@@ -35,7 +35,7 @@ import GRDB
         XCTFail("NotesEditor must attach its real engine NSTextView")
         return (window, try XCTUnwrap(NotesEditorTests().findEditor(host)))
     }
-    private func mount(_ db: MeetDatabase, text: String) async throws -> (MeetNote, NSWindow, NSTextView) {
+    private func mount(_ db: AppDatabase, text: String) async throws -> (NoteRecord, NSWindow, NSTextView) {
         let note = try note(db)
         try db.notesModel.setBody(text, for: note.id)
         let (window, editor) = try await open(db.notesModel, id: note.id)
@@ -48,7 +48,7 @@ import GRDB
     private func range(of needle: String, in editor: NSTextView) -> NSRange {
         (editor.string as NSString).range(of: needle)
     }
-    private func storedBody(_ db: MeetDatabase, _ id: UUID) throws -> String {
+    private func storedBody(_ db: AppDatabase, _ id: UUID) throws -> String {
         try db.writer.read { try String.fetchOne($0, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [id.uuidString]) ?? "" }
     }
     private func assertRefused(_ expected: NotesEditorEditRefusal, file: StaticString = #filePath, line: UInt = #line,
@@ -57,7 +57,7 @@ import GRDB
     }
 
     func testReplacementRightAfterOwnerTypingIsItsOwnUndoStepAndOwnerHistorySurvives() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (note, window, editor) = try await mount(db, text: "Alpha beta gamma")
         defer { window.close() }
         try XCTUnwrap(editor as? NativeTextView).typingUndoTime = { 0 }
@@ -102,7 +102,7 @@ import GRDB
     }
 
     func testSeveralReplacementsApplyAsOneUndoStep() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let original = "# План 😀\n\n- первый\n- second item\n\nEnd"
         let (note, window, editor) = try await mount(db, text: original)
         defer { window.close() }
@@ -141,7 +141,7 @@ import GRDB
             (NSRange(location: 0, length: 13), NSRange(location: 0, length: 14))  // selection covering it
         ]
         for (selection, expected) in cases {
-            let db = try MeetDatabase(url: nil), model = db.notesModel
+            let db = try AppDatabase(url: nil), model = db.notesModel
             let (note, window, editor) = try await mount(db, text: original)
             defer { window.close() }
             editor.setSelectedRange(selection)
@@ -155,7 +155,7 @@ import GRDB
     }
 
     func testReplacementInsideTableUndoesAndRendersTable() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let original = "Intro\n\n| Name | Owner |\n| --- | --- |\n| Docs | Robin |\n| Prep | Agent |\n\nAfter"
         let (note, window, editor) = try await mount(db, text: original)
         defer { window.close() }
@@ -181,7 +181,7 @@ import GRDB
     }
 
     func testRefusalsLeaveTextSelectionAndUndoUnchanged() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let original = "😀 one two"
         let (note, window, editor) = try await mount(db, text: original)
         defer { window.close() }
@@ -216,7 +216,7 @@ import GRDB
     }
 
     func testWaitsForIMECompositionThenAppliesAgainstCommittedText() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (note, window, editor) = try await mount(db, text: "Owner ")
         defer { window.close() }
         editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 6, length: 0))
@@ -244,7 +244,7 @@ import GRDB
     }
 
     func testCompositionTimeoutRefusesWithoutChanges() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (note, window, editor) = try await mount(db, text: "Owner ")
         defer { window.close() }
         editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 6, length: 0))
@@ -263,7 +263,7 @@ import GRDB
     }
 
     func testLeavingThePageWhileWaitingRefusesAndLeavesTheNoteAlone() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let (note, window, editor) = try await mount(db, text: "Owner ")
         defer { window.close() }
         editor.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: 6, length: 0))
@@ -283,7 +283,7 @@ import GRDB
     }
 
     func testAutosaveAfterReplacementPersistsAndReopenedPageShowsIt() async throws {
-        let db = try MeetDatabase(url: nil), model = db.notesModel
+        let db = try AppDatabase(url: nil), model = db.notesModel
         let original = "Prep\n\n- question one\n- question two"
         let (note, window, editor) = try await mount(db, text: original)
         try await model.waitForEditorInputPause(note.id)

@@ -1,12 +1,12 @@
 import XCTest
 import Combine
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class FeedProjectionTests: XCTestCase {
     func testUnchangedReadyNoteSyncReadsOnlyMetadataInIncrementalAndManualPaths() async throws {
         for manual in [false, true] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             let record = try syntheticRecord("unchanged-ready", "2026-11-03T08:00:00")
             let note = try XCTUnwrap(database.save(recording: record, transcript: "Keep the stored body"))
             XCTAssertEqual(note.transcriptStatus, .ready)
@@ -36,14 +36,14 @@ import GRDB
     }
 
     func testFeedAndCountNeverReadTranscriptAndTextOnlyChangesDoNotPublishFeed() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let record = try syntheticRecord("projection", "2026-11-03T08:00:00")
         _ = try database.save(recording: record, transcript: "Original text")
         let trace = ReadTrace()
         try await database.writer.write { db in
             db.trace { if case .statement(let statement) = $0 { trace.append(statement.sql) } }
         }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(record.start))
         XCTAssertEqual(model.noteCount, 1)
         XCTAssertEqual(model.notes.map(\.plaudID), [record.id])
         XCTAssertFalse(trace.reads.isEmpty)
@@ -61,14 +61,14 @@ import GRDB
     }
 
     func testOpenTranscriptStaysLiveWithoutHashChangesAndFollowsSelection() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let first = try XCTUnwrap(database.save(recording: syntheticRecord("first", "2026-11-03T08:00:00"), transcript: "First text"))
         let second = try XCTUnwrap(database.save(recording: syntheticRecord("second", "2026-11-03T09:00:00"), transcript: "Second text"))
         let trace = ReadTrace()
         try await database.writer.write { db in
             db.trace { if case .statement(let statement) = $0 { trace.append(statement.sql) } }
         }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         XCTAssertEqual(model.notes.map(\.id), [second.id, first.id])
         model.selectedID = first.id
         await model.waitForTranscript(.ready("First text"))

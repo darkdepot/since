@@ -65,15 +65,15 @@ enum CardTextLimit {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Resolves calendar aliases and writes all supplied fields in one SQLite transaction.
     /// A live calendar event must be materialized by the caller as MeetMeeting(event:).
     @discardableResult public func updateCard(_ id: UUID, title: String? = nil, description: String? = nil,
-                                              icon: CardIcon? = nil, materializing meeting: MeetMeeting? = nil) throws -> NoteFeedItem {
+                                              icon: CardIcon? = nil, materializing meeting: CalendarMeeting? = nil) throws -> NoteFeedItem {
         try updateCard(.reference(id.uuidString), title: title, description: description, icon: icon, materializing: meeting)
     }
     @discardableResult func updateCard(_ target: MeetingWriteTarget, title: String? = nil, description: String? = nil,
-                                       icon: CardIcon? = nil, materializing meeting: MeetMeeting?) throws -> NoteFeedItem {
+                                       icon: CardIcon? = nil, materializing meeting: CalendarMeeting?) throws -> NoteFeedItem {
         let title = try title.map { try Self.validatedCardText($0, field: "title") }
         let description = try description.map { try Self.validatedCardText($0, field: "description") }
         let (result, syncDirty) = try writer.write { db -> (NoteFeedItem, Bool) in
@@ -86,12 +86,12 @@ extension MeetDatabase {
     }
     /// The body of `updateCard` inside the caller's write transaction; title and
     /// description are already validated.
-    func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: MeetMeeting?,
+    func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: CalendarMeeting?,
                    in db: Database) throws -> NoteFeedItem {
         var ignoredDirty = false
         return try writeCard(target, title: title, description: description, icon: icon, materializing: meeting, syncDirty: &ignoredDirty, in: db)
     }
-    func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: MeetMeeting?,
+    func writeCard(_ target: MeetingWriteTarget, title: String?, description: String?, icon: CardIcon?, materializing meeting: CalendarMeeting?,
                    syncDirty: inout Bool, in db: Database) throws -> NoteFeedItem {
         if let meeting, case .reference(let reference) = target, meeting.id.uuidString == reference,
            try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ? UNION ALL SELECT 1 FROM meetings WHERE id = ?)",
@@ -209,7 +209,7 @@ extension CardTextTable {
             let target = try Row.fetchOne(db, sql: "SELECT seq FROM noteTitles WHERE id = ?", arguments: [to.uuidString])
             // Legacy seq-zero ties prefer the recording; an absent row loses to any title.
             if target == nil || source["seq"] as Int64 > target!["seq"] as Int64 {
-                try MeetDatabase.storeTitle(source["title"], seq: source["seq"], for: to, in: db)
+                try AppDatabase.storeTitle(source["title"], seq: source["seq"], for: to, in: db)
             }
             try db.execute(sql: "DELETE FROM noteTitles WHERE id = ?", arguments: [from.uuidString])
         }

@@ -1,32 +1,32 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
-final class MeetApplicationTests: XCTestCase {
+final class AppIdentityTests: XCTestCase {
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
     func testOnlyExactProductionIdentifierSelectsProductionData() {
-        XCTAssertEqual(MeetApplication.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").path,
+        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").path,
                        home.appendingPathComponent("Library/Application Support/Meet").path)
         for identifier: String? in ["io.darkdepot.meet.dev", "com.other.app", "io.darkdepot.meet.extra", "", nil] {
-            XCTAssertEqual(MeetApplication.dataDirectory(forBundleIdentifier: identifier).path,
+            XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: identifier).path,
                            home.appendingPathComponent("Library/Application Support/Meet Dev").path)
         }
     }
 
     func testVoiceNamingIsEnabledOnlyForMeetAndMeetDev() {
         for identifier in ["io.darkdepot.meet", "io.darkdepot.meet.dev"] {
-            XCTAssertTrue(MeetApplication.voiceNamingEnabled(forBundleIdentifier: identifier))
+            XCTAssertTrue(AppIdentity.voiceNamingEnabled(forBundleIdentifier: identifier))
         }
         for identifier: String? in ["com.other.app", "io.darkdepot.meet.extra", "", nil] {
-            XCTAssertFalse(MeetApplication.voiceNamingEnabled(forBundleIdentifier: identifier))
+            XCTAssertFalse(AppIdentity.voiceNamingEnabled(forBundleIdentifier: identifier))
         }
     }
 
     func testUnbundledDatabaseAndChannelDefaultsUseSameDevDirectory() {
         XCTAssertNotEqual(Bundle.main.bundleIdentifier, "io.darkdepot.meet")
-        XCTAssertEqual(MeetDatabase.defaultURL.path,
+        XCTAssertEqual(AppDatabase.defaultURL.path,
                        home.appendingPathComponent("Library/Application Support/Meet Dev/meet.sqlite").path)
-        XCTAssertEqual(AgentChannel.directory, MeetDatabase.defaultURL.deletingLastPathComponent())
+        XCTAssertEqual(AgentChannel.directory, AppDatabase.defaultURL.deletingLastPathComponent())
     }
 
     func testBundledHelpersSelectAppIdentifierAfterResolvingSymlinks() throws {
@@ -41,10 +41,10 @@ final class MeetApplicationTests: XCTestCase {
         ] {
             let helper = try makeHelper(in: root.appendingPathComponent(name), identifier: identifier)
             let expectedDirectory = home.appendingPathComponent("Library/Application Support/" + expected, isDirectory: true)
-            XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: helper), expectedDirectory)
+            XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: helper), expectedDirectory)
             let link = root.appendingPathComponent(name + "-link")
             try FileManager.default.createSymbolicLink(at: link, withDestinationURL: helper)
-            XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: link), expectedDirectory)
+            XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: link), expectedDirectory)
         }
     }
 
@@ -56,15 +56,15 @@ final class MeetApplicationTests: XCTestCase {
         let nested = production.appendingPathComponent("Contents/Helpers/Nested.app")
         let helper = try makeHelper(in: nested, identifier: nil)
         let dev = home.appendingPathComponent("Library/Application Support/Meet Dev", isDirectory: true)
-        XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: helper), dev)
+        XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: helper), dev)
         let plist = nested.appendingPathComponent("Contents/Info.plist")
         try Data("invalid plist".utf8).write(to: plist)
-        XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: helper), dev)
+        XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: helper), dev)
         try FileManager.default.removeItem(at: plist)
-        XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: helper), dev)
+        XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: helper), dev)
         let unbundled = root.appendingPathComponent("since-mcp")
         try Data().write(to: unbundled)
-        XCTAssertEqual(MeetApplication.dataDirectory(forExecutable: unbundled), dev)
+        XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: unbundled), dev)
     }
 
     private func temporaryRoot() throws -> URL {

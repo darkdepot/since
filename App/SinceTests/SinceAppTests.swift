@@ -1,7 +1,7 @@
 import XCTest
-import MeetKit
+import SinceKit
 
-final class MeetAppTests: XCTestCase {
+final class SinceAppTests: XCTestCase {
     func testHostedAppMetadataAndLocalPackageLink() throws {
         XCTAssertEqual(ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"], "1")
         #if DEBUG

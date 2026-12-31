@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
-import WhisprMeetings
+import SinceMeetings
 
-extension MeetDatabase {
+extension AppDatabase {
     // Keep a text-free receipt until the last standalone migration copy and WAL are clean.
     static func eraseRecordingHistory(_ recording: String, piece: String = "", at date: Date = Date(), in db: Database) throws {
         if piece.isEmpty {
@@ -256,7 +256,7 @@ extension MeetDatabase {
             }
             // The joined parts' text lives on in the first card's rebuilt transcript.
             for (id, transcript) in [(ancestor, rebuilt)] + joined.map({ ($0, "") }) {
-                guard let part = UUID(uuidString: id) else { throw MeetReadError.notFound }
+                guard let part = UUID(uuidString: id) else { throw CardReadError.notFound }
                 let card = RecordingNote.id(part)
                 guard try Int.fetchOne(db, sql: "SELECT 1 FROM notes WHERE id=?", arguments: [card.uuidString]) != nil else { continue }
                 if hasEdits {

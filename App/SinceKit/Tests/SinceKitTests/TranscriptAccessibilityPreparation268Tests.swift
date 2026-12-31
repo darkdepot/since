@@ -1,6 +1,6 @@
 import XCTest
 import SwiftUI
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class TranscriptAccessibilityPreparation268Tests: XCTestCase {
     private var sourceRoot: URL {
@@ -59,8 +59,8 @@ import SwiftUI
     }
 
     func testUtteranceAndSummaryLabelsAreStoredAndFallbackUsesItsLazyCache() {
-        let row = MeetTranscriptUtterance(speaker: "Speaker 2", initials: "S2", timecode: "48:14", text: "**Hello**\nworld")
-        let fallback = MeetTranscriptText(text: "# Heading\n\n**Hello** [world](https://example.com)")
+        let row = DSTranscriptUtterance(speaker: "Speaker 2", initials: "S2", timecode: "48:14", text: "**Hello**\nworld")
+        let fallback = DSTranscriptText(text: "# Heading\n\n**Hello** [world](https://example.com)")
         let summary = SummaryDocument(summary: .init(id: UUID(), body: "# Decisions\n\n**Next** step", writtenAt: "2026-11-05T12:00:00Z"), signature: "Written by your agent")
         XCTAssertEqual(storedLabel(row), "Speaker 2, 48:14, Hello world")
         XCTAssertEqual(fallback.accessibilityText, "Heading Hello world")

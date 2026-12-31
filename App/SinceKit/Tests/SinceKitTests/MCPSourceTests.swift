@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 func toolResult(_ text: String, isError: Bool = false) throws -> MCPToolResult {
     let data = try JSONSerialization.data(withJSONObject: ["content": [["type": "text", "text": text]], "isError": isError])

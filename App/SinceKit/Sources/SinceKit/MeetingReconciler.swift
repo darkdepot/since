@@ -13,11 +13,11 @@ public struct ReconcileContext: Sendable {
 /// Overlapping requests join one runner and leave one latest follow-up pass.
 public actor MeetingReconciler {
     private let source: any CalendarSource
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private var running = false
     private var pending: ReconcileContext?
     private var waiters: [CheckedContinuation<Date?, Error>] = []
-    public init(source: any CalendarSource, database: MeetDatabase) { self.source = source; self.database = database }
+    public init(source: any CalendarSource, database: AppDatabase) { self.source = source; self.database = database }
     public func reconcile(_ context: ReconcileContext) async throws -> Date? {
         var next = context
         next.startup = context.startup || pending?.startup == true
@@ -74,7 +74,7 @@ public actor MeetingReconciler {
         try await database.autoLinkImported(noteID: noteID, events: events, enabledIDs: stillEnabled)
     }
     /// Use the tap time, including just-ended events and events across midnight.
-    func recordingMeeting(at date: Date, timeZone: TimeZone, disabledIDs: Set<String>) async -> MeetMeeting? {
+    func recordingMeeting(at date: Date, timeZone: TimeZone, disabledIDs: Set<String>) async -> CalendarMeeting? {
         guard let events = try? await chooseMeetings(around: date, timeZone: timeZone, disabledIDs: disabledIDs) else {
             return nil
         }
@@ -86,7 +86,7 @@ public actor MeetingReconciler {
             let lhs = abs($0.start.timeIntervalSince(date)), rhs = abs($1.start.timeIntervalSince(date))
             return lhs == rhs ? $0.start < $1.start : lhs < rhs
         }
-        return match.map(MeetMeeting.init(event:))
+        return match.map(CalendarMeeting.init(event:))
     }
 
     func splitMeetings(around date: Date, timeZone: TimeZone, disabledIDs: Set<String>) async -> [CalendarEvent]? {

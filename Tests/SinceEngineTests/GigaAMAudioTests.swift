@@ -1,9 +1,9 @@
 import AVFoundation
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+import SinceMeetings
 
 struct GigaAMAudioTests {
     private func syntheticWav(_ file: URL, rate: Double, format: AVAudioCommonFormat, frames: Int) throws {

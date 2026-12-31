@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 @testable import MarkdownEngine
 
 @MainActor final class SearchBatchAX268Tests: XCTestCase {
@@ -55,7 +55,7 @@ import GRDB
     }
 
     func testSearchUsesOneMetadataBatchForAllResultIDsAndKeepsMCP() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         var ids: [UUID] = []
         for index in 0..<5 {
             let note = try XCTUnwrap(db.save(recording: syntheticRecord("batch-search-\(index)", "2026-11-05T12:00:00Z", title: "Plaud \(index)"), transcript: "needle"))

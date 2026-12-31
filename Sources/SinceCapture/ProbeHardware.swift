@@ -1,9 +1,9 @@
 import CoreAudio
 import CryptoKit
 import Foundation
-import WhisprCaptureHAL
-import WhisprCore
-import WhisprMeetings
+import SinceCaptureHAL
+import SinceCore
+import SinceMeetings
 import os
 
 struct ProbeFailure: Error {

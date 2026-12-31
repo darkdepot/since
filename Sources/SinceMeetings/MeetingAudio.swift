@@ -1,5 +1,5 @@
 import Foundation
-import WhisprCore
+import SinceCore
 
 public enum MeetingAudioError: LocalizedError, Hashable {
     case missingReferenceAuthors(count: Int)

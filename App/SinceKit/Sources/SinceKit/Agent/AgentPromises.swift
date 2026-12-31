@@ -133,12 +133,12 @@ struct PromiseSave {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// The agent's save_promise in one transaction: all of it or nothing.
     /// Updates apply fields, then mention, then url, then removeLinks, then status (proof last).
     /// `live`: calendar events the request names that are not stored yet; they are
     /// stored first, as `save_document` and `update_meeting` do.
-    func saveAgentPromise(_ save: PromiseSave, agent: String, timeZone: TimeZone, live: [MeetMeeting] = [], at date: Date = Date()) throws
+    func saveAgentPromise(_ save: PromiseSave, agent: String, timeZone: TimeZone, live: [CalendarMeeting] = [], at date: Date = Date()) throws
         -> (detail: PromiseDetail, created: Bool, cardTitles: [UUID: String]) {
         let actor = PromiseActor.agent(PromiseActor.agentName(agent))
         let color = live.isEmpty ? nil : profileColor()
@@ -239,11 +239,11 @@ extension MeetingJSON {
             if !promise.quoteSpeaker.isEmpty { row["quoteSpeaker"] = promise.quoteSpeaker }
         case .cut(let sourceTitle, let restoreUntil, _, _):
             row["quoteState"] = "cut"
-            row["restoreUntil"] = MeetDatabase.timestamp(restoreUntil)
+            row["restoreUntil"] = AppDatabase.timestamp(restoreUntil)
             if !sourceTitle.isEmpty { row["quoteSourceMeeting"] = sourceTitle }
         case .deleted(let sourceTitle, let deletedAt):
             row["quoteState"] = "deleted"
-            row["deletedAt"] = MeetDatabase.timestamp(deletedAt)
+            row["deletedAt"] = AppDatabase.timestamp(deletedAt)
             if !sourceTitle.isEmpty { row["quoteSourceMeeting"] = sourceTitle }
         }
         row["links"] = detail.links.map { link -> [String: Any] in
@@ -271,11 +271,11 @@ extension MeetingJSON {
                 if !closure.proofSpeaker.isEmpty { proof["speaker"] = closure.proofSpeaker }
             case .cut(let sourceTitle, let restoreUntil, _, _):
                 proof["quoteState"] = "cut"
-                proof["restoreUntil"] = MeetDatabase.timestamp(restoreUntil)
+                proof["restoreUntil"] = AppDatabase.timestamp(restoreUntil)
                 if !sourceTitle.isEmpty { proof["sourceMeeting"] = sourceTitle }
             case .deleted(let sourceTitle, let deletedAt):
                 proof["quoteState"] = "deleted"
-                proof["deletedAt"] = MeetDatabase.timestamp(deletedAt)
+                proof["deletedAt"] = AppDatabase.timestamp(deletedAt)
                 if !sourceTitle.isEmpty { proof["sourceMeeting"] = sourceTitle }
             }
             if !closure.proofURL.isEmpty { proof["url"] = closure.proofURL }
@@ -305,11 +305,11 @@ extension MeetingJSON {
                     if !event.quoteSpeaker.isEmpty { item["speaker"] = event.quoteSpeaker }
                 case .cut(let sourceTitle, let restoreUntil, _, _):
                     item["quoteState"] = "cut"
-                    item["restoreUntil"] = MeetDatabase.timestamp(restoreUntil)
+                    item["restoreUntil"] = AppDatabase.timestamp(restoreUntil)
                     if !sourceTitle.isEmpty { item["sourceMeeting"] = sourceTitle }
                 case .deleted(let sourceTitle, let deletedAt):
                     item["quoteState"] = "deleted"
-                    item["deletedAt"] = MeetDatabase.timestamp(deletedAt)
+                    item["deletedAt"] = AppDatabase.timestamp(deletedAt)
                     if !sourceTitle.isEmpty { item["sourceMeeting"] = sourceTitle }
                 }
                 if !event.url.isEmpty { item["url"] = event.url }

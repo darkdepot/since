@@ -1,8 +1,8 @@
 import Foundation
 import Testing
-import WhisprAnalysis
-import WhisprCore
-import WhisprModels
+import SinceAnalysis
+import SinceCore
+import SinceModels
 
 /// Set WHISPR_VERIFY_MODEL_MIRROR to a staged folder or to "published" after pinning the upload.
 @Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_VERIFY_MODEL_MIRROR"] != nil))

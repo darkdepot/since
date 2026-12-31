@@ -1,16 +1,16 @@
 import AppKit
 import SwiftUI
 
-private struct MeetFullScreenKey: EnvironmentKey { static let defaultValue = false }
+private struct DSFullScreenKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
-    var meetFullScreen: Bool {
-        get { self[MeetFullScreenKey.self] }
-        set { self[MeetFullScreenKey.self] = newValue }
+    var dsFullScreen: Bool {
+        get { self[DSFullScreenKey.self] }
+        set { self[DSFullScreenKey.self] = newValue }
     }
 }
 
 /// Observe the owning window rather than NSApp.keyWindow, which may be a popover.
-struct MeetWindowStateReader: NSViewRepresentable {
+struct DSWindowStateReader: NSViewRepresentable {
     @Binding var fullScreen: Bool
     let recordingPanel: RecordingPanelController
     func makeNSView(context: Context) -> WindowStateView {

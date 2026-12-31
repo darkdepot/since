@@ -1,6 +1,6 @@
 import Foundation
 import GRDB
-import WhisprMeetings
+import SinceMeetings
 
 struct RecordingContinuation: Identifiable, Sendable, Equatable {
     let id: UUID
@@ -9,11 +9,11 @@ struct RecordingContinuation: Identifiable, Sendable, Equatable {
     let gapUS: Int64
 
     var label: String {
-        "\(MeetDuration.text(microseconds: max(60_000_000, gapUS))) not recorded"
+        "\(DurationFormat.text(microseconds: max(60_000_000, gapUS))) not recorded"
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// A gap follows its audio into a cut piece. `piece` names it and `sourceUS` keeps the gap's
     /// place on the engine's source timeline, so restoring the piece puts the gap back where it was.
     static func registerContinuationPieces(_ migrator: inout DatabaseMigrator) {
@@ -52,7 +52,7 @@ extension MeetDatabase {
                 JOIN notes n ON c.noteID=n.id WHERE \(filter)
                 """, arguments: arguments).map { row in
                     guard let id = UUID(uuidString: row["recordingID"]),
-                          let source = RecordingNote.recordingID(row["plaudID"]) else { throw MeetReadError.notFound }
+                          let source = RecordingNote.recordingID(row["plaudID"]) else { throw CardReadError.notFound }
                     return RecordingContinuation(id: id, original: source, offsetUS: row["offsetUS"], gapUS: row["gapUS"])
                 }
         }
@@ -64,7 +64,7 @@ extension MeetDatabase {
         try await writer.write { db in
             guard let raw = try String.fetchOne(db, sql: "SELECT startedAt FROM recordingIntents WHERE recordingID=?",
                                                arguments: [link.id.uuidString]),
-                  let start = PlaudTime.parseUTC(raw) else { throw MeetReadError.notFound }
+                  let start = PlaudTime.parseUTC(raw) else { throw CardReadError.notFound }
             let gap = Int64((max(0, start.timeIntervalSince(stop)) * 1_000_000).rounded())
             try db.execute(sql: """
                 UPDATE recordingContinuations SET offsetUS=?,gapUS=? WHERE recordingID=? AND completed=0

@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// Keeps the last Add control in the same ordered, wrapping row as the links.
-struct MeetLinkFlow: Layout {
+struct DSLinkFlow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         arrange(width: proposal.width, subviews: subviews).size
     }
@@ -21,12 +21,12 @@ struct MeetLinkFlow: Layout {
             let ideal = view.sizeThatFits(.unspecified)
             let size = ideal.width > available ? view.sizeThatFits(ProposedViewSize(width: available, height: nil)) : ideal
             if x > 0, x + size.width > available {
-                x = 0; y += rowHeight + MeetNoteLinkMetrics.rowGap; rowHeight = 0
+                x = 0; y += rowHeight + DSNoteLinkMetrics.rowGap; rowHeight = 0
             }
             frames.append(CGRect(origin: CGPoint(x: x, y: y), size: size))
             used = max(used, x + size.width)
             rowHeight = max(rowHeight, size.height)
-            x += size.width + MeetSpace.s025
+            x += size.width + DSSpace.s025
         }
         return (CGSize(width: finiteWidth ?? used, height: y + rowHeight), frames)
     }

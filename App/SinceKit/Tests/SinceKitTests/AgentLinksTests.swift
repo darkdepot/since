@@ -1,24 +1,24 @@
 import XCTest
 import GRDB
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentLinksTests: XCTestCase {
     private let now = calendarDate("2026-11-14T08:00:00Z")
-    private func service(_ db: MeetDatabase) -> AgentMeetingService {
+    private func service(_ db: AppDatabase) -> AgentMeetingService {
         AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource(), preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
     }
-    private func note(_ db: MeetDatabase) throws -> MeetNote {
+    private func note(_ db: AppDatabase) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: "agent-links", name: "Links", start: now.addingTimeInterval(-3600), duration: 60), transcript: "Stored"))
     }
     private func directory() -> URL { FileManager.default.temporaryDirectory.appendingPathComponent("nl-" + UUID().uuidString.prefix(8)) }
 
     func testMCPCreateEditDeleteAndReadOrderedLinksOverAppSocket() async throws {
         let dir = directory(); defer { try? FileManager.default.removeItem(at: dir) }
-        let db = try MeetDatabase(url: nil), recording = try note(db), app = service(db)
+        let db = try AppDatabase(url: nil), recording = try note(db), app = service(db)
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { try await app.respond($0) }
         defer { socket.stop() }
-        let server = MeetMCPServer(database: db, socketDirectory: dir)
+        let server = MCPServer(database: db, socketDirectory: dir)
         func call(_ name: String, _ args: [String: Any]) async throws -> [String: Any] {
             try await Task.detached { try server.call(name, args) }.value
         }
@@ -62,7 +62,7 @@ import Darwin
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: dir)) { request in
             operations.add(request["operation"] as? String ?? "")
             XCTAssertEqual(request["operation"] as? String, "ping")
-            return ["ok": true, "protocol": operations.value.count % 2 == 1 ? 999 : AgentChannel.version, "migration": operations.value.count % 2 == 1 ? MeetDatabase.latestMigration : "future"]
+            return ["ok": true, "protocol": operations.value.count % 2 == 1 ? 999 : AgentChannel.version, "migration": operations.value.count % 2 == 1 ? AppDatabase.latestMigration : "future"]
         }
         defer { socket.stop() }
         let client = AgentSocketClient(directory: dir)
@@ -78,7 +78,7 @@ import Darwin
             }
         }
         XCTAssertEqual(operations.value, ["ping", "ping", "ping", "ping"])
-        let app = service(try MeetDatabase(url: nil))
+        let app = service(try AppDatabase(url: nil))
         for operation in ["save_link", "delete_link", "set_summary"] {
             do { _ = try await app.respond(["operation": operation, "protocol": AgentChannel.version, "migration": "future"]); XCTFail("App must recheck version") }
             catch let error as AgentChannelError { XCTAssertEqual(error.code, "version_mismatch") }
@@ -89,7 +89,7 @@ import Darwin
             for mode in ["invalid-ok", "invalid-failure", "missing-fields", "wrong-id", "invalid-url", "timeout"] {
                 if operation == "delete_link", mode == "invalid-url" { continue }
                 let dir = directory(); defer { try? FileManager.default.removeItem(at: dir) }
-                let db = try MeetDatabase(url: nil), recording = try note(db), app = service(db)
+                let db = try AppDatabase(url: nil), recording = try note(db), app = service(db)
                 let initial = try await db.addLink(meeting: recording.id.uuidString, url: "example.com/delete").link
                 let writes = LinkOperations()
                 let finished = expectation(description: "\(operation) \(mode) response")
@@ -122,7 +122,7 @@ import Darwin
                 }
                 await fulfillment(of: [finished], timeout: 4)
                 XCTAssertEqual(writes.value, [operation], "Transport must never retry writes")
-                let rows = try XCTUnwrap(MeetMCPServer(database: db).call("get_meeting", ["meeting": recording.id.uuidString])["links"] as? [[String: Any]])
+                let rows = try XCTUnwrap(MCPServer(database: db).call("get_meeting", ["meeting": recording.id.uuidString])["links"] as? [[String: Any]])
                 if operation == "save_link" {
                     XCTAssertEqual(rows.count, 2)
                     let retry = try await db.addLink(meeting: recording.id.uuidString, url: "https://example.com/new/")
@@ -132,10 +132,10 @@ import Darwin
         }
     }
     func testToolSchemasInstructionsAndInvalidArguments() throws {
-        let server = MeetMCPServer(database: try MeetDatabase(url: nil))
-        XCTAssertTrue(MeetMCPServer.instructions.contains("Notes are append-only"))
+        let server = MCPServer(database: try AppDatabase(url: nil))
+        XCTAssertTrue(MCPServer.instructions.contains("Notes are append-only"))
         for name in ["save_link", "delete_link"] {
-            let tool = try XCTUnwrap(MeetMCPServer.tools.first { $0["name"] as? String == name })
+            let tool = try XCTUnwrap(MCPServer.tools.first { $0["name"] as? String == name })
             XCTAssertEqual((tool["annotations"] as? [String: Any])?["readOnlyHint"] as? Bool, false)
         }
         for args: [String: Any] in [["id": "bad", "title": "x"], ["id": UUID().uuidString], ["meeting": "x"], ["meeting": "x", "url": "x", "id": UUID().uuidString], ["meeting": "x", "url": 12], ["meeting": "x", "url": "x", "icon": "x"]] {

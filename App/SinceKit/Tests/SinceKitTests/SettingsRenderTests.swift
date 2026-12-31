@@ -1,8 +1,8 @@
 import XCTest
 import SwiftUI
 import PDFKit
-import WhisprModels
-@testable import MeetKit
+import SinceModels
+@testable import SinceKit
 
 @MainActor final class SettingsRenderTests: XCTestCase {
     func testFirstCalendarRowHasInsetHalfPointTopDividerInBothThemes() async throws {
@@ -22,12 +22,12 @@ import WhisprModels
                     let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
                     // Wonder: title 36 + gap 8 + subtitle 40 + gap 24,
                     // then account pt 14 + caption 18 + pb 8. First border starts at 148.
-                    for (point, role) in [(CGPoint(x: 350, y: 148.25), MeetColor.borderSubtle),
+                    for (point, role) in [(CGPoint(x: 350, y: 148.25), DSColor.borderSubtle),
                                           (CGPoint(x: 350, y: 147.25), .bgSurface),
                                           (CGPoint(x: 350, y: 149.25), .bgSurface),
                                           (CGPoint(x: 10, y: 148.25), .bgSurface)] {
                         let reference = ImageRenderer(content: Rectangle().fill(role.color)
-                            .background(MeetColor.bgSurface.color).frame(width: 4, height: 4)
+                            .background(DSColor.bgSurface.color).frame(width: 4, height: 4)
                             .environment(\.colorScheme, scheme))
                         reference.scale = 2
                         let swatch = NSBitmapImageRep(cgImage: try XCTUnwrap(reference.cgImage))
@@ -54,22 +54,22 @@ import WhisprModels
         await calendars.refresh()
         await calendars.setEnabled(false, id: "personal")
         for scheme in [ColorScheme.light, .dark] {
-            let generalText = try render(MeetPage(kind: .settings) { GeneralScreen(model: general) }.frame(width: 900, height: 700), scheme, "general",
+            let generalText = try render(DSPage(kind: .settings) { GeneralScreen(model: general) }.frame(width: 900, height: 700), scheme, "general",
                 textView: AnyView(GeneralScreen(model: general).padding(.top, 18).frame(width: 700)))
             XCTAssertFalse(generalText.contains("Make Meet feel"))
             XCTAssertTrue(generalText.contains("Since starts with your Mac and syncs in the background."))
             XCTAssertTrue(generalText.contains("Times and days follow the Mac’s time zone"))
-            let calendarText = try render(MeetPage(kind: .settings) { CalendarsScreen(model: calendars) }.frame(width: 900, height: 700), scheme, "calendars",
+            let calendarText = try render(DSPage(kind: .settings) { CalendarsScreen(model: calendars) }.frame(width: 900, height: 700), scheme, "calendars",
                 textView: AnyView(CalendarsScreen(model: calendars).padding(.top, 18).frame(width: 700)))
             XCTAssertTrue(calendarText.contains("Since uses the calendars from the Calendar app on this Mac."))
             XCTAssertTrue(calendarText.contains("To add another Google account, open System Settings › Internet Accounts."))
             XCTAssertTrue(calendarText.contains("Google")); XCTAssertTrue(calendarText.contains("Work")); XCTAssertTrue(calendarText.contains("Personal"))
-            let formats = MeetTimeFormat.allCases.map { MeetTimeZoneOption(id: $0.rawValue, title: $0.rawValue) }
-            _ = try render(MeetSettingsSelectMenu(selection: .constant("12-hour"), options: formats, width: 160, dismiss: {}), scheme, "time-format-open")
-            let zones = Array(MeetTimeZoneOption.options(at: now).prefix(6))
-            _ = try render(MeetSettingsSelectMenu(selection: .constant(""), options: zones, width: 320, dismiss: {}), scheme, "time-zone-open")
-            let calendar = MeetRangeCalendar.make(timeZone: .gmt)
-            _ = try render(MeetDateRangePicker(value: MeetDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-10-19T00:00:00Z"), calendar: calendar), now: now, calendar: calendar, onApply: { _ in }, onCancel: {}), scheme, "plaud-period")
+            let formats = TimeFormat.allCases.map { TimeZoneOption(id: $0.rawValue, title: $0.rawValue) }
+            _ = try render(DSSettingsSelectMenu(selection: .constant("12-hour"), options: formats, width: 160, dismiss: {}), scheme, "time-format-open")
+            let zones = Array(TimeZoneOption.options(at: now).prefix(6))
+            _ = try render(DSSettingsSelectMenu(selection: .constant(""), options: zones, width: 320, dismiss: {}), scheme, "time-zone-open")
+            let calendar = DSRangeCalendar.make(timeZone: .gmt)
+            _ = try render(DSDateRangePicker(value: DSDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-10-19T00:00:00Z"), calendar: calendar), now: now, calendar: calendar, onApply: { _ in }, onCancel: {}), scheme, "plaud-period")
         }
     }
 
@@ -153,10 +153,10 @@ import WhisprModels
             var frames: [String: CGRect] = [:]
             let measured = PromiseStatusesSettingsScreen(promises: promises)
                 .frame(width: 640)
-                .environment(\.meetNativeControls, false)
-                .environment(\.meetMeasureToolbarGlyphs, true)
+                .environment(\.dsNativeControls, false)
+                .environment(\.dsMeasureToolbarGlyphs, true)
                 .environment(\.colorScheme, theme)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -184,10 +184,10 @@ import WhisprModels
             var frames: [String: CGRect] = [:]
             let measured = LabelsSettingsScreen(companies: companies)
                 .frame(width: 640)
-                .environment(\.meetNativeControls, false)
-                .environment(\.meetMeasureToolbarGlyphs, true)
+                .environment(\.dsNativeControls, false)
+                .environment(\.dsMeasureToolbarGlyphs, true)
                 .environment(\.colorScheme, theme)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { frames = anchors.mapValues { proxy[$0] } }()
                         Color.clear
@@ -205,7 +205,7 @@ import WhisprModels
     }
 
     func testStorageScreenShowsZeroKBForEmptyDatabase() throws {
-        let screen = AnyView(MeetSettingsRow(title: "Size", detail: StorageUsage.text(0)) { EmptyView() }.frame(width: 640))
+        let screen = AnyView(DSSettingsRow(title: "Size", detail: StorageUsage.text(0)) { EmptyView() }.frame(width: 640))
         for theme in [ColorScheme.light, .dark] {
             let text = try renderedText(screen, theme)
             XCTAssertTrue(text.contains("0 KB"), "Expected 0 KB in \(theme): \(text)")
@@ -214,16 +214,16 @@ import WhisprModels
     }
 
     func testControlsKeepApprovedSizesAndHomeTitleStartsAtSamePosition() throws {
-        let formats = MeetTimeFormat.allCases.map { MeetTimeZoneOption(id: $0.rawValue, title: $0.rawValue) }
-        let select = ImageRenderer(content: MeetSelectValue(selection: .constant("24-hour"), options: formats, label: "Time format"))
+        let formats = TimeFormat.allCases.map { TimeZoneOption(id: $0.rawValue, title: $0.rawValue) }
+        let select = ImageRenderer(content: DSSelectValue(selection: .constant("24-hour"), options: formats, label: "Time format"))
         XCTAssertEqual(try XCTUnwrap(select.cgImage).height, 36)
-        let appearance = ImageRenderer(content: MeetAppearanceControl(selection: .constant(.system)))
+        let appearance = ImageRenderer(content: DSAppearanceControl(selection: .constant(.system)))
         XCTAssertEqual(try XCTUnwrap(appearance.cgImage).height, 36)
         for time in ["23:59", "11:59 PM"] {
             var titleFrame = CGRect.zero
-            let view = MeetNoteRow(title: "Same title", time: time).frame(width: 700)
-                .environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            let view = DSNoteRow(title: "Same title", time: time).frame(width: 700)
+                .environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { anchors in
                     GeometryReader { proxy in
                         let _ = { titleFrame = anchors["note-row-title"].map { proxy[$0] } ?? .zero }()
                         Color.clear
@@ -235,11 +235,11 @@ import WhisprModels
     }
 
     func testMonthEndBandHasRoundCapAndMiddleDaysFillCellEdges() throws {
-        let calendar = MeetRangeCalendar.make(timeZone: .gmt)
-        let range = MeetDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-11-05T00:00:00Z"), calendar: calendar)
+        let calendar = DSRangeCalendar.make(timeZone: .gmt)
+        let range = DSDateRange(from: calendarDate("2026-09-01T00:00:00Z"), through: calendarDate("2026-11-05T00:00:00Z"), calendar: calendar)
         for (date, column, rounded) in [("2026-10-31T00:00:00Z", 5, true), ("2026-10-27T00:00:00Z", 1, false)] {
-            let view = MeetCalendarDay(date: calendarDate(date), range: range, calendar: calendar, column: column, today: range.from, action: {})
-                .background(MeetColor.glassSheet.color).environment(\.colorScheme, .dark)
+            let view = DSCalendarDay(date: calendarDate(date), range: range, calendar: calendar, column: column, today: range.from, action: {})
+                .background(DSColor.glassSheet.color).environment(\.colorScheme, .dark)
             let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: view).cgImage))
             let corner = try XCTUnwrap(bitmap.colorAt(x: 31, y: 0))
             let middle = try XCTUnwrap(bitmap.colorAt(x: 31, y: 16))
@@ -248,7 +248,7 @@ import WhisprModels
     }
 
     private func render<V: View>(_ view: V, _ scheme: ColorScheme, _ name: String, textView: AnyView? = nil) throws -> String {
-        let host = NSHostingView(rootView: view.background(MeetColor.bgMain.color).environment(\.colorScheme, scheme).environment(\.meetNativeControls, false))
+        let host = NSHostingView(rootView: view.background(DSColor.bgMain.color).environment(\.colorScheme, scheme).environment(\.dsNativeControls, false))
         host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         host.frame = CGRect(origin: .zero, size: host.fittingSize)
         host.layoutSubtreeIfNeeded()
@@ -296,7 +296,7 @@ import WhisprModels
                                        microphoneAccess: .allowed, macAccess: 0))
         let cases: [(name: String, title: String, group: String?, detail: String?, scanY: Int, view: AnyView)] = [
             ("General", "General", nil, nil, 130, AnyView(GeneralScreen(model: general))),
-            ("Recording", "Recording", "Meetings and calls", nil, 160, AnyView(RecordingPane(model: recording).padding(.top, MeetSettingsMetrics.top - MeetLayout.pageTop))),
+            ("Recording", "Recording", "Meetings and calls", nil, 160, AnyView(RecordingPane(model: recording).padding(.top, DSSettingsMetrics.top - DSLayout.pageTop))),
             ("Promise statuses", "Promise statuses", "Triage", "Drag to reorder within a stage.", 200, AnyView(PromiseStatusesSettingsScreen(promises: PromisesPreview.model()))),
             ("Spaces", "Spaces", "Sidebar order", "Drag to reorder.", 200, AnyView(SpacesSettingsScreen(spaces: SpacesPreview.model()))),
             ("Labels", "Labels", nil, "Labels you put on people", 200, AnyView(LabelsSettingsScreen(companies: CompaniesPreview.model()))),
@@ -304,10 +304,10 @@ import WhisprModels
         var titles: [String: CGRect] = [:], details: [String: CGRect] = [:], cards: [String: (Int, Int)] = [:], shellTitles: Set<String> = []
         for item in cases {
             var frames: [String: CGRect] = [:]
-            let host = NSHostingView(rootView: MeetPage(kind: .settings) { item.view }
-                .frame(width: 1100, height: 800).background(MeetColor.bgMain.color)
-                .environment(\.colorScheme, .light).environment(\.meetNativeControls, false).environment(\.meetMeasureToolbarGlyphs, true)
-                .overlayPreferenceValue(MeetShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } })
+            let host = NSHostingView(rootView: DSPage(kind: .settings) { item.view }
+                .frame(width: 1100, height: 800).background(DSColor.bgMain.color)
+                .environment(\.colorScheme, .light).environment(\.dsNativeControls, false).environment(\.dsMeasureToolbarGlyphs, true)
+                .overlayPreferenceValue(DSShellBounds.self) { a in GeometryReader { p in let _ = { frames = a.mapValues { p[$0] } }(); Color.clear } })
             host.appearance = NSAppearance(named: .aqua); host.frame = CGRect(x: 0, y: 0, width: 1100, height: 800); host.layoutSubtreeIfNeeded()
             if frames["settings-page-title"] != nil { shellTitles.insert(item.name) }
             let bitmap = try XCTUnwrap(host.oneXBitmapForCachingDisplay(in: host.bounds))
@@ -321,9 +321,9 @@ import WhisprModels
             cards[item.name] = (minX, maxX - minX + 1)
 
             let pdfData = NSMutableData()
-            let column = item.view.frame(maxWidth: MeetLayout.content, alignment: .leading).padding(.horizontal, MeetLayout.pageGutter)
-                .padding(.vertical, MeetLayout.pageTop).frame(width: 1100, alignment: .top)
-                .environment(\.colorScheme, .light).environment(\.meetNativeControls, false)
+            let column = item.view.frame(maxWidth: DSLayout.content, alignment: .leading).padding(.horizontal, DSLayout.pageGutter)
+                .padding(.vertical, DSLayout.pageTop).frame(width: 1100, alignment: .top)
+                .environment(\.colorScheme, .light).environment(\.dsNativeControls, false)
             ImageRenderer(content: column).render { size, draw in
                 var bounds = CGRect(origin: .zero, size: size)
                 let ctx = CGContext(consumer: CGDataConsumer(data: pdfData)!, mediaBox: &bounds, nil)!
@@ -357,8 +357,8 @@ import WhisprModels
                 result = Result {
                     for scale: CGFloat in [1, 2] {
                         for rowHeight: CGFloat in [40, 40.5] {
-                            let renderer = ImageRenderer(content: MeetSettingsCard {
-                                ForEach(0..<3, id: \.self) { i in if i > 0 { MeetCardDivider() }; Color.clear.frame(height: rowHeight) }
+                            let renderer = ImageRenderer(content: DSSettingsCard {
+                                ForEach(0..<3, id: \.self) { i in if i > 0 { DSCardDivider() }; Color.clear.frame(height: rowHeight) }
                             }.frame(width: 200).environment(\.colorScheme, scheme))
                             renderer.scale = scale
                             let bitmap = NSBitmapImageRep(cgImage: try XCTUnwrap(renderer.cgImage))
@@ -420,24 +420,24 @@ import WhisprModels
             for v in forbid { XCTAssertFalse(text.contains(v), "\(name): leaked \(v) in \(text)") }
             XCTAssertFalse(text.contains("Speech is recognized on this Mac"), name)
         }
-        let longImg = try XCTUnwrap(ImageRenderer(content: MeetSelectValue(selection: .constant(longOut.uid),
-            options: [.init(id: longOut.uid, title: longName)], label: "Output", menuWidth: MeetSelectMetrics.timeZoneWidth)).cgImage)
-        XCTAssertLessThanOrEqual(longImg.width, Int(MeetSelectMetrics.timeZoneWidth)); XCTAssertEqual(longImg.height, Int(MeetSize.controlMd))
-        let (window, host) = MeetUITestHelpers.mount(VStack {
-            MeetSelectValue(selection: .constant(""), options: [], label: "Microphone")
-            MeetSelectValue(selection: .constant(longOut.uid), options: [.init(id: longOut.uid, title: longName)], label: "Output")
+        let longImg = try XCTUnwrap(ImageRenderer(content: DSSelectValue(selection: .constant(longOut.uid),
+            options: [.init(id: longOut.uid, title: longName)], label: "Output", menuWidth: DSSelectMetrics.timeZoneWidth)).cgImage)
+        XCTAssertLessThanOrEqual(longImg.width, Int(DSSelectMetrics.timeZoneWidth)); XCTAssertEqual(longImg.height, Int(DSSize.controlMd))
+        let (window, host) = UITestHelpers.mount(VStack {
+            DSSelectValue(selection: .constant(""), options: [], label: "Microphone")
+            DSSelectValue(selection: .constant(longOut.uid), options: [.init(id: longOut.uid, title: longName)], label: "Output")
         }, width: 360, height: 100)
         let prevAX = NSApp.value(forKey: "accessibilityEnhancedUserInterface")
         defer { NSApp.setValue(prevAX, forKey: "accessibilityEnhancedUserInterface"); window.close() }
         NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         window.orderFront(nil); window.displayIfNeeded(); host.displayIfNeeded()
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         let emptyBtn = try XCTUnwrap(axButton(in: host, label: "Microphone"))
         XCTAssertEqual(emptyBtn.value(forKey: "accessibilityValue") as? String, "Unavailable")
         XCTAssertEqual(emptyBtn.value(forKey: "accessibilityEnabled") as? Bool, false)
         let longBtn = try XCTUnwrap(axButton(in: host, label: "Output"))
         XCTAssertEqual(longBtn.value(forKey: "accessibilityValue") as? String, longName)
-        let model = try await MeetUITestHelpers.signedInModel()
+        let model = try await UITestHelpers.signedInModel()
         XCTAssertFalse(try renderedText(AnyView(StorageScreen(model: model).frame(width: 805)), .light).contains("Notes are stored in Meet on this Mac."))
         XCTAssertFalse(try renderedText(AnyView(PlaudScreen(model: model).frame(width: 805)), .light).contains("New recordings from Plaud appear in Meet on their own."))
         let spacesText = try renderedText(AnyView(SpacesSettingsScreen(spaces: SpacesPreview.model()).frame(width: 805)), .light)
@@ -446,21 +446,21 @@ import WhisprModels
 
     func testSelectValueStaysClosedAfterOptionsDisappearAndReturn() async throws {
         let state = SelectValueProbeState()
-        let (window, host) = MeetUITestHelpers.makeWindow(rootView: SelectValueProbeView(state: state).frame(width: 240, height: 80), width: 240, height: 80)
+        let (window, host) = UITestHelpers.makeWindow(rootView: SelectValueProbeView(state: state).frame(width: 240, height: 80), width: 240, height: 80)
         let prevAX = NSApp.value(forKey: "accessibilityEnhancedUserInterface")
-        defer { NSApp.setValue(prevAX, forKey: "accessibilityEnhancedUserInterface"); MeetUITestHelpers.tearDownWindow(window) }
+        defer { NSApp.setValue(prevAX, forKey: "accessibilityEnhancedUserInterface"); UITestHelpers.tearDownWindow(window) }
         NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
-        window.displayIfNeeded(); host.displayIfNeeded(); await MeetUITestHelpers.settle(host)
+        window.displayIfNeeded(); host.displayIfNeeded(); await UITestHelpers.settle(host)
         func press() throws { _ = try XCTUnwrap(axButton(in: host, label: "Microphone")).perform(NSSelectorFromString("accessibilityPerformPress")) }
-        try press(); await MeetUITestHelpers.settle(host)
-        XCTAssertTrue(MeetOpenPopovers.hasOpenPopover(in: window), "Click opens menu")
-        state.options = []; await MeetUITestHelpers.settle(host); MeetUITestHelpers.drain(0.15)
-        XCTAssertFalse(MeetOpenPopovers.hasOpenPopover(in: window), "Empty options close menu")
-        state.options = [MeetTimeZoneOption(id: "mic-1", title: "External Mic")]
-        await MeetUITestHelpers.settle(host); MeetUITestHelpers.drain(0.15)
-        XCTAssertFalse(MeetOpenPopovers.hasOpenPopover(in: window), "Returning options must not reopen menu")
-        try press(); await MeetUITestHelpers.settle(host)
-        XCTAssertTrue(MeetOpenPopovers.hasOpenPopover(in: window), "Clicking opens menu again")
+        try press(); await UITestHelpers.settle(host)
+        XCTAssertTrue(DSOpenPopovers.hasOpenPopover(in: window), "Click opens menu")
+        state.options = []; await UITestHelpers.settle(host); UITestHelpers.drain(0.15)
+        XCTAssertFalse(DSOpenPopovers.hasOpenPopover(in: window), "Empty options close menu")
+        state.options = [TimeZoneOption(id: "mic-1", title: "External Mic")]
+        await UITestHelpers.settle(host); UITestHelpers.drain(0.15)
+        XCTAssertFalse(DSOpenPopovers.hasOpenPopover(in: window), "Returning options must not reopen menu")
+        try press(); await UITestHelpers.settle(host)
+        XCTAssertTrue(DSOpenPopovers.hasOpenPopover(in: window), "Clicking opens menu again")
     }
 
     private func axButton(in root: NSObject, label: String) -> NSObject? {
@@ -471,11 +471,11 @@ import WhisprModels
 }
 
 @MainActor @Observable private final class SelectValueProbeState {
-    var selection = "mic-1"; var options = [MeetTimeZoneOption(id: "mic-1", title: "External Mic")]
+    var selection = "mic-1"; var options = [TimeZoneOption(id: "mic-1", title: "External Mic")]
 }
 private struct SelectValueProbeView: View {
     @Bindable var state: SelectValueProbeState
-    var body: some View { MeetSelectValue(selection: $state.selection, options: state.options, label: "Microphone") }
+    var body: some View { DSSelectValue(selection: $state.selection, options: state.options, label: "Microphone") }
 }
 
 // Notifications sit between the call sources and this Mac, with shared rows and toggles.
@@ -516,7 +516,7 @@ extension SettingsRenderTests {
 
     private func toggleInk(_ settings: RecordingSettings, _ scheme: ColorScheme, saveAs url: URL) throws -> Int {
         func bitmap(_ view: some View) throws -> NSBitmapImageRep {
-            let host = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, scheme).environment(\.meetNativeControls, false)))
+            let host = NSHostingView(rootView: AnyView(view.environment(\.colorScheme, scheme).environment(\.dsNativeControls, false)))
             host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
             host.frame = CGRect(origin: .zero, size: host.fittingSize)
             host.layoutSubtreeIfNeeded()
@@ -524,10 +524,10 @@ extension SettingsRenderTests {
             host.cacheDisplay(in: host.bounds, to: rep)
             return rep
         }
-        let swatch = try bitmap(Rectangle().fill(MeetColor.toggleOn.color).frame(width: 4, height: 4))
+        let swatch = try bitmap(Rectangle().fill(DSColor.toggleOn.color).frame(width: 4, height: 4))
         let on = try XCTUnwrap(swatch.colorAt(x: 2, y: 2)?.usingColorSpace(.sRGB))
-        let page = try bitmap(RecordingPane(model: settings).frame(width: 805).padding(MeetSpace.s300)
-            .background(MeetColor.bgMain.color))
+        let page = try bitmap(RecordingPane(model: settings).frame(width: 805).padding(DSSpace.s300)
+            .background(DSColor.bgMain.color))
         try XCTUnwrap(page.representation(using: .png, properties: [:])).write(to: url)
         var count = 0
         for y in 0..<page.pixelsHigh {

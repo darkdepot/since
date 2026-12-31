@@ -3,7 +3,7 @@ import GRDB
 import ImageIO
 import UniformTypeIdentifiers
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 func person(_ email: String, _ name: String = "", declined: Bool = false, organizer: Bool = false) -> CalendarParticipant {
     CalendarParticipant(email: email, name: name, declined: declined, organizer: organizer)
@@ -36,13 +36,13 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     func context() -> ReconcileContext {
         .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: [])
     }
-    func reconcile(_ db: MeetDatabase, _ events: [CalendarEvent]) async throws {
+    func reconcile(_ db: AppDatabase, _ events: [CalendarEvent]) async throws {
         _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(context())
     }
-    nonisolated func strings(_ db: MeetDatabase, _ sql: String) throws -> [String] {
+    nonisolated func strings(_ db: AppDatabase, _ sql: String) throws -> [String] {
         try db.writer.read { try String.fetchAll($0, sql: sql) }
     }
-    func count(_ db: MeetDatabase, _ table: String) throws -> Int {
+    func count(_ db: AppDatabase, _ table: String) throws -> Int {
         try db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM \(table)")! }
     }
 
@@ -55,13 +55,13 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
         XCTAssertFalse(PersonEmail.isPerson("team@group.calendar.google.com"))
         XCTAssertFalse(PersonEmail.isPerson("unknownorganizer@calendar.google.com"), "Google's placeholder organizer (seen on Meet Dev)")
         XCTAssertTrue(PersonEmail.isPerson("toby@silverline.test"))
-        let id = MeetDatabase.personID(for: "Vs@Trellis.example")
-        XCTAssertEqual(id, MeetDatabase.personID(for: "mailto:vs@trellis.example?x=1"))
-        XCTAssertEqual(id, MeetDatabase.personID(for: "vs@trellis.example"))
-        XCTAssertNotEqual(id, MeetDatabase.noteID(for: "vs@trellis.example"), "people use their own namespace")
+        let id = AppDatabase.personID(for: "Vs@Trellis.example")
+        XCTAssertEqual(id, AppDatabase.personID(for: "mailto:vs@trellis.example?x=1"))
+        XCTAssertEqual(id, AppDatabase.personID(for: "vs@trellis.example"))
+        XCTAssertNotEqual(id, AppDatabase.noteID(for: "vs@trellis.example"), "people use their own namespace")
         XCTAssertEqual(id.uuidString.dropFirst(14).first, "5", "UUID version 5")
         // Stable across releases: the id is derived, never stored elsewhere.
-        XCTAssertEqual(id, MeetDatabase.uuidV5(namespace: MeetDatabase.personNamespace, name: "vs@trellis.example"))
+        XCTAssertEqual(id, AppDatabase.uuidV5(namespace: AppDatabase.personNamespace, name: "vs@trellis.example"))
         XCTAssertEqual(PersonEmail.calendarName("vs@trellis.example", email: "vs@trellis.example"), "")
         XCTAssertEqual(PersonEmail.calendarName("Someone <x@y.z>", email: "vs@trellis.example"), "")
         XCTAssertEqual(PersonEmail.calendarName("  Victor S. ", email: "vs@trellis.example"), "Victor S.")
@@ -69,13 +69,13 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testMigrationCreatesPeopleTablesAndMeetingDeletionDropsLinks() throws {
-        let db = try MeetDatabase(url: nil)
-        XCTAssertTrue(MeetDatabase.migrator.migrations.contains("v11-people"))
+        let db = try AppDatabase(url: nil)
+        XCTAssertTrue(AppDatabase.migrator.migrations.contains("v11-people"))
         for table in ["people", "personPhotos", "meetingPeople", "ownerEmails"] {
             XCTAssertTrue(try db.writer.read { try $0.tableExists(table) }, table)
         }
-        let meeting = MeetMeeting(event: peopleEvent("m", now.addingTimeInterval(-7200), participants: [person("vs@trellis.example")]))
-        try db.writer.write { try MeetDatabase.store(meeting, in: $0, profileColor: .gray) }
+        let meeting = CalendarMeeting(event: peopleEvent("m", now.addingTimeInterval(-7200), participants: [person("vs@trellis.example")]))
+        try db.writer.write { try AppDatabase.store(meeting, in: $0, profileColor: .gray) }
         XCTAssertEqual(try count(db, "meetingPeople"), 1)
         try db.writer.write { try $0.execute(sql: "DELETE FROM meetings") }
         XCTAssertEqual(try count(db, "meetingPeople"), 0)
@@ -83,7 +83,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testReconcileCreatesPeopleNotOwnerRoomsOrGroupsAndSecondPassCreatesNothing() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let past = peopleEvent("brightmark", now.addingTimeInterval(-5 * 86_400), title: "Созвон: Brightmark <> SL", participants: [
             person("toby@silverline.test", "toby@silverline.test"), person("VS@trellis.example", "Victor", organizer: true),
             person("c_1@resource.calendar.google.com", "Room 5"), person("all@group.calendar.google.com", "All"),
@@ -114,10 +114,10 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testCalendarNameFillsOnlyEmptyNameAndClearingRefills() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = peopleEvent("m", now.addingTimeInterval(-86_400), participants: [person("vs@trellis.example", "Will Calendar")])
         try await reconcile(db, [event])
-        let id = MeetDatabase.personID(for: "vs@trellis.example")
+        let id = AppDatabase.personID(for: "vs@trellis.example")
         XCTAssertEqual(try db.person(id)?.name, "Will Calendar")
         try db.updatePerson(id, PersonChanges(name: "Wesley Stone"))
         try await reconcile(db, [event])
@@ -130,7 +130,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testPersonBeforeMeetingGetsTheMeetingWithoutDuplicate() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let created = try db.savePerson(email: " VS@Trellis.example ", PersonChanges(name: "Victor", label: .named("Partner")))
         XCTAssertTrue(created.created)
         XCTAssertEqual(created.person.email, "vs@trellis.example")
@@ -142,12 +142,12 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
         XCTAssertEqual(all[0].person.id, created.person.id)
         XCTAssertEqual(all[0].person.name, "Victor")
         XCTAssertEqual(all[0].meetingsCount, 1)
-        XCTAssertEqual(all[0].lastMeetingAt, MeetDatabase.timestamp(now.addingTimeInterval(-86_400)))
+        XCTAssertEqual(all[0].lastMeetingAt, AppDatabase.timestamp(now.addingTimeInterval(-86_400)))
         XCTAssertFalse(try db.savePerson(email: "vs@trellis.example").created)
     }
 
     func testLastWriteWinsPerFieldAndEmailNeverChanges() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let id = try db.savePerson(email: "vs@trellis.example", PersonChanges(role: "CEO", company: .named("Trellis")), at: now).person.id
         let owner = try db.updatePerson(id, PersonChanges(role: "Founder"), at: now.addingTimeInterval(10))
         XCTAssertEqual(owner.role, "Founder")
@@ -156,7 +156,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
         XCTAssertEqual(try db.company(XCTUnwrap(agent.companyID))?.name, "Trellis", "omitted fields stay")
         XCTAssertTrue(agent.companyManual)
         XCTAssertEqual(agent.email, "vs@trellis.example")
-        XCTAssertEqual(agent.updatedAt, MeetDatabase.timestamp(now.addingTimeInterval(20)))
+        XCTAssertEqual(agent.updatedAt, AppDatabase.timestamp(now.addingTimeInterval(20)))
         let cleared = try db.updatePerson(id, PersonChanges(label: PersonLabelChange.none, company: PersonCompanyChange.none))
         XCTAssertNil(cleared.companyID); XCTAssertNil(cleared.labelID); XCTAssertTrue(cleared.companyManual, "a manual removal stays")
         XCTAssertThrowsError(try db.updatePerson(id, PersonChanges(label: .named("vendor")))) { XCTAssertEqual(($0 as? CompanyError)?.code, "label_not_found") }
@@ -166,7 +166,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testOwnerAddressesAreNeverPeopleAndEmptyOwnerRowsAreRemoved() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         // The second owner address once arrived as an ordinary guest.
         let early = peopleEvent("early", now.addingTimeInterval(-3 * 86_400), participants: [person("robin.second@gmail.com"), person("vs@trellis.example")], owner: [])
         try await reconcile(db, [early])
@@ -185,7 +185,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     func testPastMeetingKeepsLinksOutsideTheWindowAndWithoutParticipants() async throws {
         let start = calendarDate("2026-11-05T09:00:00Z")
         let firstLaunch = calendarDate("2026-10-01T00:00:00Z")
-        func run(_ db: MeetDatabase, _ events: [CalendarEvent], at date: Date, last: Date?) async throws {
+        func run(_ db: AppDatabase, _ events: [CalendarEvent], at date: Date, last: Date?) async throws {
             let context = ReconcileContext(now: date, timeZone: .gmt, firstLaunch: firstLaunch, lastReconcile: last, startup: true, disabledIDs: [])
             _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(context)
         }
@@ -197,7 +197,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
         let guests = [person("vs@trellis.example", "Victor", organizer: true), person("toby@silverline.test")]
         let evening = calendarDate("2026-11-20T20:00:00Z"), afterMidnight = calendarDate("2026-11-21T00:30:00Z")
         for recurring in [false, true] {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             try await run(db, [event(guests, recurring: recurring)], at: evening, last: nil)
             let id = try XCTUnwrap(db.meetingSnapshot().meetings.first?.id)
             XCTAssertEqual(try db.meetingParticipants(forCard: id).map(\.email), ["vs@trellis.example", "toby@silverline.test"])
@@ -218,9 +218,9 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testDeleteOnlyWithoutMeetingsAndDeclinedDoesNotCount() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("m", now.addingTimeInterval(-86_400), participants: [person("vs@trellis.example"), person("no@thanks.com", declined: true)])])
-        let vs = MeetDatabase.personID(for: "vs@trellis.example"), declined = MeetDatabase.personID(for: "no@thanks.com")
+        let vs = AppDatabase.personID(for: "vs@trellis.example"), declined = AppDatabase.personID(for: "no@thanks.com")
         XCTAssertThrowsError(try db.deletePerson(vs)) { XCTAssertEqual(($0 as? PersonError)?.code, "has_meetings") }
         let summaries = Dictionary(uniqueKeysWithValues: try db.people(now: now).map { ($0.id, $0) })
         XCTAssertEqual(summaries[vs]?.meetingsCount, 1)
@@ -236,22 +236,22 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testCountingUnitIsTheFeedCardWithRecordingsAndDisabledCalendars() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let linked = peopleEvent("linked", now.addingTimeInterval(-2 * 86_400), participants: [person("vs@trellis.example")])
         let other = peopleEvent("other", now.addingTimeInterval(-86_400), calendar: "b", participants: [person("vs@trellis.example")])
         try await reconcile(db, [linked, other])
         let recording = try XCTUnwrap(db.save(recording: PlaudRecording(id: "rec", name: "Recording", start: linked.start.addingTimeInterval(60), duration: 600), transcript: "t"))
         try await db.link(noteID: recording.id, to: linked)
-        let id = MeetDatabase.personID(for: "vs@trellis.example")
+        let id = AppDatabase.personID(for: "vs@trellis.example")
         let cards = try db.personMeetings(id, now: now)
-        XCTAssertEqual(cards.map(\.id), [MeetMeeting(event: other).id, recording.id], "the recording card stands for its meeting")
+        XCTAssertEqual(cards.map(\.id), [CalendarMeeting(event: other).id, recording.id], "the recording card stands for its meeting")
         XCTAssertEqual(try db.meetingParticipants(forCard: recording.id).map(\.email), ["vs@trellis.example"])
         XCTAssertEqual(try db.personMeetings(id, now: now, disabledIDs: ["b"]).map(\.id), [recording.id])
         XCTAssertEqual(try db.people(now: now, disabledIDs: ["b"]).first?.meetingsCount, 1)
     }
 
     func testDeleteLocalDataKeepsPeople() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("m", now.addingTimeInterval(-86_400), participants: [person("vs@trellis.example")])])
         try await db.deleteLocalData()
         XCTAssertEqual(try count(db, "people"), 1)
@@ -259,7 +259,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     func testObservationFollowsWrites() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         final class Box: @unchecked Sendable { var seen: [[PersonSummary]] = [] }
         let box = Box()
         let token = db.observePeople(now: { [now] in now }, onError: { XCTFail("\($0)") }) { box.seen.append($0) }
@@ -272,7 +272,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     // MARK: Database store (screens over the data layer)
 
     func testDatabaseStoreReadsCountsLinksAndSeesOwnerAndAgentEdits() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let past = peopleEvent("brightmark", now.addingTimeInterval(-2 * 86_400), title: "Созвон: Brightmark <> SL",
                                participants: [person("vs@trellis.example", "Victor", organizer: true), person("toby@silverline.test", "Toby")])
         try await reconcile(db, [past])
@@ -330,7 +330,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     /// Regression: an agent deleted the open person (the window went back to the list), then
     /// re-created the same email; the old page opened again by itself over the list.
     func testDeletedOpenPersonLeavesThePageForGood() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let saved = try db.savePerson(email: "qa@example.com", PersonChanges(name: "QA")).person
         let store = DatabasePeopleStore(database: db, context: .init(timeZone: .gmt), now: { [now] in now })
         let model = PeopleModel(store: store, timeZone: .gmt, now: { [now] in now })
@@ -353,7 +353,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
 
     /// Regression: a 240-character name showed a Russian agent error on the English page.
     func testOwnerEditErrorsAreEnglishAndKeepTheValue() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let saved = try db.savePerson(email: "toby@silverline.test", PersonChanges(name: "Toby")).person
         let store = DatabasePeopleStore(database: db, context: .init(timeZone: .gmt), now: { [now] in now })
         let model = PeopleModel(store: store, timeZone: .gmt, now: { [now] in now })
@@ -371,7 +371,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
 
     /// Regression: the calendar answered before the database store was attached and «Next» stayed empty.
     func testAppModelKeepsUpcomingEventsUntilTheDatabaseStoreAttaches() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         try await reconcile(db, [peopleEvent("past", now.addingTimeInterval(-86_400), participants: [person("toby@silverline.test", "Toby")])])
         let model = PeopleModel.app()
         let next = peopleEvent("payments", Date().addingTimeInterval(2 * 86_400), participants: [person("toby@silverline.test")])
@@ -388,12 +388,12 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     /// Regression: attaching the database left `revision` at 0 because initial reads ran
     /// before `onChange` was wired, so `MeetParticipantLink` kept the initial empty store.
     func testAttachDatabaseAdvancesRevisionOnceAndExposesPeopleToParticipantLink() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let toby = try db.savePerson(email: "toby@silverline.test", PersonChanges(name: "Toby")).person
         _ = try db.savePerson(email: "vs@trellis.example", PersonChanges(name: "Victor"))
         let model = PeopleModel.app()
-        func link() -> MeetParticipantLink {
-            MeetParticipantLink(participants: { model.participants(forCard: $0) }, directory: model.store, revision: model.revision) { _ in }
+        func link() -> DSParticipantLink {
+            DSParticipantLink(participants: { model.participants(forCard: $0) }, directory: model.store, revision: model.revision) { _ in }
         }
         let initialRevision = model.revision
         let before = link()

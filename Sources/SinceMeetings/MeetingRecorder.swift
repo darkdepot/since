@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import os
-import WhisprCore
+import SinceCore
 
 /// A retired writer cannot start publishing a gap. Retirement waits off the actor
 /// only for the file operation that already claimed this write.

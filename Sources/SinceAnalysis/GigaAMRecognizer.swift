@@ -1,6 +1,6 @@
 import CoreML
 import Foundation
-import WhisprCore
+import SinceCore
 
 package final class GigaAMRecognizer {
     private enum Encoder {

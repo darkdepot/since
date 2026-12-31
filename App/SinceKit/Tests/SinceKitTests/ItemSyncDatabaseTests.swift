@@ -2,7 +2,7 @@ import Foundation
 import GRDB
 import os
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// End-to-end two-database sync tests for people, companies, labels, spaces, and owner emails
 /// (`syncItems` + `ItemSyncStore`), using strictly fictional fixtures.
@@ -73,8 +73,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         }
     }
 
-    private func makeDB(clock: Date = calendarDate("2026-11-18T14:00:00Z")) throws -> MeetDatabase {
-        try MeetDatabase(url: nil, syncClock: { clock })
+    private func makeDB(clock: Date = calendarDate("2026-11-18T14:00:00Z")) throws -> AppDatabase {
+        try AppDatabase(url: nil, syncClock: { clock })
     }
 
     // MARK: - AC1: Different fields preserved, same field keeps latest edit
@@ -247,8 +247,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t3 = calendarDate("2026-11-18T14:03:00Z")
         let clockA = ClockBox(t0)
         let clockB = ClockBox(t0)
-        let dbA = try MeetDatabase(url: nil, syncClock: { clockA.now })
-        let dbB = try MeetDatabase(url: nil, syncClock: { clockB.now })
+        let dbA = try AppDatabase(url: nil, syncClock: { clockA.now })
+        let dbB = try AppDatabase(url: nil, syncClock: { clockB.now })
         let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
         let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
         let server = MemoryItemServer()
@@ -296,7 +296,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Reorder spaces on B at t3.
         clockB.now = t3
-        try dbB.reorderSpaces([space.id, MeetDatabase.personalSpaceID])
+        try dbB.reorderSpaces([space.id, AppDatabase.personalSpaceID])
 
         try server.converge([storeA, storeB])
 
@@ -355,7 +355,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         func agentCall(_ payload: [String: Any]) async throws -> [String: Any] {
             var request = payload
             request["protocol"] = AgentChannel.version
-            request["migration"] = MeetDatabase.latestMigration
+            request["migration"] = AppDatabase.latestMigration
             return try await service.respond(request)
         }
 
@@ -549,7 +549,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertFalse(storedUnknown.dirty)
 
         // 2. Known person with unknown scalar field, unknown text, and unknown child collection.
-        let personID = MeetDatabase.personID(for: "maya@example.test")
+        let personID = AppDatabase.personID(for: "maya@example.test")
         var futurePerson = ItemRecord(
             kind: ItemSyncKind.person,
             id: personID.uuidString,
@@ -967,7 +967,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let t0 = calendarDate("2026-11-10T10:00:00Z")
         let t1 = calendarDate("2026-11-18T14:00:00Z")
-        let stamp0 = MeetDatabase.timestamp(t0)
+        let stamp0 = AppDatabase.timestamp(t0)
         let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 48, height: 48))
         let companyLogo = pngImage(width: 48, height: 48)
 
@@ -975,12 +975,12 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let companyID = UUID()
         let spaceID = UUID()
         let resourceID = UUID()
-        let mayaID = MeetDatabase.personID(for: "maya@trellis.example")
+        let mayaID = AppDatabase.personID(for: "maya@trellis.example")
 
         // Build a genuine v33-sync-archive database with fictional people, companies, labels, spaces, ownerEmails.
         do {
             let queue = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(queue, upTo: "v33-sync-archive")
+            try AppDatabase.migrator.migrate(queue, upTo: "v33-sync-archive")
             try queue.write { db in
                 try db.execute(
                     sql: "INSERT INTO labels(id, name, icon, color, position, createdAt, updatedAt) VALUES (?, 'Advisor', 'star', 'teal', 4, ?, ?)",
@@ -1023,8 +1023,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         }
 
         // Open with MeetDatabase -> runs v34-sync-items migration.
-        let migratedDB = try MeetDatabase(url: url, syncClock: { t1 })
-        XCTAssertEqual(MeetDatabase.latestMigration, "v34-sync-items")
+        let migratedDB = try AppDatabase(url: url, syncClock: { t1 })
+        XCTAssertEqual(AppDatabase.latestMigration, "v34-sync-items")
         XCTAssertTrue(try migratedDB.writer.read { try $0.tableExists("syncItems") })
 
         // Verify zero data loss across every pre-existing table.
@@ -1104,7 +1104,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         _ = try await MeetingReconciler(source: MeetingTestSource([eventB]), database: dbB).reconcile(context)
 
         // Assign ONLY an explicit space to the guest card for nora@personal.example on Mac A.
-        let noraID = MeetDatabase.personID(for: "nora@personal.example")
+        let noraID = AppDatabase.personID(for: "nora@personal.example")
         let space = try dbA.createSpace(name: "Advisory", at: now)
         try dbA.setPersonSpace(space.id, person: noraID)
 
@@ -1231,7 +1231,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
     // MARK: - Disabled Tracking & Lifecycle Toggle Tests (AC4)
 
-    private func syncItemsTriggerNames(in db: MeetDatabase) throws -> [String] {
+    private func syncItemsTriggerNames(in db: AppDatabase) throws -> [String] {
         try db.writer.read {
             try String.fetchAll(
                 $0,
@@ -1240,7 +1240,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         }
     }
 
-    private func syncItemsRowCount(in db: MeetDatabase) throws -> Int {
+    private func syncItemsRowCount(in db: AppDatabase) throws -> Int {
         try db.writer.read {
             try Int.fetchOne($0, sql: "SELECT count(*) FROM syncItems") ?? 0
         }
@@ -1256,7 +1256,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let t0 = calendarDate("2026-11-18T14:00:00Z")
         let t1 = calendarDate("2026-11-18T14:05:00Z")
-        let db = try MeetDatabase(url: url, syncClock: { t0 })
+        let db = try AppDatabase(url: url, syncClock: { t0 })
         XCTAssertFalse(db.isItemSyncTrackingEnabled)
         XCTAssertTrue(try syncItemsTriggerNames(in: db).isEmpty)
         XCTAssertEqual(try syncItemsRowCount(in: db), 0)
@@ -1319,7 +1319,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         func agentCall(_ payload: [String: Any]) async throws -> [String: Any] {
             var request = payload
             request["protocol"] = AgentChannel.version
-            request["migration"] = MeetDatabase.latestMigration
+            request["migration"] = AppDatabase.latestMigration
             return try await service.respond(request)
         }
         _ = try await agentCall(["operation": "save_space", "name": "Ops", "description": "Operations"])
@@ -1327,14 +1327,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
         _ = try await agentCall(["operation": "save_person", "email": "owen@harbor.example", "name": "Owen Park", "role": "Architect"])
 
         // Separate database handle (simulating another helper process opening the same file with sync disabled).
-        let secondHandle = try MeetDatabase(url: url, syncClock: { t1 })
+        let secondHandle = try AppDatabase(url: url, syncClock: { t1 })
         XCTAssertFalse(secondHandle.isItemSyncTrackingEnabled)
         _ = try secondHandle.updatePerson(maya.id, PersonChanges(about: "Edited from second handle"), at: t1)
         try secondHandle.deleteLabel(label.id)
         try secondHandle.deleteSpace(space2.id)
 
         // Repeated reopen with sync still disabled changes nothing and still creates zero triggers/rows.
-        let thirdHandle = try MeetDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+        let thirdHandle = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
         XCTAssertFalse(thirdHandle.isItemSyncTrackingEnabled)
         XCTAssertTrue(try syncItemsTriggerNames(in: thirdHandle).isEmpty)
         XCTAssertEqual(try syncItemsRowCount(in: thirdHandle), 0)
@@ -1380,16 +1380,16 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t0 = calendarDate("2026-11-18T14:00:00Z")
         let t1 = calendarDate("2026-11-18T14:05:00Z")
         let t2 = calendarDate("2026-11-18T14:10:00Z")
-        let peerDB = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let peerDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let peerStore = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
         let server = MemoryItemServer()
         let aliceID: UUID
 
         // 1. Open with sync enabled -> triggers installed, edits tracked and converged.
         do {
-            let db1 = try MeetDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
+            let db1 = try AppDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
             XCTAssertTrue(db1.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db1)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db1)), AppDatabase.syncItemsTriggerNames)
 
             let alice = try db1.savePerson(
                 email: "alice@toggle.example",
@@ -1407,9 +1407,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
         //    while ItemSyncStore(enabled: false) neither uploads nor applies remote changes.
         let bobID: UUID
         do {
-            let db2 = try MeetDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+            let db2 = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(db2.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db2)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db2)), AppDatabase.syncItemsTriggerNames)
 
             _ = try db2.updatePerson(aliceID, PersonChanges(role: "Staff Engineer"), at: t1)
             bobID = try db2.savePerson(email: "bob@toggle.example", PersonChanges(name: "Bob Reyes"), at: t1).person.id
@@ -1418,7 +1418,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertTrue(aliceState.dirty)
             XCTAssertEqual(
                 aliceState.fieldStamps["role"],
-                .edited(updatedAt: MeetDatabase.syncMicroseconds(t1), writer: "")
+                .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
             )
             let bobState = try XCTUnwrap(db2.syncItemState(kind: ItemSyncKind.person, id: bobID.uuidString))
             XCTAssertTrue(bobState.dirty)
@@ -1433,7 +1433,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 id: aliceID.uuidString,
                 version: ItemSyncVersion(revision: 9, writer: "mac-b")
             )
-            remoteAlice.setField("name", value: .string("Remote Name Ignored"), at: MeetDatabase.syncMicroseconds(t2), writer: "mac-b")
+            remoteAlice.setField("name", value: .string("Remote Name Ignored"), at: AppDatabase.syncMicroseconds(t2), writer: "mac-b")
             let applyResult = try disabledStore.applyRemote(remoteAlice)
             XCTAssertFalse(applyResult.applied)
             XCTAssertFalse(applyResult.needsUpload)
@@ -1442,9 +1442,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 3. Reopen with sync enabled again -> disabled-phase edits (including Bob) and new edits converge.
         do {
-            let db3 = try MeetDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            let db3 = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
             XCTAssertTrue(db3.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db3)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: db3)), AppDatabase.syncItemsTriggerNames)
 
             _ = try db3.updatePerson(aliceID, PersonChanges(about: "Updated after re-enable"), at: t2)
             let carol = try db3.savePerson(email: "carol@toggle.example", PersonChanges(name: "Carol Vega"), at: t2).person
@@ -1476,7 +1476,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t1 = calendarDate("2026-11-18T14:05:00Z")
         let t2 = calendarDate("2026-11-18T14:10:00Z")
 
-        let peerDB = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let peerDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let peerStore = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
         try peerStore.activateAccount()
         let server = MemoryItemServer()
@@ -1486,7 +1486,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 1. Enable once and converge initial records, then corrupt the trigger set (drop 2, add 1 stray).
         do {
-            let db1 = try MeetDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
+            let db1 = try AppDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try store1.activateAccount()
             companyID = try db1.createCompany(name: "Repair Co", domains: ["repair.example"], at: t0).id
@@ -1508,10 +1508,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // 2. Reopen with itemSyncEnabled == false -> triggers repaired cleanly in one transaction,
         //    edits on previously dropped trigger tables are tracked, exchange stays disabled.
         do {
-            let dbOff = try MeetDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbOff = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(dbOff.isItemSyncTrackingEnabled)
             let triggers = Set(try syncItemsTriggerNames(in: dbOff))
-            XCTAssertEqual(triggers, MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(triggers, AppDatabase.syncItemsTriggerNames)
             XCTAssertFalse(triggers.contains("syncItems_stray_extra"))
 
             _ = try dbOff.updatePerson(aliceID, PersonChanges(role: "Repaired Role"), at: t1)
@@ -1521,7 +1521,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertTrue(aliceState.dirty)
             XCTAssertEqual(
                 aliceState.fieldStamps["role"],
-                .edited(updatedAt: MeetDatabase.syncMicroseconds(t1), writer: "")
+                .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
             )
             XCTAssertTrue(try XCTUnwrap(dbOff.syncItemState(kind: ItemSyncKind.company, id: companyID.uuidString)).dirty)
 
@@ -1531,7 +1531,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 3. Reopen with itemSyncEnabled == true -> both edits converge and repeat sync uploads nothing.
         do {
-            let dbOn = try MeetDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
             let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try storeOn.activateAccount()
             try server.converge([storeOn, peerStore])
@@ -1554,7 +1554,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t2 = calendarDate("2026-11-18T14:10:00Z")
         let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 24, height: 24))
 
-        let dbB = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
         try storeB.activateAccount()
         let server = MemoryItemServer()
@@ -1566,7 +1566,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 1. Both Macs start enabled; seed Alice, Una (will stay untouched), and ExistingCo, then converge.
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeA1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try storeA1.activateAccount()
 
@@ -1587,9 +1587,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let zedID: UUID
         let offSpaceID: UUID
         do {
-            let dbAOff = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(dbAOff.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), AppDatabase.syncItemsTriggerNames)
 
             _ = try dbAOff.updatePerson(aliceID, PersonChanges(role: "Principal Engineer"), at: t1)
             _ = try dbAOff.updateCompany(existingCompanyID, CompanyChanges(description: "Described while off"), at: t1)
@@ -1632,7 +1632,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 3. Reopen Mac A with sync enabled again — NO new edits after re-enable!
         do {
-            let dbA2 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeA2 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try storeA2.activateAccount()
 
@@ -1686,7 +1686,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverAcct1 = MemoryItemServer()
         let serverAcct2 = MemoryItemServer()
-        let dbBAcct2 = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBAcct2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBAcct2 = ItemSyncStore(database: dbBAcct2, writer: "mac-b", accountHash: "acct-2", enabled: true)
         try storeBAcct2.activateAccount()
 
@@ -1696,7 +1696,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 1. Sync foreignID under acct-1, then switch active account to acct-2 and sync ownID.
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try store1.activateAccount()
             foreignID = try dbA1.savePerson(email: "maya@acct1.example", PersonChanges(name: "Maya One"), at: t0).person.id
@@ -1710,12 +1710,12 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 2. Disable sync, create a new person while off, then re-enable sync.
         do {
-            let dbAOff = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             offID = try dbAOff.savePerson(email: "nora@acct2.example", PersonChanges(name: "Nora Off"), at: t1).person.id
         }
 
         do {
-            let dbA2 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let foreignState = try XCTUnwrap(dbA2.syncItemState(kind: ItemSyncKind.person, id: foreignID.uuidString))
             XCTAssertEqual(foreignState.accountHash, "acct-1")
             XCTAssertFalse(foreignState.dirty, "gap rescan must not dirty rows belonging to a different account")
@@ -1742,14 +1742,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t2 = calendarDate("2026-11-18T14:10:00Z")
         let t3 = calendarDate("2026-11-18T14:15:00Z")
 
-        let dbB = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
         try storeB.activateAccount()
         let server = MemoryItemServer()
 
         let aliceID: UUID
         do {
-            let dbA = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try storeA.activateAccount()
             aliceID = try dbA.savePerson(email: "alice@twice.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
@@ -1759,16 +1759,16 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // Gap 1 (including two disabled opens before re-enabling).
         let label1ID: UUID
         do {
-            let dbOff1 = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             label1ID = try dbOff1.createLabel(name: "Gap One", at: t1).id
         }
         do {
-            let dbOff2 = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(dbOff2.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbOff2)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbOff2)), AppDatabase.syncItemsTriggerNames)
         }
         do {
-            let dbOn1 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbOn1 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeOn1 = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-1", enabled: true)
             try storeOn1.activateAccount()
             try server.converge([storeOn1, storeB])
@@ -1777,7 +1777,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Repeated reopen with sync enabled (no gap in between): must NOT mark all items dirty again.
         do {
-            let dbOnRepeat = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbOnRepeat = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let dirtyCount = try dbOnRepeat.writer.read {
                 try Int.fetchOne($0, sql: "SELECT count(*) FROM syncItems WHERE dirty = 1") ?? 0
             }
@@ -1794,11 +1794,11 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // Gap 2: disable, add a second label, re-enable -> both pendingUpload and Gap Two converge cleanly.
         let label2ID: UUID
         do {
-            let dbOff3 = try MeetDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
+            let dbOff3 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
             label2ID = try dbOff3.createLabel(name: "Gap Two", at: t3).id
         }
         do {
-            let dbOn2 = try MeetDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let dbOn2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
             let aliceState = try XCTUnwrap(dbOn2.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
             XCTAssertNotNil(aliceState.baseline?.pendingUpload, "pendingUpload must survive an off/on tracking gap")
 
@@ -1828,7 +1828,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverX = MemoryItemServer()
         let serverY = MemoryItemServer()
-        let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
         try storeBY.activateAccount()
 
@@ -1843,7 +1843,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 1. Seed and accept two items of each kind + ownerEmails under acct-x, then switch active account to acct-y.
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeX.activateAccount()
 
@@ -1880,9 +1880,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 2. Disable sync while acct-y is active; edit one item of each kind + add owner email; leave untouched items alone.
         do {
-            let dbAOff = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(dbAOff.isItemSyncTrackingEnabled)
-            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), MeetDatabase.syncItemsTriggerNames)
+            XCTAssertEqual(Set(try syncItemsTriggerNames(in: dbAOff)), AppDatabase.syncItemsTriggerNames)
 
             _ = try dbAOff.updatePerson(personEditedID, PersonChanges(role: "Staff Lead"), at: t1)
             _ = try dbAOff.updateCompany(companyEditedID, CompanyChanges(description: "New desc"), at: t1)
@@ -1908,7 +1908,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 3. Re-enable sync under acct-y: edited items rebind and sync to Y; untouched items stay X and never reach Y.
         do {
-            let dbA2 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
 
@@ -1942,11 +1942,11 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // 4. Verify untouched ownerEmails under acct-x does NOT leak into acct-y across a gap.
         let serverOwnerX = MemoryItemServer()
         let serverOwnerY = MemoryItemServer()
-        let dbBOwnerY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBOwnerY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBOwnerY = ItemSyncStore(database: dbBOwnerY, writer: "mac-b-oy", accountHash: "acct-y", enabled: true)
         try storeBOwnerY.activateAccount()
         do {
-            let dbO1 = try MeetDatabase(url: urlOwnerOnly, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbO1 = try AppDatabase(url: urlOwnerOnly, syncClock: { t0 }, itemSyncEnabled: true)
             let storeOX = ItemSyncStore(database: dbO1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeOX.activateAccount()
             let context = ReconcileContext(
@@ -1963,10 +1963,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
             try dbO1.setActiveItemSyncAccount("acct-y")
         }
         do {
-            _ = try MeetDatabase(url: urlOwnerOnly, syncClock: { t1 }, itemSyncEnabled: false)
+            _ = try AppDatabase(url: urlOwnerOnly, syncClock: { t1 }, itemSyncEnabled: false)
         }
         do {
-            let dbO2 = try MeetDatabase(url: urlOwnerOnly, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbO2 = try AppDatabase(url: urlOwnerOnly, syncClock: { t2 }, itemSyncEnabled: true)
             let ownerState = try XCTUnwrap(dbO2.syncItemState(kind: ItemSyncKind.ownerEmails, id: ItemSyncKind.ownerEmailsID))
             XCTAssertEqual(ownerState.accountHash, "acct-x")
             XCTAssertFalse(ownerState.dirty)
@@ -1991,7 +1991,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverX = MemoryItemServer()
         let serverY = MemoryItemServer()
-        let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
         try storeBY.activateAccount()
 
@@ -2003,7 +2003,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let resourceSpaceID: UUID
 
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeX.activateAccount()
 
@@ -2024,7 +2024,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Edit ONLY child tables during the gap while acct-y is active.
         do {
-            let dbAOff = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             try dbAOff.setPersonPhoto(photoPersonID, jpeg: newPhoto, at: t1)
             try dbAOff.setPersonSpace(targetSpaceID, person: spacePersonID)
             _ = try dbAOff.updateCompany(domainCompanyID, CompanyChanges(addDomains: ["dom-new.example"]), at: t1)
@@ -2037,7 +2037,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         }
 
         do {
-            let dbA2 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
 
@@ -2067,10 +2067,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
             let serverX = MemoryItemServer()
             let serverY = MemoryItemServer()
-            let dbBX = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
             let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
             try storeBX.activateAccount()
-            let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
             let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
             try storeBY.activateAccount()
 
@@ -2080,7 +2080,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let unaRevBefore: Int64
 
             do {
-                let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+                let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
                 let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
                 try storeX.activateAccount()
                 aliceID = try dbA1.savePerson(email: "alice@signout.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
@@ -2091,7 +2091,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
             // Disable sync, sign out while disabled, edit existing acct-x Alice and create new unbound Bob.
             do {
-                let dbAOff = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+                let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
                 try dbAOff.setActiveItemSyncAccount(nil)
                 _ = try dbAOff.updatePerson(aliceID, PersonChanges(role: "Edited while signed out"), at: t1)
                 bobID = try dbAOff.savePerson(email: "bob@signout.example", PersonChanges(name: "Bob Signed Out"), at: t1).person.id
@@ -2100,7 +2100,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             // Re-enable while STILL signed out: acct-x rows keep accountHash = acct-x (Alice dirty with stamp);
             // newly created Bob is unbound (accountHash = "") and dirty.
             do {
-                let dbASignedOut = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
+                let dbASignedOut = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
                 let aliceState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
                 let unaState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: unaID.uuidString))
                 let bobState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: bobID.uuidString))
@@ -2108,7 +2108,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 XCTAssertTrue(aliceState.dirty)
                 XCTAssertEqual(
                     aliceState.fieldStamps["role"],
-                    .edited(updatedAt: MeetDatabase.syncMicroseconds(t1), writer: "")
+                    .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
                 )
                 XCTAssertEqual(unaState.accountHash, "acct-x")
                 XCTAssertFalse(unaState.dirty)
@@ -2159,10 +2159,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverX = MemoryItemServer()
         let serverY = MemoryItemServer()
-        let dbBX = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
         try storeBX.activateAccount()
-        let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
         try storeBY.activateAccount()
 
@@ -2172,7 +2172,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let pendingWithGapID: UUID
 
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeX.activateAccount()
 
@@ -2197,7 +2197,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Disable sync under acct-y; edit one queued and one pending item while acct-y is active.
         do {
-            let dbAOff = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
+            let dbAOff = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
             _ = try dbAOff.updatePerson(queuedWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
             _ = try dbAOff.updatePerson(pendingWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
         }
@@ -2205,7 +2205,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // Re-enable under acct-y: unedited acct-x queued/pending items never leak to Y and keep pendingUpload
         // intact for X; items edited AFTER switching to acct-y rebind and deliver to Y without losing any field.
         do {
-            let dbA2 = try MeetDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let dbA2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
@@ -2232,12 +2232,12 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Same-account pendingUpload edited while disabled: preserves pendingUpload unchanged first, then sends edit.
         let serverSame = MemoryItemServer()
-        let dbBSame = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBSame = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBSame = ItemSyncStore(database: dbBSame, writer: "mac-b-same", accountHash: "acct-x", enabled: true)
         try storeBSame.activateAccount()
         let samePendingID: UUID
         do {
-            let db1 = try MeetDatabase(url: urlSame, syncClock: { t0 }, itemSyncEnabled: true)
+            let db1 = try AppDatabase(url: urlSame, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try store1.activateAccount()
             samePendingID = try db1.savePerson(email: "same-pending@queue.example", PersonChanges(name: "Same", role: "v0"), at: t0).person.id
@@ -2247,14 +2247,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertEqual(prepared.content.fields["role"]?.value, .string("v1-inflight"))
         }
         do {
-            let dbOff = try MeetDatabase(url: urlSame, syncClock: { t2 }, itemSyncEnabled: false)
+            let dbOff = try AppDatabase(url: urlSame, syncClock: { t2 }, itemSyncEnabled: false)
             _ = try dbOff.updatePerson(samePendingID, PersonChanges(about: "Edited while off"), at: t2)
             let state = try XCTUnwrap(dbOff.syncItemState(kind: ItemSyncKind.person, id: samePendingID.uuidString))
             XCTAssertNotNil(state.baseline?.pendingUpload)
-            XCTAssertEqual(state.fieldStamps["about"], .edited(updatedAt: MeetDatabase.syncMicroseconds(t2), writer: ""))
+            XCTAssertEqual(state.fieldStamps["about"], .edited(updatedAt: AppDatabase.syncMicroseconds(t2), writer: ""))
         }
         do {
-            let dbOn = try MeetDatabase(url: urlSame, syncClock: { t3 }, itemSyncEnabled: true)
+            let dbOn = try AppDatabase(url: urlSame, syncClock: { t3 }, itemSyncEnabled: true)
             let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeOn.activateAccount()
             let retry = try XCTUnwrap(try storeOn.prepareUpload(kind: ItemSyncKind.person, id: samePendingID.uuidString))
@@ -2281,14 +2281,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverX = MemoryItemServer()
         let serverY = MemoryItemServer()
-        let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
         try storeBY.activateAccount()
 
         let aliceID: UUID
         let bobID: UUID
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeX.activateAccount()
             aliceID = try dbA1.savePerson(email: "alice@two-acct.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
@@ -2299,11 +2299,11 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Gap 1: edit Alice only.
         do {
-            let dbOff1 = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             _ = try dbOff1.updatePerson(aliceID, PersonChanges(role: "v1-y"), at: t1)
         }
         do {
-            let dbOn1 = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
+            let dbOn1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
@@ -2313,12 +2313,12 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Gap 2: edit Bob (still bound to acct-x!) and edit Alice (now bound to acct-y).
         do {
-            let dbOff2 = try MeetDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
             _ = try dbOff2.updatePerson(bobID, PersonChanges(role: "v2-bob-y"), at: t2)
             _ = try dbOff2.updatePerson(aliceID, PersonChanges(about: "v2-alice-y"), at: t2)
         }
         do {
-            let dbOn2 = try MeetDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
+            let dbOn2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
@@ -2346,8 +2346,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // 1. Two Macs on acct-x independently create employees of the same work domain;
         //    auto-company consolidation updates one Mac's person.companyID to match the winning company.
         do {
-            let dbA = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
-            let dbB = try MeetDatabase(url: urlB, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: urlB, syncClock: { t0 }, itemSyncEnabled: true)
             let storeAX = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: true)
             let storeBX = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-x", enabled: true)
             try storeAX.activateAccount()
@@ -2365,14 +2365,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
         // 2. Disable and re-enable on both Macs with ZERO edits; neither Mac may leak unchanged X people into Y.
         for (label, url) in [("mac-a", urlA), ("mac-b", urlB)] {
             do {
-                _ = try MeetDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+                _ = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
             }
             let serverY = MemoryItemServer()
-            let dbBY = try MeetDatabase(url: nil, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbBY = try AppDatabase(url: nil, syncClock: { t2 }, itemSyncEnabled: true)
             let storeBY = ItemSyncStore(database: dbBY, writer: "mac-peer-y", accountHash: "acct-y", enabled: true)
             try storeBY.activateAccount()
 
-            let dbOn = try MeetDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
+            let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn, writer: label, accountHash: "acct-y", enabled: true)
             try storeY.activateAccount()
 
@@ -2397,10 +2397,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverX = MemoryItemServer()
         let serverY = MemoryItemServer()
-        let dbBX = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
         try storeBX.activateAccount()
-        let dbBY = try MeetDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
         try storeBY.activateAccount()
 
@@ -2408,7 +2408,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 1. Seed P0 on acct-x and converge to BX.
         do {
-            let dbA1 = try MeetDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeAX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeAX.activateAccount()
             personID = try dbA1.savePerson(
@@ -2422,11 +2422,11 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 2. While disabled under acct-y, edit role; re-enable and sync to BY.
         do {
-            let dbOff1 = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
+            let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             _ = try dbOff1.updatePerson(personID, PersonChanges(role: "Role edited while off 1"), at: t1)
         }
         do {
-            let dbOnY = try MeetDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
+            let dbOnY = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
             let storeAY = ItemSyncStore(database: dbOnY, writer: "mac-a", accountHash: "acct-y", enabled: true)
             try storeAY.activateAccount()
             try serverY.converge([storeAY, storeBY])
@@ -2440,14 +2440,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // 4. While disabled back on acct-x, Mac A edits about at t3 > t2 > t0.
         do {
-            let dbOff2 = try MeetDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
+            let dbOff2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
             _ = try dbOff2.updatePerson(personID, PersonChanges(about: "About edited while off 2"), at: t3)
         }
 
         // 5. Re-enable on acct-x and PULL from serverX BEFORE pushing:
         //    the per-field edit timestamp from step 4 must preserve `about` and merge BX's `name`.
         do {
-            let dbOnX = try MeetDatabase(url: urlA, syncClock: { t4 }, itemSyncEnabled: true)
+            let dbOnX = try AppDatabase(url: urlA, syncClock: { t4 }, itemSyncEnabled: true)
             let storeAX2 = ItemSyncStore(database: dbOnX, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeAX2.activateAccount()
 

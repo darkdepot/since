@@ -319,7 +319,7 @@ enum PromiseLimit {
     static let seconds = 86_400
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     // MARK: Reads (app and helper)
 
     public func promise(_ id: UUID) throws -> PromiseDetail? {
@@ -359,7 +359,7 @@ extension MeetDatabase {
     /// `materializing`: a live calendar event missing from the database is stored
     /// first, the same path `save_document` and `update_meeting` use.
     public func createPromise(_ draft: PromiseDraft, by actor: PromiseActor = .owner, at date: Date = Date(),
-                              id: UUID = UUID(), materializing live: MeetMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
+                              id: UUID = UUID(), materializing live: CalendarMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
         let color = live == nil ? nil : profileColor()
         return try writer.write { db in
             try Self.materialize(live, as: draft.cardID, color: color, in: db)
@@ -369,7 +369,7 @@ extension MeetDatabase {
     /// Field changes, one event per changed field.
     @discardableResult
     public func updatePromise(_ id: UUID, _ changes: PromiseChanges, by actor: PromiseActor = .owner, at date: Date = Date(),
-                              materializing live: MeetMeeting? = nil) throws -> PromiseRecord {
+                              materializing live: CalendarMeeting? = nil) throws -> PromiseRecord {
         let color = live == nil ? nil : profileColor()
         let card: UUID? = { if case .set(let card)? = changes.meeting { return card }; return nil }()
         return try writer.write { db in
@@ -635,7 +635,7 @@ extension MeetDatabase {
     // MARK: Helpers
 
     /// Stores a live calendar event as its card when it is the card being written and is not stored yet.
-    static func materialize(_ live: MeetMeeting?, as cardID: UUID?, color: NoteTileColor?, in db: Database) throws {
+    static func materialize(_ live: CalendarMeeting?, as cardID: UUID?, color: NoteTileColor?, in db: Database) throws {
         guard let live, let color, live.id == cardID else { return }
         let exists = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ? UNION ALL SELECT 1 FROM meetings WHERE id = ?)",
                                        arguments: [live.id.uuidString, live.id.uuidString]) ?? false
@@ -728,7 +728,7 @@ extension MeetDatabase {
         }
         let sql = promiseSelect + (filters.isEmpty ? "" : " WHERE " + filters.joined(separator: " AND "))
         let records = try Row.fetchAll(db, sql: sql, arguments: StatementArguments(arguments)).compactMap(promise)
-            .filter { MeetMCPServer.titleMatches([$0.title, $0.description, $0.personName].joined(separator: " "), query: query.text) }
+            .filter { MCPServer.titleMatches([$0.title, $0.description, $0.personName].joined(separator: " "), query: query.text) }
             .sorted(by: listOrder)
         return try items(records, in: db, cards: cards)
     }

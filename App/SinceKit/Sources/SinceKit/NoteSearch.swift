@@ -31,7 +31,7 @@ public struct NoteSearchResult: Identifiable, Equatable, Sendable {
     public var date: Date { PlaudTime.parseUTC(start) ?? .distantPast }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     public func search(_ query: String) throws -> [NoteSearchResult] {
         try writer.read { try Self.fetchSearch(query, in: $0) }
     }
@@ -72,7 +72,7 @@ extension MeetDatabase {
             let missing = results.map(\.id).filter { cards[$0] == nil }
             if !missing.isEmpty { cards.merge(try MeetingCardResolver.cards(missing, in: db)) { first, _ in first } }
             return try results.map { result in
-                guard let card = cards[result.id] else { throw MeetReadError.notFound }
+                guard let card = cards[result.id] else { throw CardReadError.notFound }
                 // Presentation only: both MCP entry points keep fetchSearch's raw text.
                 let title: SearchText
                 if card.title != result.title.text {
@@ -254,13 +254,13 @@ extension MeetDatabase {
         for row in rows {
             guard let id = UUID(uuidString: row["id"]) else { continue }
             let manual: String? = row["manualTitle"], plaud: String = row["title"]
-            let note = MeetNoteSummary(id: id, plaudID: row["plaudID"], title: manual ?? plaud, plaudTitle: plaud,
+            let note = NoteRow(id: id, plaudID: row["plaudID"], title: manual ?? plaud, plaudTitle: plaud,
                 manualTitle: manual, start: row["start"], durationSeconds: row["durationSeconds"],
                 transcriptStatus: TranscriptStatus(rawValue: row["transcriptStatus"]) ?? .processing, callApp: row["callApp"])
-            let meeting: MeetMeeting?
+            let meeting: CalendarMeeting?
             if let raw: String = row["meetingID"], let meetingID = UUID(uuidString: raw) {
                 let attendees: String = row["attendees"]
-                meeting = MeetMeeting(id: meetingID, calendarItemExternalID: row["calendarItemExternalID"],
+                meeting = CalendarMeeting(id: meetingID, calendarItemExternalID: row["calendarItemExternalID"],
                     occurrenceStart: row["occurrenceStart"], calendarID: row["calendarID"], calendarTitle: row["calendarTitle"],
                     title: row["meetingTitle"], start: row["meetingStart"], end: row["meetingEnd"],
                     attendees: (try? JSONDecoder().decode([String].self, from: Data(attendees.utf8))) ?? [])
@@ -281,7 +281,7 @@ extension MeetDatabase {
     }
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Notes of every card (recording or calendar meeting) in their own
     /// external-content index. The triggers only mirror noteBodies writes into the
     /// index: they never create or delete rows anywhere.
@@ -318,7 +318,7 @@ public struct NoteSearchPage: Sendable {
     public let cursor: NoteSearchCursor?
 }
 
-extension MeetDatabase {
+extension AppDatabase {
     /// Chronological keyset pagination uses the same prefix tokenizer/index as app search.
     /// Calendar titles supplement the index without changing its app-facing contents.
     public func search(_ query: String, from: Date?, to: Date?, after: NoteSearchCursor?, limit: Int,

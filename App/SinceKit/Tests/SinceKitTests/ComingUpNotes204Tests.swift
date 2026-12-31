@@ -2,7 +2,7 @@ import XCTest
 import AppKit
 import SwiftUI
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// A Coming up meeting opens its card, its Notes stay with it and search finds them.
 @MainActor final class ComingUpNotes204Tests: XCTestCase {
@@ -17,10 +17,10 @@ import GRDB
     private func context(_ date: Date) -> ReconcileContext {
         .init(now: date, timeZone: .gmt, firstLaunch: first, lastReconcile: nil, startup: false, disabledIDs: [])
     }
-    private func setup(_ db: MeetDatabase, _ source: MeetingTestSource, clock: FakeCalendarClock) -> (MeetModel, CalendarModel) {
+    private func setup(_ db: AppDatabase, _ source: MeetingTestSource, clock: FakeCalendarClock) -> (AppModel, CalendarModel) {
         let preferences = MemoryFeedPreferences(first)
         preferences.automaticSync = false
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: UserDefaults(suiteName: "test-coming-up-" + UUID().uuidString)!), clock: clock)
         model.configureMeetings(calendars)
         return (model, calendars)
@@ -29,25 +29,25 @@ import GRDB
         for _ in 0..<400 { if condition() { return }; try? await Task.sleep(for: .milliseconds(5)) }
         XCTAssertTrue(condition())
     }
-    private func integrity(_ db: MeetDatabase, file: StaticString = #filePath, line: UInt = #line) {
+    private func integrity(_ db: AppDatabase, file: StaticString = #filePath, line: UInt = #line) {
         XCTAssertNoThrow(try db.writer.write { db in
             try db.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)")
             try db.execute(sql: "INSERT INTO noteBodies_fts(noteBodies_fts, rank) VALUES ('integrity-check', 1)")
         }, file: file, line: line)
     }
-    private func search(_ db: MeetDatabase, _ query: String) throws -> [UUID] { try db.appSearch(query).map(\.id) }
-    private func notes(_ db: MeetDatabase, _ id: UUID) throws -> String? {
-        try db.writer.read { try MeetDatabase.noteBodies(for: [id], in: $0) }[id]
+    private func search(_ db: AppDatabase, _ query: String) throws -> [UUID] { try db.appSearch(query).map(\.id) }
+    private func notes(_ db: AppDatabase, _ id: UUID) throws -> String? {
+        try db.writer.read { try AppDatabase.noteBodies(for: [id], in: $0) }[id]
     }
-    private func write(_ db: MeetDatabase, _ block: (Database) throws -> Void) throws { try db.writer.write(block) }
-    private func triggers(_ db: MeetDatabase) throws -> [String] {
+    private func write(_ db: AppDatabase, _ block: (Database) throws -> Void) throws { try db.writer.write(block) }
+    private func triggers(_ db: AppDatabase) throws -> [String] {
         try db.writer.read { try String.fetchAll($0, sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'noteBodies_fts%' ORDER BY name") }
     }
 
     // MARK: openMeeting and reconcile
 
     func testOpeningAnUpcomingMeetingStoresOneRowAndReconcileKeepsItsNotes() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let upcoming = event("standup", now.addingTimeInterval(3600))
         let id = try db.openMeeting(upcoming)
         XCTAssertEqual(id, upcoming.meetingID, "uuid v5 of the external id and the occurrence start")
@@ -71,7 +71,7 @@ import GRDB
     }
 
     func testEventRemovedFromCalendarDeletesOnlyRowsWithoutNotesOrSummary() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let empty = event("empty", now.addingTimeInterval(3600))
         let noted = event("noted", now.addingTimeInterval(7200))
         let summarized = event("summarized", now.addingTimeInterval(10800))
@@ -84,14 +84,14 @@ import GRDB
     }
 
     func testAppendNotesForAnUpcomingMeetingWithoutRowCreatesItOnce() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let upcoming = event("planning", now.addingTimeInterval(3600))
         let calendars = CalendarModel(source: MeetingTestSource([upcoming]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: "test-coming-up-agent-" + UUID().uuidString)!), clock: FakeCalendarClock(now))
         let service = AgentMeetingService(database: db, calendars: calendars)
         func append(_ text: String) async throws -> [String: Any] {
             try await service.respond(["operation": "append_notes", "meeting": upcoming.meetingID.uuidString, "text": text,
-                                       "protocol": AgentChannel.version, "migration": MeetDatabase.latestMigration])
+                                       "protocol": AgentChannel.version, "migration": AppDatabase.latestMigration])
         }
         XCTAssertTrue(try db.meetingSnapshot().meetings.isEmpty)
         let added = try await append("Agenda from the agent")
@@ -103,14 +103,14 @@ import GRDB
         XCTAssertEqual(try db.meetingSnapshot().meetings.count, 1)
         XCTAssertEqual(try notes(db, upcoming.meetingID), "Agenda from the agent")
         do { _ = try await append("Nowhere"); _ = try await service.respond(["operation": "append_notes", "meeting": UUID().uuidString, "text": "x",
-                "protocol": AgentChannel.version, "migration": MeetDatabase.latestMigration]); XCTFail("Unknown meeting accepted") }
-        catch { XCTAssertEqual((error as? MeetReadError)?.code, "meeting_not_found") }
+                "protocol": AgentChannel.version, "migration": AppDatabase.latestMigration]); XCTFail("Unknown meeting accepted") }
+        catch { XCTAssertEqual((error as? CardReadError)?.code, "meeting_not_found") }
     }
 
     // MARK: Model: selection and tab
 
     func testComingUpOpensTheCardOnNotesAndSelectionAndTabSurviveTheEnd() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let clock = FakeCalendarClock(now)
         let ongoing = event("review", now.addingTimeInterval(-600))
         let (model, calendars) = setup(db, MeetingTestSource([ongoing]), clock: clock)
@@ -142,7 +142,7 @@ import GRDB
     }
 
     func testStoredCardOutsideTheFeedStaysSelected() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let clock = FakeCalendarClock(now)
         let disabled = event("other-calendar", now.addingTimeInterval(-7200), calendar: "b")
         try db.openMeeting(disabled)
@@ -160,9 +160,9 @@ import GRDB
     func testComingUpRowIsOneButtonThatOpensTheMeeting() async throws {
         let upcoming = event("Partner sync", now.addingTimeInterval(3600))
         var opened: [CalendarEvent] = []
-        let row = MeetUpcomingMeetingRow(event: upcoming, timeZone: .gmt) { opened.append($0) }.frame(width: 600)
+        let row = DSUpcomingMeetingRow(event: upcoming, timeZone: .gmt) { opened.append($0) }.frame(width: 600)
         _ = NSApplication.shared
-        let host = NSHostingView(rootView: AnyView(row.environment(\.meetNativeControls, true)))
+        let host = NSHostingView(rootView: AnyView(row.environment(\.dsNativeControls, true)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 640, height: 80), styleMask: .borderless, backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false; window.contentView = host
         defer { window.close() }
@@ -188,7 +188,7 @@ import GRDB
     // MARK: Search
 
     func testNotesSearchFindsUpcomingOngoingDisabledAndUnrecordedMeetingsAfterPreviousResults() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ongoing = event("ongoing", now.addingTimeInterval(-600))
         let future = event("future", now.addingTimeInterval(86_400))
         let disabled = event("disabled", now.addingTimeInterval(-86_400), calendar: "b")
@@ -210,7 +210,7 @@ import GRDB
         XCTAssertEqual(try db.search("budget").map(\.id), [recording.id], "MCP search is unchanged")
         let result = try XCTUnwrap(db.appSearch("сначал").first)
         XCTAssertEqual(result.title.text, "ongoing")
-        XCTAssertEqual(result.start, MeetMeeting(event: ongoing).start)
+        XCTAssertEqual(result.start, CalendarMeeting(event: ongoing).start)
         XCTAssertTrue(result.snippet.runs.contains { $0.matched && $0.text == "Сначала" }, "\(result.snippet.runs)")
         // Words from two places are not combined for Notes-only cards.
         XCTAssertEqual(try search(db, "talked обсудить"), [])
@@ -221,7 +221,7 @@ import GRDB
     }
 
     func testNotesStayFindableAfterTheRecordingAttachesAndLeaveSearchWhenItIsDeleted() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let meeting = event("design", now.addingTimeInterval(-7200))
         try db.openMeeting(meeting)
         try db.notesModel.setBody("Wireframes первым делом", for: meeting.meetingID)
@@ -239,10 +239,10 @@ import GRDB
     }
 
     func testPlaudAccountChangeKeepsNotesReturnedToAnUnlinkedCalendarMeeting() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let local = event("planning", now.addingTimeInterval(-7200))
         let id = UUID()
-        try await db.beginRecording(id, for: MeetMeeting(event: local), at: local.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: local), at: local.start)
         try await db.attachRecording(id)
         let recording = try XCTUnwrap(db.note(RecordingNote.id(id)))
         try db.notesModel.setBody("Cedar", for: recording.id)
@@ -269,7 +269,7 @@ import GRDB
     }
 
     func testNoteBodiesIndexPassesIntegrityAfterEveryWriteKindAndRebuild() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = event("a-meeting", now.addingTimeInterval(-7200)), b = event("b-meeting", now.addingTimeInterval(-3600))
         try db.openMeeting(a); try db.openMeeting(b)
         try db.notesModel.setBody("alpha", for: a.meetingID); integrity(db)
@@ -294,7 +294,7 @@ import GRDB
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("i204-\(UUID().uuidString).sqlite")
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         let queue = try DatabaseQueue(path: url.path)
-        var migrator = MeetDatabase.migrator
+        var migrator = AppDatabase.migrator
         try migrator.migrate(queue, upTo: "v18-owner-profile")
         let id = event("before", now.addingTimeInterval(-3600)).meetingID
         try queue.write { db in
@@ -302,10 +302,10 @@ import GRDB
                            arguments: [id.uuidString, "2026-11-10T11:00:00.000Z", "2026-11-10T12:00:00.000Z"])
             try db.execute(sql: "INSERT INTO noteBodies (id, body, updatedAt) VALUES (?, 'Existing заметка', '')", arguments: [id.uuidString])
         }
-        migrator = MeetDatabase.migrator
+        migrator = AppDatabase.migrator
         try migrator.migrate(queue)
         try queue.close()
-        let db = try MeetDatabase(url: url)
+        let db = try AppDatabase(url: url)
         integrity(db)
         XCTAssertEqual(try search(db, "заметк"), [id])
     }

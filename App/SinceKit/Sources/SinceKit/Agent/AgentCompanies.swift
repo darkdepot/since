@@ -70,7 +70,7 @@ struct CompanySave {
     }
 }
 
-extension MeetMCPServer {
+extension MCPServer {
     static let companyTools: [[String: Any]] = [
         companyTool("list_companies", "Find companies. Since creates a company for each work email domain of the people it meets (personal mailboxes such as gmail.com never create one); the owner and agents create more and link people by hand. query matches word prefixes (AND) of the name and the domains. Ordered by name (an unnamed company sorts and shows by its first domain), then id. Rows: id, name, domains, description when set, hasLogo when it has its own image, own (one of its domains is the owner's work domain), peopleCount, meetingsCount (distinct past meetings with at least one of its people who did not decline; a meeting with three of its people counts once), lastMeetingAt. List one company's meetings with list_meetings(company) and people with list_people(company). Reads stored data and works even when Since is closed. Follow hasNextPage/cursor with the same query.", [
             "query": ["type": "string", "description": "Words matched by prefix (AND) in name and domains."],
@@ -137,7 +137,7 @@ extension MeetMCPServer {
                 for row in try Row.fetchAll(db, sql: "SELECT labelID, count(*) AS n FROM people WHERE labelID IS NOT NULL GROUP BY labelID") {
                     counts[row["labelID"]] = row["n"]
                 }
-                return try MeetDatabase.allLabels(in: db).map {
+                return try AppDatabase.allLabels(in: db).map {
                     ["id": $0.id.uuidString, "name": $0.name, "icon": $0.icon, "color": $0.color, "peopleCount": counts[$0.id.uuidString] ?? 0]
                 }
             }
@@ -147,8 +147,8 @@ extension MeetMCPServer {
         if name == "get_company" {
             guard let reference = try string(args, "company") else { throw CompanyError.invalid("Pass company: an id, domain or exact name from list_companies.") }
             let (page, directory) = try db.writer.read { db -> (CompanyPageData, PeopleDirectory) in
-                let company = try MeetDatabase.resolveCompanyReference(reference, in: db)
-                guard let page = try MeetDatabase.companyPage(company.id, in: db, now: clock, disabledIDs: settings.disabledIDs,
+                let company = try AppDatabase.resolveCompanyReference(reference, in: db)
+                guard let page = try AppDatabase.companyPage(company.id, in: db, now: clock, disabledIDs: settings.disabledIDs,
                                                               firstLaunch: settings.firstLaunch, timeZone: zone) else { throw CompanyError.notFound }
                 return (page, try PeopleDirectory.load(in: db))
             }
@@ -168,7 +168,7 @@ extension MeetMCPServer {
         // list_companies: keyset paging over (lowercased shown name, id).
         let query = try string(args, "query") ?? "", limit = try pageLimit(args)
         let (summaries, directory) = try db.writer.read { db in
-            (try MeetDatabase.companySummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch, timeZone: zone),
+            (try AppDatabase.companySummaries(in: db, now: clock, disabledIDs: settings.disabledIDs, firstLaunch: settings.firstLaunch, timeZone: zone),
              try PeopleDirectory.load(in: db))
         }
         func key(_ company: CompanyRecord) -> String { company.displayName.lowercased() }
@@ -176,7 +176,7 @@ extension MeetMCPServer {
             .sorted { key($0.company) == key($1.company) ? $0.id.uuidString < $1.id.uuidString : key($0.company) < key($1.company) }
         if let raw = try string(args, "cursor") {
             guard let data = Data(base64Encoded: raw), let cursor = try? JSONDecoder().decode(CompanyCursor.self, from: data), cursor.query == query else {
-                throw MeetReadError.invalid("This cursor belongs to another query: keep query as on the previous page, or repeat without cursor.")
+                throw CardReadError.invalid("This cursor belongs to another query: keep query as on the previous page, or repeat without cursor.")
             }
             rows = rows.filter { key($0.company) > cursor.key || (key($0.company) == cursor.key && $0.id.uuidString > cursor.id.uuidString) }
         }
@@ -223,7 +223,7 @@ extension AgentMeetingService {
             }
             let merged = try await Task.detached { () throws -> CompanyRecord in
                 let (target, source) = try database.writer.read { db in
-                    (try MeetDatabase.resolveCompanyReference(into, in: db), try MeetDatabase.resolveCompanyReference(from, in: db))
+                    (try AppDatabase.resolveCompanyReference(into, in: db), try AppDatabase.resolveCompanyReference(from, in: db))
                 }
                 return try database.mergeCompanies(into: target.id, from: source.id)
             }.value
@@ -234,14 +234,14 @@ extension AgentMeetingService {
             guard let raw = request["id"] as? String, let id = UUID(uuidString: raw) else { throw CompanyError.invalid("Pass id: the company id (UUID) from list_companies.") }
             try await Task.detached { try database.deleteCompany(id) }.value
             return ["ok": true, "id": id.uuidString, "deleted": true]
-        default: throw MeetReadError.invalid("Unknown Since channel operation. Update the helper to match Since.")
+        default: throw CardReadError.invalid("Unknown Since channel operation. Update the helper to match Since.")
         }
     }
     private func companyResponse(_ id: UUID) async throws -> [String: Any] {
         let database = database
         let (company, directory, people) = try await database.writer.read { db -> (CompanyRecord, PeopleDirectory, Int) in
-            guard let company = try MeetDatabase.company(id, in: db) else { throw CompanyError.notFound }
-            return (company, try PeopleDirectory.load(in: db), try MeetDatabase.companyPeopleIDs(id, in: db).count)
+            guard let company = try AppDatabase.company(id, in: db) else { throw CompanyError.notFound }
+            return (company, try PeopleDirectory.load(in: db), try AppDatabase.companyPeopleIDs(id, in: db).count)
         }
         var response = MeetingJSON.companyBlock(company, directory: directory)
         response["peopleCount"] = people

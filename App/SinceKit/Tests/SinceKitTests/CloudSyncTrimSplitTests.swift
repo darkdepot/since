@@ -2,10 +2,10 @@ import Foundation
 import GRDB
 import os
 import XCTest
-import WhisprCore
-@testable import WhisprAnalysis
-@testable import WhisprMeetings
-@testable import MeetKit
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
+@testable import SinceKit
 
 @MainActor final class CloudSyncTrimSplitTests: XCTestCase {
     private let root = FileManager.default.temporaryDirectory.appending(path: "cloud-trim-split-\(UUID().uuidString)")
@@ -18,7 +18,7 @@ import WhisprCore
 
     private struct MacRig {
         let dir: URL
-        let db: MeetDatabase
+        let db: AppDatabase
         let store: MeetingStore
 
         func close() async throws {
@@ -29,8 +29,8 @@ import WhisprCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try MeetDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: LocalCallsDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
         return MacRig(dir: dir, db: db, store: store)
     }
 
@@ -126,7 +126,7 @@ import WhisprCore
     private func refreshTranscript(in rig: MacRig, recordingID: UUID, durationSec: Int? = nil) async throws {
         let run = try await rig.store.analysisRun(for: recordingID)
         let review = try await rig.store.review(run.key)
-        let people = try await rig.db.writer.read { try MeetDatabase.recordingPeople($0) }
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
         let transcript = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
         let recDuration = try await rig.store.recording(recordingID).durationUS
         let seconds = durationSec ?? max(1, Int((recDuration + 500_000) / sec))
@@ -867,13 +867,13 @@ import WhisprCore
         let (enabledController, enabledTask) = try await makeController(for: macB, receivedEdits: true)
         defer { disabledTask.cancel(); enabledTask.cancel() }
 
-        let modelDisabled = MeetModel(
+        let modelDisabled = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(macB.db),
             preferences: MemoryFeedPreferences(.distantPast),
             recordings: disabledController
         )
-        let modelEnabled = MeetModel(
+        let modelEnabled = AppModel(
             source: ImportSource([[]]),
             databaseResult: .success(macB.db),
             preferences: MemoryFeedPreferences(.distantPast),
@@ -903,7 +903,7 @@ import WhisprCore
         do {
             _ = try await disabledController.editRecording(recID, .trim(.before, at: 1 * sec))
             XCTFail("Expected foreignReason when receivedMeetingEditsEnabled == false")
-        } catch let error as MeetReadError {
+        } catch let error as CardReadError {
             XCTAssertEqual(error.localizedDescription, TrimRules.foreignReason)
         }
 
@@ -1166,13 +1166,13 @@ import WhisprCore
                 format: SyncMeetingFormat.current,
                 minReader: SyncMeetingFormat.receivedEditMinReader,
                 stage: .synced,
-                deletedAt: MeetDatabase.timestamp(Date()),
+                deletedAt: AppDatabase.timestamp(Date()),
                 lastAccepted: nil,
                 sortTime: "",
-                updatedAt: MeetDatabase.timestamp(Date()),
+                updatedAt: AppDatabase.timestamp(Date()),
                 audioRefs: []
             )
-            try MeetDatabase.saveSyncMeeting(retired, in: db)
+            try AppDatabase.saveSyncMeeting(retired, in: db)
         }
         try await controllerB.reconcile(secondB, in: macB.store)
         XCTAssertNil(try macB.db.note(secondNoteB))
@@ -1231,7 +1231,7 @@ import WhisprCore
             deletedAt: nil,
             lastAccepted: nil,
             sortTime: "",
-            updatedAt: MeetDatabase.timestamp(Date()),
+            updatedAt: AppDatabase.timestamp(Date()),
             audioRefs: []
         )
         _ = try await macA.db.saveSyncMeetingAfterUpload(uploadedRecord, startingDirtySeq: 0, enqueueAudioDeletions: [])
@@ -1268,7 +1268,7 @@ import WhisprCore
 
         // Mac A opens Trim editor and captures basis (including `partsSignature`) BEFORE Mac B trims.
         let sourceBefore = try await macA.store.recordingEditSource(recID)
-        let revBefore = try await macA.db.writer.read { try MeetDatabase.recordingRevision(recID, in: $0) }
+        let revBefore = try await macA.db.writer.read { try AppDatabase.recordingRevision(recID, in: $0) }
         XCTAssertFalse(sourceBefore.partsSignature.isEmpty)
 
         // Meanwhile Mac B trims `.before` 1s and syncs -> Mac A imports it (same `runID`, same `recordingRevision`!).
@@ -1287,8 +1287,8 @@ import WhisprCore
                 basis: (revBefore, keyA, sourceBefore.partsSignature)
             )
             XCTFail("Expected recordingChanged rejection for stale trim basis after remote trim")
-        } catch let error as MeetReadError {
-            XCTAssertEqual(error.localizedDescription, MeetDatabase.recordingChanged)
+        } catch let error as CardReadError {
+            XCTAssertEqual(error.localizedDescription, AppDatabase.recordingChanged)
         }
         let dA = try await durationUS(macA.store, recID)
         XCTAssertEqual(dA, 3 * sec)

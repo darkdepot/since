@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Heavy observations declare their tables (so GRDB fetches after a commit on a
 /// reader, not inside the write), the Promises store reads history per promise, the
@@ -15,14 +15,14 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         XCTAssertTrue(condition(), "Timed out", file: file, line: line)
     }
 
-    private func meeting(_ id: UUID, _ title: String, at start: Date) -> MeetMeeting {
-        MeetMeeting(id: id, calendarItemExternalID: id.uuidString, occurrenceStart: "", calendarID: "cal", calendarTitle: "Work", title: title,
-                    start: MeetDatabase.timestamp(start), end: MeetDatabase.timestamp(start.addingTimeInterval(600)), attendees: [])
+    private func meeting(_ id: UUID, _ title: String, at start: Date) -> CalendarMeeting {
+        CalendarMeeting(id: id, calendarItemExternalID: id.uuidString, occurrenceStart: "", calendarID: "cal", calendarTitle: "Work", title: title,
+                    start: AppDatabase.timestamp(start), end: AppDatabase.timestamp(start.addingTimeInterval(600)), attendees: [])
     }
 
     /// Every table a fetch can read has at least one row, so no branch skips a query.
     private struct Seed { let space: UUID; let company: UUID; let person: UUID; let meeting: UUID; let note: UUID; let promise: UUID }
-    private func seed(_ db: MeetDatabase) throws -> Seed {
+    private func seed(_ db: AppDatabase) throws -> Seed {
         let ids = Seed(space: UUID(), company: UUID(), person: UUID(), meeting: UUID(), note: UUID(), promise: UUID())
         let stamp = "2026-11-01T10:00:00.000Z", end = "2026-11-01T10:45:00.000Z"
         try db.writer.write { d in
@@ -65,7 +65,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
     }
 
     /// The region GRDB records while running `fetch` must be inside the declared tables.
-    private func assertCovered<T: Sendable>(_ region: ObservedRegion.Region, _ db: MeetDatabase, _ name: String,
+    private func assertCovered<T: Sendable>(_ region: ObservedRegion.Region, _ db: AppDatabase, _ name: String,
                                             file: StaticString = #filePath, line: UInt = #line,
                                             _ fetch: @escaping @Sendable (Database) throws -> T) throws {
         let box = RegionBox()
@@ -78,40 +78,40 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
     }
 
     func testEveryHeavyObservationDeclaresWhatItReads() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ids = try seed(db)
         let feed = PersonFeedSettings(disabledIDs: [], firstLaunch: nil)
         let now = self.now
-        try assertCovered(ObservedRegion.cards, db, "meeting snapshot") { try MeetDatabase.fetchMeetingSnapshot($0) }
+        try assertCovered(ObservedRegion.cards, db, "meeting snapshot") { try AppDatabase.fetchMeetingSnapshot($0) }
         try assertCovered(ObservedRegion.promisesStore, db, "promises store") { try DatabasePromisesStore.fetch($0) }
-        try assertCovered(ObservedRegion.inboxPromises, db, "inbox promises") { try MeetDatabase.inboxPromiseItems(in: $0) }
-        try assertCovered(ObservedRegion.spacePage, db, "space page") { try MeetDatabase.spacePage(ids.space, in: $0, feed: feed, now: now, timeZone: .gmt) }
-        try assertCovered(ObservedRegion.derivedPersonSpaces, db, "derived person spaces") { try MeetDatabase.derivedPersonSpaces(in: $0) }
+        try assertCovered(ObservedRegion.inboxPromises, db, "inbox promises") { try AppDatabase.inboxPromiseItems(in: $0) }
+        try assertCovered(ObservedRegion.spacePage, db, "space page") { try AppDatabase.spacePage(ids.space, in: $0, feed: feed, now: now, timeZone: .gmt) }
+        try assertCovered(ObservedRegion.derivedPersonSpaces, db, "derived person spaces") { try AppDatabase.derivedPersonSpaces(in: $0) }
         try assertCovered(ObservedRegion.spaces, db, "space directory") { try SpaceDirectory.load(in: $0) }
         try assertCovered(ObservedRegion.directory, db, "people directory") { try PeopleDirectory.load(in: $0) }
-        try assertCovered(ObservedRegion.companyCounts, db, "company summaries") { try MeetDatabase.companySummaries(in: $0, now: now) }
-        try assertCovered(ObservedRegion.companyCounts, db, "company page") { try MeetDatabase.companyPage(ids.company, in: $0, now: now) }
-        try assertCovered(ObservedRegion.peopleCounts, db, "people summaries") { try MeetDatabase.peopleSummaries(in: $0, now: now) }
-        try assertCovered(ObservedRegion.peopleCounts, db, "person meetings") { try MeetDatabase.personCards(ids.person, in: $0, now: now) }
-        try assertCovered(ObservedRegion.participants, db, "participants") { try MeetDatabase.allCardParticipants(in: $0) }
-        try assertCovered(ObservedRegion.people, db, "people") { try MeetDatabase.allPeople(in: $0) }
+        try assertCovered(ObservedRegion.companyCounts, db, "company summaries") { try AppDatabase.companySummaries(in: $0, now: now) }
+        try assertCovered(ObservedRegion.companyCounts, db, "company page") { try AppDatabase.companyPage(ids.company, in: $0, now: now) }
+        try assertCovered(ObservedRegion.peopleCounts, db, "people summaries") { try AppDatabase.peopleSummaries(in: $0, now: now) }
+        try assertCovered(ObservedRegion.peopleCounts, db, "person meetings") { try AppDatabase.personCards(ids.person, in: $0, now: now) }
+        try assertCovered(ObservedRegion.participants, db, "participants") { try AppDatabase.allCardParticipants(in: $0) }
+        try assertCovered(ObservedRegion.people, db, "people") { try AppDatabase.allPeople(in: $0) }
         // The seed reaches the branches the check relies on.
-        let page = try XCTUnwrap(try db.writer.read { try MeetDatabase.spacePage(ids.space, in: $0, feed: feed, now: now, timeZone: .gmt) })
+        let page = try XCTUnwrap(try db.writer.read { try AppDatabase.spacePage(ids.space, in: $0, feed: feed, now: now, timeZone: .gmt) })
         XCTAssertEqual(page.cards.map(\.id), [ids.note]); XCTAssertEqual(page.promises.map(\.id), [ids.promise])
         XCTAssertEqual(page.people.map(\.meetingsCount), [1])
-        XCTAssertEqual(try db.writer.read(MeetDatabase.inboxPromiseItems).first?.meetingTitle, "Pipeline review")
+        XCTAssertEqual(try db.writer.read(AppDatabase.inboxPromiseItems).first?.meetingTitle, "Pipeline review")
     }
 
     /// A space page reads promises on its own cards only.
     func testPromiseQueryByCardsAndSpacePageKeepOtherSpacesOut() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ids = try seed(db)
         let other = try db.createPromise(PromiseDraft(title: "Not here", direction: .owed, personName: "Bob")).promise
-        let mine = try db.writer.read { try MeetDatabase.promiseItems(PromiseQuery(cardIDs: [ids.note]), in: $0) }
+        let mine = try db.writer.read { try AppDatabase.promiseItems(PromiseQuery(cardIDs: [ids.note]), in: $0) }
         XCTAssertEqual(mine.map(\.id), [ids.promise])
-        XCTAssertTrue(try db.writer.read { try MeetDatabase.promiseItems(PromiseQuery(cardIDs: []), in: $0) }.isEmpty)
+        XCTAssertTrue(try db.writer.read { try AppDatabase.promiseItems(PromiseQuery(cardIDs: []), in: $0) }.isEmpty)
         let page = try XCTUnwrap(try db.writer.read {
-            try MeetDatabase.spacePage(ids.space, in: $0, feed: PersonFeedSettings(disabledIDs: [], firstLaunch: nil), now: self.now, timeZone: .gmt)
+            try AppDatabase.spacePage(ids.space, in: $0, feed: PersonFeedSettings(disabledIDs: [], firstLaunch: nil), now: self.now, timeZone: .gmt)
         })
         XCTAssertFalse(page.promises.contains { $0.id == other.id })
     }
@@ -119,7 +119,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
     /// The store keeps rows, links and statuses; history is read for the promise
     /// that is open and read again after it changes; chips come from the window's cards.
     func testPromisesStoreReadsHistoryPerPromiseAndChipsFromTheWindowCards() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ids = try seed(db)
         var cardReads = 0
         let card = MeetingCard(recording: nil, meeting: meeting(ids.note, "From the window", at: now))
@@ -146,7 +146,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
     /// Promise chips take cards from the feed's resolved cards: a meeting id finds the
     /// recording that shows it, as `MeetingCardResolver.resolve` does in the database.
     func testResolvedCardsFindAMeetingIdLikeTheResolver() throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let ids = try seed(db)
         let resolved = ResolvedMeetings(snapshot: try db.meetingSnapshot())
         for id in [ids.note, ids.meeting] {
@@ -161,7 +161,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
     func testFileDatabaseDeliversPromisesAfterInitAndListIsNotEmptyMeanwhile() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("I313-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let db = try MeetDatabase(url: folder.appendingPathComponent("meet.sqlite"))
+        let db = try AppDatabase(url: folder.appendingPathComponent("meet.sqlite"))
         XCTAssertTrue(db.writer is DatabasePool)
         let promise = try db.createPromise(PromiseDraft(title: "Ship", direction: .owe, personName: "Ann")).promise
         let store = DatabasePromisesStore(database: db, now: { self.now })

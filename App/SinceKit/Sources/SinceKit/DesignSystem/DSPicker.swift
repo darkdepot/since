@@ -7,18 +7,18 @@ import SwiftUI
 
 /// The one copy rule for picker filter lines (Linear: «Change status…»):
 /// «Change <property>…» when the item has a value, «Choose <property>…» when it has none.
-enum MeetPickerCopy {
+enum DSPickerCopy {
     static func prompt(_ property: String, hasValue: Bool) -> String {
         (hasValue ? "Change " : "Choose ") + property.lowercased() + "…"
     }
 }
 
-enum MeetPickerMetrics {
+enum DSPickerMetrics {
     /// Seven rows, then the list scrolls inside the sheet.
-    static let listHeight: CGFloat = MeetSize.controlMd * 7
+    static let listHeight: CGFloat = DSSize.controlMd * 7
 }
 
-struct MeetPickerEntry {
+struct DSPickerEntry {
     let id: AnyHashable
     let autoSelect: Bool
     let action: () -> Void
@@ -31,7 +31,7 @@ struct MeetPickerEntry {
 
 /// Shared keyboard/pointer highlight for pickers, kept inside the popover so moving
 /// the highlight never re-renders the page beneath it.
-@MainActor final class MeetPickerController: ObservableObject, MeetPopoverKeyHandler {
+@MainActor final class DSPickerController: ObservableObject, DSPopoverKeyHandler {
     struct ScrollRequest: Equatable {
         let id: AnyHashable
         let token: UInt64
@@ -44,7 +44,7 @@ struct MeetPickerEntry {
     var keyPress: ((NSEvent) -> Bool)? = nil
     var mouseLocation: () -> NSPoint = { NSEvent.mouseLocation }
 
-    private var entries: [MeetPickerEntry] = []
+    private var entries: [DSPickerEntry] = []
     private var initialID: AnyHashable?
     private var pendingFilter = ""
     private var lastFilter: String?
@@ -52,12 +52,12 @@ struct MeetPickerEntry {
     private var keyboardMouseOrigin: NSPoint?
     private var scrollToken: UInt64 = 0
 
-    func configure(entries: [MeetPickerEntry], initial: AnyHashable?, filter: String, keyPress: ((NSEvent) -> Bool)?) {
+    func configure(entries: [DSPickerEntry], initial: AnyHashable?, filter: String, keyPress: ((NSEvent) -> Bool)?) {
         self.entries = entries; initialID = initial; pendingFilter = filter; self.keyPress = keyPress
     }
 
     /// Pure highlight read during body evaluation (handles frame 0 and headless renders).
-    func activeHighlight(in entries: [MeetPickerEntry], initial: AnyHashable?, filter: String) -> AnyHashable? {
+    func activeHighlight(in entries: [DSPickerEntry], initial: AnyHashable?, filter: String) -> AnyHashable? {
         let ids = entries.map(\.id)
         let fallback = entries.first(where: \.autoSelect)?.id ?? ids.first
         return activeHighlight(in: ids, initial: initial, fallback: fallback, filter: filter)
@@ -144,9 +144,9 @@ struct MeetPickerEntry {
     }
 }
 
-private struct MeetPickerBinding: ViewModifier {
-    @ObservedObject var controller: MeetPickerController
-    let entries: [MeetPickerEntry]
+private struct DSPickerBinding: ViewModifier {
+    @ObservedObject var controller: DSPickerController
+    let entries: [DSPickerEntry]
     let initial: AnyHashable?
     let filter: String
     let dismiss: (() -> Void)?
@@ -160,7 +160,7 @@ private struct MeetPickerBinding: ViewModifier {
     }
     func body(content: Content) -> some View {
         content
-            .background(MeetPopoverKeyBridge(handler: controller, onUpdate: {
+            .background(DSPopoverKeyBridge(handler: controller, onUpdate: {
                 controller.configure(entries: entries, initial: initial, filter: filter, keyPress: keyPress)
             }, onAttach: { panel in
                 if let panel { controller.dismiss = { [weak panel] in panel?.dismissPopover() } }
@@ -173,17 +173,17 @@ private struct MeetPickerBinding: ViewModifier {
 }
 
 extension View {
-    func meetPicker(_ controller: MeetPickerController, entries: [MeetPickerEntry], initial: AnyHashable? = nil,
+    func dsPicker(_ controller: DSPickerController, entries: [DSPickerEntry], initial: AnyHashable? = nil,
                     filter: String = "", dismiss: (() -> Void)? = nil,
                     keyPress: ((NSEvent) -> Bool)? = nil) -> some View {
-        modifier(MeetPickerBinding(controller: controller, entries: entries, initial: initial,
+        modifier(DSPickerBinding(controller: controller, entries: entries, initial: initial,
                                    filter: filter, dismiss: dismiss, keyPress: keyPress))
     }
 }
 
 /// Routes pointer hover to a shared picker highlight (leaving never clears it),
 /// or falls back to local hover for standalone rows outside a picker.
-struct MeetPickerRowHover: ViewModifier {
+struct DSPickerRowHover: ViewModifier {
     let onHighlight: (() -> Void)?
     @Binding var hover: Bool
     func body(content: Content) -> some View {
@@ -192,7 +192,7 @@ struct MeetPickerRowHover: ViewModifier {
                 if case .active = phase { onHighlight() }
             }
         } else {
-            content.meetHover($hover)
+            content.dsHover($hover)
         }
     }
 }
@@ -200,7 +200,7 @@ struct MeetPickerRowHover: ViewModifier {
 /// A picker row: glyph, title, optional trailing caption. No checkmarks:
 /// the current value is an accent-tint row; hover and the keyboard highlight are
 /// bg/active, because bg/hover is invisible on glass/sheet.
-struct MeetPickerRow<Glyph: View>: View {
+struct DSPickerRow<Glyph: View>: View {
     let title: String
     var detail: String? = nil
     var selected = false
@@ -214,86 +214,86 @@ struct MeetPickerRow<Glyph: View>: View {
     var body: some View {
         let isHighlighted = onHighlight != nil ? highlighted : (hover || highlighted)
         Button(action: action) {
-            HStack(spacing: MeetSpace.s125) {
-                glyph.frame(width: MeetSize.iconMd, height: MeetSize.iconMd)
-                Text(title).meetText(.footnote).foregroundStyle((secondary ? MeetColor.textSecondary : .textPrimary).color)
+            HStack(spacing: DSSpace.s125) {
+                glyph.frame(width: DSSize.iconMd, height: DSSize.iconMd)
+                Text(title).dsText(.footnote).foregroundStyle((secondary ? DSColor.textSecondary : .textPrimary).color)
                     .lineLimit(1).truncationMode(.tail)
-                Spacer(minLength: MeetSpace.s100)
-                if let detail { Text(detail).meetText(.caption).foregroundStyle(MeetColor.textTertiary.color).lineLimit(1) }
-            }.padding(.horizontal, MeetSpace.s100).frame(height: MeetSize.controlMd)
-                .background(MeetPickerRowFill.fill(selected: selected, hover: isHighlighted).color,
-                            in: RoundedRectangle(cornerRadius: MeetRadius.item))
-                .contentShape(RoundedRectangle(cornerRadius: MeetRadius.item))
-        }.buttonStyle(.plain).modifier(MeetPickerRowHover(onHighlight: onHighlight, hover: $hover))
-            .focusable().focused($focused).meetDialogFocusable(focused)
+                Spacer(minLength: DSSpace.s100)
+                if let detail { Text(detail).dsText(.caption).foregroundStyle(DSColor.textTertiary.color).lineLimit(1) }
+            }.padding(.horizontal, DSSpace.s100).frame(height: DSSize.controlMd)
+                .background(DSPickerRowFill.fill(selected: selected, hover: isHighlighted).color,
+                            in: RoundedRectangle(cornerRadius: DSRadius.item))
+                .contentShape(RoundedRectangle(cornerRadius: DSRadius.item))
+        }.buttonStyle(.plain).modifier(DSPickerRowHover(onHighlight: onHighlight, hover: $hover))
+            .focusable().focused($focused).dsDialogFocusable(focused)
             .onKeyPress(.space) { action(); return .handled }
             .accessibilityLabel(detail.map { title + ", " + $0 } ?? title).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 /// Row fill on the glass sheet (memory: picker presets).
-enum MeetPickerRowFill {
-    static func fill(selected: Bool, hover: Bool) -> MeetColor {
+enum DSPickerRowFill {
+    static func fill(selected: Bool, hover: Bool) -> DSColor {
         selected ? .accentTint : hover ? .bgActive : .glassSheet
     }
 }
 
 /// The glass sheet every picker and small popover sits on.
-struct MeetPickerSheet: ViewModifier {
+struct DSPickerSheet: ViewModifier {
     let width: CGFloat
     let label: String
     func body(content: Content) -> some View {
-        content.padding(MeetSpace.s075).frame(width: width, alignment: .leading)
-            .background(MeetColor.glassSheet.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-            .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover).strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+        content.padding(DSSpace.s075).frame(width: width, alignment: .leading)
+            .background(DSColor.glassSheet.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+            .overlay(RoundedRectangle(cornerRadius: DSRadius.popover).strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
             .compositingGroup()
-            .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
-            .environment(\.meetSurface, .glassSheet)
+            .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
+            .environment(\.dsSurface, .glassSheet)
             .accessibilityElement(children: .contain).accessibilityLabel(label)
     }
 }
 
 /// A stack of picker parts on the sheet.
-struct MeetPickerSurface<Content: View>: View {
-    var width: CGFloat = MeetPromisesMetrics.pickerWidth
+struct DSPickerSurface<Content: View>: View {
+    var width: CGFloat = DSPromisesMetrics.pickerWidth
     var label: String
     @ViewBuilder var content: Content
     var body: some View {
-        VStack(alignment: .leading, spacing: .zero) { content }.modifier(MeetPickerSheet(width: width, label: label))
+        VStack(alignment: .leading, spacing: .zero) { content }.modifier(DSPickerSheet(width: width, label: label))
     }
 }
 
 /// The filter line on top of a picker; a text-only fallback keeps headless snapshots stable.
-struct MeetPickerSearch: View {
+struct DSPickerSearch: View {
     @Binding var query: String
     let prompt: String
     @FocusState private var focused: Bool
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     var body: some View {
         Group {
             if nativeControls {
-                TextField("", text: $query, prompt: Text(prompt).foregroundStyle(MeetColor.textTertiary.color))
-                    .textFieldStyle(.plain).meetText(.footnote).foregroundStyle(MeetColor.textPrimary.color)
+                TextField("", text: $query, prompt: Text(prompt).foregroundStyle(DSColor.textTertiary.color))
+                    .textFieldStyle(.plain).dsText(.footnote).foregroundStyle(DSColor.textPrimary.color)
                     .focused($focused)
                     .onAppear { focused = true }
-                    .background(MeetPickerSearchFocus().allowsHitTesting(false))
+                    .background(DSPickerSearchFocus().allowsHitTesting(false))
                     .accessibilityLabel(prompt)
             } else {
-                Text(query.isEmpty ? prompt : query).meetText(.footnote)
-                    .foregroundStyle((query.isEmpty ? MeetColor.textTertiary : .textPrimary).color)
+                Text(query.isEmpty ? prompt : query).dsText(.footnote)
+                    .foregroundStyle((query.isEmpty ? DSColor.textTertiary : .textPrimary).color)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, MeetSpace.s100).frame(height: MeetSize.controlMd)
-        .overlay(alignment: .bottom) { MeetColor.borderSubtle.color.frame(height: MeetBorder.hairline) }
-        .padding(.bottom, MeetSpace.s050)
+        .padding(.horizontal, DSSpace.s100).frame(height: DSSize.controlMd)
+        .overlay(alignment: .bottom) { DSColor.borderSubtle.color.frame(height: DSBorder.hairline) }
+        .padding(.bottom, DSSpace.s050)
     }
 }
 
 /// Ensures the picker text field actually claims AppKit first responder when mounted dynamically
 /// inside a popover (e.g., switching SpeakerMenu to «New person…»), where SwiftUI `@FocusState`
 /// in `onAppear` can be dropped before the NSTextField enters the key window.
-private struct MeetPickerSearchFocus: NSViewRepresentable {
+private struct DSPickerSearchFocus: NSViewRepresentable {
     func makeNSView(context: Context) -> Anchor { Anchor() }
     func updateNSView(_ view: Anchor, context: Context) { view.requestFocusIfNeeded() }
 
@@ -350,19 +350,19 @@ private struct MeetPickerSearchFocus: NSViewRepresentable {
 }
 
 /// Rows that scroll after seven, so no picker grows past the window.
-struct MeetPickerList<Content: View>: View {
-    var picker: MeetPickerController? = nil
+struct DSPickerList<Content: View>: View {
+    var picker: DSPickerController? = nil
     @ViewBuilder var content: Content
     /// Headless snapshots and text checks draw the rows without a scroll view.
-    @Environment(\.meetNativeControls) private var nativeControls
+    @Environment(\.dsNativeControls) private var nativeControls
     var body: some View {
         if nativeControls {
             if let picker {
-                MeetPickerScrollList(picker: picker) { content }
+                DSPickerScrollList(picker: picker) { content }
             } else {
                 ScrollView { VStack(spacing: .zero) { content } }
                     .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never)
-                    .frame(maxHeight: MeetPickerMetrics.listHeight).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxHeight: DSPickerMetrics.listHeight).fixedSize(horizontal: false, vertical: true)
             }
         } else {
             VStack(spacing: .zero) { content }
@@ -370,14 +370,14 @@ struct MeetPickerList<Content: View>: View {
     }
 }
 
-private struct MeetPickerScrollList<Content: View>: View {
-    @ObservedObject var picker: MeetPickerController
+private struct DSPickerScrollList<Content: View>: View {
+    @ObservedObject var picker: DSPickerController
     @ViewBuilder var content: Content
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView { VStack(spacing: .zero) { content } }
                 .scrollBounceBehavior(.basedOnSize).scrollIndicators(.never)
-                .frame(maxHeight: MeetPickerMetrics.listHeight).fixedSize(horizontal: false, vertical: true)
+                .frame(maxHeight: DSPickerMetrics.listHeight).fixedSize(horizontal: false, vertical: true)
                 .onAppear {
                     if let target = picker.scrollRequest?.id ?? picker.highlighted {
                         proxy.scrollTo(target, anchor: .center)
@@ -391,17 +391,17 @@ private struct MeetPickerScrollList<Content: View>: View {
 }
 
 /// «No results» and similar: a quiet line where rows would be.
-struct MeetPickerEmptyRow: View {
+struct DSPickerEmptyRow: View {
     var text = "No results"
     var body: some View {
-        Text(text).meetText(.footnote).foregroundStyle(MeetColor.textTertiary.color)
+        Text(text).dsText(.footnote).foregroundStyle(DSColor.textTertiary.color)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, MeetSpace.s100).frame(height: MeetSize.controlMd)
+            .padding(.horizontal, DSSpace.s100).frame(height: DSSize.controlMd)
     }
 }
 
-struct MeetPickerSeparator: View {
+struct DSPickerSeparator: View {
     var body: some View {
-        MeetColor.borderSubtle.color.frame(height: MeetBorder.thin).padding(.horizontal, MeetSpace.s100).padding(.vertical, MeetSpace.s075)
+        DSColor.borderSubtle.color.frame(height: DSBorder.thin).padding(.horizontal, DSSpace.s100).padding(.vertical, DSSpace.s075)
     }
 }

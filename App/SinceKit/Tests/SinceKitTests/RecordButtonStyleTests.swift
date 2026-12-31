@@ -1,17 +1,17 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class RecordButtonStyleTests: XCTestCase {
     func testRecordVariantColorsMatchSpecificationInBothThemes() throws {
-        let style = MeetButtonStyle(variant: .record, size: .sm, horizontalPadding: MeetSpace.s150)
+        let style = DSButtonStyle(variant: .record, size: .sm, horizontalPadding: DSSpace.s150)
 
         let normal = style.colors(.normal)
         let hover = style.colors(.hover)
         let pressed = style.colors(.pressed)
         let disabled = style.colors(.disabled)
-        let primaryDisabled = MeetButtonStyle(variant: .primary, size: .sm).colors(.disabled)
+        let primaryDisabled = DSButtonStyle(variant: .primary, size: .sm).colors(.disabled)
 
         XCTAssertEqual(normal.bg, .buttonRecordBg)
         XCTAssertEqual(normal.fg, .buttonRecordFg)
@@ -60,15 +60,15 @@ import AppKit
     }
 
     func testRecordVariantDarkThemeContrastAgainstBgMainIsAtLeastThreeToOne() throws {
-        let style = MeetButtonStyle(variant: .record, size: .sm)
-        let bgMainDark = MeetColor.nsColor(hex: try XCTUnwrap(MeetColor.bgMain.hex(dark: true)))
+        let style = DSButtonStyle(variant: .record, size: .sm)
+        let bgMainDark = DSColor.nsColor(hex: try XCTUnwrap(DSColor.bgMain.hex(dark: true)))
 
-        for state in [MeetControlState.normal, .hover, .pressed] {
+        for state in [DSControlState.normal, .hover, .pressed] {
             let palette = style.colors(state)
             let buttonBgHex = try XCTUnwrap(palette.bg?.hex(dark: true))
             let buttonFgHex = try XCTUnwrap(palette.fg.hex(dark: true))
-            let buttonBg = MeetColor.nsColor(hex: buttonBgHex)
-            let buttonFg = MeetColor.nsColor(hex: buttonFgHex)
+            let buttonBg = DSColor.nsColor(hex: buttonBgHex)
+            let buttonFg = DSColor.nsColor(hex: buttonFgHex)
             XCTAssertGreaterThanOrEqual(contrast(buttonBg, bgMainDark), 3.0, "Dark \(state.rawValue) bg must contrast >= 3:1 with bg/main")
             XCTAssertGreaterThanOrEqual(contrast(buttonFg, buttonBg), 4.5, "Dark \(state.rawValue) ink must contrast >= 4.5:1 with button bg")
         }
@@ -78,18 +78,18 @@ import AppKit
         for title in ["New recording", "Record"] {
             let lightActual = try render(RecordButton(title: title) {}, dark: false)
             let legacyLight = try render(
-                HStack(spacing: MeetSpace.s100) {
-                    Circle().frame(width: MeetSpace.s100, height: MeetSpace.s100)
-                    Text(title).meetText(.footnoteStrong)
+                HStack(spacing: DSSpace.s100) {
+                    Circle().frame(width: DSSpace.s100, height: DSSpace.s100)
+                    Text(title).dsText(.footnoteStrong)
                 }
-                .padding(.horizontal, MeetSpace.s150)
-                .frame(height: MeetSize.controlSm)
-                .foregroundStyle(MeetColor.textPrimary.color)
-                .background(MeetColor.glassSheet.color, in: Capsule())
+                .padding(.horizontal, DSSpace.s150)
+                .frame(height: DSSize.controlSm)
+                .foregroundStyle(DSColor.textPrimary.color)
+                .background(DSColor.glassSheet.color, in: Capsule())
                 .environment(\.colorScheme, .dark),
                 dark: false
             )
-            XCTAssertEqual(lightActual.pixelsHigh, Int(MeetSize.controlSm))
+            XCTAssertEqual(lightActual.pixelsHigh, Int(DSSize.controlSm))
             XCTAssertEqual(lightActual.pixelsWide, legacyLight.pixelsWide, "Light \(title) width must match previous button")
             XCTAssertEqual(lightActual.pixelsHigh, legacyLight.pixelsHigh, "Light \(title) height must match previous button")
             XCTAssertEqual(try color(lightActual, x: lightActual.pixelsWide / 2, y: 3), try rgba("#212122", dark: false))
@@ -100,10 +100,10 @@ import AppKit
 
             let darkActual = try render(RecordButton(title: title) {}, dark: true)
             XCTAssertEqual(darkActual.pixelsWide, lightActual.pixelsWide)
-            XCTAssertEqual(darkActual.pixelsHigh, Int(MeetSize.controlSm))
+            XCTAssertEqual(darkActual.pixelsHigh, Int(DSSize.controlSm))
             XCTAssertEqual(try color(darkActual, x: darkActual.pixelsWide / 2, y: 3), try rgba("#ffffff", dark: true))
             XCTAssertEqual(try color(darkActual, x: 16, y: 16), try rgba("#121213", dark: true))
-            let bgMainDark = MeetColor.nsColor(hex: try XCTUnwrap(MeetColor.bgMain.hex(dark: true)))
+            let bgMainDark = DSColor.nsColor(hex: try XCTUnwrap(DSColor.bgMain.hex(dark: true)))
             let renderedFill = try XCTUnwrap(darkActual.colorAt(x: darkActual.pixelsWide / 2, y: 3)?.usingColorSpace(.sRGB))
             XCTAssertGreaterThanOrEqual(contrast(renderedFill, bgMainDark), 3.0)
         }
@@ -112,10 +112,10 @@ import AppKit
     func testRecordButtonRendersDistinctHoverPressedFocusAndDisabledStatesInBothThemes() throws {
         let pad = 8
         for dark in [false, true] {
-            var bitmaps: [MeetControlState: NSBitmapImageRep] = [:]
-            for state in [MeetControlState.normal, .hover, .pressed, .focus, .disabled] {
+            var bitmaps: [DSControlState: NSBitmapImageRep] = [:]
+            for state in [DSControlState.normal, .hover, .pressed, .focus, .disabled] {
                 let view = RecordButton(title: "New recording") {}
-                    .environment(\.meetPreviewState, state)
+                    .environment(\.dsPreviewState, state)
                     .padding(CGFloat(pad))
                 bitmaps[state] = try render(view, dark: dark)
             }
@@ -134,12 +134,12 @@ import AppKit
             XCTAssertEqual(hoverFill, try rgba(dark ? "#e3e4e6" : "#2f2f31", dark: dark))
             XCTAssertEqual(pressedFill, hoverFill)
             XCTAssertNotEqual(hoverFill, normalFill)
-            XCTAssertEqual(disabledFill, try rgba(try XCTUnwrap(MeetColor.bgActive.hex(dark: dark)), dark: dark))
+            XCTAssertEqual(disabledFill, try rgba(try XCTUnwrap(DSColor.bgActive.hex(dark: dark)), dark: dark))
 
             // Dot ink stays normal on hover/pressed and switches to textDisabled when disabled.
             XCTAssertEqual(try color(hover, x: pad + 16, y: pad + 16), try rgba(dark ? "#121213" : "#ffffff", dark: dark))
             XCTAssertEqual(try color(pressed, x: pad + 16, y: pad + 16), try rgba(dark ? "#121213" : "#ffffff", dark: dark))
-            XCTAssertEqual(try color(disabled, x: pad + 16, y: pad + 16), try rgba(try XCTUnwrap(MeetColor.textDisabled.hex(dark: dark)), dark: dark))
+            XCTAssertEqual(try color(disabled, x: pad + 16, y: pad + 16), try rgba(try XCTUnwrap(DSColor.textDisabled.hex(dark: dark)), dark: dark))
 
             // Focus ring draws outside the capsule bounds only when focused.
             XCTAssertEqual(opaquePixelsOutside(normal, pad: pad), 0, "Normal button must not draw focus ring dark=\(dark)")
@@ -163,10 +163,10 @@ import AppKit
 
     func testNoteTopBarAndMeetingsRecordButtonKeepMeasurementIdentifier() throws {
         var frames: [String: CGRect] = [:]
-        let topBar = MeetWindowTopBar(back: {}, record: {})
+        let topBar = DSWindowTopBar(back: {}, record: {})
             .frame(width: 960)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -174,11 +174,11 @@ import AppKit
             }
         _ = try render(topBar, dark: true)
         let measured = try XCTUnwrap(frames["meeting-record"])
-        XCTAssertEqual(measured.height, MeetSize.controlSm, accuracy: 0.5)
+        XCTAssertEqual(measured.height, DSSize.controlSm, accuracy: 0.5)
     }
 
     func testOtherMeetButtonVariantsKeepExistingNormalHoverPressedDisabledColors() {
-        let primary = MeetButtonStyle(variant: .primary, size: .md)
+        let primary = DSButtonStyle(variant: .primary, size: .md)
         XCTAssertEqual(primary.colors(.normal).bg, .buttonPrimaryBg)
         XCTAssertEqual(primary.colors(.normal).fg, .buttonPrimaryFg)
         XCTAssertEqual(primary.colors(.hover).bg, .buttonPrimaryHover)
@@ -186,22 +186,22 @@ import AppKit
         XCTAssertEqual(primary.colors(.disabled).bg, .bgActive)
         XCTAssertEqual(primary.colors(.disabled).fg, .textDisabled)
 
-        let secondary = MeetButtonStyle(variant: .secondary, size: .md)
+        let secondary = DSButtonStyle(variant: .secondary, size: .md)
         XCTAssertEqual(secondary.colors(.normal).bg, .bgHover)
         XCTAssertEqual(secondary.colors(.hover).bg, .bgActive)
         XCTAssertEqual(secondary.colors(.pressed).bg, .bgNavActive)
 
-        let outline = MeetButtonStyle(variant: .outline, size: .md)
+        let outline = DSButtonStyle(variant: .outline, size: .md)
         XCTAssertNil(outline.colors(.normal).bg)
         XCTAssertEqual(outline.colors(.hover).bg, .bgHover)
         XCTAssertEqual(outline.colors(.pressed).bg, .bgActive)
 
-        let ghost = MeetButtonStyle(variant: .ghost, size: .md)
+        let ghost = DSButtonStyle(variant: .ghost, size: .md)
         XCTAssertNil(ghost.colors(.normal).bg)
         XCTAssertEqual(ghost.colors(.hover).bg, .bgHover)
         XCTAssertEqual(ghost.colors(.pressed).bg, .bgActive)
 
-        let destructive = MeetButtonStyle(variant: .destructive, size: .md)
+        let destructive = DSButtonStyle(variant: .destructive, size: .md)
         XCTAssertEqual(destructive.colors(.normal).bg, .buttonDestructiveBg)
         XCTAssertEqual(destructive.colors(.normal).fg, .buttonPrimaryFg)
     }
@@ -214,7 +214,7 @@ import AppKit
         var image: CGImage?
         try appearance(dark).performAsCurrentDrawingAppearance {
             let renderer = ImageRenderer(content: view
-                .environment(\.meetNativeControls, false)
+                .environment(\.dsNativeControls, false)
                 .environment(\.colorScheme, dark ? .dark : .light))
             renderer.scale = scale
             image = renderer.cgImage
@@ -229,13 +229,13 @@ import AppKit
     }
 
     private func rgba(_ hex: String, dark: Bool) throws -> [Int] {
-        let swatch = try render(Rectangle().fill(Color(nsColor: MeetColor.nsColor(hex: hex))).frame(width: 8, height: 8), dark: dark)
+        let swatch = try render(Rectangle().fill(Color(nsColor: DSColor.nsColor(hex: hex))).frame(width: 8, height: 8), dark: dark)
         return try color(swatch, x: 4, y: 4)
     }
 
     private func assertColor(_ color: NSColor, hex: String, file: StaticString = #filePath, line: UInt = #line) throws {
         let actual = try XCTUnwrap(color.usingColorSpace(.sRGB), file: file, line: line)
-        let expected = try XCTUnwrap(MeetColor.nsColor(hex: hex).usingColorSpace(.sRGB), file: file, line: line)
+        let expected = try XCTUnwrap(DSColor.nsColor(hex: hex).usingColorSpace(.sRGB), file: file, line: line)
         for (a, e) in zip([actual.redComponent, actual.greenComponent, actual.blueComponent, actual.alphaComponent],
                           [expected.redComponent, expected.greenComponent, expected.blueComponent, expected.alphaComponent]) {
             XCTAssertEqual(a, e, accuracy: 2.0 / 255, hex, file: file, line: line)

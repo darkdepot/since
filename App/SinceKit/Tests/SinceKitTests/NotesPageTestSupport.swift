@@ -1,6 +1,6 @@
 import XCTest
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor extension NotesModel {
     /// Bare AppKit consumers acquire ownership synchronously; queued UI work

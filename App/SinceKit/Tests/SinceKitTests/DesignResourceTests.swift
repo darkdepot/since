@@ -2,7 +2,7 @@ import XCTest
 import SwiftUI
 import AppKit
 import CryptoKit
-@testable import MeetKit
+@testable import SinceKit
 
 final class TranscriptPresentationTests: XCTestCase {
     func testMalformedHeadingWithTenThousandBackslashesReturnsPromptly() {
@@ -43,8 +43,8 @@ final class TranscriptPresentationTests: XCTestCase {
     func testEnglishPeriodAndCompactRelativeTime() throws {
         let start = try XCTUnwrap(PlaudTime.parseUTC("2026-09-01T00:00:00"))
         let end = try XCTUnwrap(PlaudTime.parseUTC("2026-10-19T00:00:00"))
-        XCTAssertEqual(MeetDisplay.period(.init(from: start, through: end), timeZone: .gmt), "Sep 1 – Oct 19, 2026")
-        XCTAssertEqual(MeetDisplay.relative(start, now: start.addingTimeInterval(3 * 3_600)), "3h ago")
+        XCTAssertEqual(DisplayFormat.period(.init(from: start, through: end), timeZone: .gmt), "Sep 1 – Oct 19, 2026")
+        XCTAssertEqual(DisplayFormat.relative(start, now: start.addingTimeInterval(3 * 3_600)), "3h ago")
     }
 
 }
@@ -60,16 +60,16 @@ final class LinkDesignResourceTests: XCTestCase {
             let bytes = try Data(contentsOf: file)
             let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
             XCTAssertEqual(hash, WonderReference.linkIcons[brand.assetName])
-            XCTAssertNotNil(MeetIcon.bundle.image(forResource: NSImage.Name(brand.assetName)))
+            XCTAssertNotNil(DSIcon.bundle.image(forResource: NSImage.Name(brand.assetName)))
             if ext == "png" {
                 let image = try XCTUnwrap(NSBitmapImageRep(data: bytes))
                 XCTAssertEqual(image.pixelsWide, 64)
                 XCTAssertEqual(image.pixelsHigh, 64)
             }
         }
-        let license = try String(contentsOf: XCTUnwrap(MeetIcon.bundle.url(forResource: "SimpleIcons-LICENSE", withExtension: "txt")))
+        let license = try String(contentsOf: XCTUnwrap(DSIcon.bundle.url(forResource: "SimpleIcons-LICENSE", withExtension: "txt")))
         XCTAssertTrue(license.contains("CC0"))
-        let sources = try String(contentsOf: XCTUnwrap(MeetIcon.bundle.url(forResource: "SOURCES", withExtension: "md")))
+        let sources = try String(contentsOf: XCTUnwrap(DSIcon.bundle.url(forResource: "SOURCES", withExtension: "md")))
         XCTAssertTrue(sources.contains("Названия и значки сервисов принадлежат их владельцам; значки показываются только чтобы обозначить, куда ведёт ссылка"))
         for (asset, hash) in WonderReference.linkIcons {
             XCTAssertTrue(sources.contains(asset))
@@ -78,20 +78,20 @@ final class LinkDesignResourceTests: XCTestCase {
         for removed in ["brand-slack", "brand-wonder", "brand-paper", "brand-plaud", "brand-granola"] {
             let imageset = root.appendingPathComponent("Icons.xcassets/\(removed).imageset")
             XCTAssertFalse(FileManager.default.fileExists(atPath: imageset.path), "\(removed).imageset must be removed")
-            XCTAssertNil(MeetIcon.bundle.image(forResource: NSImage.Name(removed)), "\(removed) must not be bundled")
+            XCTAssertNil(DSIcon.bundle.image(forResource: NSImage.Name(removed)), "\(removed) must not be bundled")
             XCTAssertFalse(sources.contains(removed), "\(removed) must not remain in SOURCES.md")
         }
-        XCTAssertEqual(MeetSettingsSection.integrations.icon, .objectWaveform)
+        XCTAssertEqual(DSSettingsSection.integrations.icon, .objectWaveform)
     }
 
     func testThirdPartyNoticesCoversEveryBuildPackageVendoredEditorAssetsAndModels() throws {
-        let noticesURL = try XCTUnwrap(MeetIcon.bundle.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt"))
+        let noticesURL = try XCTUnwrap(DSIcon.bundle.url(forResource: "THIRD_PARTY_NOTICES", withExtension: "txt"))
         let notices = try String(contentsOf: noticesURL, encoding: .utf8)
 
-        let meetKitRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let repoRoot = meetKitRoot.deletingLastPathComponent().deletingLastPathComponent()
+        let sinceKitRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let repoRoot = sinceKitRoot.deletingLastPathComponent().deletingLastPathComponent()
         let resolvedFiles = [
-            meetKitRoot.appendingPathComponent("Package.resolved"),
+            sinceKitRoot.appendingPathComponent("Package.resolved"),
             repoRoot.appendingPathComponent("Package.resolved"),
             repoRoot.appendingPathComponent("Meet/Meet.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"),
         ]
@@ -155,7 +155,7 @@ final class LinkDesignResourceTests: XCTestCase {
             XCTAssertTrue(notices.contains(sibling), "Missing sibling reference \(sibling)")
             let url = URL(fileURLWithPath: sibling)
             XCTAssertNotNil(
-                MeetIcon.bundle.url(forResource: url.deletingPathExtension().lastPathComponent, withExtension: url.pathExtension),
+                DSIcon.bundle.url(forResource: url.deletingPathExtension().lastPathComponent, withExtension: url.pathExtension),
                 "Sibling resource \(sibling) missing from bundle"
             )
         }

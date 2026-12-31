@@ -1,7 +1,7 @@
 import CoreML
 import Darwin
 import Foundation
-import WhisprCore
+import SinceCore
 
 public struct RecognitionResult: Sendable {
     /// Intervals are relative to the derived 16 kHz file.

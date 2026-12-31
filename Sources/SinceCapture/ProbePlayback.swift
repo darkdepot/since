@@ -1,5 +1,5 @@
 import Foundation
-import WhisprMeetings
+import SinceMeetings
 
 /// Output-only system players give the global tap two distinct audio processes.
 /// The recording owns the write ends. EOF also stops the players if Whispr exits.
@@ -25,7 +25,7 @@ final class ProbePlayback {
         }
         """
 
-    init(directory: LocalCallsDirectory, scenario: ProbeScenario, speakerUID: String?, silenceTrial: Bool = false) throws {
+    init(directory: EngineDirectory, scenario: ProbeScenario, speakerUID: String?, silenceTrial: Bool = false) throws {
         root = directory.probes.appending(path: "session-signals")
         let primary = root.appending(path: scenario == .phrase ? "phrase.wav" : "\(scenario.rawValue)-600.wav")
         if silenceTrial {

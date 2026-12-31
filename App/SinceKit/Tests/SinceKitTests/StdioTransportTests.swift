@@ -1,6 +1,6 @@
 import XCTest
 import Darwin
-@testable import MeetKit
+@testable import SinceKit
 
 final class StdioTransportTests: XCTestCase {
     private let initialization = #"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2024-11-05","capabilities":{},"serverInfo":{"name":"plaud","version":"0.3.14"}}}"#
@@ -217,8 +217,8 @@ final class StdioTransportTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: root) }
         let preferences = MemoryFeedPreferences(record.start)
         preferences.lastSync = record.start.addingTimeInterval(-3600)
-        let model = MeetModel(source: MCPPlaudSource(transport: transport),
-            database: try MeetDatabase(url: nil), preferences: preferences, now: { record.start })
+        let model = AppModel(source: MCPPlaudSource(transport: transport),
+            database: try AppDatabase(url: nil), preferences: preferences, now: { record.start })
         await model.sync(manual: true)
         XCTAssertEqual(model.syncError, PlaudError.invalidResponse.localizedDescription)
         XCTAssertEqual(model.lastSync, record.start.addingTimeInterval(-3600))

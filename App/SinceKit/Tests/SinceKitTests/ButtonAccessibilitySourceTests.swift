@@ -1,5 +1,5 @@
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class ButtonAccessibilitySourceTests: XCTestCase {
     private var sources: URL {
@@ -21,7 +21,7 @@ final class ButtonAccessibilitySourceTests: XCTestCase {
         }
         XCTAssertTrue(menu.contains("var label: String = \"Meeting actions\""), "Menu label must be a replaceable parameter default")
         XCTAssertTrue(menu.contains(".accessibilityLabel(label)"))
-        XCTAssertEqual(MeetMenuButton(label: "Custom note actions", action: {}).label, "Custom note actions")
+        XCTAssertEqual(DSMenuButton(label: "Custom note actions", action: {}).label, "Custom note actions")
     }
 
     func testEveryIconOnlyButtonCallInSourcesHasAnExternalLabelInTheSameExpression() throws {

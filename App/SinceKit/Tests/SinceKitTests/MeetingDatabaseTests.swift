@@ -1,12 +1,12 @@
 import AppKit
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MeetingDatabaseTests: XCTestCase {
     private let now = calendarDate("2026-11-10T12:00:00Z")
 
-    private func linkPlaud(in database: MeetDatabase, to event: CalendarEvent) async throws -> UUID {
+    private func linkPlaud(in database: AppDatabase, to event: CalendarEvent) async throws -> UUID {
         let recording = try PlaudRecording(id: "review", name: "Review", start: event.start, duration: 1200)
         let note = try XCTUnwrap(database.save(recording: recording, transcript: "Review draft"))
         try await database.link(noteID: note.id, to: event)
@@ -14,14 +14,14 @@ import GRDB
     }
 
     func testDeletingLastMeetRecordingWithBlankNotesLeavesOnlyPlaudInFeedAndAgentLookup() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Review meeting", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)
         try db.updateCard(plaud, title: "Recording title")
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         for body in ["", " \t\n\u{00a0} "] {
             let id = UUID()
-            try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+            try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
             try await db.attachRecording(id, recoveredStart: event.start)
             let note = try XCTUnwrap(db.note(RecordingNote.id(id)))
             try db.notesModel.setBody(body, for: event.meetingID)
@@ -43,14 +43,14 @@ import GRDB
     }
 
     func testBlankCalendarNotesKeepMeetAndPlaudSeparateAndAmbiguous() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Planning", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)
         let id = UUID()
-        try await db.beginRecording(id, for: MeetMeeting(event: event), at: event.start)
+        try await db.beginRecording(id, for: CalendarMeeting(event: event), at: event.start)
         try await db.attachRecording(id, recoveredStart: event.start)
         let expected = Set([plaud, RecordingNote.id(id)])
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
 
         for body in [nil, "", " \n\t"] {
             if let body { try db.notesModel.setBody(body, for: event.meetingID) }
@@ -60,19 +60,19 @@ import GRDB
             let feed = MeetingRules.feed(snapshot, disabledIDs: [], firstLaunch: .distantPast, now: now, timeZone: .gmt)
             XCTAssertEqual(feed.map(\.id), [RecordingNote.id(id)])
             XCTAssertThrowsError(try server.call("get_meeting", ["meeting": event.meetingID.uuidString])) { error in
-                guard case MeetReadError.ambiguous(let cards) = error else { return XCTFail("Expected ambiguous, got \(error)") }
-                XCTAssertEqual((error as? MeetReadError)?.code, "ambiguous")
+                guard case CardReadError.ambiguous(let cards) = error else { return XCTFail("Expected ambiguous, got \(error)") }
+                XCTAssertEqual((error as? CardReadError)?.code, "ambiguous")
                 XCTAssertEqual(Set(cards.map(\.id)), expected)
             }
         }
     }
 
-    private func clearOpenPage(in db: MeetDatabase, calendar: UUID, plaud: UUID) async throws -> (MeetModel, NSWindow, NSTextView) {
+    private func clearOpenPage(in db: AppDatabase, calendar: UUID, plaud: UUID) async throws -> (AppModel, NSWindow, NSTextView) {
         try db.notesModel.setBody("Agenda", for: calendar)
         let date = now
-        let model = MeetModel(source: ImportSource([[]]), database: db,
+        let model = AppModel(source: ImportSource([[]]), database: db,
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { date })
-        let server = MeetMCPServer(database: db, now: { date }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { date }, timeZone: .gmt)
         XCTAssertEqual(Set(model.feedItems.map(\.id)), [calendar, plaud])
         XCTAssertEqual(try server.call("get_meeting", ["meeting": calendar.uuidString])["id"] as? String, calendar.uuidString)
         model.selectedID = calendar
@@ -93,7 +93,7 @@ import GRDB
     }
 
     func testClearingLinkedCalendarNotesKeepsTheEditorOpenUntilLeaving() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Agenda", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)
         let calendar = event.meetingID
@@ -111,7 +111,7 @@ import GRDB
     }
 
     func testEditsToClearedCalendarPageStayOnThatPageWhileAgentsResolvePlaud() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let event = meetingEvent("Planning", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)
         let calendar = event.meetingID
@@ -142,7 +142,7 @@ import GRDB
         XCTAssertEqual(snapshot.profiles[plaud]?.icon, "emoji:🎧")
         XCTAssertTrue(try db.links(for: plaud).isEmpty)
         XCTAssertTrue(try db.documents(forCard: plaud).isEmpty)
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         let result = try server.call("get_meeting", ["meeting": calendar.uuidString])
         XCTAssertEqual(result["id"] as? String, plaud.uuidString)
         XCTAssertEqual(result["title"] as? String, "Recording")
@@ -150,7 +150,7 @@ import GRDB
     }
 
     func testMeetingSchemaAddsOnlyStrictTablesWithNeutralDefaults() throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         try database.writer.write { db in
             XCTAssertEqual(try Row.fetchAll(db, sql: "PRAGMA table_info(meetings)").map { $0["name"] as String }, ["id", "calendarItemExternalID", "occurrenceStart", "calendarID", "calendarTitle", "title", "start", "end", "attendees"])
             XCTAssertEqual(try Row.fetchAll(db, sql: "PRAGMA table_info(noteMeetings)").map { $0["name"] as String }, ["noteID", "meetingID", "link"])
@@ -178,17 +178,17 @@ import GRDB
         let before: [Row] = try {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let writer = try DatabaseQueue(path: url.path)
-            try MeetDatabase.migrator.migrate(writer, upTo: "v2-notes-search")
+            try AppDatabase.migrator.migrate(writer, upTo: "v2-notes-search")
             return try writer.write { db in
                 try db.execute(sql: "INSERT INTO notes (id, plaudID, title, start, durationSeconds, transcript) VALUES (?, ?, ?, ?, 1200, 'Unique migration transcript')",
-                    arguments: [MeetDatabase.noteID(for: record.id).uuidString, record.id, record.name, MeetDatabase.timestamp(record.start)])
+                    arguments: [AppDatabase.noteID(for: record.id).uuidString, record.id, record.name, AppDatabase.timestamp(record.start)])
                 try db.execute(sql: "INSERT INTO deletedPlaudIDs (id, plaudID) VALUES ('deleted', 'old-recording')")
                 return try Self.v2State(db)
             }
         }()
-        let reopened = try MeetDatabase(url: url)
+        let reopened = try AppDatabase(url: url)
         try reopened.writer.write { db in
-            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestMeetMigrationID])
+            XCTAssertEqual(try String.fetchAll(db, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid"), ["v1-notes", "v2-notes-search", "v3-meetings", "v4-note-titles", "v5-note-summaries", "v6-note-bodies", "v7-note-links", "v8-note-profiles", "v9-note-text-search", "v10-documents", "v11-people", "v12-promises", "v13-lookup-indexes", "v14-companies", "v15-company-logos", "v16-promise-comments", "v17-promise-statuses", "v18-owner-profile", "v19-note-bodies-search", "v20-spaces", "v22-recording-intents", "v23-call-notes", "v24-recording-continuations", "v25-recording-edits", "v26-promise-quote-sources", "v27-continuation-pieces", "v28-sync-meetings", "v29-sync-reset", "v30-fts-secure-delete", "v31-sync-audio", "v32-sync-dirty", "v33-sync-archive", expectedLatestAppMigrationID])
             XCTAssertEqual(try Self.v2State(db), before)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM notes_fts WHERE notes_fts MATCH 'migration'"), 1)
             try db.execute(sql: "INSERT INTO notes_fts(notes_fts, rank) VALUES ('integrity-check', 1)")
@@ -204,7 +204,7 @@ import GRDB
         return result
     }
     func testLinkWritesAreAtomicAndUpdateOnlyChangedColumns() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         let now = calendarDate("2026-11-10T12:00:00Z")
         let event = meetingEvent("Atomic", now)
         let note = try XCTUnwrap(database.save(recording: PlaudRecording(id: "atomic", name: "Original", start: now, duration: 10), transcript: "Saved text"))

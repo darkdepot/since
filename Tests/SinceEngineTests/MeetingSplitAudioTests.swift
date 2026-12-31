@@ -2,8 +2,8 @@ import Foundation
 import GRDB
 import os
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 struct MeetingSplitAudioTests {
     private let files = FileManager.default
@@ -119,10 +119,10 @@ extension MeetingSplitAudioTests {
         #expect(try await other.accept([11, 12, 13], channel: .mic, startUS: 0) == .accepted)
         #expect(try await other.waitForCheckpoint(.mic) == 125)
         #expect(try await store.pendingSplit() == nil)
-        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, meetCommitted: false) }
+        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, appCommitted: false) }
         release.signal()
         _ = try await split.value
-        try await store.finishSplit(operation, meetCommitted: true)
+        try await store.finishSplit(operation, appCommitted: true)
         _ = try await other.waitForClose(endUS: 125)
         #expect(try await store.samples(other.id, channel: .mic, range: Span(0, 125)!) == [11, 12, 13])
         try await store.close()
@@ -143,13 +143,13 @@ extension MeetingSplitAudioTests {
         let operation = UUID(), target = UUID()
         _ = try await store.splitRecording(source, at: 150_000, into: target, operation: operation)
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(operation, meetCommitted: false)
+            try await store.finishSplit(operation, appCommitted: false)
         }
         #expect(try await rows(store) == before)
         #expect(files.fileExists(atPath: store.disk.folder(target).path))
         let pending = try #require(try await store.pendingSplit())
-        #expect(pending.operation == operation && pending.meetRejected)
-        try await store.finishSplit(pending.operation, meetCommitted: false)
+        #expect(pending.operation == operation && pending.appRejected)
+        try await store.finishSplit(pending.operation, appCommitted: false)
         #expect(try await store.pendingSplit() == nil)
         try await verifyFiles(store, [source])
         _ = try await store.splitAnalysis(source, at: 150_000, into: target)
@@ -169,7 +169,7 @@ extension MeetingSplitAudioTests {
         let operation = UUID(), target = UUID()
         _ = try await store.splitRecording(key.meetingID, at: 150_000, into: target, operation: operation)
         #expect(try await store.forget(externalID: "ice") == [key.meetingID, target])
-        try await store.finishSplit(operation, meetCommitted: false)
+        try await store.finishSplit(operation, appCommitted: false)
         #expect(try await store.pendingSplit() == nil)
         #expect(try await rows(store) == expected)
         try await verifyFiles(store, [key.meetingID])
@@ -265,7 +265,7 @@ extension MeetingSplitAudioTests {
 
         let reopened = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         let pending = try #require(try await reopened.pendingSplit())
-        #expect(!pending.meetRejected)
+        #expect(!pending.appRejected)
         #expect(pending.operation == operation && pending.source == key.meetingID && pending.meetingID == target)
         #expect(pending.cutUS == 150_000 && pending.people == split.people && pending.people.count == 1)
         for id in [key.meetingID, target] {
@@ -275,7 +275,7 @@ extension MeetingSplitAudioTests {
         #expect(try originals.map { try Data(contentsOf: $0.file) } == audio)
         let prefix = try await reopened.recording(key.meetingID).tracks[0].parts[1]
         #expect(try PartFile.inspect(prefix.file, channel: .mic).sampleCount == 1_200)
-        try await reopened.finishSplit(operation, meetCommitted: commit)
+        try await reopened.finishSplit(operation, appCommitted: commit)
         try await reopened.close()
         let final = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
         #expect(try await final.pendingSplit() == nil)
@@ -303,7 +303,7 @@ extension MeetingSplitAudioTests {
         let key = try await call(store)
         let operation = UUID(), target = UUID()
         _ = try await store.splitRecording(key.meetingID, at: 150_000, into: target, operation: operation)
-        await #expect(throws: MeetingAudioError.unavailable) { try await store.finishSplit(operation, meetCommitted: true) }
+        await #expect(throws: MeetingAudioError.unavailable) { try await store.finishSplit(operation, appCommitted: true) }
         #expect(try await store.disk.db.read { try String.fetchOne($0, sql: "SELECT state FROM splitJournal") } == "done")
         try await store.close()
         let reopened = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
@@ -422,7 +422,7 @@ extension MeetingSplitAudioTests {
         _ = try await store.splitRecording(key.meetingID, at: 150_000, into: target, operation: operation)
         #expect(try Data(contentsOf: original) == damaged)
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(operation, meetCommitted: commit)
+            try await store.finishSplit(operation, appCommitted: commit)
         }
         try await store.close()
 
@@ -484,7 +484,7 @@ extension MeetingSplitAudioTests {
 
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(operation, meetCommitted: true)
+            try await store.finishSplit(operation, appCommitted: true)
         }
 
         // Confirmed cleanup leftover is visible in pendingSplit and blocks follow-up edits/deletions while failing.
@@ -493,7 +493,7 @@ extension MeetingSplitAudioTests {
         #expect(pending.operation == operation)
         #expect(pending.source == source)
         #expect(pending.meetingID == target)
-        #expect(pending.meetCommitted && !pending.meetRejected)
+        #expect(pending.appCommitted && !pending.appRejected)
 
         await #expect(throws: MeetingAudioError.busy) {
             _ = try await store.splitRecording(source, at: 50_000, into: UUID(), operation: UUID())
@@ -509,7 +509,7 @@ extension MeetingSplitAudioTests {
         await #expect(throws: MeetingAudioError.busy) { try await store.requireNoPendingSplit() }
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(source) }
         await #expect(throws: MeetingAudioError.busy) { _ = try await store.backupTranscriptEntries(target) }
-        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, meetCommitted: false) }
+        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, appCommitted: false) }
 
         // Deleting an unrelated meeting is still allowed while source/target cleanup waits.
         try await store.deleteMeeting(unrelated)
@@ -518,9 +518,9 @@ extension MeetingSplitAudioTests {
         // Clearing the fault leaves pendingSplit visible until retry runs; explicit finishSplit completes it.
         shouldFail.withLock { $0 = false }
         let visible = try #require(try await store.pendingSplit())
-        #expect(visible.operation == operation && visible.meetCommitted)
+        #expect(visible.operation == operation && visible.appCommitted)
 
-        try await store.finishSplit(visible.operation, meetCommitted: true)
+        try await store.finishSplit(visible.operation, appCommitted: true)
         #expect(try await store.pendingSplit() == nil)
         try await verifyFiles(store, [source, target])
         for ch in [Channel.mic, .remote] {
@@ -556,15 +556,15 @@ extension MeetingSplitAudioTests {
 
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(operation, meetCommitted: true)
+            try await store.finishSplit(operation, appCommitted: true)
         }
         try await clock.waitForArm(.expiryRetry, count: 1)
-        #expect(try await store.pendingSplit()?.meetCommitted == true)
+        #expect(try await store.pendingSplit()?.appCommitted == true)
 
         // While fault persists, the retry timer runs and re-arms; once cleared, timer finishes cleanup automatically.
         clock.advance(by: RecordingDeadline.expiryRetry.duration)
         try await clock.waitForArm(.expiryRetry, count: 2)
-        #expect(try await store.pendingSplit()?.meetCommitted == true)
+        #expect(try await store.pendingSplit()?.appCommitted == true)
 
         shouldFail.withLock { $0 = false }
         clock.advance(by: RecordingDeadline.expiryRetry.duration)
@@ -596,14 +596,14 @@ extension MeetingSplitAudioTests {
         _ = try await store.splitRecording(source1, at: 150_000, into: target1, operation: op1)
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(op1, meetCommitted: true)
+            try await store.finishSplit(op1, appCommitted: true)
         }
-        #expect(try await store.pendingSplit()?.meetCommitted == true)
+        #expect(try await store.pendingSplit()?.appCommitted == true)
 
         shouldFail.withLock { $0 = false }
         let child1 = UUID(), opChild1 = UUID()
         _ = try await store.splitRecording(target1, at: 50_000, into: child1, operation: opChild1)
-        try await store.finishSplit(opChild1, meetCommitted: true)
+        try await store.finishSplit(opChild1, appCommitted: true)
         #expect(try await store.pendingSplit() == nil)
         try await verifyFiles(store, [source1, target1, child1])
 
@@ -612,9 +612,9 @@ extension MeetingSplitAudioTests {
         _ = try await store.splitRecording(source1, at: 50_000, into: target2, operation: op2)
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(op2, meetCommitted: true)
+            try await store.finishSplit(op2, appCommitted: true)
         }
-        #expect(try await store.pendingSplit()?.meetCommitted == true)
+        #expect(try await store.pendingSplit()?.appCommitted == true)
 
         shouldFail.withLock { $0 = false }
         try await store.deleteMeeting(target2)
@@ -628,15 +628,15 @@ extension MeetingSplitAudioTests {
         let trim = try await store.trimRecording(source3, .before, at: 50_000, operation: trimOp)
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(trimOp, meetCommitted: true)
+            try await store.finishSplit(trimOp, appCommitted: true)
         }
         let pendingTrim = try #require(try await store.pendingSplit())
-        #expect(pendingTrim.kind == .before && pendingTrim.operation == trimOp && pendingTrim.meetCommitted)
+        #expect(pendingTrim.kind == .before && pendingTrim.operation == trimOp && pendingTrim.appCommitted)
 
         shouldFail.withLock { $0 = false }
         let restoreOp = UUID()
         _ = try await store.restorePiece(trim.meetingID, to: source3, operation: restoreOp)
-        try await store.finishSplit(restoreOp, meetCommitted: true)
+        try await store.finishSplit(restoreOp, appCommitted: true)
         #expect(try await store.pendingSplit() == nil)
         #expect(try await store.recording(source3).durationUS == 300_000)
 
@@ -661,7 +661,7 @@ extension MeetingSplitAudioTests {
 
         shouldFail.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await store.finishSplit(trimOp, meetCommitted: true)
+            try await store.finishSplit(trimOp, appCommitted: true)
         }
         try await clock.waitForArm(.expiryRetry, count: 1)
 
@@ -708,13 +708,13 @@ extension MeetingSplitAudioTests {
         _ = try await swapStore.trimRecording(swapID, .after, at: 250_000, operation: swapOp)
         failSwap.withLock { $0 = true }
         await #expect(throws: MeetingAudioError.unavailable) {
-            try await swapStore.finishSplit(swapOp, meetCommitted: true)
+            try await swapStore.finishSplit(swapOp, appCommitted: true)
         }
         #expect(!files.fileExists(atPath: preTrimPart.file.path))
         #expect(try swapStore.disk.markUnreadable(preTrimPart, swapID, .mic) == false)
 
         failSwap.withLock { $0 = false }
-        try await swapStore.finishSplit(swapOp, meetCommitted: true)
+        try await swapStore.finishSplit(swapOp, appCommitted: true)
         #expect(try await swapStore.recording(swapID).outcome == .saved)
         #expect(try await swapStore.samples(swapID, channel: .mic, range: Span(0, 250_000)!) == expected)
         try await swapStore.close()
@@ -787,7 +787,7 @@ extension MeetingSplitAudioTests {
         let operation = UUID(), target = UUID()
         _ = try await store.splitRecording(key.meetingID, at: cut, into: target, operation: operation)
         #expect(try await store.forget(externalID: "ice") == [key.meetingID, target])
-        try await store.finishSplit(operation, meetCommitted: false)
+        try await store.finishSplit(operation, appCommitted: false)
 
         let afterRollback = try await store.review(key)
         #expect(afterRollback.meeting.turns.map(\.text) == ["луна море", "ветер", "звезда"])
@@ -825,7 +825,7 @@ extension MeetingSplitAudioTests {
         try await store.close()
 
         let reopened = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
-        try await reopened.finishSplit(op1, meetCommitted: false)
+        try await reopened.finishSplit(op1, appCommitted: false)
         let restored = try await reopened.review(chainedKey)
         #expect(restored.meeting.turns.map(\.text) == ["луна", "море ветер звезда"])
         #expect(restored.meeting.turns.map(restored.author) == ["Голос 4", "Третий"])
@@ -873,7 +873,7 @@ extension MeetingSplitAudioTests {
         let opAside = UUID(), targetAside = UUID()
         _ = try await reopened.splitRecording(asideKey.meetingID, at: 150_000, into: targetAside, operation: opAside)
         #expect(try await reopened.forget(externalID: "guest") == [asideKey.meetingID, targetAside])
-        try await reopened.finishSplit(opAside, meetCommitted: false)
+        try await reopened.finishSplit(opAside, appCommitted: false)
 
         let asideAfter = try await reopened.review(asideKey)
         #expect(asideAfter.meeting.turns.map(\.text) == ["раз", "да нет точно", "два", "три"])
@@ -895,7 +895,7 @@ extension MeetingSplitAudioTests {
         let opConfirm = UUID(), targetConfirm = UUID()
         _ = try await reopened.splitRecording(confirmKey.meetingID, at: 150_000, into: targetConfirm, operation: opConfirm)
         #expect(try await reopened.forget(externalID: "ice-confirm") == [confirmKey.meetingID, targetConfirm])
-        try await reopened.finishSplit(opConfirm, meetCommitted: true)
+        try await reopened.finishSplit(opConfirm, appCommitted: true)
 
         let confirmLeft = try await reopened.review(confirmKey)
         #expect(confirmLeft.meeting.turns.map(\.text) == ["луна море"])
@@ -923,7 +923,7 @@ extension MeetingSplitAudioTests {
         // First trim off the last word and confirm so we also have a piece to test pending restore rollback.
         let setupTrim = UUID()
         let piece = try await store.trimRecording(key.meetingID, .after, at: 220_000, operation: setupTrim)
-        try await store.finishSplit(setupTrim, meetCommitted: true)
+        try await store.finishSplit(setupTrim, appCommitted: true)
 
         try await store.assign(.new("Лёд"), to: .turn("remote-0"), in: key, externalID: "ice")
         let ice = try #require(try await store.review(key).authors["remote-0"])
@@ -934,7 +934,7 @@ extension MeetingSplitAudioTests {
         let trimOp = UUID()
         _ = try await store.trimRecording(key.meetingID, edge, at: 150_000, operation: trimOp)
         #expect(try await store.forget(externalID: "ice") == [key.meetingID])
-        try await store.finishSplit(trimOp, meetCommitted: false)
+        try await store.finishSplit(trimOp, appCommitted: false)
 
         let afterTrimRollback = try await store.review(key)
         #expect(afterTrimRollback.meeting.turns.map(\.text) == ["луна море", "ветер"])
@@ -950,7 +950,7 @@ extension MeetingSplitAudioTests {
         let restoreOp = UUID()
         _ = try await store.restorePiece(piece.meetingID, to: key.meetingID, operation: restoreOp)
         #expect(try await store.forget(externalID: "frost") == [key.meetingID])
-        try await store.finishSplit(restoreOp, meetCommitted: false)
+        try await store.finishSplit(restoreOp, appCommitted: false)
 
         let afterRestoreRollback = try await store.review(key)
         #expect(afterRestoreRollback.meeting.turns.map(\.text) == ["луна море ветер"])

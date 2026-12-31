@@ -1,7 +1,7 @@
 import XCTest
 import SwiftUI
 import AppKit
-@testable import MeetKit
+@testable import SinceKit
 
 /// Measures high-cost interactions at real-data scale:
 /// a 1100-utterance transcript (the longest real one is ~150k characters) and a
@@ -22,13 +22,13 @@ import AppKit
 
     func testTranscriptScrollAtRealScale() async throws {
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T10:00:00"))
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         let text = Self.longTranscript()
-        let model = MeetModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
         await model.start()
         let note = try XCTUnwrap(store.save(recording: syntheticRecord("perf-note", "2026-11-04T09:00:00"), transcript: text))
         await model.waitForNotes { $0.count == 1 }
-        let window = makeWindow(MeetView(model: model))
+        let window = makeWindow(AppView(model: model))
         var clock = ContinuousClock.now
         model.selectedID = note.id
         for _ in 0..<50 where model.selectedTranscript != .ready(text) { try await Task.sleep(for: .milliseconds(10)) }
@@ -50,19 +50,19 @@ import AppKit
 
     func testSidebarCollapseFramesOverFeed() async throws {
         let now = try XCTUnwrap(PlaudTime.parseUTC("2026-11-04T10:00:00"))
-        let store = try MeetDatabase(url: nil)
+        let store = try AppDatabase(url: nil)
         for index in 0..<300 {
             let hour = index % 24, day = 1 + index / 24
             _ = try store.save(recording: syntheticRecord("feed-\(index)", String(format: "2026-10-%02dT%02d:00:00", day, hour), title: "Weekly sync about onboarding \(index)"), transcript: "Short")
         }
-        let model = MeetModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
+        let model = AppModel(source: ImportSource([[]]), database: store, preferences: MemoryFeedPreferences(now), timeZone: .gmt, now: { now })
         await model.start()
         await model.waitForNotes { $0.count == 300 }
-        let window = makeWindow(MeetView(model: model))
+        let window = makeWindow(AppView(model: model))
         frame(window)
         let split = try XCTUnwrap(splitViews(window.contentView!).first)
         var steps: [Duration] = []
-        for position in stride(from: MeetLayout.sidebar, through: 0, by: -MeetLayout.sidebar / 15) {
+        for position in stride(from: DSLayout.sidebar, through: 0, by: -DSLayout.sidebar / 15) {
             let clock = ContinuousClock.now
             split.setPosition(position, ofDividerAt: 0)
             frame(window)
@@ -75,14 +75,14 @@ import AppKit
     func testTextStyleModifierCost() {
         let clock = ContinuousClock.now
         for _ in 0..<2000 {
-            for style in [MeetType.bodyLarge, .bodyStrong, .captionTabular] { _ = MeetResolvedText.of(style) }
+            for style in [DSType.bodyLarge, .bodyStrong, .captionTabular] { _ = DSResolvedText.of(style) }
         }
         report("meetText-body-x6000", [ContinuousClock.now - clock])
     }
 
     func testMeetingReconciliationOnThreeHundredRecordings() async throws {
         let now = calendarDate("2026-11-10T12:00:00Z")
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         var events: [CalendarEvent] = []
         for index in 0..<300 {
             let start = now.addingTimeInterval(-13 * 86_400 + Double(index) * 3600)

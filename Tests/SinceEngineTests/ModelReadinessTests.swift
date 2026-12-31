@@ -1,7 +1,7 @@
 import Foundation
 import Testing
-@testable import WhisprAnalysis
-@testable import WhisprCore
+@testable import SinceAnalysis
+@testable import SinceCore
 
 @Test func eachModelReportsItsOwnMissingAndDamagedFilesWithoutChangingMeetings() async throws {
     let manager = FileManager.default

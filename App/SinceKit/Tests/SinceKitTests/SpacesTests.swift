@@ -1,6 +1,6 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 /// Meet Spaces data layer and MCP.
 /// Neutral fixtures only: example.test addresses, no real names.
@@ -10,7 +10,7 @@ import GRDB
     private func context() -> ReconcileContext {
         .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-90 * 86_400), lastReconcile: nil, startup: false, disabledIDs: [])
     }
-    private func reconcile(_ db: MeetDatabase, _ events: [CalendarEvent]) async throws {
+    private func reconcile(_ db: AppDatabase, _ events: [CalendarEvent]) async throws {
         _ = try await MeetingReconciler(source: MeetingTestSource(events), database: db).reconcile(context())
     }
     private func event(_ id: String, daysAgo: Double, calendar: String = "a", people: [String] = [], declined: Set<String> = [], occurrence: Bool = false) -> CalendarEvent {
@@ -19,14 +19,14 @@ import GRDB
                              title: id, start: start, end: start.addingTimeInterval(1800), hasRecurrenceRules: occurrence,
                              attendees: people, participants: people.map { person($0, declined: declined.contains($0)) }, ownerEmails: [ownerEmail])
     }
-    private func card(_ db: MeetDatabase, _ event: CalendarEvent) throws -> UUID {
-        try db.writer.read { try MeetingCardResolver.resolve(MeetMeeting(event: event).id, in: $0).id }
+    private func card(_ db: AppDatabase, _ event: CalendarEvent) throws -> UUID {
+        try db.writer.read { try MeetingCardResolver.resolve(CalendarMeeting(event: event).id, in: $0).id }
     }
-    private func spaceOf(_ db: MeetDatabase, _ card: UUID) throws -> UUID? { try db.cardSpace(card)?.spaceID }
-    private func recording(_ db: MeetDatabase, _ key: String, at start: Date) throws -> UUID {
+    private func spaceOf(_ db: AppDatabase, _ card: UUID) throws -> UUID? { try db.cardSpace(card)?.spaceID }
+    private func recording(_ db: AppDatabase, _ key: String, at start: Date) throws -> UUID {
         try XCTUnwrap(db.save(recording: PlaudRecording(id: key, name: key, start: start, duration: 600), transcript: "text \(key)")).id
     }
-    private func personID(_ email: String) -> UUID { MeetDatabase.personID(for: email) }
+    private func personID(_ email: String) -> UUID { AppDatabase.personID(for: email) }
     private func assertCode(_ code: String, file: StaticString = #filePath, line: UInt = #line, _ body: () async throws -> Any) async {
         do { _ = try await body(); XCTFail("Expected \(code)", file: file, line: line) }
         catch { XCTAssertEqual(AgentChannel.failure(error)["code"] as? String, code, error.localizedDescription, file: file, line: line) }
@@ -36,39 +36,39 @@ import GRDB
 
     func testMigrationCreatesPersonalAndLeavesEveryExistingCardInTheInbox() throws {
         let queue = try DatabaseQueue()
-        try MeetDatabase.migrator.migrate(queue, upTo: "v19-note-bodies-search")
-        let stamp = MeetDatabase.timestamp(now.addingTimeInterval(-3600))
+        try AppDatabase.migrator.migrate(queue, upTo: "v19-note-bodies-search")
+        let stamp = AppDatabase.timestamp(now.addingTimeInterval(-3600))
         try queue.write { db in
             try db.execute(sql: """
                 INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
                 VALUES (?, 'old-recording', 'Old', ?, 60, 'ready', 't', '')
-                """, arguments: [MeetDatabase.noteID(for: "old-recording").uuidString, stamp])
+                """, arguments: [AppDatabase.noteID(for: "old-recording").uuidString, stamp])
         }
-        try MeetDatabase.migrator.migrate(queue)
+        try AppDatabase.migrator.migrate(queue)
         try queue.write { db in
             for table in ["spaces", "spaceResources", "cardSpaces", "cardSpaceProposals", "calendarSpaces", "personSpaces"] {
                 XCTAssertTrue(try db.tableExists(table), table)
             }
-            let spaces = try MeetDatabase.allSpaces(in: db)
+            let spaces = try AppDatabase.allSpaces(in: db)
             XCTAssertEqual(spaces.map(\.name), ["Personal"])
-            XCTAssertEqual(spaces.first?.id, MeetDatabase.personalSpaceID)
+            XCTAssertEqual(spaces.first?.id, AppDatabase.personalSpaceID)
             XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT count(*) FROM cardSpaces"), 0)
-            let inbox = try MeetDatabase.inbox(in: db, feed: PersonFeedSettings(), now: now, timeZone: .gmt)
-            XCTAssertEqual(inbox.cards.map(\.id), [MeetDatabase.noteID(for: "old-recording")])
+            let inbox = try AppDatabase.inbox(in: db, feed: PersonFeedSettings(), now: now, timeZone: .gmt)
+            XCTAssertEqual(inbox.cards.map(\.id), [AppDatabase.noteID(for: "old-recording")])
             XCTAssertEqual(SpaceInbox.reason(for: inbox.cards[0]), "Recording")
             // personSpaces is one space per person for now (UNIQUE personID).
             try db.execute(sql: "INSERT INTO personSpaces(personID, spaceID) VALUES ('p', 'a')")
             XCTAssertThrowsError(try db.execute(sql: "INSERT INTO personSpaces(personID, spaceID) VALUES ('p', 'b')"))
             XCTAssertThrowsError(try db.execute(sql: "INSERT INTO cardSpaces(cardID, spaceID, source, updatedAt) VALUES ('c', 'a', 'robot', '')"))
         }
-        XCTAssertEqual(MeetDatabase.latestMigration, expectedLatestMeetMigrationID)
+        XCTAssertEqual(AppDatabase.latestMigration, expectedLatestAppMigrationID)
     }
 
     // MARK: Automatic placement rules
 
     func testRuleOneExistingChoiceIsNeverOverwrittenByRules() async throws {
-        let db = try MeetDatabase(url: nil)
-        let work = try db.createSpace(name: "Work"), personal = MeetDatabase.personalSpaceID
+        let db = try AppDatabase(url: nil)
+        let work = try db.createSpace(name: "Work"), personal = AppDatabase.personalSpaceID
         try db.setCalendarSpace(work.id, calendarID: "a")
         let meeting = event("standup", daysAgo: 1)
         let note = try recording(db, "standup-recording", at: meeting.start)
@@ -78,12 +78,12 @@ import GRDB
         let row = try XCTUnwrap(db.cardSpace(note))
         XCTAssertEqual(row.spaceID, personal)
         XCTAssertEqual(row.source, .owner)
-        let result = try await db.writer.read { try SpacePlacement.resolve(MeetMeeting(event: meeting), card: note, in: $0) }
+        let result = try await db.writer.read { try SpacePlacement.resolve(CalendarMeeting(event: meeting), card: note, in: $0) }
         XCTAssertEqual(result?.rule, .existing)
     }
 
     func testRuleTwoPreviousOccurrenceThroughItsLinkedRecording() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let app = try db.createSpace(name: "App"), other = try db.createSpace(name: "Other")
         try db.setCalendarSpace(other.id, calendarID: "a")
         let first = event("sync-series", daysAgo: 14, people: ["a@example.test"], occurrence: true)
@@ -102,7 +102,7 @@ import GRDB
     }
 
     func testRuleThreeParticipantsStrictLeaderAndSilenceOnATie() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product"), marketing = try db.createSpace(name: "Marketing")
         for email in ["p1@example.test", "p2@example.test"] { _ = try db.savePerson(email: email, PersonChanges(space: .id(product.id))) }
         _ = try db.savePerson(email: "m1@example.test", PersonChanges(space: .id(marketing.id)))
@@ -116,7 +116,7 @@ import GRDB
     }
 
     func testRuleFourCalendarAndOtherwiseInbox() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let team = try db.createSpace(name: "Team")
         try db.setCalendarSpace(team.id, calendarID: "b")
         let onB = event("on-b", daysAgo: 1, calendar: "b"), onA = event("on-a", daysAgo: 1, calendar: "a")
@@ -131,7 +131,7 @@ import GRDB
     // MARK: Placement from every path and the history pass
 
     func testPlacementRunsOnEveryPathThatStoresAMeeting() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let app = try db.createSpace(name: "App")
         let first = event("weekly", daysAgo: 12, occurrence: true)
         try await reconcile(db, [first])
@@ -154,7 +154,7 @@ import GRDB
     }
 
     func testAMeetingThatGainsParticipantsIsPlacedAndAPlacedOneStays() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product")
         _ = try db.savePerson(email: "lead@example.test", PersonChanges(space: .id(product.id)))
         try await reconcile(db, [event("kickoff", daysAgo: 2)])
@@ -162,13 +162,13 @@ import GRDB
         XCTAssertNil(try spaceOf(db, cardID))
         try await reconcile(db, [event("kickoff", daysAgo: 2, people: ["lead@example.test"])])
         XCTAssertEqual(try spaceOf(db, cardID), product.id, "the invitees arrived: R4 runs again")
-        try db.assignSpace(MeetDatabase.personalSpaceID, toCard: cardID, by: .owner)
+        try db.assignSpace(AppDatabase.personalSpaceID, toCard: cardID, by: .owner)
         try await reconcile(db, [event("kickoff", daysAgo: 2, people: ["lead@example.test", "guest@example.test"])])
-        XCTAssertEqual(try db.cardSpace(cardID)?.spaceID, MeetDatabase.personalSpaceID, "the owner's choice is final")
+        XCTAssertEqual(try db.cardSpace(cardID)?.spaceID, AppDatabase.personalSpaceID, "the owner's choice is final")
     }
 
     func testHistoryPassPlacesStoredMeetingsOnceAndLeavesTheRest() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let app = try db.createSpace(name: "App"), team = try db.createSpace(name: "Team")
         let series = [10.0, 7, 4].map { event("series", daysAgo: $0, occurrence: true) }
         let onTeam = event("on-team", daysAgo: 5, calendar: "b"), kept = event("kept", daysAgo: 3, calendar: "b")
@@ -180,14 +180,14 @@ import GRDB
         try await db.writer.write { try $0.execute(sql: "DELETE FROM cardSpaces") }
         try db.assignSpace(app.id, toCard: try card(db, series[0]), by: .owner)
         try db.setCalendarSpace(team.id, calendarID: "b")
-        try db.assignSpace(MeetDatabase.personalSpaceID, toCard: try card(db, kept), by: .owner)
+        try db.assignSpace(AppDatabase.personalSpaceID, toCard: try card(db, kept), by: .owner)
         let placed = try await db.placeUnplacedMeetings(at: now, chunk: 2)
         XCTAssertEqual(placed, 3, "two later occurrences (one through its recording) and the Team calendar meeting")
         XCTAssertEqual(try spaceOf(db, card(db, series[1])), app.id)
-        XCTAssertEqual(try db.cardSpace(note), CardSpace(cardID: note, spaceID: app.id, source: .rule, updatedAt: MeetDatabase.timestamp(now)))
+        XCTAssertEqual(try db.cardSpace(note), CardSpace(cardID: note, spaceID: app.id, source: .rule, updatedAt: AppDatabase.timestamp(now)))
         XCTAssertEqual(try spaceOf(db, card(db, onTeam)), team.id)
         XCTAssertEqual(try db.cardSpace(card(db, kept))?.source, .owner, "an owner row is never touched")
-        XCTAssertEqual(try spaceOf(db, card(db, kept)), MeetDatabase.personalSpaceID)
+        XCTAssertEqual(try spaceOf(db, card(db, kept)), AppDatabase.personalSpaceID)
         XCTAssertNil(try spaceOf(db, card(db, lone)), "no rule: it stays in the Inbox")
         let again = try await db.placeUnplacedMeetings(at: now)
         XCTAssertEqual(again, 0, "idempotent")
@@ -197,7 +197,7 @@ import GRDB
     /// history and no marker (restored, replaced, or older) gets the pass once; a new one
     /// starts with it done.
     func testHistoryPassMarkerLivesInTheDatabase() async throws {
-        let fresh = try MeetDatabase(url: nil)
+        let fresh = try AppDatabase(url: nil)
         let none = try await fresh.placeHistoryOnce(at: now)
         XCTAssertNil(none, "a new database has no history to place")
 
@@ -205,7 +205,7 @@ import GRDB
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         // An older database with history (at v20, every card in the Inbox), then opened by this build.
         do {
-            let db = try MeetDatabase(url: nil)
+            let db = try AppDatabase(url: nil)
             let team = try db.createSpace(name: "Team")
             try db.setCalendarSpace(team.id, calendarID: "b")
             try await reconcile(db, [event("old", daysAgo: 6, calendar: "b"), event("lone", daysAgo: 4)])
@@ -216,25 +216,25 @@ import GRDB
             try db.writer.backup(to: file)
             try file.close()
         }
-        let restored = try MeetDatabase(url: url)
-        let markedBefore = try await restored.writer.read { try MeetDatabase.hasMarker(MeetDatabase.spacesHistoryMarker, in: $0) }
+        let restored = try AppDatabase(url: url)
+        let markedBefore = try await restored.writer.read { try AppDatabase.hasMarker(AppDatabase.spacesHistoryMarker, in: $0) }
         XCTAssertFalse(markedBefore, "a database with history starts without the marker")
         let placed = try await restored.placeHistoryOnce(at: now)
         XCTAssertEqual(placed, 1, "the Team calendar meeting; the lone one stays in the Inbox")
-        let markedAfter = try await restored.writer.read { try MeetDatabase.hasMarker(MeetDatabase.spacesHistoryMarker, in: $0) }
+        let markedAfter = try await restored.writer.read { try AppDatabase.hasMarker(AppDatabase.spacesHistoryMarker, in: $0) }
         XCTAssertTrue(markedAfter)
         // The owner moves the placed card; the pass never runs again on this database.
         let cardText = try await restored.writer.read { try String.fetchOne($0, sql: "SELECT cardID FROM cardSpaces") }
         let card = try XCTUnwrap(cardText.flatMap { UUID(uuidString: $0) })
-        try restored.assignSpace(MeetDatabase.personalSpaceID, toCard: card, by: .owner)
+        try restored.assignSpace(AppDatabase.personalSpaceID, toCard: card, by: .owner)
         let again = try await restored.placeHistoryOnce(at: now)
         XCTAssertNil(again)
-        XCTAssertEqual(try restored.cardSpace(card)?.spaceID, MeetDatabase.personalSpaceID)
+        XCTAssertEqual(try restored.cardSpace(card)?.spaceID, AppDatabase.personalSpaceID)
     }
 
     /// The person page Space reads an observed value that follows new attendance.
     func testDerivedPersonSpaceIsObserved() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product")
         try await reconcile(db, [event("retro", daysAgo: 3)])
         try db.assignSpace(product.id, toCard: try card(db, event("retro", daysAgo: 3)), by: .owner)
@@ -247,7 +247,7 @@ import GRDB
     }
 
     func testRulesRunOnceForNewMeetingsOnly() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let meeting = event("once", daysAgo: 1)
         try await reconcile(db, [meeting])
         XCTAssertNil(try spaceOf(db, card(db, meeting)))
@@ -261,7 +261,7 @@ import GRDB
     // MARK: Person space
 
     func testPersonSpaceIsExplicitElseStrictLeaderOfLatestTenElseNoneOnTie() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let a = try db.createSpace(name: "A"), b = try db.createSpace(name: "B")
         let email = "guest@example.test"
         let meetings = (1...3).map { event("m\($0)", daysAgo: Double(10 - $0), people: [email]) }
@@ -281,7 +281,7 @@ import GRDB
     // MARK: Assign: owner lock and derived learning
 
     func testOwnerChoiceLocksOutTheAgentAndAgentMayChangeItsOwn() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let x = try db.createSpace(name: "X"), y = try db.createSpace(name: "Y")
         let note = try recording(db, "solo", at: now.addingTimeInterval(-3600))
         try db.assignSpace(x.id, toCard: note, by: .agent("Agent"))
@@ -299,7 +299,7 @@ import GRDB
     /// A move teaches through derived placement, never as an explicit row, so the next
     /// move counts again; declined guests learn nothing; the space page and list_spaces count them.
     func testMoveTeachesParticipantsThroughTheirDerivedSpace() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product"), other = try db.createSpace(name: "Other")
         _ = try db.savePerson(email: "keeps@example.test", PersonChanges(space: .id(other.id)))
         let meeting = event("review", daysAgo: 1, people: ["learns@example.test", "keeps@example.test", "declined@example.test"],
@@ -315,10 +315,10 @@ import GRDB
         XCTAssertEqual(try db.personSpace(personID("learns@example.test")), PersonSpace(spaceID: other.id, source: .derived), "the next move counts again")
         let ids = ["learns@example.test", "keeps@example.test", "declined@example.test"].map(personID)
         try await db.writer.read { db in
-            let derived = try MeetDatabase.derivedPersonSpaces(in: db)
+            let derived = try AppDatabase.derivedPersonSpaces(in: db)
             XCTAssertEqual(derived, [ids[0]: other.id])
             for id in ids {
-                XCTAssertEqual(derived[id], try MeetDatabase.personSpace(id, in: db).flatMap { $0.source == .derived ? $0.spaceID : nil })
+                XCTAssertEqual(derived[id], try AppDatabase.personSpace(id, in: db).flatMap { $0.source == .derived ? $0.spaceID : nil })
             }
         }
         let page = try XCTUnwrap(db.spacePage(other.id, feed: PersonFeedSettings(), now: now, timeZone: .gmt))
@@ -332,11 +332,11 @@ import GRDB
     // MARK: The row follows the card
 
     func testSpaceFollowsTheCardWhenARecordingLinksAndASecondRecordingInherits() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Ops")
         let meeting = event("planning", daysAgo: 1)
         try await reconcile(db, [meeting])
-        let meetingID = MeetMeeting(event: meeting).id
+        let meetingID = CalendarMeeting(event: meeting).id
         try db.assignSpace(space.id, toCard: meetingID, by: .owner)
         let first = try recording(db, "planning-a", at: meeting.start)
         try await db.link(noteID: first, to: meeting)
@@ -351,12 +351,12 @@ import GRDB
     }
 
     func testStrongerRowWinsWhenBothCardsHaveOne() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let byRule = try db.createSpace(name: "ByRule"), byOwner = try db.createSpace(name: "ByOwner")
         try db.setCalendarSpace(byRule.id, calendarID: "a")
         let meeting = event("merge", daysAgo: 1)
         try await reconcile(db, [meeting])
-        let meetingID = MeetMeeting(event: meeting).id
+        let meetingID = CalendarMeeting(event: meeting).id
         XCTAssertEqual(try db.cardSpace(meetingID)?.source, .rule)
         let note = try recording(db, "merge-rec", at: meeting.start)
         try db.assignSpace(byOwner.id, toCard: note, by: .owner)
@@ -368,7 +368,7 @@ import GRDB
     // MARK: Delete
 
     func testDeleteSendsCardsToInboxAndClearsPeopleCalendarsAndResources() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let space = try db.createSpace(name: "Temp", context: "notes", resources: [SpaceResourceInput(url: "linear.app/team", title: "Linear")])
         try db.setCalendarSpace(space.id, calendarID: "a")
         let meeting = event("doomed", daysAgo: 1, people: ["member@example.test"])
@@ -391,7 +391,7 @@ import GRDB
     }
 
     func testSpaceFieldsValidateAndResourcesKeepIdsByAddress() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         await assertCode("space_name_taken") { try db.createSpace(name: "personal") }
         await assertCode("invalid_request") { try db.createSpace(name: String(repeating: "x", count: 61)) }
         await assertCode("invalid_request") { try db.createSpace(name: "Emoji", icon: "🙂", color: "green") }
@@ -410,7 +410,7 @@ import GRDB
     // MARK: End-to-end placement scenarios
 
     func testParticipantTieFallsToTheCalendarSpace() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product"), marketing = try db.createSpace(name: "Marketing"), company = try db.createSpace(name: "Company")
         for email in ["p1@example.test", "p2@example.test"] { _ = try db.savePerson(email: email, PersonChanges(space: .id(product.id))) }
         for email in ["m1@example.test", "m2@example.test"] { _ = try db.savePerson(email: email, PersonChanges(space: .id(marketing.id))) }
@@ -421,10 +421,10 @@ import GRDB
     }
 
     func testOwnerChoiceSurvivesTheAgentOverMCP() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         _ = try db.createSpace(name: "Work")
         let note = try recording(db, "private-talk", at: now.addingTimeInterval(-7200))
-        try db.assignSpace(MeetDatabase.personalSpaceID, toCard: note, by: .owner)
+        try db.assignSpace(AppDatabase.personalSpaceID, toCard: note, by: .owner)
         let rig = try rig(db); defer { rig.stop() }
         do { _ = try await call(rig, "update_meeting", ["meeting": note.uuidString, "space": "Work"]); XCTFail("Expected space_locked") }
         catch {
@@ -438,7 +438,7 @@ import GRDB
     }
 
     func testMoveTeachesTheNextMeetingWithThatPerson() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let product = try db.createSpace(name: "Product")
         let first = event("intro", daysAgo: 5, people: ["new@example.test"])
         try await reconcile(db, [first])
@@ -450,7 +450,7 @@ import GRDB
     }
 
     func testRecordingWithoutMeetingIsInboxUntilTheAgentPlacesIt() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let devops = try db.createSpace(name: "DevOps")
         let note = try recording(db, "lone-recording", at: now.addingTimeInterval(-7200))
         try await reconcile(db, [])
@@ -471,18 +471,18 @@ import GRDB
     // MARK: MCP
 
     private struct Rig {
-        let db: MeetDatabase
-        let server: MeetMCPServer
+        let db: AppDatabase
+        let server: MCPServer
         let socket: AgentSocketServer
         let directory: URL
         func stop() { socket.stop(); try? FileManager.default.removeItem(at: directory) }
     }
-    private func rig(_ db: MeetDatabase) throws -> Rig {
+    private func rig(_ db: AppDatabase) throws -> Rig {
         let app = AgentMeetingService(database: db, calendars: CalendarModel(source: MeetingTestSource([]),
             preferences: CalendarPreferences(defaults: UserDefaults(suiteName: UUID().uuidString)!), clock: FakeCalendarClock(now)))
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("sp-" + UUID().uuidString.prefix(8))
         let socket = try AgentSocketServer(lease: AgentInstanceLock(directory: directory)) { try await app.respond($0) }
-        return Rig(db: db, server: MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Tester"),
+        return Rig(db: db, server: MCPServer(database: db, now: { self.now }, timeZone: .gmt, socketDirectory: directory, agentName: "Tester"),
                    socket: socket, directory: directory)
     }
     private func call(_ rig: Rig, _ name: String, _ args: [String: Any] = [:]) async throws -> [String: Any] {
@@ -491,7 +491,7 @@ import GRDB
     }
 
     func testMCPListSpacesFollowsTheOwnersOrder() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let work = try db.createSpace(name: "Work").id
         let garden = try db.createSpace(name: "Garden").id
         let rig = try rig(db); defer { rig.stop() }
@@ -499,14 +499,14 @@ import GRDB
         var rows = try XCTUnwrap(list["spaces"] as? [[String: Any]])
         XCTAssertEqual(rows.map { $0["name"] as? String }, ["Personal", "Work", "Garden"])
         // A drag in the sidebar or Settings › Spaces writes `reorderSpaces`.
-        try db.reorderSpaces([garden, MeetDatabase.personalSpaceID, work])
+        try db.reorderSpaces([garden, AppDatabase.personalSpaceID, work])
         list = try await call(rig, "list_spaces")
         rows = try XCTUnwrap(list["spaces"] as? [[String: Any]])
         XCTAssertEqual(rows.map { $0["name"] as? String }, ["Garden", "Personal", "Work"], "sidebar order, Personal included")
     }
 
     func testMCPReadAndWriteSpaces() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let rig = try rig(db); defer { rig.stop() }
         let created = try await call(rig, "save_space", ["name": "Garden", "description": "House and land", "icon": "house", "iconColor": "green",
                                                          "context": "Plot purchase and the bank loan.",
@@ -571,18 +571,18 @@ import GRDB
         await assertCode("invalid_request") { try await self.call(rig, "update_meeting", ["meeting": note.uuidString, "space": "Garden", "proposeSpace": "Garden", "proposeReason": "x"]) }
         await assertCode("invalid_request") { try await self.call(rig, "update_meeting", ["meeting": note.uuidString, "proposeSpace": "Garden"]) }
 
-        let tools = Set(MeetMCPServer.tools.compactMap { $0["name"] as? String })
+        let tools = Set(MCPServer.tools.compactMap { $0["name"] as? String })
         XCTAssertTrue(tools.isSuperset(of: ["list_spaces", "get_space", "save_space"]))
         XCTAssertFalse(tools.contains("delete_space"), "agents never delete spaces")
     }
 
     func testProtocolAndInstructionsLimit() {
         XCTAssertEqual(AgentChannel.version, 6)
-        let instructions = MeetMCPServer.instructions
+        let instructions = MCPServer.instructions
         XCTAssertTrue(instructions.contains("Spaces: read get_meeting space first."))
         XCTAssertLessThanOrEqual(instructions.unicodeScalars.count, 4096 - 300, "keep the 300-character headroom")
         XCTAssertLessThanOrEqual("Spaces: read get_meeting space first.".count, 45)
-        let descriptions = MeetMCPServer.tools.filter { ["list_spaces", "update_meeting"].contains($0["name"] as? String) }
+        let descriptions = MCPServer.tools.filter { ["list_spaces", "update_meeting"].contains($0["name"] as? String) }
             .compactMap { $0["description"] as? String }.joined()
         for rule in ["space_locked", "proposeSpace", "Inbox"] { XCTAssertTrue(descriptions.contains(rule), rule) }
     }
@@ -590,9 +590,9 @@ import GRDB
     // MARK: Observation (SpacesModel, MeetModel)
 
     func testSpacesModelFollowsTheDatabaseAndMeetModelCountsTheInbox() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let note = try recording(db, "observed", at: now.addingTimeInterval(-3600))
-        let model = MeetModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)), timeZone: .gmt, now: { self.now })
+        let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)), timeZone: .gmt, now: { self.now })
         model.refreshFeed(now: now, timeZone: .gmt)
         try await waitUntil { model.inboxCount == 1 && model.spaces.spaces.map(\.name) == ["Personal"] }
         XCTAssertEqual(model.inboxCards.map(\.id), [note])

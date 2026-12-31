@@ -2,7 +2,7 @@ import AppKit
 import PDFKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 /// One meeting row everywhere, one top bar for every section, no grip dot on the sidebar edge.
 @MainActor final class PageEdges336Tests: XCTestCase {
@@ -11,17 +11,17 @@ import XCTest
     // 1. The title takes the free width and truncates only before the time.
     func testLongTitleShowsWholeWhenThereIsRoomAndTruncatesOnlyBeforeTheTime() throws {
         XCTAssertEqual(title90.count, 90)
-        let natural = try frames(Text(title90).meetText(.bodyStrong).fixedSize().meetShellMeasurement("natural"))["natural"]!.width
-        let wide = try frames(MeetNoteRow(title: title90, time: "09:00").frame(width: 900))
+        let natural = try frames(Text(title90).dsText(.bodyStrong).fixedSize().dsShellMeasurement("natural"))["natural"]!.width
+        let wide = try frames(DSNoteRow(title: title90, time: "09:00").frame(width: 900))
         XCTAssertEqual(try XCTUnwrap(wide["note-row-title"]).width, natural, accuracy: 0.5, "900: the whole title")
-        XCTAssertEqual(try pdfText(MeetNoteRow(title: title90, time: "09:00").frame(width: 900)).contains(title90), true)
-        let narrow = try frames(MeetNoteRow(title: title90, time: "09:00").frame(width: 668))
+        XCTAssertEqual(try pdfText(DSNoteRow(title: title90, time: "09:00").frame(width: 900)).contains(title90), true)
+        let narrow = try frames(DSNoteRow(title: title90, time: "09:00").frame(width: 668))
         let title = try XCTUnwrap(narrow["note-row-title"]), time = try XCTUnwrap(narrow["note-row-time"])
         XCTAssertLessThan(title.width, natural, "668: the title is shortened")
-        XCTAssertEqual(time.width, MeetSize.noteTime)
-        XCTAssertGreaterThanOrEqual(time.minX - title.maxX, MeetHomeMetrics.rowGap - 0.5, "nothing overlaps the time")
-        let time09 = try pdfText(Text("09:00").meetText(.body).monospacedDigit().fixedSize()).trimmingCharacters(in: .whitespacesAndNewlines)
-        XCTAssertTrue(try pdfText(MeetNoteRow(title: title90, time: "09:00").frame(width: 668)).contains(time09), "the time stays whole")
+        XCTAssertEqual(time.width, DSSize.noteTime)
+        XCTAssertGreaterThanOrEqual(time.minX - title.maxX, DSHomeMetrics.rowGap - 0.5, "nothing overlaps the time")
+        let time09 = try pdfText(Text("09:00").dsText(.body).monospacedDigit().fixedSize()).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(try pdfText(DSNoteRow(title: title90, time: "09:00").frame(width: 668)).contains(time09), "the time stays whole")
     }
 
     // 2. Home, person, company and space draw one row: same icon, title and time places, 44 high.
@@ -29,45 +29,45 @@ import XCTest
         let meeting = PersonMeeting(id: UUID(), title: "Partner sync", start: PeoplePreview.now, end: PeoplePreview.now,
                                     summary: "Agreed on the pilot scope and the next call.")
         let bare = PersonMeeting(id: meeting.id, title: meeting.title, start: meeting.start, end: meeting.end)
-        let home = try frames(MeetNoteRow(title: "Partner sync", time: "14:00").frame(width: 700))
-        let page = try frames(MeetNoteRow(meeting: bare, time: "14:00", action: {}).frame(width: 700))
-        let withSummary = try frames(MeetNoteRow(meeting: meeting, time: "14:00", action: {}).frame(width: 700))
+        let home = try frames(DSNoteRow(title: "Partner sync", time: "14:00").frame(width: 700))
+        let page = try frames(DSNoteRow(meeting: bare, time: "14:00", action: {}).frame(width: 700))
+        let withSummary = try frames(DSNoteRow(meeting: meeting, time: "14:00", action: {}).frame(width: 700))
         for id in ["note-row-icon", "note-row-title", "note-row-time"] {
             XCTAssertEqual(page[id], home[id], id)
             XCTAssertEqual(withSummary[id], home[id], "the summary goes under, the first line stays: \(id)")
         }
-        XCTAssertEqual(try bitmap(MeetNoteRow(meeting: bare, time: "14:00", action: {}).frame(width: 700)).size.height, 44)
+        XCTAssertEqual(try bitmap(DSNoteRow(meeting: bare, time: "14:00", action: {}).frame(width: 700)).size.height, 44)
         let summary = try XCTUnwrap(withSummary["note-row-summary"])
         XCTAssertEqual(summary.minX, try XCTUnwrap(home["note-row-title"]).minX, "the summary starts under the title")
-        XCTAssertGreaterThan(try bitmap(MeetNoteRow(meeting: meeting, time: "14:00", action: {}).frame(width: 700)).size.height, 44)
-        XCTAssertEqual(MeetNoteRow.spokenLabel(title: "Partner sync", time: "14:00"), "Partner sync, 14:00")
+        XCTAssertGreaterThan(try bitmap(DSNoteRow(meeting: meeting, time: "14:00", action: {}).frame(width: 700)).size.height, 44)
+        XCTAssertEqual(DSNoteRow.spokenLabel(title: "Partner sync", time: "14:00"), "Partner sync, 14:00")
     }
 
     // 3 and 4. Every section bar: 42 high, content at 16 / 152 (window), the card toggle 12 from the edge.
     func testEverySectionBarHasOneHeightAndTheSameEdges() throws {
-        let model = MeetModel(source: ImportSource([[]]), database: try MeetDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: nil), preferences: MemoryFeedPreferences(Date()))
         let person = try XCTUnwrap(PeoplePreview.people.first)
         let company = try XCTUnwrap(CompaniesPreview.companies.first)
         let spaces = SpacesPreview.model()
         let space = try XCTUnwrap(spaces.space(SpacesPreview.platform))
         let empty = SpacesPreview.model(store: SpacesPreview.emptyInboxStore()); empty.showInbox()
         func bars(_ collapsed: Bool, _ fullScreen: Bool) -> [(String, Bool, AnyView)] {
-            [("meetings-toolbar", false, AnyView(MeetMeetingsToolbar(model: model, collapsed: collapsed, fullScreen: fullScreen))),
-             ("section-toolbar", false, AnyView(MeetSectionToolbar(title: "People", collapsed: collapsed, fullScreen: fullScreen))),
-             ("promises-toolbar", false, AnyView(MeetPromisesToolbar(collapsed: collapsed, fullScreen: fullScreen))),
+            [("meetings-toolbar", false, AnyView(DSMeetingsToolbar(model: model, collapsed: collapsed, fullScreen: fullScreen))),
+             ("section-toolbar", false, AnyView(DSSectionToolbar(title: "People", collapsed: collapsed, fullScreen: fullScreen))),
+             ("promises-toolbar", false, AnyView(DSPromisesToolbar(collapsed: collapsed, fullScreen: fullScreen))),
              ("inbox-list-bar", false, AnyView(InboxScreen(spaces: empty, collapsed: collapsed, fullScreen: fullScreen).frame(height: 400))),
-             ("person-top-bar", true, AnyView(MeetPersonTopBar(person: person, collapsed: collapsed, fullScreen: fullScreen))),
-             ("company-top-bar", true, AnyView(MeetCompanyTopBar(company: company, collapsed: collapsed, fullScreen: fullScreen))),
-             ("space-top-bar", true, AnyView(MeetSpaceTopBar(space: space, collapsed: collapsed, fullScreen: fullScreen))),
-             ("promise-top-bar", true, AnyView(MeetPromiseTopBar(title: "Send the deck", collapsed: collapsed, fullScreen: fullScreen)))]
+             ("person-top-bar", true, AnyView(DSPersonTopBar(person: person, collapsed: collapsed, fullScreen: fullScreen))),
+             ("company-top-bar", true, AnyView(DSCompanyTopBar(company: company, collapsed: collapsed, fullScreen: fullScreen))),
+             ("space-top-bar", true, AnyView(DSSpaceTopBar(space: space, collapsed: collapsed, fullScreen: fullScreen))),
+             ("promise-top-bar", true, AnyView(DSPromiseTopBar(title: "Send the deck", collapsed: collapsed, fullScreen: fullScreen)))]
         }
         for (collapsed, fullScreen) in [(false, false), (true, false), (true, true)] {
             for (id, card, bar) in bars(collapsed, fullScreen) {
-                let shot = try frames(MeetMainPanel(insetLeading: collapsed) {
+                let shot = try frames(DSMainPanel(insetLeading: collapsed) {
                     VStack(spacing: 0) { bar; Spacer(minLength: 0) }
                 }.frame(width: 960, height: 400))
                 let panel = try XCTUnwrap(shot["main-panel"]), frame = try XCTUnwrap(shot[id], id)
-                XCTAssertEqual(frame.height, MeetSize.topBar, id)
+                XCTAssertEqual(frame.height, DSSize.topBar, id)
                 if card {
                     XCTAssertEqual(panel.maxX - (try XCTUnwrap(shot["note-sidebar-toggle"], id)).maxX, 12, "\(id) card toggle")
                 }
@@ -79,17 +79,17 @@ import XCTest
     }
 
     func testRightCardStartsAtOneHeightOnEveryPage() throws {
-        let key = MeetNoteSidebarMetrics.storageKey
+        let key = DSNoteSidebarMetrics.storageKey
         let stored = UserDefaults.standard.object(forKey: key)
         UserDefaults.standard.set(true, forKey: key)
         defer { UserDefaults.standard.set(stored, forKey: key) }
         let person = try XCTUnwrap(PeoplePreview.people.first)
         let company = try XCTUnwrap(CompaniesPreview.companies.first)
         let space = try XCTUnwrap(SpacesPreview.model().space(SpacesPreview.platform))
-        let bars: [AnyView] = [AnyView(MeetPersonTopBar(person: person)), AnyView(MeetCompanyTopBar(company: company)),
-                               AnyView(MeetSpaceTopBar(space: space)), AnyView(MeetPromiseTopBar(title: "Send the deck"))]
+        let bars: [AnyView] = [AnyView(DSPersonTopBar(person: person)), AnyView(DSCompanyTopBar(company: company)),
+                               AnyView(DSSpaceTopBar(space: space)), AnyView(DSPromiseTopBar(title: "Send the deck"))]
         let tops = try bars.map { bar in
-            try XCTUnwrap(frames(MeetNotePage(back: {}, sidebar: AnyView(Color.red.frame(height: 60)), topBar: bar) { Color.clear }
+            try XCTUnwrap(frames(DSNotePage(back: {}, sidebar: AnyView(Color.red.frame(height: 60)), topBar: bar) { Color.clear }
                 .frame(width: 1280, height: 500))["note-sidebar-panel"]).minY
         }
         XCTAssertEqual(Set(tops).count, 1, "card tops \(tops)")
@@ -98,7 +98,7 @@ import XCTest
     // 5. The sidebar edge has no grip dot in either theme.
     func testSidebarEdgeHasNoDotInEitherTheme() throws {
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
-            let controller = MeetSplitViewController(sidebar: AnyView(MeetColor.bgSidebar.color), content: AnyView(MeetColor.bgMain.color),
+            let controller = DSSplitViewController(sidebar: AnyView(DSColor.bgSidebar.color), content: AnyView(DSColor.bgMain.color),
                                                      colorScheme: appearance == .aqua ? .light : .dark)
             let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 960, height: 640),
                                   styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -112,7 +112,7 @@ import XCTest
             let rep = try XCTUnwrap(split.bitmapImageRepForCachingDisplay(in: split.bounds))
             split.cacheDisplay(in: split.bounds, to: rep)
             let scale = CGFloat(rep.pixelsWide) / split.bounds.width
-            let edge = Int(MeetLayout.sidebar * scale)
+            let edge = Int(DSLayout.sidebar * scale)
             var odd: [Int] = []
             for y in stride(from: 0, to: rep.pixelsHigh, by: 1) {
                 let left = try XCTUnwrap(rep.colorAt(x: edge - Int(8 * scale), y: y)?.usingColorSpace(.deviceRGB))
@@ -147,13 +147,13 @@ import XCTest
     func testSortChevronDoesNotMoveTheWord() throws {
         for column in PeopleListSort.allCases {
             let places = try PeopleListSort.allCases.map { sort in
-                try XCTUnwrap(frames(MeetPeopleTableHeader(sort: .constant(sort)).frame(width: 800))["people-sort-\(column.rawValue)-title"])
+                try XCTUnwrap(frames(DSPeopleTableHeader(sort: .constant(sort)).frame(width: 800))["people-sort-\(column.rawValue)-title"])
             }
             XCTAssertEqual(Set(places.map(\.minX)).count, 1, "People \(column): \(places.map(\.minX))")
         }
         for column in CompaniesListSort.allCases {
             let places = try CompaniesListSort.allCases.map { sort in
-                try XCTUnwrap(frames(MeetCompaniesTableHeader(sort: .constant(sort)).frame(width: 800))["companies-sort-\(column.rawValue)-title"])
+                try XCTUnwrap(frames(DSCompaniesTableHeader(sort: .constant(sort)).frame(width: 800))["companies-sort-\(column.rawValue)-title"])
             }
             XCTAssertEqual(Set(places.map(\.minX)).count, 1, "Companies \(column): \(places.map(\.minX))")
         }
@@ -162,8 +162,8 @@ import XCTest
     func testPromiseGroupTitleStartsOverTheRowText() throws {
         let promise = Promise(title: "Send the deck", direction: .owe, personName: "Avery Chen", createdAt: PeoplePreview.now)
         let list = try frames(VStack(alignment: .leading, spacing: 0) {
-            MeetPromiseGroupHeader(direction: .owe, count: 1)
-            MeetPromiseRow(promise: promise, counterpart: PromiseCounterpart(person: nil, name: "Avery Chen"))
+            DSPromiseGroupHeader(direction: .owe, count: 1)
+            DSPromiseRow(promise: promise, counterpart: PromiseCounterpart(person: nil, name: "Avery Chen"))
         }.frame(width: 700))
         XCTAssertEqual(try XCTUnwrap(list["promise-group-title"]).minX, try XCTUnwrap(list["promise-row-title"]).minX)
     }
@@ -172,11 +172,11 @@ import XCTest
     func testMeetingTabGroupTitleStartsOverTheStatusGlyph() throws {
         let promise = Promise(title: "Send the deck", direction: .owe, personName: "Avery Chen", createdAt: PeoplePreview.now)
         let tab = try frames(VStack(alignment: .leading, spacing: 0) {
-            MeetPromiseGroupHeader(direction: .owe, count: 1, showsChevron: false)
-            MeetPromiseRow(promise: promise, counterpart: PromiseCounterpart(person: nil, name: "Avery Chen"), showsMeeting: false, compact: true)
+            DSPromiseGroupHeader(direction: .owe, count: 1, showsChevron: false)
+            DSPromiseRow(promise: promise, counterpart: PromiseCounterpart(person: nil, name: "Avery Chen"), showsMeeting: false, compact: true)
         }.frame(width: 700))
         // The glyph is centred on its button.
-        let glyph = try XCTUnwrap(tab["promise-status-button"]).midX - MeetSize.iconSm / 2
+        let glyph = try XCTUnwrap(tab["promise-status-button"]).midX - DSSize.iconSm / 2
         XCTAssertEqual(try XCTUnwrap(tab["promise-group-title"]).minX, glyph)
     }
 
@@ -188,7 +188,7 @@ import XCTest
         let shot = try frames(SpaceColumn(spaces: spaces, space: space, openMeeting: { _ in }).frame(width: 700))
         // Meeting rows start at the group label and their highlight reaches 12 beyond it.
         let promise = try XCTUnwrap(shot["promise-row"]), label = try XCTUnwrap(shot["feed-group-label"])
-        XCTAssertEqual(promise.minX, label.minX - MeetSpace.s150)
+        XCTAssertEqual(promise.minX, label.minX - DSSpace.s150)
         XCTAssertEqual(try XCTUnwrap(shot["note-row-icon"]).minX, label.minX)
     }
 
@@ -197,31 +197,31 @@ import XCTest
         let people = Array(CompaniesPreview.quarryPeople)
         let meeting = PersonMeeting(id: UUID(), title: "Venue walkthrough", start: CompaniesPreview.now, end: CompaniesPreview.now,
                                     summary: "Picked the hall and the dates.")
-        let link = MeetParticipantLink(participants: { _ in [] }) { _ in }
-        let shot = try frames(MeetNoteRow(meeting: meeting, time: "14:00", people: people, action: {})
-            .environment(\.meetParticipantLink, link).frame(width: 700))
+        let link = DSParticipantLink(participants: { _ in [] }) { _ in }
+        let shot = try frames(DSNoteRow(meeting: meeting, time: "14:00", people: people, action: {})
+            .environment(\.dsParticipantLink, link).frame(width: 700))
         XCTAssertNotNil(shot["avatar-overflow"], "five people show three and «+2», as on Meetings")
         XCTAssertNotNil(shot["slot-avatar-0"], "the people are live buttons over the row")
 
         var opened: [UUID] = [], meetingOpened = 0
-        let live = MeetParticipantLink(participants: { _ in [] }) { opened.append($0.id) }
-        let (window, host) = MeetUITestHelpers.mount(MeetNoteRow(meeting: meeting, time: "14:00", people: [people[0]]) { meetingOpened += 1 }
-            .environment(\.meetParticipantLink, live).frame(width: 700))
+        let live = DSParticipantLink(participants: { _ in [] }) { opened.append($0.id) }
+        let (window, host) = UITestHelpers.mount(DSNoteRow(meeting: meeting, time: "14:00", people: [people[0]]) { meetingOpened += 1 }
+            .environment(\.dsParticipantLink, live).frame(width: 700))
         defer { window.close() }
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         let meetingRow: (any NSAccessibilityProtocol) -> Bool = { $0.accessibilityRole() == .button && ($0.accessibilityLabel() ?? "").contains("Venue walkthrough") }
         // Only a missing tree skips; a row without its participant button fails.
-        guard MeetUITestHelpers.accessible(host, meetingRow) != nil else {
+        guard UITestHelpers.accessible(host, meetingRow) != nil else {
             throw XCTSkip("SwiftUI accessibility tree is unavailable in headless test runs; opt in with MEET_HOST_UI_TESTS=1")
         }
-        let avatar = try XCTUnwrap(MeetUITestHelpers.accessible(host) { $0.accessibilityLabel() == people[0].displayName },
+        let avatar = try XCTUnwrap(UITestHelpers.accessible(host) { $0.accessibilityLabel() == people[0].displayName },
                                    "The meeting row is there, its participant button is not")
         XCTAssertTrue(avatar.accessibilityPerformPress())
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         XCTAssertEqual(opened, [people[0].id]); XCTAssertEqual(meetingOpened, 0)
-        let row = try XCTUnwrap(MeetUITestHelpers.accessible(host, meetingRow))
+        let row = try XCTUnwrap(UITestHelpers.accessible(host, meetingRow))
         XCTAssertTrue(row.accessibilityPerformPress())
-        await MeetUITestHelpers.settle(host)
+        await UITestHelpers.settle(host)
         XCTAssertEqual(meetingOpened, 1); XCTAssertEqual(opened, [people[0].id])
     }
 
@@ -236,8 +236,8 @@ import XCTest
     }
     private func frames<V: View>(_ view: V) throws -> [String: CGRect] {
         var result: [String: CGRect] = [:]
-        _ = try XCTUnwrap(ImageRenderer(content: view.environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        _ = try XCTUnwrap(ImageRenderer(content: view.environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { result = anchors.mapValues { proxy[$0] } }()
                     Color.clear

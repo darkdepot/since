@@ -2,22 +2,22 @@ import AppKit
 import PDFKit
 import SwiftUI
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SettingsSidebarGroupsTests: XCTestCase {
     // AC1: three groups App, Meetings, Organize in the specified order; no "Settings" heading.
     func testSettingsSidebarShowsThreeGroupsWithoutSettingsHeader() throws {
-        XCTAssertEqual(MeetSettingsGroup.allCases.map(\.rawValue), ["App", "Meetings", "Organize"])
-        XCTAssertEqual(MeetSettingsGroup.app.sections(showsRecording: true).map(\.rawValue),
+        XCTAssertEqual(DSSettingsGroup.allCases.map(\.rawValue), ["App", "Meetings", "Organize"])
+        XCTAssertEqual(DSSettingsGroup.app.sections(showsRecording: true).map(\.rawValue),
                        ["Profile", "General", "Storage"])
-        XCTAssertEqual(MeetSettingsGroup.meetings.sections(showsRecording: true).map(\.rawValue),
+        XCTAssertEqual(DSSettingsGroup.meetings.sections(showsRecording: true).map(\.rawValue),
                        ["Calendars", "Integrations", "Recording", "Summary"])
-        XCTAssertEqual(MeetSettingsGroup.organize.sections(showsRecording: true).map(\.rawValue),
+        XCTAssertEqual(DSSettingsGroup.organize.sections(showsRecording: true).map(\.rawValue),
                        ["Spaces", "Labels", "Promise statuses"])
 
-        let sidebar = MeetAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
-            .frame(width: MeetLayout.sidebar, height: MeetLayout.minimumHeight)
-        let text = try MeetUITestHelpers.renderedText(sidebar)
+        let sidebar = DSAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
+            .frame(width: DSLayout.sidebar, height: DSLayout.minimumHeight)
+        let text = try UITestHelpers.renderedText(sidebar)
         XCTAssertFalse(text.contains("Settings"), "Old 'Settings' heading must be removed: \(text)")
         let expected = [
             "Back to app",
@@ -35,35 +35,35 @@ import XCTest
 
     // AC2: every section appears exactly once; hiding Recording leaves no empty space.
     func testEverySectionBelongsToOneGroupOnceAndHiddenRecordingLeavesNoGap() throws {
-        let grouped = MeetSettingsGroup.allCases.flatMap { $0.sections(showsRecording: true) }
-        XCTAssertEqual(grouped, MeetSettingsSection.allCases)
-        XCTAssertEqual(Set(grouped).count, MeetSettingsSection.allCases.count)
-        XCTAssertEqual(MeetSettingsGroup.meetings.sections(showsRecording: false).map(\.rawValue),
+        let grouped = DSSettingsGroup.allCases.flatMap { $0.sections(showsRecording: true) }
+        XCTAssertEqual(grouped, DSSettingsSection.allCases)
+        XCTAssertEqual(Set(grouped).count, DSSettingsSection.allCases.count)
+        XCTAssertEqual(DSSettingsGroup.meetings.sections(showsRecording: false).map(\.rawValue),
                        ["Calendars", "Integrations", "Summary"])
 
-        let withRecording = try measuredFrames(showsRecording: true, height: MeetLayout.minimumHeight, scheme: .light)
-        let withoutRecording = try measuredFrames(showsRecording: false, height: MeetLayout.minimumHeight, scheme: .light)
+        let withRecording = try measuredFrames(showsRecording: true, height: DSLayout.minimumHeight, scheme: .light)
+        let withoutRecording = try measuredFrames(showsRecording: false, height: DSLayout.minimumHeight, scheme: .light)
         XCTAssertNil(withRecording["heading"])
         XCTAssertNil(withoutRecording["heading"])
         XCTAssertNil(withoutRecording["Recording"])
 
         let integrations = try XCTUnwrap(withoutRecording["Integrations"])
         let summaryWithout = try XCTUnwrap(withoutRecording["Summary"])
-        XCTAssertEqual(summaryWithout.minY, integrations.maxY + MeetLayout.sidebarItemGap, accuracy: 0.01,
+        XCTAssertEqual(summaryWithout.minY, integrations.maxY + DSLayout.sidebarItemGap, accuracy: 0.01,
                        "Summary must sit directly below Integrations when Recording is hidden")
 
         let organizeWith = try XCTUnwrap(withRecording["heading-organize"])
         let organizeWithout = try XCTUnwrap(withoutRecording["heading-organize"])
-        let rowStride = MeetSize.controlSm + MeetLayout.sidebarItemGap
+        let rowStride = DSSize.controlSm + DSLayout.sidebarItemGap
         XCTAssertEqual(organizeWith.minY - organizeWithout.minY, rowStride, accuracy: 0.01,
                        "Organize group must shift up by one row with no blank gap")
 
-        let textWithout = try MeetUITestHelpers.renderedText(
-            MeetAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: false)
-                .frame(width: MeetLayout.sidebar, height: MeetLayout.minimumHeight)
+        let textWithout = try UITestHelpers.renderedText(
+            DSAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: false)
+                .frame(width: DSLayout.sidebar, height: DSLayout.minimumHeight)
         )
         XCTAssertFalse(textWithout.contains("Recording"), "Hidden Recording must not render: \(textWithout)")
-        for section in MeetSettingsSection.allCases where section != .recording {
+        for section in DSSettingsSection.allCases where section != .recording {
             let count = textWithout.components(separatedBy: section.rawValue).count - 1
             XCTAssertEqual(count, 1, "\(section.rawValue) must appear once: \(textWithout)")
         }
@@ -71,29 +71,29 @@ import XCTest
 
     // AC3: group headers match the Spaces header style in light & dark themes; all items visible at minimum window height.
     func testGroupHeadersMatchSpacesStyleAndAllItemsFitInMinimumAndDefaultWindowsInBothThemes() throws {
-        MeetTextRendering.configure()
+        TextRendering.configure()
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(scheme) {
                 let sectionHeader = try renderBitmap(
-                    MeetSectionHeader(title: "Spaces")
-                        .frame(width: 200).background(MeetColor.bgSidebar.color)
-                        .environment(\.meetSurface, .bgSidebar),
+                    DSSectionHeader(title: "Spaces")
+                        .frame(width: 200).background(DSColor.bgSidebar.color)
+                        .environment(\.dsSurface, .bgSidebar),
                     scheme: scheme
                 )
                 let spacesReference = try renderBitmap(
                     HStack {
-                        Text("Spaces").meetText(.captionStrong).foregroundStyle(MeetColor.textSecondary.color)
+                        Text("Spaces").dsText(.captionStrong).foregroundStyle(DSColor.textSecondary.color)
                         Spacer(minLength: 0)
-                    }.padding(.horizontal, MeetSpace.s125)
-                        .frame(width: 200).background(MeetColor.bgSidebar.color)
-                        .environment(\.meetSurface, .bgSidebar),
+                    }.padding(.horizontal, DSSpace.s125)
+                        .frame(width: 200).background(DSColor.bgSidebar.color)
+                        .environment(\.dsSurface, .bgSidebar),
                     scheme: scheme
                 )
                 XCTAssertEqual(sectionHeader.tiffRepresentation, spacesReference.tiffRepresentation,
                                "Group header must match Spaces header style in \(scheme)")
             }
 
-            for height in [MeetLayout.minimumHeight, MeetLayout.windowHeight] {
+            for height in [DSLayout.minimumHeight, DSLayout.windowHeight] {
                 let frames = try measuredFrames(showsRecording: true, height: height, scheme: scheme)
                 let orderedKeys = [
                     "back",
@@ -106,7 +106,7 @@ import XCTest
                     let rect = try XCTUnwrap(frames[key], "Missing \(key) at height \(height) in \(scheme)")
                     XCTAssertGreaterThan(rect.height, 0, "\(key) must have positive height")
                     XCTAssertGreaterThanOrEqual(rect.minY, previousMaxY, "\(key) overlaps previous row at height \(height)")
-                    XCTAssertLessThanOrEqual(rect.maxY, height - MeetSize.rowGap,
+                    XCTAssertLessThanOrEqual(rect.maxY, height - DSSize.rowGap,
                                              "\(key) clipped past bottom at height \(height) in \(scheme)")
                     previousMaxY = rect.maxY
                 }
@@ -118,22 +118,22 @@ import XCTest
     func testSelectionHoverFocusAndExternalJumpsWorkAcrossGroups() async throws {
         // 1. Live selection via accessibility button press in an NSWindow across all three groups.
         let state = SettingsSidebarProbeState()
-        let (window, host) = MeetUITestHelpers.makeWindow(
+        let (window, host) = UITestHelpers.makeWindow(
             rootView: SettingsSidebarProbeView(state: state)
-                .frame(width: MeetLayout.sidebar, height: MeetLayout.minimumHeight),
-            width: MeetLayout.sidebar,
-            height: MeetLayout.minimumHeight
+                .frame(width: DSLayout.sidebar, height: DSLayout.minimumHeight),
+            width: DSLayout.sidebar,
+            height: DSLayout.minimumHeight
         )
         let prevAX = NSApp.value(forKey: "accessibilityEnhancedUserInterface")
         defer {
             NSApp.setValue(prevAX, forKey: "accessibilityEnhancedUserInterface")
-            MeetUITestHelpers.tearDownWindow(window)
+            UITestHelpers.tearDownWindow(window)
         }
         NSApp.setValue(true, forKey: "accessibilityEnhancedUserInterface")
         window.displayIfNeeded()
         host.displayIfNeeded()
-        await MeetUITestHelpers.settle(host) {
-            MeetUITestHelpers.accessibleElement(host) {
+        await UITestHelpers.settle(host) {
+            UITestHelpers.accessibleElement(host) {
                 $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app"
             } != nil
         }
@@ -141,50 +141,50 @@ import XCTest
         // Group headers must not be focusable buttons; every section + Back to app must be.
         for header in ["App", "Meetings", "Organize"] {
             XCTAssertNil(
-                MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == header },
+                UITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == header },
                 "Group header '\(header)' must not be a button"
             )
         }
-        for target: MeetSettingsSection in [.storage, .recording, .summary, .promiseStatuses, .profile] {
+        for target: DSSettingsSection in [.storage, .recording, .summary, .promiseStatuses, .profile] {
             let button = try XCTUnwrap(
-                MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == target.rawValue },
+                UITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == target.rawValue },
                 "Missing interactive button for \(target.rawValue)"
             )
             XCTAssertEqual(button.accessibilityPerformPress?(), true, "Failed to press \(target.rawValue)")
-            await MeetUITestHelpers.settle(host) { state.section == target }
+            await UITestHelpers.settle(host) { state.section == target }
             XCTAssertEqual(state.section, target, "Pressing \(target.rawValue) must select it")
         }
         let back = try XCTUnwrap(
-            MeetUITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app" }
+            UITestHelpers.accessibleElement(host) { $0.accessibilityRole?() == .button && $0.accessibilityLabel?() == "Back to app" }
         )
         XCTAssertEqual(back.accessibilityPerformPress?(), true, "Failed to press Back to app")
-        await MeetUITestHelpers.settle(host) { !state.settings }
+        await UITestHelpers.settle(host) { !state.settings }
         XCTAssertFalse(state.settings, "Pressing Back to app must exit settings")
 
         // 2. Hover, active, and keyboard focus visuals stay distinct in both themes.
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(scheme) {
                 let normal = try renderBitmap(
-                    MeetSettingsNavItem(title: "Storage", icon: MeetSettingsSection.storage.icon)
-                        .environment(\.meetPreviewState, .normal)
-                        .frame(width: 200).padding(4).background(MeetColor.bgSidebar.color),
+                    DSSettingsNavItem(title: "Storage", icon: DSSettingsSection.storage.icon)
+                        .environment(\.dsPreviewState, .normal)
+                        .frame(width: 200).padding(4).background(DSColor.bgSidebar.color),
                     scheme: scheme
                 ).tiffRepresentation
                 let hover = try renderBitmap(
-                    MeetSettingsNavItem(title: "Storage", icon: MeetSettingsSection.storage.icon)
-                        .environment(\.meetPreviewState, .hover)
-                        .frame(width: 200).padding(4).background(MeetColor.bgSidebar.color),
+                    DSSettingsNavItem(title: "Storage", icon: DSSettingsSection.storage.icon)
+                        .environment(\.dsPreviewState, .hover)
+                        .frame(width: 200).padding(4).background(DSColor.bgSidebar.color),
                     scheme: scheme
                 ).tiffRepresentation
                 let active = try renderBitmap(
-                    MeetSettingsNavItem(title: "Storage", icon: MeetSettingsSection.storage.icon, active: true)
-                        .frame(width: 200).padding(4).background(MeetColor.bgSidebar.color),
+                    DSSettingsNavItem(title: "Storage", icon: DSSettingsSection.storage.icon, active: true)
+                        .frame(width: 200).padding(4).background(DSColor.bgSidebar.color),
                     scheme: scheme
                 ).tiffRepresentation
                 let focus = try renderBitmap(
-                    MeetSettingsNavItem(title: "Storage", icon: MeetSettingsSection.storage.icon)
-                        .environment(\.meetPreviewState, .focus)
-                        .frame(width: 200).padding(4).background(MeetColor.bgSidebar.color),
+                    DSSettingsNavItem(title: "Storage", icon: DSSettingsSection.storage.icon)
+                        .environment(\.dsPreviewState, .focus)
+                        .frame(width: 200).padding(4).background(DSColor.bgSidebar.color),
                     scheme: scheme
                 ).tiffRepresentation
                 XCTAssertNotEqual(hover, normal, "Hover state must differ from normal in \(scheme)")
@@ -194,8 +194,8 @@ import XCTest
         }
 
         // 3. External jumps into settings sections (initialSettings) open the target page in the content area.
-        let model = try await MeetUITestHelpers.signedInModel()
-        for (target, expectedHeading): (MeetSettingsSection, String) in [
+        let model = try await UITestHelpers.signedInModel()
+        for (target, expectedHeading): (DSSettingsSection, String) in [
             (.storage, "Storage"),
             (.summary, "Summary"),
             (.promiseStatuses, "Promise statuses"),
@@ -213,16 +213,16 @@ import XCTest
     // Visual screenshot check (writes PNGs to $TMPDIR/s441-settings-renders when MEET_CAPTURE_SCREENSHOTS=1).
     func testSettingsWindowCapturesInLightAndDarkAtMinimumAndDefaultSizes() throws {
         for (label, width, height) in [
-            ("minimum", MeetLayout.minimumWidth, MeetLayout.minimumHeight),
-            ("default", MeetLayout.windowWidth, MeetLayout.windowHeight),
+            ("minimum", DSLayout.minimumWidth, DSLayout.minimumHeight),
+            ("default", DSLayout.windowWidth, DSLayout.windowHeight),
         ] {
-            let sidebar = MeetAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
-            let page = MeetPage(kind: .settings) { GeneralScreen(model: GeneralSettingsModel.preview()) }
+            let sidebar = DSAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: true)
+            let page = DSPage(kind: .settings) { GeneralScreen(model: GeneralSettingsModel.preview()) }
             let composed = HStack(spacing: 0) {
                 sidebar
-                MeetMainPanel { page }
+                DSMainPanel { page }
             }
-            try MeetUITestHelpers.capture(
+            try UITestHelpers.capture(
                 composed,
                 name: "settings-groups-\(label)",
                 width: width,
@@ -235,11 +235,11 @@ import XCTest
 
     private func measuredFrames(showsRecording: Bool, height: CGFloat, scheme: ColorScheme) throws -> [String: CGRect] {
         var frames: [String: CGRect] = [:]
-        let measured = MeetAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: showsRecording)
-            .environment(\.meetNativeControls, false)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .frame(width: MeetLayout.sidebar, height: height)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        let measured = DSAppSidebar(settings: .constant(true), section: .constant(.general), showsRecording: showsRecording)
+            .environment(\.dsNativeControls, false)
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .frame(width: DSLayout.sidebar, height: height)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
@@ -266,26 +266,26 @@ import XCTest
     }
 
     private func settingsContentStaticTexts(
-        model: MeetModel,
-        initialSettings: MeetSettingsSection,
+        model: AppModel,
+        initialSettings: DSSettingsSection,
         expectedHeading: String
     ) async throws -> [String] {
         var frames: [String: CGRect] = [:]
-        let view = MeetView(model: model, initialSettings: initialSettings)
-            .frame(width: MeetLayout.minimumWidth, height: MeetLayout.minimumHeight)
-            .environment(\.meetMeasureToolbarGlyphs, true)
-            .overlayPreferenceValue(MeetShellBounds.self) { anchors in
+        let view = AppView(model: model, initialSettings: initialSettings)
+            .frame(width: DSLayout.minimumWidth, height: DSLayout.minimumHeight)
+            .environment(\.dsMeasureToolbarGlyphs, true)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
                 GeometryReader { proxy in
                     let _ = { frames = anchors.mapValues { proxy[$0] } }()
                     Color.clear
                 }
             }
-        let (window, host) = MeetUITestHelpers.makeWindow(
+        let (window, host) = UITestHelpers.makeWindow(
             rootView: view,
-            width: MeetLayout.minimumWidth,
-            height: MeetLayout.minimumHeight
+            width: DSLayout.minimumWidth,
+            height: DSLayout.minimumHeight
         )
-        defer { MeetUITestHelpers.tearDownWindow(window) }
+        defer { UITestHelpers.tearDownWindow(window) }
         window.displayIfNeeded()
         host.displayIfNeeded()
 
@@ -300,7 +300,7 @@ import XCTest
             let titleScreenRect = window.convertToScreen(host.convert(titleRect, to: nil)).insetBy(dx: -4, dy: -4)
 
             var headings: [String] = []
-            _ = MeetUITestHelpers.accessibleElement(host) { item in
+            _ = UITestHelpers.accessibleElement(host) { item in
                 guard item.accessibilityRole?() == .staticText,
                       let frame = item.accessibilityFrame?(),
                       !frame.isEmpty,
@@ -317,13 +317,13 @@ import XCTest
             return headings
         }
 
-        await MeetUITestHelpers.settle(host) {
+        await UITestHelpers.settle(host) {
             collectHeadings().contains(expectedHeading)
         }
 
         let mainPanel = try XCTUnwrap(frames["main-panel"], "Missing main-panel frame")
         let titleRect = try XCTUnwrap(frames["settings-page-title"], "Missing settings-page-title frame")
-        XCTAssertGreaterThanOrEqual(mainPanel.minX, MeetLayout.sidebar, "main-panel must sit outside the sidebar")
+        XCTAssertGreaterThanOrEqual(mainPanel.minX, DSLayout.sidebar, "main-panel must sit outside the sidebar")
         XCTAssertTrue(mainPanel.contains(titleRect), "settings-page-title must sit inside main-panel")
         return collectHeadings()
     }
@@ -331,12 +331,12 @@ import XCTest
 
 @MainActor @Observable private final class SettingsSidebarProbeState {
     var settings = true
-    var section: MeetSettingsSection = .general
+    var section: DSSettingsSection = .general
 }
 
 private struct SettingsSidebarProbeView: View {
     @Bindable var state: SettingsSidebarProbeState
     var body: some View {
-        MeetAppSidebar(settings: $state.settings, section: $state.section, showsRecording: true)
+        DSAppSidebar(settings: $state.settings, section: $state.section, showsRecording: true)
     }
 }

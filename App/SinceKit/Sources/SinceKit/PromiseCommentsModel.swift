@@ -81,7 +81,7 @@ extension PromisesModel {
     /// «…» › Delete: at once, with Undo in the toast and ⌘Z; a top-level
     /// comment takes its replies and Undo brings them back with the same ids.
     public func deleteComment(_ comment: PromiseComment) {
-        var restore: MeetRestore?
+        var restore: UndoRestore?
         guard commentWrite({ restore = try storage.deleteCommentRestorably(id: comment.id) }), let restore else { return }
         undo?.record("Comment deleted", name: "Delete Comment") { [weak self] in
             guard let self, self.commentWrite({ try restore() }) else { return }

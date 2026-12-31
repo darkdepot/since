@@ -3,12 +3,12 @@ import AppKit
 import Combine
 import ServiceManagement
 
-public enum MeetAppearance: String, CaseIterable, Identifiable, Sendable {
+public enum AppAppearance: String, CaseIterable, Identifiable, Sendable {
     case system = "System", light = "Light", dark = "Dark"
     public var id: Self { self }
 }
 
-public enum MeetTimeFormat: String, CaseIterable, Identifiable, Sendable {
+public enum TimeFormat: String, CaseIterable, Identifiable, Sendable {
     case twentyFourHour = "24-hour", twelveHour = "12-hour"
     public var id: Self { self }
     func pattern(_ template: String) -> String {
@@ -24,7 +24,7 @@ public enum MeetTimeFormat: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct MeetTimeZoneOption: Identifiable {
+struct TimeZoneOption: Identifiable {
     let id: String
     let title: String
     static func options(at date: Date) -> [Self] {
@@ -39,7 +39,7 @@ struct MeetTimeZoneOption: Identifiable {
     }
 }
 /// Pure mapping, independently testable without mutating the live application.
-public func appearanceName(for value: MeetAppearance) -> NSAppearance.Name? {
+public func appearanceName(for value: AppAppearance) -> NSAppearance.Name? {
     switch value { case .system: nil; case .light: .aqua; case .dark: .darkAqua }
 }
 public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApproval, disabled }
@@ -68,8 +68,8 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
     @Published public var summaryPrompt: String {
         didSet { defaults.set(summaryPrompt, forKey: "meetSummaryPrompt") }
     }
-    @Published private(set) var timeZoneOptions = MeetTimeZoneOption.options(at: Date())
-    @Published public var timeFormat: MeetTimeFormat {
+    @Published private(set) var timeZoneOptions = TimeZoneOption.options(at: Date())
+    @Published public var timeFormat: TimeFormat {
         didSet { defaults.set(timeFormat.rawValue, forKey: "meetTimeFormat") }
     }
     /// Empty means follow this Mac. This preference never changes the data timezone.
@@ -79,7 +79,7 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
     @Published public private(set) var loginStatus: LoginItemStatus
     @Published public private(set) var loginError: String?
     @Published public private(set) var changingLogin = false
-    @Published public var appearance: MeetAppearance {
+    @Published public var appearance: AppAppearance {
         didSet {
             defaults.set(appearance.rawValue, forKey: "meetAppearance")
             applyAppearance(appearanceName(for: appearance))
@@ -125,10 +125,10 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
         summaryPrompt = (savedPrompt == nil || savedPrompt == SummaryPresentation.legacyDefaultPrompt)
             ? SummaryPresentation.defaultPrompt
             : savedPrompt!
-        timeFormat = defaults.string(forKey: "meetTimeFormat").flatMap(MeetTimeFormat.init(rawValue:)) ?? .twentyFourHour
+        timeFormat = defaults.string(forKey: "meetTimeFormat").flatMap(TimeFormat.init(rawValue:)) ?? .twentyFourHour
         let savedZone = defaults.string(forKey: "meetTimeZone") ?? ""
         timeZoneIdentifier = TimeZone(identifier: savedZone) == nil ? "" : savedZone
-        appearance = defaults.string(forKey: "meetAppearance").flatMap(MeetAppearance.init(rawValue:)) ?? .system
+        appearance = defaults.string(forKey: "meetAppearance").flatMap(AppAppearance.init(rawValue:)) ?? .system
         let savedEnabled = iCloudSyncAvailable && defaults.bool(forKey: Self.iCloudSyncEnabledKey)
         iCloudSyncEnabled = savedEnabled
         if iCloudSyncAvailable && !savedEnabled,
@@ -175,7 +175,7 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
         refreshTimeZoneOptions()
     }
     func refreshTimeZoneOptions(at date: Date = Date()) {
-        timeZoneOptions = MeetTimeZoneOption.options(at: date)
+        timeZoneOptions = TimeZoneOption.options(at: date)
     }
     public var loginIsOn: Bool { loginStatus != .disabled }
     public var timeZoneDetail: String {

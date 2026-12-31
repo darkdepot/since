@@ -1,7 +1,7 @@
 import os
-import WhisprCapture
+import SinceCapture
 import XCTest
-@testable import MeetKit
+@testable import SinceKit
 
 final class MicrophoneApplicationTests: XCTestCase {
     private typealias App = MicrophoneApplication

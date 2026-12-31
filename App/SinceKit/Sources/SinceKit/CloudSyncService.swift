@@ -1,8 +1,8 @@
 import CloudKit
 import Foundation
 import OSLog
-import WhisprCore
-import WhisprMeetings
+import SinceCore
+import SinceMeetings
 
 public enum CloudSyncTrigger: Int, Equatable, Sendable {
     case startup = 1
@@ -158,8 +158,8 @@ public actor CloudSyncService {
     public static let writerIDKey = "sync_writer_id"
     public static let schemaWatermarkKey = "sync_schema_watermark"
     public static let needsUpdateIDsKey = "sync_needs_update_ids"
-    public static let lastAccountHashKey = MeetDatabase.lastSyncAccountHashKey
-    public static let archiveAccountHashKey = MeetDatabase.archiveSyncAccountHashKey
+    public static let lastAccountHashKey = AppDatabase.lastSyncAccountHashKey
+    public static let archiveAccountHashKey = AppDatabase.archiveSyncAccountHashKey
     public static let defaultPollInterval: Duration = .seconds(300)
     /// Coalescing window for bursts of local edits on already-synced meetings (AC2).
     public static let defaultEditCoalesceSeconds: Double = 60.0
@@ -189,7 +189,7 @@ public actor CloudSyncService {
     private static let logger = Logger(subsystem: "MeetKit", category: "CloudSync")
     private static let maxConflictRetries = 3
 
-    private let database: MeetDatabase
+    private let database: AppDatabase
     private let recordingStore: @Sendable () async -> MeetingStore?
     private let expectsRecordingStore: Bool
     private let transportFactory: @Sendable () -> any CloudSyncTransport
@@ -240,7 +240,7 @@ public actor CloudSyncService {
     private var transientWaitReason: String?
 
     public init(
-        database: MeetDatabase,
+        database: AppDatabase,
         recordingStore: @escaping @Sendable () async -> MeetingStore?,
         expectsRecordingStore: Bool = true,
         transportFactory: @escaping @Sendable () -> any CloudSyncTransport,
@@ -287,7 +287,7 @@ public actor CloudSyncService {
 
     public static func live(
         containerIdentifier: String,
-        database: MeetDatabase,
+        database: AppDatabase,
         recordingStore: @escaping @Sendable () async -> MeetingStore?,
         onStatusChange: @escaping @Sendable (CloudSyncStatus) -> Void = { _ in },
         onMeetingImported: @escaping @Sendable (UUID) -> Void = { _ in }
@@ -498,7 +498,7 @@ public actor CloudSyncService {
         }
         if let active = activeAccount(),
            existing.accountHash != active,
-           existing.accountHash != MeetDatabase.pendingSyncAccountHash {
+           existing.accountHash != AppDatabase.pendingSyncAccountHash {
             return
         }
         if existing.stage == .synced {
@@ -1753,7 +1753,7 @@ public actor CloudSyncService {
     private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
         guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
         guard let dirtyPeople = try? await database.pendingDirtyPeople(), !dirtyPeople.isEmpty else { return }
-        guard let recordingPeople = try? await database.writer.read({ try MeetDatabase.recordingPeople($0) }) else { return }
+        guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
 
         for entry in dirtyPeople {
             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
@@ -1773,8 +1773,8 @@ public actor CloudSyncService {
                       sync.stage != .needsUpdate,
                       !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
                 if let revision = try? await database.writer.read({ db -> Int64? in
-                    guard try !MeetDatabase.editLocked(noteID, in: db) else { return nil }
-                    return try MeetDatabase.recordingRevision(recordingID, in: db)
+                    guard try !AppDatabase.editLocked(noteID, in: db) else { return nil }
+                    return try AppDatabase.recordingRevision(recordingID, in: db)
                 }),
                    let run = try? await store.analysisRun(for: recordingID),
                    run.status == .complete,
@@ -2136,7 +2136,7 @@ public actor CloudSyncService {
                         deletedAt: nil,
                         lastAccepted: current.lastAccepted,
                         sortTime: current.sortTime,
-                        updatedAt: MeetDatabase.timestamp(now()),
+                        updatedAt: AppDatabase.timestamp(now()),
                         audioRefs: current.audioRefs,
                         archive: current.archive
                     )
@@ -2176,7 +2176,7 @@ public actor CloudSyncService {
                     deletedAt: nil,
                     lastAccepted: current.lastAccepted,
                     sortTime: current.sortTime,
-                    updatedAt: MeetDatabase.timestamp(now()),
+                    updatedAt: AppDatabase.timestamp(now()),
                     audioRefs: currentServerAudioRefs,
                     archive: current.archive,
                     dirtySeq: current.dirtySeq,
@@ -2292,7 +2292,7 @@ public actor CloudSyncService {
                     deletedAt: nil,
                     lastAccepted: uploadedAccepted,
                     sortTime: current.sortTime,
-                    updatedAt: MeetDatabase.timestamp(now()),
+                    updatedAt: AppDatabase.timestamp(now()),
                     audioRefs: package.metadata.audio,
                     archive: current.archive
                 )
@@ -2643,7 +2643,7 @@ public actor CloudSyncService {
                             deletedAt: serverMeta.deletedAt,
                             lastAccepted: current.lastAccepted,
                             sortTime: current.sortTime,
-                            updatedAt: MeetDatabase.timestamp(now()),
+                            updatedAt: AppDatabase.timestamp(now()),
                             audioRefs: serverMeta.audio,
                             archive: current.archive,
                             dirtySeq: current.dirtySeq,
@@ -2715,7 +2715,7 @@ public actor CloudSyncService {
                             deletedAt: nil,
                             lastAccepted: adoptedAccepted,
                             sortTime: current.sortTime,
-                            updatedAt: MeetDatabase.timestamp(now()),
+                            updatedAt: AppDatabase.timestamp(now()),
                             audioRefs: serverMeta.audio,
                             archive: current.archive
                         )
@@ -2765,7 +2765,7 @@ public actor CloudSyncService {
                         deletedAt: serverMeta.deletedAt,
                         lastAccepted: current.lastAccepted,
                         sortTime: current.sortTime,
-                        updatedAt: MeetDatabase.timestamp(now()),
+                        updatedAt: AppDatabase.timestamp(now()),
                         audioRefs: serverMeta.audio,
                         archive: current.archive
                     )
@@ -2849,7 +2849,7 @@ public actor CloudSyncService {
                     deletedAt: deletedAt,
                     lastAccepted: initial.lastAccepted,
                     sortTime: initial.sortTime,
-                    updatedAt: MeetDatabase.timestamp(now()),
+                    updatedAt: AppDatabase.timestamp(now()),
                     audioRefs: audioRefs,
                     archive: false
                 )
@@ -2881,7 +2881,7 @@ public actor CloudSyncService {
                             deletedAt: existingDel,
                             lastAccepted: initial.lastAccepted,
                             sortTime: initial.sortTime,
-                            updatedAt: MeetDatabase.timestamp(now()),
+                            updatedAt: AppDatabase.timestamp(now()),
                             audioRefs: serverMeta.audio,
                             archive: false
                         )
@@ -3083,7 +3083,7 @@ public actor CloudSyncService {
             deletedAt: metadata.deletedAt,
             lastAccepted: existing?.lastAccepted,
             sortTime: sortTime,
-            updatedAt: MeetDatabase.timestamp(now()),
+            updatedAt: AppDatabase.timestamp(now()),
             audioRefs: metadata.audio,
             archive: existing?.archive ?? true
         )

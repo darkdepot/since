@@ -1,10 +1,10 @@
 import SwiftUI
 
 /// App-level commands remain available while the native Notes editor has focus.
-public struct MeetWindowCommands: Commands {
-    @Bindable private var model: MeetModel
+public struct WindowCommands: Commands {
+    @Bindable private var model: AppModel
     @Environment(\.openWindow) private var openWindow
-    public init(model: MeetModel) { self.model = model }
+    public init(model: AppModel) { self.model = model }
     public var body: some Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {

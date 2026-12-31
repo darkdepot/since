@@ -2,16 +2,16 @@ import AppKit
 import Carbon
 import SwiftUI
 
-enum MeetGlassMenuMetrics {
+enum DSGlassMenuMetrics {
     static let noteWidth: CGFloat = 260
 }
 
 /// Shared by note actions and link actions. No checkmark column is reserved.
-struct MeetGlassMenuItem: Identifiable {
+struct DSGlassMenuItem: Identifiable {
     let id: String
     let title: String
-    let icon: MeetIcon
-    var iconColor: MeetColor = .textSecondary
+    let icon: DSIcon
+    var iconColor: DSColor = .textSecondary
     var shortcut: String? = nil
     var key: KeyEquivalent? = nil
     var modifiers: SwiftUI.EventModifiers = .command
@@ -30,8 +30,8 @@ struct MeetGlassMenuItem: Identifiable {
     func perform() { if enabled { action() } }
 }
 
-enum MeetGlassMenuNavigation {
-    static func next(from current: Int?, direction: Int, items: [MeetGlassMenuItem]) -> Int? {
+enum DSGlassMenuNavigation {
+    static func next(from current: Int?, direction: Int, items: [DSGlassMenuItem]) -> Int? {
         guard !items.isEmpty else { return nil }
         var index = current ?? (direction > 0 ? -1 : 0)
         for _ in items.indices {
@@ -42,8 +42,8 @@ enum MeetGlassMenuNavigation {
     }
 }
 
-@MainActor final class MeetGlassMenuController: ObservableObject, MeetPopoverKeyHandler {
-    var items: [MeetGlassMenuItem] = []
+@MainActor final class DSGlassMenuController: ObservableObject, DSPopoverKeyHandler {
+    var items: [DSGlassMenuItem] = []
     var dismiss: () -> Void = {}
     @Published var highlighted: Int? = nil
 
@@ -97,7 +97,7 @@ enum MeetGlassMenuNavigation {
         guard event.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty else { return false }
         switch event.keyCode {
         case 125, 126:
-            highlighted = MeetGlassMenuNavigation.next(from: highlighted, direction: event.keyCode == 125 ? 1 : -1, items: items)
+            highlighted = DSGlassMenuNavigation.next(from: highlighted, direction: event.keyCode == 125 ? 1 : -1, items: items)
             return true
         case 36, 76, 49:
             return highlighted.map { activate(at: $0) } ?? false
@@ -109,22 +109,22 @@ enum MeetGlassMenuNavigation {
     }
 }
 
-struct MeetGlassMenu: View {
+struct DSGlassMenu: View {
     var width: CGFloat
-    let items: [MeetGlassMenuItem]
+    let items: [DSGlassMenuItem]
     var label = "Actions"
     var dismiss: () -> Void
-    @StateObject private var controller = MeetGlassMenuController()
+    @StateObject private var controller = DSGlassMenuController()
 
     var body: some View {
         VStack(spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 if item.separated && index > 0 {
-                    Rectangle().fill(MeetColor.borderSubtle.color).frame(height: MeetBorder.hairline)
-                        .padding(.horizontal, MeetSpace.s075).padding(.vertical, MeetSpace.s075)
+                    Rectangle().fill(DSColor.borderSubtle.color).frame(height: DSBorder.hairline)
+                        .padding(.horizontal, DSSpace.s075).padding(.vertical, DSSpace.s075)
                         .accessibilityHidden(true)
                 }
-                MeetGlassMenuRow(item: item, highlighted: controller.highlighted == index) {
+                DSGlassMenuRow(item: item, highlighted: controller.highlighted == index) {
                     _ = controller.activate(at: index)
                 }.onHover { inside in
                     if inside && item.enabled { controller.highlighted = index }
@@ -132,15 +132,15 @@ struct MeetGlassMenu: View {
                 }
             }
         }
-        .padding(MeetSpace.s075).frame(width: width)
-        .background(MeetColor.glassSheet.color, in: RoundedRectangle(cornerRadius: MeetRadius.popover))
-        .clipShape(RoundedRectangle(cornerRadius: MeetRadius.popover))
-        .overlay(RoundedRectangle(cornerRadius: MeetRadius.popover)
-            .strokeBorder(MeetColor.borderTertiary.color, lineWidth: MeetBorder.hairline))
+        .padding(DSSpace.s075).frame(width: width)
+        .background(DSColor.glassSheet.color, in: RoundedRectangle(cornerRadius: DSRadius.popover))
+        .clipShape(RoundedRectangle(cornerRadius: DSRadius.popover))
+        .overlay(RoundedRectangle(cornerRadius: DSRadius.popover)
+            .strokeBorder(DSColor.borderTertiary.color, lineWidth: DSBorder.hairline))
         .compositingGroup()
-        .shadow(color: MeetColor.shadowPopover.color, radius: MeetLayout.shadowRadius, y: MeetLayout.shadowY)
-        .environment(\.meetSurface, .glassSheet)
-        .background(MeetPopoverKeyBridge(handler: controller, onUpdate: {
+        .shadow(color: DSColor.shadowPopover.color, radius: DSLayout.shadowRadius, y: DSLayout.shadowY)
+        .environment(\.dsSurface, .glassSheet)
+        .background(DSPopoverKeyBridge(handler: controller, onUpdate: {
             controller.items = items
             controller.dismiss = dismiss
         }).allowsHitTesting(false))
@@ -148,33 +148,33 @@ struct MeetGlassMenu: View {
     }
 }
 
-struct MeetGlassMenuRow: View {
-    let item: MeetGlassMenuItem
+struct DSGlassMenuRow: View {
+    let item: DSGlassMenuItem
     var highlighted = false
     let action: () -> Void
     @State private var hover = false
-    @Environment(\.meetPreviewState) private var preview
+    @Environment(\.dsPreviewState) private var preview
     var body: some View {
         Button(action: action) {
-            HStack(spacing: MeetSpace.s125) {
+            HStack(spacing: DSSpace.s125) {
                 Group {
-                    if let lucide = item.lucide { MeetLucideIcon(name: lucide, size: MeetSize.iconSm) }
-                    else { MeetIconView(icon: item.icon, size: MeetSize.iconSm) }
+                    if let lucide = item.lucide { DSLucideIcon(name: lucide, size: DSSize.iconSm) }
+                    else { DSIconView(icon: item.icon, size: DSSize.iconSm) }
                 }.foregroundStyle(item.iconColor.color)
-                Text(item.title).meetText(.footnote).foregroundStyle(MeetColor.textPrimary.color)
-                Spacer(minLength: MeetSpace.s125)
+                Text(item.title).dsText(.footnote).foregroundStyle(DSColor.textPrimary.color)
+                Spacer(minLength: DSSpace.s125)
                 if let shortcut = item.shortcut {
-                    Text(shortcut).meetText(.caption).foregroundStyle((item.enabled ? MeetColor.textTertiary : .textDisabled).color)
+                    Text(shortcut).dsText(.caption).foregroundStyle((item.enabled ? DSColor.textTertiary : .textDisabled).color)
                 }
                 if item.submenu {
-                    MeetLucideIcon(name: "chevron-right", size: MeetSize.iconSm).foregroundStyle(MeetColor.textTertiary.color)
+                    DSLucideIcon(name: "chevron-right", size: DSSize.iconSm).foregroundStyle(DSColor.textTertiary.color)
                 }
-            }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlMd)
-                .background((item.selected ? MeetColor.accentTint : item.enabled && (highlighted || hover || preview == .hover) ? .bgActive : .glassSheet).color,
-                            in: RoundedRectangle(cornerRadius: MeetRadius.card))
-                .contentShape(RoundedRectangle(cornerRadius: MeetRadius.card))
-                .opacity(item.enabled ? 1 : MeetMotion.disabledOpacity)
-        }.buttonStyle(.plain).disabled(!item.enabled).meetHover($hover)
+            }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlMd)
+                .background((item.selected ? DSColor.accentTint : item.enabled && (highlighted || hover || preview == .hover) ? .bgActive : .glassSheet).color,
+                            in: RoundedRectangle(cornerRadius: DSRadius.card))
+                .contentShape(RoundedRectangle(cornerRadius: DSRadius.card))
+                .opacity(item.enabled ? 1 : DSMotion.disabledOpacity)
+        }.buttonStyle(.plain).disabled(!item.enabled).dsHover($hover)
             .accessibilityLabel(item.title).accessibilityValue(item.shortcut ?? "")
             .accessibilityHint(item.enabled ? "" : item.reason ?? "")
             .accessibilityAddTraits(item.selected ? .isSelected : [])
@@ -184,11 +184,11 @@ struct MeetGlassMenuRow: View {
 }
 
 extension View {
-    func meetGlassMenu(isPresented: Binding<Bool>, width: CGFloat, items: [MeetGlassMenuItem],
+    func dsGlassMenu(isPresented: Binding<Bool>, width: CGFloat, items: [DSGlassMenuItem],
                        label: String = "Actions", alignment: HorizontalAlignment = .trailing,
-                       gap: CGFloat = MeetSpace.s050, dismissalTrigger: NSView? = nil) -> some View {
-        meetPopover(isPresented: isPresented, alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger) {
-            MeetGlassMenu(width: width, items: items, label: label, dismiss: { isPresented.wrappedValue = false })
+                       gap: CGFloat = DSSpace.s050, dismissalTrigger: NSView? = nil) -> some View {
+        dsPopover(isPresented: isPresented, alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger) {
+            DSGlassMenu(width: width, items: items, label: label, dismiss: { isPresented.wrappedValue = false })
         }
     }
 }

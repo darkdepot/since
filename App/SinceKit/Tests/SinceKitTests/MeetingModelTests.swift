@@ -1,20 +1,20 @@
 import XCTest
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class MeetingModelTests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
-    func setup(_ db: MeetDatabase, _ source: MeetingTestSource, plaud: ImportSource? = nil, clock: FakeCalendarClock? = nil) -> (MeetModel, CalendarModel) {
+    func setup(_ db: AppDatabase, _ source: MeetingTestSource, plaud: ImportSource? = nil, clock: FakeCalendarClock? = nil) -> (AppModel, CalendarModel) {
         let clock = clock ?? FakeCalendarClock(now)
         let defaults = UserDefaults(suiteName: "test-meeting-model-" + UUID().uuidString)!
         let preferences = MemoryFeedPreferences(now.addingTimeInterval(-90 * 86_400))
         preferences.automaticSync = false
-        let model = MeetModel(source: plaud ?? ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
+        let model = AppModel(source: plaud ?? ImportSource([[]]), database: db, preferences: preferences, timeZone: .gmt, now: { clock.now })
         let calendars = CalendarModel(source: source, preferences: CalendarPreferences(defaults: defaults), clock: clock)
         model.configureMeetings(calendars)
         return (model,calendars)
     }
-    func save(_ db: MeetDatabase, _ id: String, _ date: Date) throws -> MeetNote {
+    func save(_ db: AppDatabase, _ id: String, _ date: Date) throws -> NoteRecord {
         try XCTUnwrap(db.save(recording: PlaudRecording(id:id,name:id,start:date,duration:1200),transcript:"Body for " + id))
     }
     func eventually(timeout: Duration = .seconds(5), _ condition: @escaping @MainActor () -> Bool) async {
@@ -26,7 +26,7 @@ import Combine
         XCTAssertTrue(condition())
     }
     func testEmptyAndRecordingUUIDRoutesFollowObservationAndAttachOpensRecording() async throws {
-        let db = try MeetDatabase(url:nil)
+        let db = try AppDatabase(url:nil)
         let event = meetingEvent("Meeting title",now.addingTimeInterval(-7200))
         let other = meetingEvent("Other meeting",now.addingTimeInterval(-14400))
         let source = MeetingTestSource([event,other]);let (model,_) = setup(db,source)
@@ -35,7 +35,7 @@ import Combine
         model.configureMeetings(calendars)
         await model.reconcileMeetings(startup:true)
         await eventually { model.feedItems.count == 2 }
-        let emptyID = MeetMeeting(event:event).id
+        let emptyID = CalendarMeeting(event:event).id
         model.selectedID = emptyID
         XCTAssertEqual(model.selectedNote?.id,emptyID);XCTAssertEqual(model.selectedTranscript,.noRecording)
         let nav = SidebarCoordinator(route:.home){true};nav.navigate(to:.note(emptyID.uuidString));XCTAssertEqual(nav.route,.note(emptyID.uuidString))
@@ -47,16 +47,16 @@ import Combine
         await model.attachRecording(note.id)
         await eventually { model.selectedNote?.meeting?.id == emptyID && model.selectedTranscript == .ready("Body for Recording title") }
         XCTAssertEqual(model.selectedID,note.id); XCTAssertFalse(model.feedItems.contains { $0.id == emptyID })
-        XCTAssertTrue(model.feedItems.contains { $0.id == MeetMeeting(event:other).id && $0.isEmpty })
+        XCTAssertTrue(model.feedItems.contains { $0.id == CalendarMeeting(event:other).id && $0.isEmpty })
         XCTAssertEqual(model.noteCount,1)
         try await db.delete(note)
         await eventually { model.selectedID == nil && model.feedItems.count == 2 }
     }
     func testCalendarDisableHidesOpenEmptyAndRestoresSameUUIDWhileManualRecordingStays() async throws {
-        let db=try MeetDatabase(url:nil);let event=meetingEvent("Empty",now.addingTimeInterval(-7200))
+        let db=try AppDatabase(url:nil);let event=meetingEvent("Empty",now.addingTimeInterval(-7200))
         let source=MeetingTestSource([event]);let(model,calendars)=setup(db,source)
         await model.reconcileMeetings();await eventually{model.feedItems.count==1}
-        let id=MeetMeeting(event:event).id;model.selectedID=id
+        let id=CalendarMeeting(event:event).id;model.selectedID=id
         await calendars.setEnabled(false,id:"a")
         // A stored card stays open outside the feed (search opens disabled-calendar meetings).
         XCTAssertEqual(model.selectedID,id);XCTAssertTrue(model.feedItems.isEmpty);XCTAssertEqual(try db.meetingSnapshot().meetings.count,1)
@@ -67,7 +67,7 @@ import Combine
         XCTAssertEqual(model.selectedID,n.id);XCTAssertEqual(try db.meetingSnapshot().links.first?.link,.manual)
     }
     func testClockSignalFinishesMovedMeetingRegroupsZoneAndProjectionWithoutDatabaseWrite() async throws {
-        let db=try MeetDatabase(url:nil);let clock=FakeCalendarClock(calendarDate("2026-11-10T00:30:00Z"))
+        let db=try AppDatabase(url:nil);let clock=FakeCalendarClock(calendarDate("2026-11-10T00:30:00Z"))
         let event=meetingEvent("Ongoing",calendarDate("2026-11-10T00:00:00Z"))
         let n=try save(db,"seed",event.start);try await db.link(noteID:n.id,to:event);try await db.delete(n)
         let source=MeetingTestSource([event]);let(model,calendars)=setup(db,source,clock:clock)
@@ -84,7 +84,7 @@ import Combine
         run.cancel();await run.value
     }
     func testMeetingPickerUsesSourceDayProximitySearchAndSignalsThenWritesManual() async throws {
-        let db=try MeetDatabase(url:nil);let date=now.addingTimeInterval(-7200)
+        let db=try AppDatabase(url:nil);let date=now.addingTimeInterval(-7200)
         let n=try save(db,"AE2",date.addingTimeInterval(-2280))
         let daily=meetingEvent("Утренняя планёрка",date),near=meetingEvent("Near",date.addingTimeInterval(-1800))
         let outside=meetingEvent("Outside",date.addingTimeInterval(-3 * 86_400))
@@ -108,10 +108,10 @@ import Combine
         run.cancel();await run.value
     }
     func testAttachPickerUpdatesAfterDatabaseImportAndFiltersNearbyDaysAndTitle() async throws {
-        let db=try MeetDatabase(url:nil);let event=meetingEvent("Empty",now.addingTimeInterval(-7200))
+        let db=try AppDatabase(url:nil);let event=meetingEvent("Empty",now.addingTimeInterval(-7200))
         let source=MeetingTestSource([event]);let(model,calendars)=setup(db,source)
         await model.reconcileMeetings();await eventually{model.feedItems.count==1}
-        model.selectedID=MeetMeeting(event:event).id;model.openRecordingPicker()
+        model.selectedID=CalendarMeeting(event:event).id;model.openRecordingPicker()
         XCTAssertTrue(model.recordingOptions.isEmpty)
         let close=try save(db,"Close title",event.start.addingTimeInterval(600))
         let far=try save(db,"Yesterday",event.start.addingTimeInterval(-86_400))
@@ -122,7 +122,7 @@ import Combine
         withExtendedLifetime(calendars){}
     }
     func testCalendarStartupAndPostFailedPlaudSyncStillReconcileWithAutomaticSyncOff() async throws {
-        let db=try MeetDatabase(url:nil);let event=meetingEvent("Before",now.addingTimeInterval(-7200))
+        let db=try AppDatabase(url:nil);let event=meetingEvent("Before",now.addingTimeInterval(-7200))
         let source=MeetingTestSource([event]);let plaud=ImportSource([[]]);await plaud.setFailure(.network)
         let(model,calendars)=setup(db,source,plaud:plaud)
         await model.start();await eventually{model.feedItems.first?.title=="Before"}
@@ -132,7 +132,7 @@ import Combine
         XCTAssertNotNil(model.syncError)
     }
     func testImportedOldRecordingIsLinkedThroughNormalImporterAndManualSurvivesResync() async throws {
-        let db=try MeetDatabase(url:nil);let date=now.addingTimeInterval(-120 * 86_400)
+        let db=try AppDatabase(url:nil);let date=now.addingTimeInterval(-120 * 86_400)
         let record=try PlaudRecording(id:"history",name:"Plaud title",start:date.addingTimeInterval(1260),duration:1200)
         let event=meetingEvent("Calendar title",date)
         let source=MeetingTestSource([event]);let plaud=ImportSource([[record]])
@@ -140,11 +140,11 @@ import Combine
         let(model,calendars)=setup(db,source,plaud:plaud)
         await model.performImport(from:date,through:date)
         await eventually{model.feedItems.first?.title=="Calendar title"}
-        let id=MeetDatabase.noteID(for:record.id);XCTAssertEqual(try db.meetingSnapshot().links.first?.link,.auto)
+        let id=AppDatabase.noteID(for:record.id);XCTAssertEqual(try db.meetingSnapshot().links.first?.link,.auto)
         let manual=meetingEvent("Manual",date.addingTimeInterval(7200));try await db.link(noteID:id,to:manual)
         await model.performImport(from:date,through:date)
         XCTAssertEqual(try db.meetingSnapshot().links.first?.link,.manual)
-        XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,MeetMeeting(event:manual).id)
+        XCTAssertEqual(try db.meetingSnapshot().links.first?.meetingID,CalendarMeeting(event:manual).id)
         XCTAssertEqual(try db.notes().first?.title,"Plaud title")
         withExtendedLifetime(calendars){}
     }

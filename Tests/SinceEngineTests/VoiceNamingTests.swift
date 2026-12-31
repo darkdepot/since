@@ -2,9 +2,9 @@ import Foundation
 import GRDB
 import os
 import Testing
-@testable import WhisprAnalysis
-import WhisprCore
-@testable import WhisprMeetings
+@testable import SinceAnalysis
+import SinceCore
+@testable import SinceMeetings
 
 private let sec: Int64 = 1_000_000
 private let voiceLevels: [Int16] = [2_000, 6_000, 10_000, 14_000]
@@ -300,24 +300,24 @@ private func processMeeting(
     // 1) Trim after + undo trim (rejection) preserves voiceNames.
     let rejectTrimOp = UUID()
     _ = try await store.trimRecording(m2, .after, at: 35 * sec, operation: rejectTrimOp)
-    try await store.finishSplit(rejectTrimOp, meetCommitted: false)
+    try await store.finishSplit(rejectTrimOp, appCommitted: false)
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
 
     // 2) Committed trim after + restore preserves voiceNames.
     let trimOp = UUID()
     let trimmed = try await store.trimRecording(m2, .after, at: 35 * sec, operation: trimOp)
-    try await store.finishSplit(trimOp, meetCommitted: true)
+    try await store.finishSplit(trimOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
 
     let restoreOp = UUID()
     _ = try await store.restorePiece(trimmed.meetingID, to: m2, operation: restoreOp)
-    try await store.finishSplit(restoreOp, meetCommitted: true)
+    try await store.finishSplit(restoreOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
 
     // 3) Committed split copies voiceNames to both halves; undo split (merge) keeps them on m2.
     let splitOp = UUID(), secondID = UUID()
     let split = try await store.splitRecording(m2, at: 25 * sec, into: secondID, operation: splitOp)
-    try await store.finishSplit(splitOp, meetCommitted: true)
+    try await store.finishSplit(splitOp, appCommitted: true)
     let secondKey = try await store.analysisRun(for: secondID).key
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
     #expect(try await store.review(secondKey).voiceNames == [1: "aglaya-id"])
@@ -325,14 +325,14 @@ private func processMeeting(
     // Rejected merge keeps both halves' voiceNames intact.
     let rejectMergeOp = UUID()
     _ = try await store.mergeRecording(m2, secondID, people: split.people, operation: rejectMergeOp)
-    try await store.finishSplit(rejectMergeOp, meetCommitted: false)
+    try await store.finishSplit(rejectMergeOp, appCommitted: false)
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
     #expect(try await store.review(secondKey).voiceNames == [1: "aglaya-id"])
 
     // Committed merge keeps voiceNames on m2 and erases secondID's rows.
     let mergeOp = UUID()
     _ = try await store.mergeRecording(m2, secondID, people: split.people, operation: mergeOp)
-    try await store.finishSplit(mergeOp, meetCommitted: true)
+    try await store.finishSplit(mergeOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames == [1: "aglaya-id"])
 
     // 4) Delete Meeting 1 so "aglaya-id" has ZERO rows in `people`, only a row in `voiceNames` for Meeting 2.
@@ -562,23 +562,23 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
     // 1) Trim after + rejected trim + committed trim + restore preserve rejection.
     let rejectTrimOp = UUID()
     _ = try await store.trimRecording(m2, .after, at: 33 * sec, operation: rejectTrimOp)
-    try await store.finishSplit(rejectTrimOp, meetCommitted: false)
+    try await store.finishSplit(rejectTrimOp, appCommitted: false)
     #expect(try await store.review(key2).voiceNames.isEmpty)
 
     let trimOp = UUID()
     let trimmed = try await store.trimRecording(m2, .after, at: 33 * sec, operation: trimOp)
-    try await store.finishSplit(trimOp, meetCommitted: true)
+    try await store.finishSplit(trimOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames.isEmpty)
 
     let restoreOp = UUID()
     _ = try await store.restorePiece(trimmed.meetingID, to: m2, operation: restoreOp)
-    try await store.finishSplit(restoreOp, meetCommitted: true)
+    try await store.finishSplit(restoreOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames.isEmpty)
 
     // 2) Split copies rejection to both halves; rejected merge and committed merge preserve it.
     let splitOp = UUID(), secondID = UUID()
     let split = try await store.splitRecording(m2, at: 25 * sec, into: secondID, operation: splitOp)
-    try await store.finishSplit(splitOp, meetCommitted: true)
+    try await store.finishSplit(splitOp, appCommitted: true)
     let secondKey = try await store.analysisRun(for: secondID).key
     #expect(try await store.review(key2).voiceNames.isEmpty)
     #expect(try await store.review(secondKey).voiceNames.isEmpty)
@@ -586,13 +586,13 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
 
     let rejectMergeOp = UUID()
     _ = try await store.mergeRecording(m2, secondID, people: split.people, operation: rejectMergeOp)
-    try await store.finishSplit(rejectMergeOp, meetCommitted: false)
+    try await store.finishSplit(rejectMergeOp, appCommitted: false)
     #expect(try await store.review(key2).voiceNames.isEmpty)
     #expect(try await store.review(secondKey).voiceNames.isEmpty)
 
     let mergeOp = UUID()
     _ = try await store.mergeRecording(m2, secondID, people: split.people, operation: mergeOp)
-    try await store.finishSplit(mergeOp, meetCommitted: true)
+    try await store.finishSplit(mergeOp, appCommitted: true)
     #expect(try await store.review(key2).voiceNames.isEmpty)
 
     // 3) Reprocessing transfers the rejection to the new published run.
@@ -882,7 +882,7 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
     // Split into first (0..25s) and second (25..60s).
     let splitOp = UUID(), secondID = UUID()
     let split = try await store.splitRecording(m2, at: 25 * sec, into: secondID, operation: splitOp)
-    try await store.finishSplit(splitOp, meetCommitted: true)
+    try await store.finishSplit(splitOp, appCommitted: true)
     let secondKey = try await store.analysisRun(for: secondID).key
 
     // In the second part: 1) reject Voice 1, 2) sign Voice 2 to Boris, 3) sign Voice 1 to Anna, 4) line-sign Clara.
@@ -894,7 +894,7 @@ private func assertNoBytes(_ needle: Data, in root: URL) throws {
     // Undo split (merge second back into first).
     let mergeOp = UUID()
     _ = try await store.mergeRecording(m2, secondID, people: split.people, operation: mergeOp)
-    try await store.finishSplit(mergeOp, meetCommitted: true)
+    try await store.finishSplit(mergeOp, appCommitted: true)
 
     let merged = try await store.review(key2)
     #expect(merged.groupNames[1]?.externalID == "aglaya-id")
@@ -960,7 +960,7 @@ func rejectionForVoiceOnlyInTrimmedPieceSurvivesReprocessingAndRestore(reusesCut
     // Trim the end so Voice 2 exists only inside the cut piece.
     let trimOp = UUID()
     let trimmed = try await store.trimRecording(m2, .after, at: 21 * sec, operation: trimOp)
-    try await store.finishSplit(trimOp, meetCommitted: true)
+    try await store.finishSplit(trimOp, appCommitted: true)
 
     // Reprocess the trimmed meeting (either keeping active speaker 1 or reusing speaker 2).
     let trial = try await store.createTrial(for: m2, mode: .offline)
@@ -982,7 +982,7 @@ func rejectionForVoiceOnlyInTrimmedPieceSurvivesReprocessingAndRestore(reusesCut
     // Restore the trimmed piece: the rejection on the restored voice must still be in effect.
     let restoreOp = UUID()
     _ = try await store.restorePiece(trimmed.meetingID, to: m2, operation: restoreOp)
-    try await store.finishSplit(restoreOp, meetCommitted: true)
+    try await store.finishSplit(restoreOp, appCommitted: true)
 
     try await trialQueue.syncVoiceFingerprints()
     #expect(try await store.review(trial).voiceNames.isEmpty)

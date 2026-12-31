@@ -1,12 +1,12 @@
 import XCTest
 import GRDB
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class AgentReadProjectionTests: XCTestCase {
     private let now = calendarDate("2026-11-11T12:00:00Z")
 
     func testUpcomingReadsOnlyReturnedCardTextAndKeepsMainActorResponsiveDuringRead() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let linked = meetingEvent("projection-linked", now.addingTimeInterval(3600))
         let calendarOnly = meetingEvent("projection-calendar", now.addingTimeInterval(7200))
         let absent = meetingEvent("projection-absent", now.addingTimeInterval(10800))
@@ -15,7 +15,7 @@ import GRDB
         let expected = try await db.setSummary(id: note.id, markdown: "Linked summary")
         try await db.writer.write { database in
             try Self.addUnrelatedSummaries(database, count: 2000)
-            let meeting = MeetMeeting(event: calendarOnly)
+            let meeting = CalendarMeeting(event: calendarOnly)
             try database.execute(sql: "INSERT INTO meetings(id,calendarItemExternalID,calendarID,title,start,end) VALUES (?,?,?,?,?,?)", arguments: [meeting.id.uuidString, meeting.calendarItemExternalID, meeting.calendarID, meeting.title, meeting.start, meeting.end])
             try database.execute(sql: "INSERT INTO noteSummaries VALUES (?, 'Calendar summary', '2026-11-11T10:00:00Z')", arguments: [meeting.id.uuidString])
         }
@@ -57,7 +57,7 @@ import GRDB
     }
 
     func testHelperListSummaryFlagsReadOnlyPageIDsWithoutLoadingBodies() async throws {
-        let db = try MeetDatabase(url: nil)
+        let db = try AppDatabase(url: nil)
         let first = try XCTUnwrap(db.save(recording: PlaudRecording(id: "visible-first", name: "Visible first", start: now.addingTimeInterval(-3600), duration: 60), transcript: "First"))
         let second = try XCTUnwrap(db.save(recording: PlaudRecording(id: "visible-second", name: "Visible second", start: now.addingTimeInterval(-7200), duration: 60), transcript: "Second"))
         _ = try await db.setSummary(id: first.id, markdown: "Body must not be loaded by list")
@@ -66,7 +66,7 @@ import GRDB
         try await db.writer.write { database in
             database.trace { if case .statement(let statement) = $0 { probe.record(statement.sql, expanded: statement.expandedSQL) } }
         }
-        let server = MeetMCPServer(database: db, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)
         let response = try server.call("list_meetings", ["query": "visible", "limit": 2])
         let rows = try XCTUnwrap(response["meetings"] as? [[String: Any]])
         XCTAssertEqual(rows.compactMap { $0["id"] as? String }, [first.id.uuidString, second.id.uuidString])
@@ -82,8 +82,8 @@ import GRDB
     }
 
     func testLargeCardProjectionsChunkBindingsPreserveDuplicatesAndSkipEmptyRequests() async throws {
-        let db = try MeetDatabase(url: nil)
-        let ids = (0..<1201).map { MeetDatabase.noteID(for: "projection-batch-\($0)") }
+        let db = try AppDatabase(url: nil)
+        let ids = (0..<1201).map { AppDatabase.noteID(for: "projection-batch-\($0)") }
         try await db.writer.write { database in
             let note = try database.makeStatement(sql: "INSERT INTO notes(id,plaudID,transcript) VALUES (?,?,?)")
             let summary = try database.makeStatement(sql: "INSERT INTO noteSummaries VALUES (?, ?, '2026-11-11T10:00:00Z')")
@@ -98,9 +98,9 @@ import GRDB
         }
         let requested = ids + [ids[0], ids[1200], UUID()]
         let (summaries, times, availability) = try await db.writer.read { database in
-            (try MeetDatabase.summaries(for: requested, in: database),
-             try MeetDatabase.summaryWrittenTimes(for: requested, in: database),
-             try MeetDatabase.transcriptAvailability(for: requested, in: database))
+            (try AppDatabase.summaries(for: requested, in: database),
+             try AppDatabase.summaryWrittenTimes(for: requested, in: database),
+             try AppDatabase.transcriptAvailability(for: requested, in: database))
         }
         let flags = try db.summaryIDs(for: requested)
         let summaryIDs = Set(ids.enumerated().filter { $0.offset.isMultiple(of: 2) }.map(\.element))
@@ -117,9 +117,9 @@ import GRDB
         XCTAssertTrue(probe.lookups.allSatisfy { (1...500).contains($0.sql.filter { $0 == "?" }.count) && $0.sql.contains("WHERE id IN (") })
         probe.reset()
         let empty = try await db.writer.read { database in
-            (try MeetDatabase.summaries(for: [], in: database),
-             try MeetDatabase.summaryWrittenTimes(for: [], in: database),
-             try MeetDatabase.transcriptAvailability(for: [], in: database))
+            (try AppDatabase.summaries(for: [], in: database),
+             try AppDatabase.summaryWrittenTimes(for: [], in: database),
+             try AppDatabase.transcriptAvailability(for: [], in: database))
         }
         let emptyFlags = try db.summaryIDs(for: [])
         XCTAssertTrue(empty.0.isEmpty); XCTAssertTrue(empty.1.isEmpty); XCTAssertTrue(empty.2.isEmpty); XCTAssertTrue(emptyFlags.isEmpty)
@@ -131,11 +131,11 @@ import GRDB
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appending(path: "meet.sqlite")
-        let writerDB = try MeetDatabase(url: file)
+        let writerDB = try AppDatabase(url: file)
         let note = try XCTUnwrap(writerDB.save(recording: PlaudRecording(id: "snapshot-note", name: "Original Review",
                                                                          start: now.addingTimeInterval(-3600), duration: 60),
                                                transcript: "Agenda"))
-        let readerDB = try MeetDatabase(readOnlyAt: file)
+        let readerDB = try AppDatabase(readOnlyAt: file)
         let interceptor = SQLWriteInterceptor(matching: { $0.contains("FROM documentMeetings") }) {
             try writerDB.writer.write { db in
                 try db.execute(sql: "INSERT OR REPLACE INTO noteTitles(id, title) VALUES (?, ?)",
@@ -149,7 +149,7 @@ import GRDB
         try await readerDB.writer.read { db in
             db.trace { if case .statement(let statement) = $0 { interceptor.onSQL(statement.sql) } }
         }
-        let server = MeetMCPServer(database: readerDB, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: readerDB, now: { self.now }, timeZone: .gmt)
         let first = try server.call("list_meetings", ["limit": 10])
         XCTAssertTrue(interceptor.didFire, "Expected concurrent write to trigger during list_meetings")
         XCTAssertNil(interceptor.error)
@@ -175,7 +175,7 @@ import GRDB
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appending(path: "meet.sqlite")
-        let writerDB = try MeetDatabase(url: file)
+        let writerDB = try AppDatabase(url: file)
         let northwind = try writerDB.createCompany(name: "Northwind", domains: ["northwind.example"])
         let southwind = try writerDB.createCompany(name: "Southwind", domains: ["southwind.example"])
         let alex = try writerDB.savePerson(email: "alex@northwind.example", PersonChanges(name: "Alex")).person
@@ -187,7 +187,7 @@ import GRDB
         _ = try await MeetingReconciler(source: MeetingTestSource([meetingA, meetingB]), database: writerDB).reconcile(
             .init(now: now, timeZone: .gmt, firstLaunch: now.addingTimeInterval(-86_400), lastReconcile: nil, startup: false, disabledIDs: [])
         )
-        let readerDB = try MeetDatabase(readOnlyAt: file)
+        let readerDB = try AppDatabase(readOnlyAt: file)
         let interceptor = SQLWriteInterceptor(matching: { $0.contains("FROM people WHERE companyID") }) {
             try writerDB.writer.write { db in
                 try db.execute(sql: "UPDATE people SET companyID = ?, companyManual = 1 WHERE id = ?",
@@ -199,7 +199,7 @@ import GRDB
         try await readerDB.writer.read { db in
             db.trace { if case .statement(let statement) = $0 { interceptor.onSQL(statement.sql) } }
         }
-        let server = MeetMCPServer(database: readerDB, now: { self.now }, timeZone: .gmt)
+        let server = MCPServer(database: readerDB, now: { self.now }, timeZone: .gmt)
         let first = try server.call("list_meetings", ["company": "Northwind"])
         XCTAssertTrue(interceptor.didFire, "Expected company membership change to trigger during list_meetings")
         XCTAssertNil(interceptor.error)
@@ -226,7 +226,7 @@ import GRDB
         let note = try db.makeStatement(sql: "INSERT INTO notes(id,plaudID,title,start,transcript) VALUES (?,?,'Unrelated','2026-10-01T12:00:00Z','unrelated text')")
         let summary = try db.makeStatement(sql: "INSERT INTO noteSummaries VALUES (?, ?, '2026-10-01T12:00:00Z')")
         for index in 0..<count {
-            let id = MeetDatabase.noteID(for: "unrelated-summary-\(index)").uuidString
+            let id = AppDatabase.noteID(for: "unrelated-summary-\(index)").uuidString
             try note.execute(arguments: [id, "unrelated-summary-\(index)"])
             try summary.execute(arguments: [id, String(repeating: "unrelated body ", count: 20)])
         }

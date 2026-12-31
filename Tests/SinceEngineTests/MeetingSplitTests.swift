@@ -1,8 +1,8 @@
 import Foundation
 import GRDB
 import Testing
-import WhisprCore
-@testable import WhisprMeetings
+import SinceCore
+@testable import SinceMeetings
 
 private func monologue(_ store: MeetingStore) async throws -> ReviewKey {
     let key = ReviewKey(meetingID: UUID(), runID: UUID())

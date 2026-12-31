@@ -2,16 +2,16 @@ import XCTest
 import SwiftUI
 import AppKit
 import Combine
-@testable import MeetKit
+@testable import SinceKit
 
 @MainActor final class SearchRenderTests: XCTestCase {
     func testSearchStatesRenderAtTopAndWidthInBothThemes() async throws {
         for scheme in [ColorScheme.light, .dark] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             for index in 0..<5 {
                 _ = try database.save(recording: syntheticRecord("render-\(index)", "2026-11-05T11:00:00Z", title: index == 2 ? "Card fees" : "Providers"), transcript: "The provider has lower card fees but slower payouts")
             }
-            let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
+            let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()), timeZone: .gmt)
             model.openSearch()
             for (name, query) in [("q1", ""), ("q2", "card fees"), ("q3", "quarterly roadmap")] {
                 model.searchQuery = query
@@ -33,7 +33,7 @@ import Combine
                 XCTAssertGreaterThan(values.count, 20, name)
                 if name == "q2" {
                     // search/highlight is translucent, so compare it composited over each row fill.
-                    let highlights = try [MeetColor.bgSurface, .bgHover].map { try swatch(.searchHighlight, over: $0, scheme: scheme) }
+                    let highlights = try [DSColor.bgSurface, .bgHover].map { try swatch(.searchHighlight, over: $0, scheme: scheme) }
                     var highlightedPixels = 0
                     for y in 240..<500 { for x in 450..<950 where highlights.contains(pixel(image, x, y)) { highlightedPixels += 1 } }
                     XCTAssertGreaterThan(highlightedPixels, 40, "Title/snippet highlights must be visible")
@@ -43,11 +43,11 @@ import Combine
     }
     func testPendingQueryKeepsListGeometryUntilConfirmedEmptyInBothThemes() async throws {
         for scheme in [ColorScheme.light, .dark] {
-            let database = try MeetDatabase(url: nil)
+            let database = try AppDatabase(url: nil)
             for index in 0..<5 {
                 _ = try database.save(recording: syntheticRecord("pending-render-\(index)", "2026-11-05T11:00:00Z", title: "Card fees"), transcript: "fees")
             }
-            let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+            let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
             let surface = try swatch(.bgSurface, scheme: scheme)
             model.openSearch(); model.searchQuery = "car"
             XCTAssertTrue(model.searchPending)
@@ -68,11 +68,11 @@ import Combine
         }
     }
     func testLongResultListStaysAboveBottomMarginAndActuallyScrolls() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         for index in 0..<30 {
             _ = try database.save(recording: syntheticRecord("scroll-\(index)", "2026-11-05T11:00:00Z", title: "Card \(index)"), transcript: "fees")
         }
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch(); model.searchQuery = "card"
         await waitForResults(model, count: 30)
         let host = host(SearchScreen(model: model), scheme: .dark, height: 640)
@@ -91,21 +91,21 @@ import Combine
         XCTAssertNotEqual(image.tiffRepresentation, try bitmap(host).tiffRepresentation)
     }
     func testSearchResultAndGalleryFollowTheSharedTypeScale() throws {
-        let expected = MeetType.bodyStrong.lineHeight + 2 + MeetType.footnote.lineHeight + 2 * MeetSpace.s125
-        XCTAssertEqual(MeetSearchMetrics.resultHeight, expected, "Search rows must fit the shared title/snippet line heights")
-        let row = MeetSearchResult(result: .init(id: UUID(), title: SearchText("Card fees"), snippet: SearchText("A transcript match"), start: "2026-11-05T08:00:00Z"), day: "Today", time: "08:00")
+        let expected = DSType.bodyStrong.lineHeight + 2 + DSType.footnote.lineHeight + 2 * DSSpace.s125
+        XCTAssertEqual(DSSearchMetrics.resultHeight, expected, "Search rows must fit the shared title/snippet line heights")
+        let row = DSSearchResult(result: .init(id: UUID(), title: SearchText("Card fees"), snippet: SearchText("A transcript match"), start: "2026-11-05T08:00:00Z"), day: "Today", time: "08:00")
         let host = NSHostingView(rootView: row.frame(width: 624))
         host.layoutSubtreeIfNeeded()
         XCTAssertEqual(host.fittingSize.height, expected, "The actual row must fit both lines at the current type scale")
-        for sample in MeetComponentSamples.all where sample.family == "Search Result" {
+        for sample in DSComponentSamples.all where sample.family == "Search Result" {
             XCTAssertEqual(sample.height, expected, "Gallery must not clip the shared text scale")
         }
-        for sample in MeetComponentSamples.all where sample.family == "Search Count" {
-            XCTAssertEqual(sample.height, MeetType.captionStrong.lineHeight + 8)
+        for sample in DSComponentSamples.all where sample.family == "Search Count" {
+            XCTAssertEqual(sample.height, DSType.captionStrong.lineHeight + 8)
         }
     }
     func testResultViewportClampsNegativeAvailableHeightToZero() {
-        let view = MeetSearchResults(count: 1, maxHeight: -72, scrollRequest: nil) {
+        let view = DSSearchResults(count: 1, maxHeight: -72, scrollRequest: nil) {
             Text("A result that must not expand the viewport").frame(height: 61)
         }.frame(width: 640)
         let host = NSHostingView(rootView: view)
@@ -113,12 +113,12 @@ import Combine
         XCTAssertEqual(host.fittingSize.height, 0)
     }
     func testNativeFieldRoutesEditingAndKeyboardCommandsToSearchModel() async throws {
-        let database = try MeetDatabase(url: nil)
+        let database = try AppDatabase(url: nil)
         _ = try database.save(recording: syntheticRecord("input-a", "2026-11-05T11:00:00Z", title: "Card fees"), transcript: "fees")
         _ = try database.save(recording: syntheticRecord("input-b", "2026-11-05T11:00:00Z", title: "Card fees"), transcript: "fees")
-        let model = MeetModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
+        let model = AppModel(source: ImportSource([[]]), database: database, preferences: MemoryFeedPreferences(Date()))
         model.openSearch()
-        let input = MeetSearchField(query: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
+        let input = DSSearchField(query: Binding(get: { model.searchQuery }, set: { model.searchQuery = $0 }),
             move: model.moveSearchHighlight, open: { model.openSearchResult() }, close: model.closeSearch)
         let coordinator = input.makeCoordinator(), field = NSTextField(), editor = NSTextView()
         field.stringValue = "card"
@@ -146,18 +146,18 @@ import Combine
             XCTAssertFalse(source.contains("NSCursor"), file.lastPathComponent)
         }
     }
-    private func waitForDelivery(_ model: MeetModel) async {
+    private func waitForDelivery(_ model: AppModel) async {
         let delivered = observedExpectation("current query ready for rendering") { !model.searchPending }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertFalse(model.searchPending)
     }
-    private func waitForResults(_ model: MeetModel, count: Int) async {
+    private func waitForResults(_ model: AppModel, count: Int) async {
         let delivered = observedExpectation("Search results ready for rendering") { model.searchResults.count == count }
         await fulfillment(of: [delivered], timeout: 3)
         XCTAssertEqual(model.searchResults.count, count)
     }
     private func host<V: View>(_ view: V, scheme: ColorScheme, height: CGFloat) -> NSHostingView<some View> {
-        let host = NSHostingView(rootView: view.environment(\.meetNativeControls, false).environment(\.colorScheme, scheme).frame(width: 1440, height: height))
+        let host = NSHostingView(rootView: view.environment(\.dsNativeControls, false).environment(\.colorScheme, scheme).frame(width: 1440, height: height))
         host.appearance = NSAppearance(named: scheme == .dark ? .darkAqua : .aqua)
         host.frame = NSRect(x: 0, y: 0, width: 1440, height: height)
         host.layoutSubtreeIfNeeded()
@@ -175,11 +175,11 @@ import Combine
         host.cacheDisplay(in: host.bounds, to: image)
         return image
     }
-    private func swatch(_ role: MeetColor, over base: MeetColor, scheme: ColorScheme) throws -> [Int] {
+    private func swatch(_ role: DSColor, over base: DSColor, scheme: ColorScheme) throws -> [Int] {
         let image = try bitmap(host(Rectangle().fill(role.color).background(base.color), scheme: scheme, height: 8))
         return pixel(image, 720, 4)
     }
-    private func swatch(_ role: MeetColor, scheme: ColorScheme) throws -> [Int] {
+    private func swatch(_ role: DSColor, scheme: ColorScheme) throws -> [Int] {
         let image = try bitmap(host(Rectangle().fill(role.color), scheme: scheme, height: 8))
         return pixel(image, 720, 4)
     }

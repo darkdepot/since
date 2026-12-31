@@ -1,7 +1,7 @@
 #if DEBUG
 import CryptoKit
 import Foundation
-import WhisprCore
+import SinceCore
 
 extension ModelKit {
     package func verifiedRecognitionIdentity() async throws -> (name: String, fingerprint: String) {

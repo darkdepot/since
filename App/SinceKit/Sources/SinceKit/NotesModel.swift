@@ -169,7 +169,7 @@ private struct CardTextChanges: Sendable {
     private(set) var page: NotesPage?
     @ObservationIgnored private var transactionDepth = 0
     private(set) var identityTransactionActive = false
-    private unowned let database: MeetDatabase
+    private unowned let database: AppDatabase
     @ObservationIgnored weak var recordings: MeetingRecording?
     nonisolated static let cardTables: [CardTextTable] = [.summaries, .bodies, .links, .profiles, .titles, .documents, .promises, .spaces]
     @ObservationIgnored private var tables = NotesModel.cardTables
@@ -178,7 +178,7 @@ private struct CardTextChanges: Sendable {
     @ObservationIgnored private var changeWaiters: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored private var subscribers: [(UUID, (CardIDChange) -> Void)] = []
     @ObservationIgnored private var flushSubscribers: [(UUID, () throws -> Void)] = []
-    public convenience init(database: MeetDatabase) {
+    public convenience init(database: AppDatabase) {
         self.init(database: database, now: Date.init) { delay, action in
             let timer = Timer(timeInterval: delay, repeats: false) { _ in
                 MainActor.assumeIsolated { action() }
@@ -187,7 +187,7 @@ private struct CardTextChanges: Sendable {
             return { timer.invalidate() }
         }
     }
-    init(database: MeetDatabase, now: @escaping () -> Date,
+    init(database: AppDatabase, now: @escaping () -> Date,
          schedule: @escaping (TimeInterval, @escaping @MainActor () -> Void) -> () -> Void) {
         self.database = database; self.now = now; self.schedule = schedule
         let center = NotificationCenter.default
@@ -258,7 +258,7 @@ private struct CardTextChanges: Sendable {
             try flush()
         } catch let dbError as DatabaseError where operation != nil
                 && dbError.resultCode == .SQLITE_CONSTRAINT
-                && dbError.message == MeetDatabase.editInProgress {
+                && dbError.message == AppDatabase.editInProgress {
             let holdsLock = (try? await database.writer.read { db in
                 try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEditLocks WHERE operation = ?",
                                  arguments: [operation!.uuidString]) != nil
@@ -419,7 +419,7 @@ private struct CardTextChanges: Sendable {
     /// Empty input is an error for the transport to report, never an empty block.
     public func appendNotes(_ id: UUID, text: String) async throws -> AppendNotesResult {
         let text = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { throw MeetReadError.invalid("Notes text must not be empty.") }
+        guard !text.isEmpty else { throw CardReadError.invalid("Notes text must not be empty.") }
         try AgentInput.checkNotes(text)
         await acquireCardWrite()
         defer { releaseCardWrite() }
@@ -437,10 +437,10 @@ private struct CardTextChanges: Sendable {
             return outcome
         }
         guard let current = page, ownsEditor(textView, page: current) else {
-            throw MeetReadError.invalid("Notes editor is unavailable.")
+            throw CardReadError.invalid("Notes editor is unavailable.")
         }
         if Self.endsWithBlock(effectiveEditorText(), text) { return .alreadyAdded }
-        guard try !database.editLocked(current.id) else { throw MeetReadError.invalid(MeetDatabase.editInProgress) }
+        guard try !database.editLocked(current.id) else { throw CardReadError.invalid(AppDatabase.editInProgress) }
         let acceptedAppends = pendingAppends
         pendingAppends.append(text)
         if textView?.hasMarkedText() == true {
@@ -475,12 +475,12 @@ private struct CardTextChanges: Sendable {
         if id == openID, editorCardIsResolved { return (id, nil) }
         beginTransaction()
         defer { endTransaction() }
-        let timestamp = MeetDatabase.timestamp(now())
+        let timestamp = AppDatabase.timestamp(now())
         return try await database.writer.write { db in
             let card: MeetingCard
             do { card = try MeetingCardResolver.resolve(id, in: db) }
-            catch MeetReadError.notFound { return (nil, .noSuchMeeting) }
-            guard try !MeetDatabase.editLocked(card.id, in: db) else { throw MeetReadError.invalid(MeetDatabase.editInProgress) }
+            catch CardReadError.notFound { return (nil, .noSuchMeeting) }
+            guard try !AppDatabase.editLocked(card.id, in: db) else { throw CardReadError.invalid(AppDatabase.editInProgress) }
             if card.id == openID { return (card.id, nil) }
             let body = try String.fetchOne(db, sql: "SELECT body FROM noteBodies WHERE id = ?", arguments: [card.id.uuidString]) ?? ""
             if Self.endsWithBlock(body, text) { return (card.id, .alreadyAdded) }
@@ -513,13 +513,13 @@ private struct CardTextChanges: Sendable {
         guard !pendingAppends.isEmpty, let editor = textView, let current = page,
               ownsEditor(editor, page: current) else { return }
         guard !identityTransactionActive, !editor.hasMarkedText() else { scheduleAppendPoll(); return }
-        guard let storage = editor.textStorage else { throw MeetReadError.invalid("Notes editor has no text storage.") }
+        guard let storage = editor.textStorage else { throw CardReadError.invalid("Notes editor has no text storage.") }
         // Build the inserted bytes independently: CR at the end of the owner
         // text and the first LF of our separator form one Swift Character.
         let tail = (editor.string.isEmpty ? "" : "\n\n") + pendingAppends.joined(separator: "\n\n")
         let range = NSRange(location: storage.length, length: 0), selection = editor.selectedRanges
         guard editor.shouldChangeText(in: range, replacementString: tail) else {
-            throw MeetReadError.invalid("Notes editor declined the append.")
+            throw CardReadError.invalid("Notes editor declined the append.")
         }
         // Prior undo ranges may now cross the appended block, so clear
         // that history; later owner edits start a new, fully functional undo chain.
@@ -698,11 +698,11 @@ private struct CardTextChanges: Sendable {
         do { try closeEditor() } catch { self.error = error.localizedDescription }
     }
     /// Invalidate before DELETE so an already scheduled save cannot resurrect the row.
-    public func delete(_ note: MeetNote, at date: Date = Date()) async throws {
+    public func delete(_ note: NoteRecord, at date: Date = Date()) async throws {
         try await database.delete(note, at: date)
     }
     public func deleteLocalData() async throws { try await database.deleteLocalData() }
-    func editorMatches(_ note: MeetNote) throws -> Bool { page?.id == note.id }
+    func editorMatches(_ note: NoteRecord) throws -> Bool { page?.id == note.id }
     func deleting(closesEditor: Bool, operation: () async throws -> Void) async throws {
         let snapshot = page, editor = textView, wasDirty = isDirty, queued = pendingAppends
         let wasEditable = editor?.isEditable ?? false
@@ -762,8 +762,8 @@ private struct CardTextChanges: Sendable {
     fileprivate nonisolated static func persist(_ body: String, kind: NotesTextKind, for id: UUID, at date: Date, agentRevision: Int64?,
                                             in db: Database) throws {
         switch kind {
-        case .notes: try store(body, for: id, updatedAt: MeetDatabase.timestamp(date), in: db)
-        case .document: _ = try MeetDatabase.saveDocumentBody(id, body: body, at: date, versions: .throttled(agentRevision: agentRevision), in: db)
+        case .notes: try store(body, for: id, updatedAt: AppDatabase.timestamp(date), in: db)
+        case .document: _ = try AppDatabase.saveDocumentBody(id, body: body, at: date, versions: .throttled(agentRevision: agentRevision), in: db)
         }
     }
     /// The last revision an agent wrote per document, kept as a version when the owner replaces it.
@@ -812,13 +812,13 @@ private struct CardTextChanges: Sendable {
     /// and the same replacements go into the editor as one undo step, which is
     /// then marked saved at the new revision. `live` are calendar events missing
     /// from the database that the request references.
-    func saveAgentDocument(_ save: DocumentSave, live: [MeetMeeting], timeZone: TimeZone) async throws -> (document: MeetDocument, created: Bool) {
+    func saveAgentDocument(_ save: DocumentSave, live: [CalendarMeeting], timeZone: TimeZone) async throws -> (document: MeetingDocument, created: Bool) {
         await acquireCardWrite()
         defer { releaseCardWrite() }
         try Task.checkCancellation()
         let date = now()
         guard let id = save.id else {
-            guard let meeting = save.meeting else { throw MeetReadError.invalid("Pass meeting: an id or exact meeting title.") }
+            guard let meeting = save.meeting else { throw CardReadError.invalid("Pass meeting: an id or exact meeting title.") }
             var body = ""
             if case .content(let content) = save.body { body = content }
             let created = try database.createDocument(meeting: meeting, title: save.title ?? "", body: body, icon: save.icon,
@@ -844,10 +844,10 @@ private struct CardTextChanges: Sendable {
         return (saved, false)
     }
     /// Synchronous on MainActor: a page opening meanwhile cannot read the old body.
-    private func commitStoredDocumentSave(_ save: DocumentSave, live: [MeetMeeting], profileColor: NoteTileColor,
-                                          timeZone: TimeZone, at date: Date) throws -> MeetDocument {
+    private func commitStoredDocumentSave(_ save: DocumentSave, live: [CalendarMeeting], profileColor: NoteTileColor,
+                                          timeZone: TimeZone, at date: Date) throws -> MeetingDocument {
         try database.writer.write { db in
-            try MeetDatabase.commitDocumentSave(save, plan: try MeetDatabase.planDocumentSave(save, in: db), live: live,
+            try AppDatabase.commitDocumentSave(save, plan: try AppDatabase.planDocumentSave(save, in: db), live: live,
                                                 profileColor: profileColor, timeZone: timeZone, at: date, in: db)
         }
     }
@@ -856,8 +856,8 @@ private struct CardTextChanges: Sendable {
               ownsEditor(editor, page: current), !identityTransactionActive else { return nil }
         return (current, editor)
     }
-    private func saveIntoOpenDocument(_ save: DocumentSave, page current: NotesPage, editor: NSTextView, live: [MeetMeeting],
-                                      profileColor: NoteTileColor, timeZone: TimeZone, at date: Date) throws -> MeetDocument {
+    private func saveIntoOpenDocument(_ save: DocumentSave, page current: NotesPage, editor: NSTextView, live: [CalendarMeeting],
+                                      profileColor: NoteTileColor, timeZone: TimeZone, at date: Date) throws -> MeetingDocument {
         guard let id = save.id else { throw DocumentError.notFound }
         // The owner's unsaved input becomes the stored body first (its own revision),
         // so the agent's revision check sees it. A deleted document detaches here.
@@ -867,13 +867,13 @@ private struct CardTextChanges: Sendable {
         }
         let text = editor.string
         if try storedText(.document, id: id) != text { try write(text, kind: .document, for: id) }
-        let plan = try database.writer.read { try MeetDatabase.planDocumentSave(save, in: $0) }
+        let plan = try database.writer.read { try AppDatabase.planDocumentSave(save, in: $0) }
         if let change = plan.change {
             do { try validateEditorReplacements(id, change.replacements, expectedText: text) }
             catch { throw DocumentEditError.editing }
         }
         let saved = try database.writer.write { db in
-            try MeetDatabase.commitDocumentSave(save, plan: plan, live: live, profileColor: profileColor, timeZone: timeZone, at: date, in: db)
+            try AppDatabase.commitDocumentSave(save, plan: plan, live: live, profileColor: profileColor, timeZone: timeZone, at: date, in: db)
         }
         agentDocumentRevisions[saved.id] = saved.revision
         guard let change = plan.change else { return saved }

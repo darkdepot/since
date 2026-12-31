@@ -52,68 +52,68 @@ extension NoteLink {
     }
 }
 
-struct MeetLinkRevealState {
+struct DSLinkRevealState {
     var hover = false
     var linkFocus = false
     var menuFocus = false
     var menuOpen = false
-    var preview: MeetControlState?
+    var preview: DSControlState?
     var revealed: Bool { hover || linkFocus || menuFocus || menuOpen || preview == .hover || preview == .focus }
 }
 
 /// Owner actions on the documents of the Resources row.
-struct MeetNoteDocumentActions {
+struct DSNoteDocumentActions {
     var create: () -> Void = {}
-    var open: (MeetDocument) -> Void = { _ in }
-    var remove: (MeetDocument) -> Void = { _ in }
-    var delete: (MeetDocument) -> Void = { _ in }
+    var open: (MeetingDocument) -> Void = { _ in }
+    var remove: (MeetingDocument) -> Void = { _ in }
+    var delete: (MeetingDocument) -> Void = { _ in }
 }
 
-struct MeetNoteLinksRow: View {
+struct DSNoteLinksRow: View {
     var cardID: UUID? = nil
     var links: [NoteLink] = []
     /// Documents come first in the row, in the order they were linked.
-    var documents: [MeetDocument] = []
-    var documentActions = MeetNoteDocumentActions()
+    var documents: [MeetingDocument] = []
+    var documentActions = DSNoteDocumentActions()
     var save: (UUID?, String, String) async throws -> Void = { _, _, _ in }
     var delete: (UUID) async throws -> Void = { _ in }
     var store: FaviconStore = .shared
     var shortcutsEnabled = true
     @StateObject private var presentation = NoteLinksPresentation()
-    @Environment(\.meetNativeControls) private var nativeControls
-    @Environment(\.meetLinkDrafts) private var linkDrafts
-    private var shortcutsActive: Bool { shortcutsEnabled && MeetOpenDialogs.isPageOnTop() }
+    @Environment(\.dsNativeControls) private var nativeControls
+    @Environment(\.dsLinkDrafts) private var linkDrafts
+    private var shortcutsActive: Bool { shortcutsEnabled && DSOpenDialogs.isPageOnTop() }
     var body: some View {
-        VStack(alignment: .leading, spacing: MeetSpace.s075) {
+        VStack(alignment: .leading, spacing: DSSpace.s075) {
             Group {
-                MeetLinkFlow {
+                DSLinkFlow {
                     ForEach(documents) { document in
-                        MeetDocumentChip(document: document, open: { documentActions.open(document) },
+                        DSDocumentChip(document: document, open: { documentActions.open(document) },
                             remove: { documentActions.remove(document) }, delete: { documentActions.delete(document) })
-                            .meetShellMeasurement("note-document-\(document.id)")
+                            .dsShellMeasurement("note-document-\(document.id)")
                     }
                     ForEach(links, id: \.id) { link in
-                        MeetLinkChip(link: link, store: store, edit: { presentation.open(link, cardID: cardID, drafts: linkDrafts) }, delete: {
+                        DSLinkChip(link: link, store: store, edit: { presentation.open(link, cardID: cardID, drafts: linkDrafts) }, delete: {
                             Task { await presentation.delete(id: link.id, drafts: linkDrafts, using: delete) }
                         })
-                            .meetShellMeasurement("note-link-\(link.id)")
+                            .dsShellMeasurement("note-link-\(link.id)")
                             .background {
                                 if nativeControls {
-                                    Color.clear.meetPopover(isPresented: presented(for: link.id), onCancel: { cancelEditor(for: link.id) }) { editorContent }
+                                    Color.clear.dsPopover(isPresented: presented(for: link.id), onCancel: { cancelEditor(for: link.id) }) { editorContent }
                                 }
                             }
                     }
-                    MeetAddResourceButton(empty: links.isEmpty && documents.isEmpty,
+                    DSAddResourceButton(empty: links.isEmpty && documents.isEmpty,
                         active: presentation.editor?.linkID == nil && presentation.editor != nil,
                         newDocument: documentActions.create, addLink: { presentation.open(cardID: cardID, drafts: linkDrafts) })
                         .background {
                             if nativeControls {
-                                Color.clear.meetPopover(isPresented: presented(for: nil), onCancel: { cancelEditor(for: nil) }) { editorContent }
+                                Color.clear.dsPopover(isPresented: presented(for: nil), onCancel: { cancelEditor(for: nil) }) { editorContent }
                             }
                         }
-                        .meetShellMeasurement("note-links-add")
+                        .dsShellMeasurement("note-links-add")
                 }
-            }.meetShellMeasurement("note-links")
+            }.dsShellMeasurement("note-links")
             .background {
                 // The «+» menu shows ⌘D and ⌘L; keep them working only while the meeting page is on top.
                 if nativeControls && shortcutsActive {
@@ -123,7 +123,7 @@ struct MeetNoteLinksRow: View {
                     }.opacity(.zero).frame(width: .zero, height: .zero).allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
-            MeetInlineError(message: presentation.deleteError, style: .caption)
+            DSInlineError(message: presentation.deleteError, style: .caption)
         }.onChange(of: links) { _, _ in presentation.linksChanged() }
     }
     private func presented(for id: UUID?) -> Binding<Bool> {
@@ -138,14 +138,14 @@ struct MeetNoteLinksRow: View {
     }
     @ViewBuilder private var editorContent: some View {
         if let current = presentation.editor {
-            MeetLinkEditor(editor: current, cancel: { presentation.cancel(current, drafts: linkDrafts) }, save: {
+            DSLinkEditor(editor: current, cancel: { presentation.cancel(current, drafts: linkDrafts) }, save: {
                 Task { await presentation.save(current, drafts: linkDrafts, using: save) }
             })
         }
     }
 }
 
-struct MeetLinkChip: View {
+struct DSLinkChip: View {
     let link: NoteLink
     var store: FaviconStore = .shared
     var edit: () -> Void = {}
@@ -154,9 +154,9 @@ struct MeetLinkChip: View {
     @State private var menuOpen = false
     @State private var menuFocused = false
     @FocusState private var focused: Bool
-    @Environment(\.meetPreviewState) private var preview
+    @Environment(\.dsPreviewState) private var preview
     var body: some View {
-        let revealed = MeetLinkRevealState(hover: hover, linkFocus: focused, menuFocus: menuFocused, menuOpen: menuOpen, preview: preview).revealed
+        let revealed = DSLinkRevealState(hover: hover, linkFocus: focused, menuFocus: menuFocused, menuOpen: menuOpen, preview: preview).revealed
         Group {
             if let url = URL(string: link.url) {
                 Link(destination: url) {
@@ -171,28 +171,28 @@ struct MeetLinkChip: View {
                     .accessibilityAddTraits(.isLink)
             }
         }
-        .background(revealed ? MeetColor.bgHover.color : .clear, in: Capsule())
+        .background(revealed ? DSColor.bgHover.color : .clear, in: Capsule())
         .overlay(alignment: .trailing) {
-            MeetLinkMenuButton(link: link, open: $menuOpen, focusChanged: { menuFocused = $0 }, edit: edit, delete: delete)
-                .meetShellMeasurement("note-link-actions-\(link.id)")
-                .padding(.horizontal, MeetSpace.s050).frame(height: MeetSize.controlSm)
-                .background(MeetColor.bgHover.color)
+            DSLinkMenuButton(link: link, open: $menuOpen, focusChanged: { menuFocused = $0 }, edit: edit, delete: delete)
+                .dsShellMeasurement("note-link-actions-\(link.id)")
+                .padding(.horizontal, DSSpace.s050).frame(height: DSSize.controlSm)
+                .background(DSColor.bgHover.color)
                 .opacity(revealed ? 1 : 0).allowsHitTesting(revealed)
-                .environment(\.meetPreviewState, nil)
+                .environment(\.dsPreviewState, nil)
         }
         .clipShape(Capsule())
-        .meetHover($hover).meetFocus(focused)
+        .dsHover($hover).dsFocus(focused)
     }
     private func label(url: URL?, revealed: Bool) -> some View {
-        HStack(spacing: MeetSpace.s100) {
-            if let url { MeetLinkIconView(url: url, store: store) }
-            else { MeetIconView(icon: .link).foregroundStyle(MeetColor.textSecondary.color) }
-            Text(link.displayTitle).meetText(.footnoteStrong)
-                .foregroundStyle((revealed ? MeetColor.textPrimary : link.title.isEmpty ? .textSecondary : .textBody).color)
+        HStack(spacing: DSSpace.s100) {
+            if let url { DSLinkIconView(url: url, store: store) }
+            else { DSIconView(icon: .link).foregroundStyle(DSColor.textSecondary.color) }
+            Text(link.displayTitle).dsText(.footnoteStrong)
+                .foregroundStyle((revealed ? DSColor.textPrimary : link.title.isEmpty ? .textSecondary : .textBody).color)
                 .lineLimit(1).truncationMode(.tail)
-                .frame(maxWidth: MeetNoteLinkMetrics.titleWidth, alignment: .leading)
-                .meetShellMeasurement("note-link-title-\(link.id)")
-        }.padding(.horizontal, MeetSpace.s125).frame(height: MeetSize.controlSm)
+                .frame(maxWidth: DSNoteLinkMetrics.titleWidth, alignment: .leading)
+                .dsShellMeasurement("note-link-title-\(link.id)")
+        }.padding(.horizontal, DSSpace.s125).frame(height: DSSize.controlSm)
             .contentShape(Rectangle())
     }
 }

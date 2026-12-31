@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 import os
-import WhisprCore
+import SinceCore
 
 extension MeetingDatabase {
     struct SplitAudio {
