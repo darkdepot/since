@@ -1,6 +1,7 @@
 import XCTest
 import AppKit
 import GRDB
+@testable import MarkdownEngine
 @testable import SinceKit
 
 @MainActor final class NativeNotesAppendTests: XCTestCase {
@@ -92,23 +93,91 @@ import GRDB
         try model.flush()
         XCTAssertEqual(try model.body(for: note.id), editor.string)
     }
-    func testTenKilobyteAppendAndFollowingKeypressStayBelowFiftyMilliseconds() async throws {
+    func testTenKilobyteAppendAndFollowingKeypressDoNotReprocessWholeNote() async throws {
         let db = try AppDatabase(url: nil), model = db.notesModel, note = try note(db)
+        let existing = "Owner\n\n" + String(repeating: "Existing context line.\n", count: 200)
         let text = String(repeating: "Notes and decisions.\n", count: 500)
+        let trimmedText = text.trimmingCharacters(in: .whitespacesAndNewlines)
         XCTAssertEqual(text.utf8.count, 10_500)
-        let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: "Owner")
+        let (window, editor) = try await NotesEditorTests().mount(model, id: note.id, text: existing)
         defer { window.close() }
+        let storage = try XCTUnwrap(editor.textStorage)
+        let coordinator = try XCTUnwrap(editor.delegate as? NativeTextViewCoordinator)
         window.makeFirstResponder(editor); editor.setSelectedRange(NSRange(location: 2, length: 0))
-        let start = CFAbsoluteTimeGetCurrent()
-        _ = try await model.appendNotes(note.id, text: text)
-        let appendMs = (CFAbsoluteTimeGetCurrent() - start) * 1000
-        let keyStart = CFAbsoluteTimeGetCurrent()
+
+        let canary = NSAttributedString.Key("SinceTestUntouchedParagraphCanary")
+        let existingLength = storage.length
+        let prefixCanaryIndex = existingLength / 2
+        storage.addAttribute(canary, value: true, range: NSRange(location: prefixCanaryIndex, length: 1))
+        XCTAssertEqual(storage.attribute(canary, at: prefixCanaryIndex, effectiveRange: nil) as? Bool, true)
+
+        var edits: [(mask: NSTextStorageEditActions, range: NSRange, delta: Int)] = []
+        let observer = NotificationCenter.default.addObserver(
+            forName: NSTextStorage.didProcessEditingNotification,
+            object: storage,
+            queue: nil
+        ) { notification in
+            MainActor.assumeIsolated {
+                guard let edited = notification.object as? NSTextStorage else { return }
+                edits.append((edited.editedMask, edited.editedRange, edited.changeInLength))
+            }
+        }
+        defer { NotificationCenter.default.removeObserver(observer) }
+
+        let result = try await model.appendNotes(note.id, text: text)
+        window.contentView?.layoutSubtreeIfNeeded()
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        XCTAssertEqual(result, .added)
+        let appendCharEdits = edits.filter { $0.mask.contains(.editedCharacters) }
+        XCTAssertEqual(appendCharEdits.count, 1, "Appending must perform one tail edit rather than rebuilding the note")
+        let expectedTailLength = ("\n\n" + trimmedText as NSString).length
+        XCTAssertEqual(appendCharEdits.first?.range, NSRange(location: existingLength, length: expectedTailLength))
+        XCTAssertEqual(appendCharEdits.first?.delta, expectedTailLength)
+        XCTAssertEqual(
+            storage.attribute(canary, at: prefixCanaryIndex, effectiveRange: nil) as? Bool,
+            true,
+            "Appending at the end must not restyle or rebuild untouched existing paragraphs"
+        )
+        #if DEBUG
+        XCTAssertEqual(coordinator.debugLastEditWasTrusted, true, "Appending must stay on the incremental edit path")
+        #endif
+
+        let tailCanaryIndex = existingLength + expectedTailLength / 2
+        storage.addAttribute(canary, value: true, range: NSRange(location: tailCanaryIndex, length: 1))
+        XCTAssertEqual(storage.attribute(canary, at: tailCanaryIndex, effectiveRange: nil) as? Bool, true)
+        edits.removeAll()
+
         editor.insertText("x", replacementRange: editor.selectedRange())
         window.contentView?.layoutSubtreeIfNeeded()
-        let keyMs = (CFAbsoluteTimeGetCurrent() - keyStart) * 1000
-        print("Notes 10 KB append ms: \(appendMs); following keypress ms: \(keyMs)")
-        XCTAssertLessThan(appendMs, 50); XCTAssertLessThan(keyMs, 50)
+        await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+        let keyCharEdits = edits.filter { $0.mask.contains(.editedCharacters) }
+        XCTAssertEqual(keyCharEdits.count, 1)
+        XCTAssertEqual(keyCharEdits.first?.range, NSRange(location: 2, length: 1))
+        XCTAssertEqual(keyCharEdits.first?.delta, 1)
+        let keyAttrEdits = edits.filter { $0.mask.contains(.editedAttributes) }
+        XCTAssertFalse(keyAttrEdits.isEmpty)
+        for edit in keyAttrEdits {
+            XCTAssertLessThan(
+                NSMaxRange(edit.range),
+                prefixCanaryIndex,
+                "Keypress after 10 KB append must restyle only the edited area, not the whole note"
+            )
+        }
+        XCTAssertEqual(
+            storage.attribute(canary, at: prefixCanaryIndex + 1, effectiveRange: nil) as? Bool,
+            true,
+            "Keypress after append must leave untouched existing paragraphs intact"
+        )
+        XCTAssertEqual(
+            storage.attribute(canary, at: tailCanaryIndex + 1, effectiveRange: nil) as? Bool,
+            true,
+            "Keypress after append must leave the untouched 10 KB appended tail intact"
+        )
+        #if DEBUG
+        XCTAssertEqual(coordinator.debugLastEditWasTrusted, true, "Keypress after append must stay on the incremental edit path")
+        #endif
         XCTAssertEqual(editor.selectedRange(), NSRange(location: 3, length: 0))
-        XCTAssertTrue(editor.string.hasSuffix(text.trimmingCharacters(in: .whitespacesAndNewlines)))
+        XCTAssertTrue(editor.string.hasPrefix("Owxner\n\n"))
+        XCTAssertTrue(editor.string.hasSuffix(trimmedText))
     }
 }
