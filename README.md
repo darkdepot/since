@@ -2,7 +2,7 @@
 
 Local macOS app for recording meetings, transcribing and identifying speakers on-device, taking Markdown notes and meeting documents, tracking people, companies, and promises, and connecting local AI agents via MCP.
 
-Everything is stored locally on your Mac. Since has no cloud account, sync service, or telemetry.
+Everything is stored locally on your Mac. If you turn on **Sync with iCloud**, your meetings also go to your own private iCloud database. Since has no account, server, or telemetry of its own.
 
 ## Requirements
 
@@ -39,15 +39,16 @@ Debug builds (`Since Dev`) use separate folders (`~/Library/Application Support/
 
 ## Network access
 
-Since itself never sends your recordings or transcripts over the network. If you connect an AI agent via MCP, that agent receives the meeting text you allow it to read, and how it handles or transmits that text is governed by the agent client. Since makes outbound network requests only in these cases:
+Since sends your recordings and transcripts over the network only when you turn on **Sync with iCloud**, and only to your own iCloud. If you connect an AI agent via MCP, that agent receives the meeting text you allow it to read, and how it handles or transmits that text is governed by the agent client. Since makes outbound network requests only in these cases:
 
 - **On-device speech and voice models** (`https://huggingface.co`, redirects restricted to `*.hf.co`) — core models (speech recognition, speaker diarization, VAD, echo removal) download only when you click **Prepare** in **Settings › Recording**. Once core models are ready, the WeSpeaker speaker-embedding model downloads in the background for voice naming. Every file is verified by SHA-256 and runs offline afterward.
+- **iCloud sync** (optional, off by default, release builds with iCloud configured) — when you turn on **Settings › General › Sync with iCloud**, Since stores meeting sound, transcripts, and speaker names in the private CloudKit database of the Apple Account signed in on your Mac and downloads them on your other Macs. The data counts toward your iCloud storage. Turning the switch off stops the exchange.
 - **Website favicons** — when showing a non-built-in HTTP(S) link or a company domain without a custom logo, Since fetches the site's root HTML `<head>` and icon over HTTPS (public hosts only, no cookies or credentials, cached locally for 7 days).
 - **Agent image URLs** (optional) — when a connected MCP agent passes an `https://` image URL to `save_person` or `save_company`, Since fetches that image over HTTPS (public hosts only, up to 5 MB, no cookies). Local files do not use the network.
 - **Plaud import** (optional, off by default for new installs) — if you enable Plaud under **Settings › Integrations** and install Node.js 20+ and `@plaud-ai/mcp@0.3.14` yourself, Since invokes that local tool over stdio to check sign-in status. Once you sign in under **Settings › Integrations** (OAuth via `localhost:8199`; tokens stay in `~/.plaud/tokens-mcp.json`), Since checks for new Plaud recordings on launch, every 15 minutes while automatic sync is enabled in **Settings › Integrations** (turning it off disables only periodic polling; launch checks still run), and whenever you sync or import manually. When Plaud is switched off in **Settings › Integrations**, Since does not invoke the tool at all while keeping previously imported meetings intact. Since never installs npm packages or runs `npx`.
 - **Automatic updates** (configured release builds only) — Sparkle checks the configured HTTPS update feed and downloads Ed25519-signed release archives, with system profiling disabled. `Since Dev` and unconfigured local builds make no update requests.
 
-Since has no analytics, crash reporting, or cloud sync of its own.
+Since has no analytics or crash reporting.
 
 ## Connect AI agents (MCP)
 
