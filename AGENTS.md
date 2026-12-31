@@ -7,6 +7,7 @@ Since is a native macOS app that records meetings, transcribes them on the Mac a
 - Run `git status --short` before editing and keep changes you did not make.
 - Engine tests: `swift test`. App package tests: `swift test --package-path Meet/MeetKit`. Both must pass before a pull request is ready.
 - Window scenarios: `bash Meet/scripts/qa-since.sh`. They use fictional data in a temporary directory. Look at the screen first: if a system prompt from another app is open, do not start, because the test runner can dismiss it.
+- Window scenarios need a signing team. Keep it outside the repository in `~/.config/since/LocalSigning.xcconfig` (one line, `DEVELOPMENT_TEAM = ...`) or point `SINCE_SIGNING_XCCONFIG` to another file.
 - Every fixed bug gets a test that failed before the fix. Finish with `git diff --check`.
 - Report what you ran separately from what still needs a check on a Mac.
 
@@ -28,4 +29,4 @@ Since is a native macOS app that records meetings, transcribes them on the Mac a
 
 ## Privacy
 
-This repository is public. Never commit or paste into issues, logs or pull requests: real recordings or transcripts, real people or companies, voice data, account, team or device identifiers, internal links, home directory paths, keys, certificates or profiles. Tests and previews use fictional people and companies only.
+This repository is public. Never commit or paste into issues, logs or pull requests: real recordings or transcripts, real people or companies, voice data, account, team or device identifiers, internal links, home directory paths, keys, certificates or profiles. Commit with a GitHub noreply address, never a personal email. Tests and previews use fictional people and companies only.

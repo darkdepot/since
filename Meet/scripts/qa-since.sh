@@ -105,8 +105,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# The signing team stays outside the repository. Without this file, set a team in Xcode.
+LOCAL_SIGNING="${SINCE_SIGNING_XCCONFIG:-$HOME/.config/since/LocalSigning.xcconfig}"
+SIGNING_ARGS=()
+if [ -f "$LOCAL_SIGNING" ]; then
+  SIGNING_ARGS=(-xcconfig "$LOCAL_SIGNING")
+fi
+
 echo "Building MeetUITests for commit $COMMIT..."
 xcodebuild build-for-testing \
+  ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
   -project "$PROJECT" \
   -scheme MeetUITests \
   -configuration Debug \
