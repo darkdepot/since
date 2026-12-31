@@ -88,7 +88,7 @@ struct DSSectionHeader: View {
     }
 }
 struct DSTrafficLights: View {
-    // The actual application reserves this slot for native controls, positioned by MeetWindowChrome.
+    // The actual application reserves this slot for native controls, positioned by DSWindowChrome.
     var native: Bool? = nil
     @Environment(\.dsNativeControls) private var nativeControls
     @Environment(\.dsSearchPresented) private var searchPresented

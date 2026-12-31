@@ -41,7 +41,7 @@ private actor VoiceFixtureCall: MeetingCapture {
         }
     }
 
-    func testMeetDevDownloadsVoiceModelWithoutPrepareAndNeverInterruptsRecording() async throws {
+    func testSinceDevDownloadsVoiceModelWithoutPrepareAndNeverInterruptsRecording() async throws {
         let db = try AppDatabase(url: nil)
         let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let startedDownload = expectation(description: "background voice download started")
@@ -132,7 +132,7 @@ private actor VoiceFixtureCall: MeetingCapture {
         let stored = try await store.storedVoiceFingerprints()
         XCTAssertEqual(stored.count, 1)
 
-        // Materialize the recording card in Meet and query every relevant MCP tool.
+        // Materialize the recording card in Since and query every relevant MCP tool.
         try await db.attachRecording(writer.id, recoveredStart: Date())
         let review = try await store.review(key)
         let text = try await RecordingTranscript(review: review, names: [person.id: person.displayName]).text()

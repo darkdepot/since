@@ -1,7 +1,7 @@
 import SwiftUI
 
 // The shared Undo toast, Linear style: a small card at the bottom centre with what
-// happened, «Undo» and its shortcut. Every undoable action shows it from `MeetUndo`;
+// happened, «Undo» and its shortcut. Every undoable action shows it from `AppUndo`;
 // the motion pass animates it here: in from the bottom edge, out the same way.
 
 enum DSUndoToastMetrics {

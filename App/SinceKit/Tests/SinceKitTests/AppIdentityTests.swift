@@ -13,7 +13,7 @@ final class AppIdentityTests: XCTestCase {
         }
     }
 
-    func testVoiceNamingIsEnabledOnlyForMeetAndMeetDev() {
+    func testVoiceNamingIsEnabledOnlyForSinceAndSinceDev() {
         for identifier in ["io.darkdepot.meet", "io.darkdepot.meet.dev"] {
             XCTAssertTrue(AppIdentity.voiceNamingEnabled(forBundleIdentifier: identifier))
         }

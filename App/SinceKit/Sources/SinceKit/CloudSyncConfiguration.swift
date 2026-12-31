@@ -8,7 +8,7 @@ import Security
 /// matching CloudKit entitlements (U1, R10).
 public struct CloudSyncConfiguration: Equatable, Sendable {
     public static let containerIdentifierKey = "ICloudContainerIdentifier"
-    private static let devBundleIdentifier = "io.darkdepot.meet.dev"
+    private static let devBundleIdentifier = AppIdentity.devBundleIdentifier
     private static let containerEntitlementKey = "com.apple.developer.icloud-container-identifiers" as CFString
     private static let servicesEntitlementKey = "com.apple.developer.icloud-services" as CFString
 

@@ -7,6 +7,7 @@ enum RecordingNote {
         return name + " call"
     }
     static let prefix = "whispr:"
+    static let globPattern = prefix + "*"
     static func source(_ id: UUID) -> String { prefix + id.uuidString }
     static func id(_ recording: UUID) -> UUID { AppDatabase.noteID(for: source(recording)) }
     static func recordingID(_ source: String) -> UUID? {
@@ -96,14 +97,15 @@ extension AppDatabase {
         // between flushing the editor and acquiring the database writer.
         // After the last local recording is deleted, Notes belong to the
         // calendar meeting itself, even when no recording link remains.
+        let localGlob = RecordingNote.globPattern
         let keptMeetings = """
-            SELECT meetingID FROM noteMeetings JOIN notes ON notes.id = noteID WHERE plaudID GLOB 'whispr:*'
+            SELECT meetingID FROM noteMeetings JOIN notes ON notes.id = noteID WHERE plaudID GLOB '\(localGlob)'
             UNION SELECT meetingID FROM recordingIntents WHERE meetingID IS NOT NULL
             UNION SELECT meetings.id FROM meetings JOIN noteBodies ON noteBodies.id = meetings.id
                 WHERE noteBodies.body <> '' AND meetings.id NOT IN (SELECT id FROM notes)
             """
         let keep = try String.fetchSet(db, sql: """
-            SELECT id FROM notes WHERE plaudID GLOB 'whispr:*'
+            SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)'
             UNION \(keptMeetings)
             """)
         if keep.isEmpty {
@@ -115,18 +117,19 @@ extension AppDatabase {
             }
         }
         try db.execute(sql: """
-            DELETE FROM syncMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');
-            DELETE FROM noteMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');
+            DELETE FROM syncMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)');
+            DELETE FROM noteMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)');
             DELETE FROM meetings WHERE id NOT IN (\(keptMeetings));
-            DELETE FROM noteTitles WHERE id NOT IN (SELECT id FROM meetings UNION SELECT id FROM notes WHERE plaudID GLOB 'whispr:*');
-            DELETE FROM notes WHERE plaudID NOT GLOB 'whispr:*';
-            DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB 'whispr:*';
+            DELETE FROM noteTitles WHERE id NOT IN (SELECT id FROM meetings UNION SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)');
+            DELETE FROM notes WHERE plaudID NOT GLOB '\(localGlob)';
+            DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';
             """)
     }
 
     func deletedRecordingIDs() async throws -> Set<UUID> {
-        try await writer.read { db in
-            let sources = try String.fetchAll(db, sql: "SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB 'whispr:*'")
+        let localGlob = RecordingNote.globPattern
+        return try await writer.read { db in
+            let sources = try String.fetchAll(db, sql: "SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB '\(localGlob)'")
             return Set(sources.compactMap(RecordingNote.recordingID))
         }
     }

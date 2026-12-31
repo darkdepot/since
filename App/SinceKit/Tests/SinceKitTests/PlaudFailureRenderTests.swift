@@ -37,7 +37,7 @@ import AppKit
                     }
                 }
                 XCTAssertGreaterThan(contentPixels, 100, "Blank Settings content")
-                // In this fixed top-aligned viewport, each MeetCardContent row is 56 pt (24 pt line + 32 pt vertical insets).
+                // In this fixed top-aligned viewport, each DSCardContent row is 56 pt (24 pt line + 32 pt vertical insets).
                 // Check the right-hand text region so the automatic-sync title cannot satisfy it.
                 let surface = DSColor.nsColor(hex: try XCTUnwrap(DSColor.bgSurface.hex(dark: scheme == .dark))).usingColorSpace(.sRGB)!
                 for index in 0..<min(count, 3) {

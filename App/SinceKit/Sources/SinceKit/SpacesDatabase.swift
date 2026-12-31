@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// Meet Spaces data layer. A space is a row in
+// Since Spaces data layer. A space is a row in
 // `spaces` with ordered `spaceResources`. A card (recording id, else calendar
 // meeting id) is in a space when it has a `cardSpaces` row; a card without one is
 // in the Inbox (there is no Inbox table). The row follows the card when a
@@ -10,7 +10,7 @@ import GRDB
 // the agent socket write through the same functions here.
 
 /// Who wrote a card's space. Ranked owner > agent > rule: a weaker writer never
-/// replaces a stronger one (Meet's rules never write over an existing row).
+/// replaces a stronger one (Since's rules never write over an existing row).
 public enum SpaceSource: String, Sendable, CaseIterable, Comparable {
     case owner, agent, rule
     var rank: Int { switch self { case .owner: 3; case .agent: 2; case .rule: 1 } }
@@ -136,7 +136,7 @@ public enum SpaceResourceChange: Equatable, Sendable {
 
 /// The space a write gives a person (`save_person space`, the person page).
 public enum PersonSpaceChange: Equatable, Sendable {
-    /// No explicit space: Meet derives one from the latest cards again.
+    /// No explicit space: Since derives one from the latest cards again.
     case none
     case id(UUID)
     /// Exact name, case-insensitive.
@@ -190,7 +190,7 @@ public struct SpaceDirectory: Equatable, Sendable {
     public var cardSpaces: [UUID: CardSpace] = [:]
     public var proposals: [UUID: SpaceProposal] = [:]
     public var calendarSpaces: [String: UUID] = [:]
-    /// Explicit person spaces only (derived ones: `MeetDatabase.derivedPersonSpaces`).
+    /// Explicit person spaces only (derived ones: `AppDatabase.derivedPersonSpaces`).
     public var personSpaces: [UUID: UUID] = [:]
     public init() {}
     public func space(_ id: UUID?) -> SpaceRecord? { id.flatMap { id in spaces.first { $0.id == id } } }
@@ -243,7 +243,8 @@ public struct SpaceInbox: Equatable, Sendable {
 }
 
 extension AppDatabase {
-    static let spaceNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b813-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.spaces")
+    static let spaceNamespaceName = "app.meet.spaces"
+    static let spaceNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b813-9dad-11d1-80b4-00c04fd430c8")!, name: spaceNamespaceName)
     /// Created by the migration; a fixed id on every Mac.
     public static let personalSpaceID = uuidV5(namespace: spaceNamespace, name: "personal")
 
@@ -896,7 +897,7 @@ extension AppDatabase {
 /// (`placeUnplaced`). A card with a row is never touched.
 public enum SpacePlacement {
     public enum Rule: String, Sendable {
-        /// The card already has a row (a manual choice, the agent's, any earlier one): Meet leaves it.
+        /// The card already has a row (a manual choice, the agent's, any earlier one): Since leaves it.
         case existing
         /// The previous occurrence of the same series that has a space.
         case series

@@ -121,7 +121,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
                                            toolResult("Failed to get transcript: Not authenticated", isError: true)])
         let importer = PlaudImporter(source: MCPPlaudSource(transport: transport), database: try AppDatabase(url: nil))
         do { _ = try await importer.sync(policy: fullScan, now: try date("2026-11-22T09:00:00")); XCTFail("Expected an error") }
-        // The list call signed in first, so Meet reads it as an expired sign-in.
+        // The list call signed in first, so Since reads it as an expired sign-in.
         catch { XCTAssertEqual(error as? PlaudError, .authenticationExpired) }
     }
 

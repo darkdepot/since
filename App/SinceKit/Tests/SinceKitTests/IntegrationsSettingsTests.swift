@@ -137,8 +137,8 @@ import SinceCore
         // Granola row is non-interactive: no button wrapping Granola or Soon.
         let screenSource = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit/Screens/PlaudScreen.swift"), encoding: .utf8)
-        XCTAssertTrue(screenSource.contains(#"MeetSettingsRow(title: "Granola")"#))
+            .appendingPathComponent("Sources/SinceKit/Screens/PlaudScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(screenSource.contains(#"DSSettingsRow(title: "Granola")"#))
         XCTAssertTrue(screenSource.contains(#"Text("Soon")"#))
     }
 

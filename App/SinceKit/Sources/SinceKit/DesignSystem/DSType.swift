@@ -152,7 +152,7 @@ extension DSType {
     static let docCode = DSDocumentType(size: 14, lineHeight: 20, weight: 400, tracking: 0)
 }
 
-/// Document styles resolved once, like `MeetResolvedText`: a CTFont and an
+/// Document styles resolved once, like `DSResolvedText`: a CTFont and an
 /// NSLayoutManager per Text body cost ~80 µs (avatar initials, person titles).
 @MainActor enum DSDocumentResolvedText {
     private struct Key: Hashable { let style: DSDocumentType; let italic: Bool }

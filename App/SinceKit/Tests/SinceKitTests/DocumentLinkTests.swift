@@ -7,7 +7,7 @@ import ObjectiveC
 
 /// `[Title](meet://document/<uuid>)` links in a document, Notes and
 /// Summary draws the link chip with the document's icon and opens the document
-/// inside Meet. Clicks are real mouse events on the engine NSTextView of MeetView.
+/// inside Since. Clicks are real mouse events on the engine NSTextView of AppView.
 @MainActor final class DocumentLinkTests: XCTestCase {
     private final class KeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
     private let now = calendarDate("2026-11-10T12:00:00Z")
@@ -125,7 +125,7 @@ import ObjectiveC
 
     // MARK: Format and icon
 
-    func testLinkFormatParsesOnlyMeetDocumentURLs() throws {
+    func testLinkFormatParsesOnlyAppDocumentURLs() throws {
         let id = UUID()
         XCTAssertEqual(DocumentLinks.url(for: id).absoluteString, "meet://document/" + id.uuidString.lowercased())
         XCTAssertEqual(DocumentLinks.documentID(DocumentLinks.url(for: id)), id)

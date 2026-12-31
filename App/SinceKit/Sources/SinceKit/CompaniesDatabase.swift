@@ -1,9 +1,9 @@
 import Foundation
 import GRDB
 
-// Meet Companies data layer. A company is a row in
+// Since Companies data layer. A company is a row in
 // `companies` with zero or more email domains in `companyDomains`; a person links
-// to one company (`people.companyID`). Meet links people by their work domain
+// to one company (`people.companyID`). Since links people by their work domain
 // until the owner or an agent chooses or removes a company by hand
 // (`people.companyManual = 1`). Labels replace the four fixed person types.
 // The app and the agent socket write through the same functions here.
@@ -196,7 +196,8 @@ public enum CompanyError: LocalizedError, Equatable {
 }
 
 extension AppDatabase {
-    static let labelNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b812-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.labels")
+    static let labelNamespaceName = "app.meet.labels"
+    static let labelNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b812-9dad-11d1-80b4-00c04fd430c8")!, name: labelNamespaceName)
     /// Default labels (the orange one is «Friend» rather than «Personal» to avoid colliding with a seeded space:
     /// «Personal» is also the seeded space, and both sit side by side on the person page).
     static let defaultLabels: [(name: String, type: String, icon: String, color: String)] = [

@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// The app's People store: reads and observes `MeetDatabase` and writes
+/// The app's People store: reads and observes `AppDatabase` and writes
 /// owner edits through `updatePerson`, the same write layer the agent socket uses,
 /// so an owner edit and an agent edit reach each other through observation.
 /// Counts come from `PersonMeetings.cards`; «Next» comes from the live calendar.

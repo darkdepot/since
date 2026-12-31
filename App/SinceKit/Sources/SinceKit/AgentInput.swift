@@ -6,7 +6,7 @@ import Foundation
 ///
 /// The limits sit well above real content (a long meeting Summary is about 50 KB)
 /// and far below the 16 MiB socket frame. They count characters, like every other
-/// field limit in Meet.
+/// field limit in Since.
 public enum AgentInput {
     /// One save_notes append.
     public static let notesAppend = 100_000

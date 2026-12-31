@@ -5,7 +5,7 @@ import SwiftUI
 @testable import SinceKit
 
 /// Sync lives with the app, not the window; the agent channel answers
-/// "starting" while Meet launches and a failed channel is reported as such;
+/// "starting" while Since launches and a failed channel is reported as such;
 /// calendar and Plaud failures survive a relaunch.
 @MainActor final class SyncLifecycle311Tests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
@@ -31,7 +31,7 @@ import SwiftUI
         let model = AppModel(source: plaud, database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86_400)),
                               timeZone: .gmt, now: { self.now })
         XCTAssertFalse(model.runsInBackground)
-        // No MeetView exists: the app session alone starts the work.
+        // No AppView exists: the app session alone starts the work.
         model.startBackgroundWork(calendars: calendars, general: GeneralSettingsModel.preview())
         XCTAssertTrue(model.runsInBackground)
         await eventually { await !calendarSource.reads.isEmpty }
@@ -295,7 +295,7 @@ import SwiftUI
         XCTAssertEqual(ready, "ok")
     }
 
-    func testStaleSocketWhileStartingIsNotOpenMeet() async throws {
+    func testStaleSocketWhileStartingIsNotOpenApp() async throws {
         let dir = directory("b-")
         defer { try? FileManager.default.removeItem(at: dir) }
         let lease = try AgentInstanceLock(directory: dir)
@@ -379,7 +379,7 @@ import SwiftUI
         XCTAssertNil(AgentInstanceLock.published(in: dir))
         var closed = await code(dir)
         XCTAssertEqual(closed, "open_since")
-        // A live pid of another program (a reused pid) is not Meet either.
+        // A live pid of another program (a reused pid) is not Since either.
         try Data(#"{"pid":\#(getpid()),"path":"/Applications/Other.app/Contents/MacOS/Other","state":"starting"}"#.utf8).write(to: lock)
         XCTAssertNil(AgentInstanceLock.published(in: dir))
         closed = await code(dir)

@@ -78,7 +78,7 @@ import Combine
     }
 }
 
-/// NSMenu dispatches the same production entry point as MeetWindowCommands.
+/// NSMenu dispatches the same production entry point as WindowCommands.
 @MainActor private final class SearchMenuTarget: NSObject {
     let model: AppModel
     var dispatching = false

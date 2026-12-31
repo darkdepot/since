@@ -79,7 +79,7 @@ import PDFKit
         XCTAssertEqual(DSMenuButton(action: {}).label, "Meeting actions")
 
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/DesignSystem")
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/DesignSystem")
         XCTAssertTrue(try String(contentsOf: sources.appendingPathComponent("Shells.swift"), encoding: .utf8).contains("\"Search meetings and transcripts\""))
         let rows = try String(contentsOf: sources.appendingPathComponent("IdentityRows.swift"), encoding: .utf8)
         XCTAssertTrue(rows.contains("accessibilityName: \"Meeting title\""))
@@ -98,7 +98,7 @@ import PDFKit
         XCTAssertEqual(NoteTab.notes.rawValue, "Notes")
         XCTAssertEqual(NotesEditorStyle.placeholder.string, "Write your notes…")
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/Screens/NotesEditor.swift")
+            .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/Screens/NotesEditor.swift")
         let editorSource = try String(contentsOf: sources, encoding: .utf8)
         XCTAssertTrue(editorSource.contains("\"Cannot open notes\""))
         XCTAssertTrue(editorSource.contains("\"Cannot save notes\""))

@@ -3,7 +3,7 @@ import SwiftUI
 import XCTest
 @testable import SinceKit
 
-/// Only a click on the scrim closes its window; dragging Meet by its top does not. A promise
+/// Only a click on the scrim closes its window; dragging Since by its top does not. A promise
 /// row and a group header answer a click wherever they light, except their own buttons.
 @MainActor final class ScrimDragAndRowClick357Tests: XCTestCase {
     private var windows: [NSWindow] = []
@@ -30,7 +30,7 @@ import XCTest
         await settle(host)
         let origin = window.frame.origin
         for (name, point) in [("top bar", NSPoint(x: 400, y: host.bounds.height - 21)), ("scrim", NSPoint(x: 400, y: 250))] {
-            // Meet dragged by its top: the window moves under a still pointer.
+            // Since dragged by its top: the window moves under a still pointer.
             try send(.leftMouseDown, point, window)
             await settle(host)
             window.setFrameOrigin(NSPoint(x: origin.x + 48, y: origin.y))

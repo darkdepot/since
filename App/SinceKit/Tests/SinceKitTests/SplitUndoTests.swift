@@ -390,7 +390,7 @@ extension RecordingEditTests {
         }
     }
 
-    func testMeetRejectionRollsBackUndoAndRetrySucceeds() async throws {
+    func testAppRejectionRollsBackUndoAndRetrySucceeds() async throws {
         let f = try await fixture()
         let task = try await f.launch()
         defer { task.cancel() }
@@ -431,7 +431,7 @@ extension RecordingEditTests {
                 running.cancel()
                 await running.value
             } else {
-                // The engine committed; Meet never heard back before the app quit.
+                // The engine committed; Since never heard back before the app quit.
                 let state = try await staged.db.splitUndo(for: f.id)
                 guard case .available(let first, let other, let people) = state else { return XCTFail("\(state)") }
                 try await staged.db.markRecordingMerge(op, first: first, second: other, startUS: 0)

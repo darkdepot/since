@@ -196,7 +196,7 @@ import SwiftUI
         }
     }
 
-    func testMeetViewPropagatesTimeFormatAndNotifiesObservation() throws {
+    func testAppViewPropagatesTimeFormatAndNotifiesObservation() throws {
         let now = calendarDate("2025-11-20T14:32:00Z")
         let general = GeneralSettingsModel(defaults: defaults(), login: FakeLoginController())
         let model = try model(now)
@@ -328,7 +328,7 @@ import SwiftUI
         }
     }
 
-    func testMeetViewPropagatesTimeZoneAndNotifiesObservation() throws {
+    func testAppViewPropagatesTimeZoneAndNotifiesObservation() throws {
         let now = calendarDate("2025-11-20T23:30:00Z"), earlier = calendarDate("2025-11-20T14:00:00Z"), late = calendarDate("2025-11-20T15:30:00Z")
         let general = GeneralSettingsModel(defaults: defaults(), login: FakeLoginController())
         let model = try model(now)

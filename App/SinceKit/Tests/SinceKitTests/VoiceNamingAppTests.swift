@@ -91,7 +91,7 @@ import SinceCore
         return result["text"] as? String ?? ""
     }
 
-    func testMeetDevShowsSameVoiceNameInScreenSearchMCPAndHandlesRenameDeleteAndEdits() async throws {
+    func testSinceDevShowsSameVoiceNameInScreenSearchMCPAndHandlesRenameDeleteAndEdits() async throws {
         let db = try AppDatabase(url: nil)
         let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let embed = makeEmbedder()
@@ -147,7 +147,7 @@ import SinceCore
         defer { runTask.cancel() }
 
         let mcp = MCPServer(database: db, now: { Date() }, timeZone: .gmt)
-        // Wait until Meeting 2 becomes ready in Meet.
+        // Wait until Meeting 2 becomes ready in Since.
         try await waitFor {
             guard let note = try db.note(RecordingNote.id(m2ID)) else { return false }
             return note.transcriptStatus == .ready
@@ -307,7 +307,7 @@ import SinceCore
         try await store.close()
     }
 
-    func testMeetDevNotAnnaSuppressesSimilarVoiceRecognizesRealPersonAndSupportsUndo() async throws {
+    func testSinceDevNotAnnaSuppressesSimilarVoiceRecognizesRealPersonAndSupportsUndo() async throws {
         let db = try AppDatabase(url: nil)
         let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let aglaya = try db.createSpeaker(named: "Аглая Тестовая")

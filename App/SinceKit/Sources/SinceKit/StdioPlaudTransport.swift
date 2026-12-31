@@ -115,7 +115,7 @@ private final class StdioJob: @unchecked Sendable {
         }
         // The child can exit between any two protocol writes, including during
         // cancellation. Suppress SIGPIPE on this descriptor so EPIPE throws
-        // instead of terminating Meet; do not change process-wide signal policy.
+        // instead of terminating Since; do not change process-wide signal policy.
         guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) == 0 else {
             throw PlaudError.processFailed
         }

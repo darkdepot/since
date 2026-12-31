@@ -120,7 +120,7 @@ import Combine
             XCTAssertNil(try stored(db, note.id))
         }
     }
-    func testMeetModelSelectionFlushesPendingEditorBeforeChangingCard() throws {
+    func testAppModelSelectionFlushesPendingEditorBeforeChangingCard() throws {
         let db = try AppDatabase(url: nil)
         let first = try XCTUnwrap(db.save(recording: syntheticRecord("first-notes", "2026-11-03T08:00:00"), transcript: "first"))
         let second = try XCTUnwrap(db.save(recording: syntheticRecord("second-notes", "2026-11-03T09:00:00"), transcript: "second"))

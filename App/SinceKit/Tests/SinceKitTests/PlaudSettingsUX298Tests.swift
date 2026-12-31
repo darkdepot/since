@@ -120,8 +120,8 @@ import PDFKit
         // and that the screen wires Connect Plaud to model.signIn().
         let screenSource = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit/Screens/PlaudScreen.swift"), encoding: .utf8)
-        XCTAssertTrue(screenSource.contains("MeetButton(title: \"Connect Plaud\", variant: .secondary) { model.signIn() }"))
+            .appendingPathComponent("Sources/SinceKit/Screens/PlaudScreen.swift"), encoding: .utf8)
+        XCTAssertTrue(screenSource.contains("DSButton(title: \"Connect Plaud\", variant: .secondary) { model.signIn() }"))
         let host = NSHostingView(rootView: PlaudScreen(model: model).frame(width: 700, height: 500))
         host.frame = CGRect(x: 0, y: 0, width: 700, height: 500)
         host.layoutSubtreeIfNeeded()
@@ -191,7 +191,7 @@ import PDFKit
         defer { try? FileManager.default.removeItem(at: home) }
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
 
-        // Build resolver before Node.js or nvm exists (as Meet does at launch).
+        // Build resolver before Node.js or nvm exists (as Since does at launch).
         let resolver = PlaudRuntimeResolver.system(home: home, environment: [:], standardNodes: [])
         XCTAssertThrowsError(try resolver.resolve()) { XCTAssertEqual($0 as? PlaudError, .nodeMissing) }
 
@@ -205,7 +205,7 @@ import PDFKit
         try Data(#"{"version":"\#(PlaudRuntime.mcpVersion)"}"#.utf8).write(to: package.appendingPathComponent("package.json"))
         try Data("{}".utf8).write(to: package.appendingPathComponent("dist/index.js"))
 
-        // The same resolver (used by Check again without restarting Meet) discovers the new nvm runtime.
+        // The same resolver (used by Check again without restarting Since) discovers the new nvm runtime.
         let resolved = try resolver.resolve()
         XCTAssertEqual(resolved.node.resolvingSymlinksInPath(), node.resolvingSymlinksInPath())
         XCTAssertEqual(resolved.entrypoint.resolvingSymlinksInPath(), package.appendingPathComponent("dist/index.js").resolvingSymlinksInPath())
@@ -382,18 +382,18 @@ import PDFKit
         XCTAssertTrue(legacyText.contains("Since needs the Plaud tool on this Mac. Open Settings › Integrations."))
         XCTAssertFalse(legacyText.contains("@plaud-ai/mcp"))
 
-        // 3) Try again is drawn with the shared small secondary MeetButton (32 pt capsule with background/border),
-        //    and non-retry MeetInlineError stays unchanged.
+        // 3) Try again is drawn with the shared small secondary DSButton (32 pt capsule with background/border),
+        //    and non-retry DSInlineError stays unchanged.
         for scheme in [ColorScheme.light, .dark] {
             let sources = DSSyncSources(model: networkModel, calendars: CalendarModel.preview())
             let frames = try measuredFrames(DSSyncStatusCard(sources: sources), width: 640, scheme: scheme)
             let retryFrame = try XCTUnwrap(frames["inline-error-retry"], "Missing Try again button measurement in \(scheme)")
-            XCTAssertEqual(retryFrame.height, DSSize.controlSm, accuracy: 0.5, "Try again must use small MeetButton height in \(scheme)")
+            XCTAssertEqual(retryFrame.height, DSSize.controlSm, accuracy: 0.5, "Try again must use small DSButton height in \(scheme)")
 
             let inline = try renderBitmap(DSInlineError(message: "Error", retry: {}).frame(width: 400).padding(8), scheme: scheme)
             let reference = try renderBitmap(DSButton(title: "Try again", variant: .secondary, size: .sm) {}.fixedSize(), scheme: scheme)
             XCTAssertEqual(reference.pixelsHigh, Int(DSSize.controlSm))
-            // Compare the button's rendered capsule fill against the standalone secondary small MeetButton.
+            // Compare the button's rendered capsule fill against the standalone secondary small DSButton.
             let buttonCenter = try XCTUnwrap(reference.colorAt(x: reference.pixelsWide / 2, y: 4)?.usingColorSpace(.sRGB))
             let inlineSample = try XCTUnwrap(inline.colorAt(x: inline.pixelsWide - 8 - reference.pixelsWide / 2, y: 12)?.usingColorSpace(.sRGB))
             XCTAssertEqual(inlineSample.redComponent, buttonCenter.redComponent, accuracy: 2.0 / 255, "Capsule fill mismatch in \(scheme)")
@@ -401,7 +401,7 @@ import PDFKit
             XCTAssertEqual(inlineSample.blueComponent, buttonCenter.blueComponent, accuracy: 2.0 / 255, "Capsule fill mismatch in \(scheme)")
         }
 
-        // Plain MeetInlineError without retry keeps no Try again button.
+        // Plain DSInlineError without retry keeps no Try again button.
         let plainErrorText = try renderText(DSInlineError(message: "Could not save title.").frame(width: 400))
         XCTAssertTrue(plainErrorText.contains("Could not save title."))
         XCTAssertFalse(plainErrorText.contains("Try again"))
@@ -410,8 +410,8 @@ import PDFKit
         let sources = DSSyncSources(model: networkModel, calendars: CalendarModel.preview())
         let sourceCode = try String(contentsOf: URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit/DesignSystem/MeetInlineError.swift"), encoding: .utf8)
-        XCTAssertTrue(sourceCode.contains("MeetButton(title: \"Try again\", variant: .secondary, size: .sm, action: retry)"))
+            .appendingPathComponent("Sources/SinceKit/DesignSystem/DSInlineError.swift"), encoding: .utf8)
+        XCTAssertTrue(sourceCode.contains("DSButton(title: \"Try again\", variant: .secondary, size: .sm, action: retry)"))
         await networkSource.setFailure(nil)
         let host = NSHostingView(rootView: DSSyncStatusCard(sources: sources).frame(width: 640))
         host.frame = CGRect(x: 0, y: 0, width: 640, height: 300)

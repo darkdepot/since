@@ -10,8 +10,8 @@ import Testing
         (manifest as NSString).substring(with: $0.range(at: 1))
     }
     let tokens = try NSRegularExpression(pattern: #"\b(URLSession\w*|URLRequest|NSURLSession\w*|NSURLConnection|NWConnection\w*|NWBrowser|NWListener|CFHTTP\w*|CFStreamCreatePairWithSocket\w*|getaddrinfo|socket)\b|\bimport\s+(Network|FoundationNetworking)\b|Data\(contentsOf:\s*URL\(string:"#)
-    #expect(targets.contains("WhisprModels") && targets.contains("WhisprAnalysis"))
-    for target in targets where target != "WhisprModels" {
+    #expect(targets.contains("SinceModels") && targets.contains("SinceAnalysis"))
+    for target in targets where target != "SinceModels" {
         let folder = root.appendingPathComponent("Sources").appendingPathComponent(target)
         let entries = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
         for case let file as URL in entries where ["swift", "c", "h", "m", "mm"].contains(file.pathExtension) {

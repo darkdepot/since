@@ -96,7 +96,7 @@ import XCTest
         XCTAssertEqual(Set(try db.appSearch("четырёхколёсный").map(\.id)), [form.id, plain.id])
     }
 
-    /// The Claude (MCP) search_meetings read, as MeetMCPServer calls it.
+    /// The Claude (MCP) search_meetings read, as MCPServer calls it.
     private func claude(_ db: AppDatabase, _ query: String) throws -> [NoteSearchResult] {
         try db.search(query, from: nil, to: nil, after: nil, limit: 100,
                       includeSummaries: true, includeNotes: true, includeDocuments: true).results

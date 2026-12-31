@@ -387,7 +387,7 @@ import CoreText
             (original.textStorage?.attribute(.paragraphStyle, at: 0, effectiveRange: nil) as? NSParagraphStyle)?.minimumLineHeight
         }
         XCTAssertEqual(height(), 240)
-        let index = try XCTUnwrap(state.configuration.extensions.firstIndex { $0.id == "meet-summary-image" })
+        let index = try XCTUnwrap(state.configuration.extensions.firstIndex { $0.id == "since-summary-image" })
         state.configuration.extensions[index] = ResizedBlockExtension(base: state.configuration.extensions[index], height: 180)
         await settle(); host.layoutSubtreeIfNeeded()
         XCTAssertTrue(try XCTUnwrap(textViews(host).first) === original)

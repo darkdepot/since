@@ -101,7 +101,7 @@ extension AgentSocketTests {
         let children = try ["one", "two"].map { name -> Process in
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
-            process.arguments = ["xctest", "-XCTest", "MeetKitTests.AgentSocketTests/testProcessLockContender", bundle.path]
+            process.arguments = ["xctest", "-XCTest", "SinceKitTests.AgentSocketTests/testProcessLockContender", bundle.path]
             var env = ProcessInfo.processInfo.environment
             env["MEET_LOCK_TEST"] = directory.path; env["MEET_LOCK_NAME"] = name
             process.environment = env

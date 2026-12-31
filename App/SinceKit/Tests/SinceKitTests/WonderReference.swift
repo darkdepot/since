@@ -95,7 +95,7 @@ enum WonderReference {
         "pencil": "abddc0c3f5ef222fcd2473f75cd06ea2446410d1a80e180b337a70ff3b170a44",
         "trash-2": "80df55b63e1d5521978778f4dfe7b3ccb63db6bf7bffe788e88d6cf022796e8f",
     ]
-    // Link brand assets are separate from MeetIcon: 14 Simple Icons SVGs.
+    // Link brand assets are separate from DSIcon: 14 Simple Icons SVGs.
     static let linkIcons: [String: String] = [
         "brand-claude": "2d6fda79eb18ddccca35b799eeb3cece0dfabc22520ce3b10abd25668df9fa93",
         "brand-figma": "2f86fca501dfed321a62f28743f29d9dd738dac91668eac5260ab746d1ef8840",

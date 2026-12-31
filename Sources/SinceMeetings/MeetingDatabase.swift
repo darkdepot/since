@@ -6,6 +6,7 @@ import SinceCore
 
 /// One recovery/writer per data root. Readers share its catalog and immutable parts.
 final class MeetingDatabase: Sendable {
+    static let pendingAppSplitState = "pending-meet"
     let root: URL
     let db: DatabaseQueue
     struct ExpirySchedule {
@@ -77,7 +78,7 @@ final class MeetingDatabase: Sendable {
         self.probe = probe
         let fm = FileManager.default
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
-        let fd = open(root.appending(path: "meetings.lock").path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
+        let fd = open(root.appending(path: EngineDirectory.lockFileName).path, O_RDWR | O_CREAT | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw MeetingAudioError.unavailable }
         lease = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         guard flock(fd, LOCK_EX | LOCK_NB) == 0 else { throw MeetingAudioError.busy }
@@ -97,7 +98,7 @@ final class MeetingDatabase: Sendable {
             Thread.sleep(forTimeInterval: 0.02)
             return clock.now < deadline
         }
-        db = try DatabaseQueue(path: root.appending(path: "localcalls.sqlite").path, configuration: config)
+        db = try DatabaseQueue(path: root.appending(path: EngineDirectory.databaseFileName).path, configuration: config)
         // GRDB sets synchronous=NORMAL when it enables WAL on the main connection.
         try db.writeWithoutTransaction(Self.configureDurability)
         try cleanIncompleteBackups()
@@ -1058,7 +1059,7 @@ final class MeetingDatabase: Sendable {
     func snapshot(_ id: UUID, in db: Database) throws -> StoredRecording {
         guard let value = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [id.uuidString]),
               let outcome = RecordingOutcome(rawValue: value) else { throw MeetingAudioError.missingMeeting }
-        // The old boundary file keeps its original name until Meet confirms.
+        // The old boundary file keeps its original name until Since confirms.
         let prefix = try String.fetchOne(db, sql: """
             SELECT target FROM splitJournal WHERE kind='split' AND source=? AND state!='prepared'
             """, arguments: [id.uuidString]).flatMap(UUID.init(uuidString:)).map { folder($0).appending(path: "prefix") }

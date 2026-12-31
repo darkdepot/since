@@ -37,7 +37,7 @@ public struct Person: Identifiable, Equatable, Sendable {
     var contactEmail: String? { PersonEmail.visible(email) }
     public var displayName: String { name ?? contactEmail ?? "Unnamed person" }
     public var hasName: Bool { name != nil }
-    /// One rule for every avatar (`MeetInitials`).
+    /// One rule for every avatar (`NameInitials`).
     public var initials: String { NameInitials.of(displayName) }
     /// Stable key for the avatar color: the same person keeps it across screens and launches.
     public var colorKey: String { email.isEmpty ? id.uuidString : email }

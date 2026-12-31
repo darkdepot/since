@@ -5,7 +5,7 @@ import AppKit
 
 @MainActor final class WonderDeltaTests: XCTestCase {
     private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
 
     func testSidebarRowsAre32AndDisabledLabelUsesRegularFootnote() throws {
         for state in [DSControlState.normal, .hover, .active, .focus, .disabled] {
@@ -26,7 +26,7 @@ import AppKit
         XCTAssertEqual(pixels(actual), pixels(expected))
         XCTAssertEqual(DSType.footnote.weight, 450)
         XCTAssertEqual(DSRadius.item, 9)
-        XCTAssertFalse(try source("DesignSystem/MeetMetrics.swift").contains("settingsNav"))
+        XCTAssertFalse(try source("DesignSystem/DSMetrics.swift").contains("settingsNav"))
     }
 
     func testSettingsSidebarMeasuresEveryChildAtExplicitFinalY() throws {
@@ -59,7 +59,7 @@ import AppKit
     }
 
     func testDetailsUsesFourPointOutset() throws {
-        XCTAssertTrue(try source("DesignSystem/IdentityRows.swift").contains(".padding(.leading, -MeetSpace.s125)"))
+        XCTAssertTrue(try source("DesignSystem/IdentityRows.swift").contains(".padding(.leading, -DSSpace.s125)"))
         XCTAssertEqual(DSSpace.s125, 10)
     }
 
@@ -107,13 +107,13 @@ import AppKit
     func testScreenTextButtonCallSitesAreExplicitlySecondaryAndIconPairKeepsBodyGlyphs() throws {
         let plaud = try source("Screens/PlaudScreen.swift")
         for call in [
-            "MeetButton(title: \"Sign in\", variant: .secondary)",
-            "MeetButton(title: model.syncError == nil ? \"Sync now\" : \"Try again\", variant: .secondary)",
-            "MeetButton(title: \"Cancel\", variant: .secondary)"
+            "DSButton(title: \"Sign in\", variant: .secondary)",
+            "DSButton(title: model.syncError == nil ? \"Sync now\" : \"Try again\", variant: .secondary)",
+            "DSButton(title: \"Cancel\", variant: .secondary)"
         ] { XCTAssertTrue(plaud.contains(call), call) }
-        XCTAssertTrue(try source("DesignSystem/Cards.swift").contains("MeetButton(title: \"Try again\", variant: .secondary, action:"))
-        XCTAssertTrue(try source("DesignSystem/DateRangePicker.swift").contains("MeetButton(title: \"Cancel\", variant: .secondary, action:"))
-        XCTAssertTrue(try source("DesignSystem/Navigation.swift").contains("MeetButton(variant: .secondary, size: .sm, icon: .navBack, secondIcon: .navHome, iconColor: .textBody, horizontalPadding: MeetSpace.s150, action: back)"))
+        XCTAssertTrue(try source("DesignSystem/Cards.swift").contains("DSButton(title: \"Try again\", variant: .secondary, action:"))
+        XCTAssertTrue(try source("DesignSystem/DateRangePicker.swift").contains("DSButton(title: \"Cancel\", variant: .secondary, action:"))
+        XCTAssertTrue(try source("DesignSystem/Navigation.swift").contains("DSButton(variant: .secondary, size: .sm, icon: .navBack, secondIcon: .navHome, iconColor: .textBody, horizontalPadding: DSSpace.s150, action: back)"))
         let palette = DSButtonStyle(variant: .secondary, size: .md).colors(.normal)
         XCTAssertEqual(palette.bg, .bgHover); XCTAssertEqual(palette.fg, .textPrimary); XCTAssertEqual(palette.border, .borderStrong)
         let text = try render(Text("Sync now").dsText(.footnoteStrong))
@@ -165,10 +165,10 @@ import AppKit
         let note = try XCTUnwrap(database.save(recording: syntheticRecord("delta-lights", "2026-11-04T09:00:00"), transcript: "Test"))
         await model.waitForNotes { !$0.isEmpty }; model.selectedID = note.id
         XCTAssertEqual(try shellFrames(AppView(model: model), width: 960, height: 640)["traffic-lights"], CGRect(x: 19, y: 23, width: 52, height: 12))
-        let view = try source("MeetView.swift")
-        XCTAssertEqual(view.components(separatedBy: "MeetTrafficLights()").count - 1, 1)
+        let view = try source("AppView.swift")
+        XCTAssertEqual(view.components(separatedBy: "DSTrafficLights()").count - 1, 1)
         let nav = try source("DesignSystem/Navigation.swift")
-        XCTAssertFalse(try XCTUnwrap(nav.components(separatedBy: "struct MeetWindowTopBar:").last).contains("MeetTrafficLights("))
+        XCTAssertFalse(try XCTUnwrap(nav.components(separatedBy: "struct DSWindowTopBar:").last).contains("DSTrafficLights("))
     }
 
     func testSearchHandlerIsOneReplaceableActionWithoutPopoverCoupling() throws {
@@ -176,7 +176,7 @@ import AppKit
         let toolbar = DSToolbarControls(toggleSidebar: {}, searchAction: { calls += 1 })
         toolbar.searchAction?()
         XCTAssertEqual(calls, 1)
-        let view = try source("MeetView.swift")
+        let view = try source("AppView.swift")
         XCTAssertTrue(view.contains("searchAction: searchAction ?? model.openSearch"), "Production default must open Search through the pinned toolbar")
         XCTAssertTrue(view.contains("SearchScreen(model: model)"))
         XCTAssertFalse(try source("DesignSystem/Shells.swift").contains("MeetSearchSoonButton"))

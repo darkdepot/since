@@ -17,7 +17,7 @@ struct DSSplitView<Sidebar: View, Content: View>: NSViewControllerRepresentable 
     }
 
     /// The hosts and their root views stay; only the column content is handed over.
-    /// Assigning a new root to both NSHostingControllers on every MeetView update
+    /// Assigning a new root to both NSHostingControllers on every AppView update
     /// rebuilt their roots (theme, locale, foreground) and re-ran host bookkeeping.
     func updateNSViewController(_ controller: DSSplitViewController, context: Context) {
         controller.update(sidebar: sidebarView, content: AnyView(content), colorScheme: colorScheme)
@@ -60,7 +60,7 @@ private struct DSSplitColumnRoot: View {
 @MainActor final class SplitItemSidebar: SidebarCollapsing {
     let item: NSSplitViewItem
     init(item: NSSplitViewItem) { self.item = item }
-    /// An animated change arrives frame by frame from `MeetSidebarMotion` (`follow`).
+    /// An animated change arrives frame by frame from `DSSidebarMotion` (`follow`).
     func setCollapsed(_ collapsed: Bool, animated: Bool) {
         if !animated { rest(collapsed) }
     }

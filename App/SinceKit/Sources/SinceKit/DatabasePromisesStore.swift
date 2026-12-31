@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-/// The app's Promises store: observes `MeetDatabase` and writes owner
+/// The app's Promises store: observes `AppDatabase` and writes owner
 /// edits through the same write layer the agent socket uses, so an agent change
 /// reaches an open promise through observation. Meeting chips come from stored cards;
 /// a live calendar event that is not stored yet comes from the Meetings feed and is
@@ -40,7 +40,7 @@ import GRDB
     private var commentRows: [UUID: [PromiseComment]] = [:]
     private var commentWatches: [UUID: (count: Int, observation: AnyDatabaseCancellable)] = [:]
 
-    /// `card`: a stored card by id; the app passes `MeetModel`'s resolved cards. Without
+    /// `card`: a stored card by id; the app passes `AppModel`'s resolved cards. Without
     /// it (tests, previews) a chip reads its card from the database. `feedItem`: a feed
     /// card by id (the app looks it up in the feed's index); without it the feed is scanned.
     public init(database: AppDatabase, feed: @escaping @MainActor () -> [NoteFeedItem] = { [] },

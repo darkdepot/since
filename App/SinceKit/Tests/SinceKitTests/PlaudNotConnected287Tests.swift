@@ -256,7 +256,7 @@ import SinceCore
 
     func testEmptyMeetingsButtonUsesSameRecordingActionAndConditionAsHeader() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         let home = try String(contentsOf: sources.appendingPathComponent("Screens/HomeScreen.swift"), encoding: .utf8)
         XCTAssertTrue(home.contains("model.recordings?.canRequestRecording == true ? \"New recording\" : nil"))
         XCTAssertTrue(home.contains("action: { model.record() }"))

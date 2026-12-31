@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// Meet People data layer. A person is a row in
+// Since People data layer. A person is a row in
 // `people`, keyed by a normalized email that never changes; `meetingPeople`
 // links calendar meetings to people. The app and the agent socket write through
 // the same functions here, so the last saved edit wins for every field.
@@ -105,7 +105,7 @@ public struct PersonChanges: Equatable, Sendable {
     public var company: PersonCompanyChange?
     public var about: String?
     public var photo: PersonPhotoChange?
-    /// The explicit space; `.none` lets Meet derive it from the latest cards again.
+    /// The explicit space; `.none` lets Since derive it from the latest cards again.
     public var space: PersonSpaceChange?
     public init(name: String? = nil, label: PersonLabelChange? = nil, role: String? = nil, company: PersonCompanyChange? = nil,
                 about: String? = nil, photo: PersonPhotoChange? = nil, space: PersonSpaceChange? = nil) {
@@ -173,16 +173,17 @@ public struct PersonFeedSettings: Equatable, Sendable {
     public init(disabledIDs: Set<String> = [], firstLaunch: Date? = nil) {
         self.disabledIDs = disabledIDs; self.firstLaunch = firstLaunch
     }
-    /// The keys `CalendarModel` and `MeetModel` write.
+    /// The keys `CalendarModel` and `AppModel` write.
     public init(defaults: UserDefaults) {
-        self.init(disabledIDs: Set(defaults.stringArray(forKey: "meetDisabledCalendarIDs") ?? []),
-                  firstLaunch: defaults.object(forKey: "meetFirstLaunch") as? Date)
+        self.init(disabledIDs: Set(defaults.stringArray(forKey: CalendarPreferences.disabledIDsKey) ?? []),
+                  firstLaunch: defaults.object(forKey: DefaultsFeedPreferences.firstLaunchKey) as? Date)
     }
 }
 
 extension AppDatabase {
     /// Separate UUIDv5 namespace: a person id is a pure function of the normalized email.
-    public static let personNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b811-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meet.people")
+    static let personNamespaceName = "app.meet.people"
+    public static let personNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b811-9dad-11d1-80b4-00c04fd430c8")!, name: personNamespaceName)
     public static func personID(for email: String) -> UUID { uuidV5(namespace: personNamespace, name: PersonEmail.normalize(email)) }
 
     // MARK: Reads (app and helper)

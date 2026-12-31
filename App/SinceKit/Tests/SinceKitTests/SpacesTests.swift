@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import SinceKit
 
-/// Meet Spaces data layer and MCP.
+/// Since Spaces data layer and MCP.
 /// Neutral fixtures only: example.test addresses, no real names.
 @MainActor final class SpacesTests: XCTestCase {
     private let now = calendarDate("2026-11-21T12:00:00Z")
@@ -140,7 +140,7 @@ import GRDB
         let opened = try db.openMeeting(event("weekly", daysAgo: 9, occurrence: true))
         XCTAssertEqual(try db.cardSpace(opened)?.spaceID, app.id)
         XCTAssertEqual(try db.cardSpace(opened)?.source, .rule)
-        // A recording linked by hand to an occurrence Meet did not store yet.
+        // A recording linked by hand to an occurrence Since did not store yet.
         let linked = event("weekly", daysAgo: 6, occurrence: true)
         let note = try recording(db, "weekly-linked", at: linked.start)
         try await db.link(noteID: note, to: linked)
@@ -251,7 +251,7 @@ import GRDB
         let meeting = event("once", daysAgo: 1)
         try await reconcile(db, [meeting])
         XCTAssertNil(try spaceOf(db, card(db, meeting)))
-        // A calendar space set later does not re-sort a meeting Meet already knew.
+        // A calendar space set later does not re-sort a meeting Since already knew.
         let team = try db.createSpace(name: "Team")
         try db.setCalendarSpace(team.id, calendarID: "a")
         try await reconcile(db, [meeting])
@@ -587,9 +587,9 @@ import GRDB
         for rule in ["space_locked", "proposeSpace", "Inbox"] { XCTAssertTrue(descriptions.contains(rule), rule) }
     }
 
-    // MARK: Observation (SpacesModel, MeetModel)
+    // MARK: Observation (SpacesModel, AppModel)
 
-    func testSpacesModelFollowsTheDatabaseAndMeetModelCountsTheInbox() async throws {
+    func testSpacesModelFollowsTheDatabaseAndAppModelCountsTheInbox() async throws {
         let db = try AppDatabase(url: nil)
         let note = try recording(db, "observed", at: now.addingTimeInterval(-3600))
         let model = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(now.addingTimeInterval(-30 * 86400)), timeZone: .gmt, now: { self.now })

@@ -64,7 +64,7 @@ struct NoteCopyButton: View {
     }
 }
 
-/// Observe Notes independently of MeetModel, including whitespace-only edits.
+/// Observe Notes independently of AppModel, including whitespace-only edits.
 private struct NotesCopyButton: View {
     var model: NotesModel
     let copy: NoteCopy

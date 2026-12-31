@@ -3,6 +3,8 @@ import Foundation
 /// The data root can be isolated for probes without moving the Mac-wide recording lock.
 public struct EngineDirectory: Sendable {
     public static let rootName = "LocalCalls"
+    public static let databaseFileName = "localcalls.sqlite"
+    public static let lockFileName = "meetings.lock"
     public static let probesName = "Probes"
 
     public static var standardRoot: URL {
@@ -16,7 +18,7 @@ public struct EngineDirectory: Sendable {
     /// Keep the shared probes beside the stand. Explicit test workspaces stay self-contained.
     public static func stand(in base: URL = standardRoot) throws -> Self {
         let root = base.appending(path: "Stand", directoryHint: .isDirectory)
-        for item in [root, root.appending(path: "localcalls.sqlite"), root.appending(path: "Meetings")] {
+        for item in [root, root.appending(path: databaseFileName), root.appending(path: "Meetings")] {
             guard (try? FileManager.default.destinationOfSymbolicLink(atPath: item.path)) == nil else {
                 throw CocoaError(.fileReadInvalidFileName)
             }

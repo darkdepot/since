@@ -89,7 +89,7 @@ import Darwin
         let header = controller.collectionView(controller.collection, viewForSupplementaryElementOfKind: NSCollectionView.elementKindSectionHeader, at: path)
         XCTAssertEqual(header.accessibilityLabel(), sections[0].title)
         controller.collection.updateTrackingAreas(); controller.collection.updateTrackingAreas()
-        XCTAssertEqual(controller.collection.trackingAreas.filter { $0.userInfo?["meetEmojiHover"] as? Bool == true }.count, 1)
+        XCTAssertEqual(controller.collection.trackingAreas.filter { $0.userInfo?["sinceEmojiHover"] as? Bool == true }.count, 1)
         let layout = try XCTUnwrap(controller.collection.collectionViewLayout as? NSCollectionViewFlowLayout)
         XCTAssertEqual(layout.itemSize, NSSize(width: 28, height: 28))
         XCTAssertEqual(layout.minimumInteritemSpacing, 0); XCTAssertEqual(layout.minimumLineSpacing, 0)

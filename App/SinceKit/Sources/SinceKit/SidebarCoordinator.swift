@@ -3,7 +3,7 @@ import CoreGraphics
 
 @MainActor protocol SidebarCollapsing: AnyObject {
     func setCollapsed(_ collapsed: Bool, animated: Bool)
-    /// One frame of an animated change: 0 shown … 1 hidden (`MeetSidebarMotion`).
+    /// One frame of an animated change: 0 shown … 1 hidden (`DSSidebarMotion`).
     func follow(_ progress: CGFloat)
 }
 extension SidebarCollapsing {

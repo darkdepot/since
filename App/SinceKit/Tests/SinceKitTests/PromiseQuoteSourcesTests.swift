@@ -77,7 +77,7 @@ import SinceCore
         }
     }
 
-    /// Creates a synthetic Whispr recording with exact timed words + Meet database + MCP server.
+    /// Creates a synthetic Since recording with exact timed words + Since database + MCP server.
     func makeRig(words: [SyntheticWord], durationUS: Int64, title: String = "Weekly Sync",
                          start: Date = baseStart, voiceNames: [Int: String] = [7: "Blue Finch"]) async throws -> Rig {
         let fm = FileManager.default
@@ -694,7 +694,7 @@ import SinceCore
                            arguments: [p.id.uuidString])
         }
 
-        // Split must fail and roll back both Meet and the engine.
+        // Split must fail and roll back both Since and the engine.
         do {
             _ = try await rig.controller.editRecording(rig.recordingID, .split(at: 8_000_000))
             XCTFail("Split must reject untransferable quote")
@@ -709,7 +709,7 @@ import SinceCore
         let pendingAfterSplit = try await rig.store.pendingSplit()
         XCTAssertNil(pendingAfterSplit)
 
-        // Trim must also fail and roll back both Meet and the engine.
+        // Trim must also fail and roll back both Since and the engine.
         do {
             _ = try await rig.controller.editRecording(rig.recordingID, .trim(.after, at: 8_000_000), now: Self.clock)
             XCTFail("Trim must reject untransferable quote")

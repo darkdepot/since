@@ -68,16 +68,22 @@ public struct SyncMeetingMetadata: Codable, Equatable, Sendable {
 
 /// Format-1 JSON payload (compressed with RFC 1950 zlib for storage/transfer, U5).
 public struct SyncMeetingContent: Codable, Equatable, Sendable {
+    public enum CodingKeys: String, CodingKey {
+        case format, minReader, recording
+        /// Legacy wire key; kept for compatibility with existing iCloud data.
+        case app = "meet"
+    }
+
     public var format: Int
     public var minReader: Int
-    public var meet: [String: [SyncRow]]
+    public var app: [String: [SyncRow]]
     public var recording: [String: [SyncRow]]?
 
     public init(format: Int = SyncMeetingFormat.current, minReader: Int = SyncMeetingFormat.legacy,
-                meet: [String: [SyncRow]], recording: [String: [SyncRow]]?) {
+                app: [String: [SyncRow]], recording: [String: [SyncRow]]?) {
         self.format = format
         self.minReader = minReader
-        self.meet = meet
+        self.app = app
         self.recording = recording
     }
 
@@ -423,7 +429,7 @@ public struct SyncMeetingTransfer: Sendable {
                     let content = SyncMeetingContent(
                         format: format,
                         minReader: effectiveMinReader,
-                        meet: appTables,
+                        app: appTables,
                         recording: firstRecording.tables
                     )
                     let (compressed, sha256) = try content.compressed()
@@ -458,7 +464,7 @@ public struct SyncMeetingTransfer: Sendable {
             let content = SyncMeetingContent(
                 format: format,
                 minReader: effectiveMinReader,
-                meet: appTables,
+                app: appTables,
                 recording: nil
             )
             let (compressed, sha256) = try content.compressed()
@@ -485,7 +491,7 @@ public struct SyncMeetingTransfer: Sendable {
             return nil
         }
         let content = try SyncMeetingContent.decompress(compressed, expectedSHA256: package.metadata.contentSHA256)
-        let parsed = try parseAppTables(content.meet, expectedNoteID: package.metadata.noteID)
+        let parsed = try parseAppTables(content.app, expectedNoteID: package.metadata.noteID)
         let recordingFingerprints: SyncRecordingFingerprints?
         if let recordingTables = content.recording, let store {
             recordingFingerprints = try await store.recordingFingerprints(for: SyncRecordingSnapshot(tables: recordingTables))
@@ -697,7 +703,7 @@ public struct SyncMeetingTransfer: Sendable {
             return .requiresUpdate(noteID: noteID, minReader: content.minReader)
         }
 
-        let parsed = try parseAppTables(content.meet, expectedNoteID: noteID)
+        let parsed = try parseAppTables(content.app, expectedNoteID: noteID)
 
         // U7 / AC5: check local deletion tombstones by plaudID too.
         let (hasIndividualDeletion, isResetReimport) = try await database.writer.read { db -> (Bool, Bool) in
@@ -1483,7 +1489,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
         let content = try SyncMeetingContent.decompress(compressed, expectedSHA256: package.metadata.contentSHA256)
         guard let recordingTables = content.recording else { return nil }
-        let parsed = try parseAppTables(content.meet, expectedNoteID: package.metadata.noteID)
+        let parsed = try parseAppTables(content.app, expectedNoteID: package.metadata.noteID)
         guard let childRecordingID = RecordingNote.recordingID(parsed.note.plaudID) else { return nil }
 
         let parentRecordingID: UUID? = try await database.writer.read { db in

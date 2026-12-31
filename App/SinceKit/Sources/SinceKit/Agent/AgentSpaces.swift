@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 import GRDB
 
-// Meet Spaces MCP: reads in the helper (Meet may be closed),
+// Since Spaces MCP: reads in the helper (Since may be closed),
 // writes through the app socket, validated identically on both sides. The rules
 // for agents live in the tool descriptions; the instructions carry one sentence.
 

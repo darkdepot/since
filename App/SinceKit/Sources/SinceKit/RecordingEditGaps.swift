@@ -20,7 +20,7 @@ struct RecordingGapPlan: Sendable {
     /// Every gap of the edited recordings before the edit, visible or inside a piece,
     /// on the engine's shared source timeline.
     var gaps: [(sourceUS: Int64, gapUS: Int64)] = []
-    /// The engine joined a continuation into this audio whose gap Meet never stored,
+    /// The engine joined a continuation into this audio whose gap Since never stored,
     /// so the boundary's calendar time is unknown.
     var unknownPause = false
 
@@ -64,7 +64,7 @@ extension AppDatabase {
         }
         var plan = RecordingGapPlan()
         if edit.kind == .split {
-            // A pause the engine knows but Meet has no gap for: the boundary's real time is unknown.
+            // A pause the engine knows but Since has no gap for: the boundary's real time is unknown.
             // The engine's join offsets go stale after a cut or a split, so any such pause in the
             // recording's audio counts, wherever the boundary is.
             plan.unknownPause = try await store.joinedParts(source).contains { !known.contains($0.uuidString) }
@@ -143,7 +143,7 @@ extension AppDatabase {
         return plan
     }
 
-    /// Inside the Meet transaction, after the second part's note exists and before a merged one goes.
+    /// Inside the Since transaction, after the second part's note exists and before a merged one goes.
     static func applyGapEditPlan(_ plan: RecordingGapPlan, in db: Database) throws {
         for move in plan.moves {
             try db.execute(sql: """

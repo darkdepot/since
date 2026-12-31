@@ -344,10 +344,10 @@ import CoreText
     // The trim window's footer errors use the readable error text, not the error icon colour.
     func testTrimFooterErrorsUseErrorTextColor() throws {
         let sheet = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit/Screens/TrimEditorSheet.swift")
+            .appendingPathComponent("Sources/SinceKit/Screens/TrimEditorSheet.swift")
         let source = try String(contentsOf: sheet, encoding: .utf8)
-        XCTAssertFalse(source.contains("foregroundStyle(MeetColor.statusError"), "error text on status/error")
-        XCTAssertEqual(source.components(separatedBy: "foregroundStyle(MeetColor.textError.color)").count - 1, 2, "blocked reason and failure text")
+        XCTAssertFalse(source.contains("foregroundStyle(DSColor.statusError"), "error text on status/error")
+        XCTAssertEqual(source.components(separatedBy: "foregroundStyle(DSColor.textError.color)").count - 1, 2, "blocked reason and failure text")
     }
     // «214/200» takes the readable error ink; «182/200» stays secondary.
     func testOverLimitCaptionUsesErrorTextColor() throws {

@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import SinceKit
 
-/// Meet Companies data layer and MCP.
+/// Since Companies data layer and MCP.
 @MainActor final class CompaniesTests: XCTestCase {
     private let now = calendarDate("2026-11-21T12:00:00Z")
     private func context() -> ReconcileContext {

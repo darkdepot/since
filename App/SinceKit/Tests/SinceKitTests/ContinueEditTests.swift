@@ -48,7 +48,7 @@ private actor ContinueCall: MeetingCapture {
         XCTAssertTrue(passed, "Timeout waiting for state")
     }
 
-    /// One recording, then a «Continue» after each of `gaps` seconds, joined and processed as in Meet.
+    /// One recording, then a «Continue» after each of `gaps` seconds, joined and processed as in Since.
     private func rig(gaps: [TimeInterval]) async throws -> Rig {
         let db = try AppDatabase(url: nil)
         let store = try await MeetingStore.open(in: EngineDirectory(root: root))
@@ -128,7 +128,7 @@ private actor ContinueCall: MeetingCapture {
     }
 
     private func assertDate(_ actual: Date, _ expected: Date, file: StaticString = #filePath, line: UInt = #line) {
-        // Meet stores card starts with millisecond precision.
+        // Since stores card starts with millisecond precision.
         XCTAssertEqual(actual.timeIntervalSince1970, expected.timeIntervalSince1970, accuracy: 0.002, file: file, line: line)
     }
 
@@ -265,7 +265,7 @@ private actor ContinueCall: MeetingCapture {
 
     func testNoEventWhenThePauseHasNoStoredGap() async throws {
         let rig = try await rig(gaps: [1200])
-        // The engine knows the join, Meet lost its gap: the boundary's calendar time is unknown.
+        // The engine knows the join, Since lost its gap: the boundary's calendar time is unknown.
         try await rig.db.writer.write { try $0.execute(sql: "DELETE FROM recordingContinuations") }
         _ = try rig.db.openMeeting(event("near", at: rig.start.addingTimeInterval(4 + 60)))
         func assertNoEvent(_ part: UUID, _ message: String) throws {
@@ -306,7 +306,7 @@ private actor ContinueCall: MeetingCapture {
             return try await rig.store.analysisRun(for: rig.id).status == .complete && !processing
         }
 
-        // A stopped continuation not yet joined: the engine refuses nothing, Meet does, and nothing changes.
+        // A stopped continuation not yet joined: the engine refuses nothing, Since does, and nothing changes.
         try await rig.db.writer.write { db in
             try db.execute(sql: "INSERT INTO recordingContinuations(recordingID,noteID,offsetUS,gapUS) VALUES (?,?,?,?)",
                            arguments: [UUID().uuidString, rig.card.uuidString, 8_000_000, 60_000_000])

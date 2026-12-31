@@ -2,9 +2,9 @@ import Observation
 import Foundation
 import GRDB
 
-// Meet Spaces: the model layer the screens bind to (the views bind to
+// Since Spaces: the model layer the screens bind to (the views bind to
 // screens on it). The app uses `DatabaseSpacesStore`; `InMemorySpacesStore` backs
-// previews and tests. `MeetModel.spaces` is the window's instance; its database
+// previews and tests. `AppModel.spaces` is the window's instance; its database
 // store is attached together with the feed observation.
 
 /// Storage boundary for the Spaces screens, the Inbox, Properties pickers and
@@ -254,7 +254,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
     @ObservationIgnored public var promises: PromisesModel?
     /// The window's undo (⌘Z and the toast); nil records nothing.
     @ObservationIgnored public var undo: AppUndo?
-    /// The Meetings feed (`MeetModel.feedItems`); read inside a body it observes the feed.
+    /// The Meetings feed (`AppModel.feedItems`); read inside a body it observes the feed.
     @ObservationIgnored var feed: @MainActor () -> [NoteFeedItem] = { [] }
     /// The card's Summary for the Inbox pane (the app reads the database; nil without one).
     @ObservationIgnored var summary: @MainActor (UUID) -> NoteSummary? = { _ in nil }
@@ -294,7 +294,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         storage.focus(selectedSpaceID)
         storeChanged()
     }
-    /// Previews and tests: the cards the Inbox reads (the app passes `MeetModel.feedItems`).
+    /// Previews and tests: the cards the Inbox reads (the app passes `AppModel.feedItems`).
     func useFeed(_ feed: @escaping @MainActor () -> [NoteFeedItem]) {
         self.feed = feed
         refreshInboxCount()
@@ -320,7 +320,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         guard let proposal = proposals[id], let space = space(proposal.spaceID) else { return nil }
         return (space, proposal.reason)
     }
-    /// Feed cards without a space, in feed order (pass `MeetModel.feedItems`).
+    /// Feed cards without a space, in feed order (pass `AppModel.feedItems`).
     public func inboxCards(from feed: [NoteFeedItem]) -> [NoteFeedItem] { SpaceInbox.cards(feed, placed: cardSpaces) }
     /// The sidebar counter for a feed: Inbox cards plus triage promises.
     public func inboxCount(feed: [NoteFeedItem]) -> Int { inboxCards(from: feed).count + inboxPromises.count }
@@ -719,7 +719,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         refreshPage()
         refreshInboxCount()
     }
-    /// The feed changed (`MeetModel` calls it after every refresh).
+    /// The feed changed (`AppModel` calls it after every refresh).
     func refreshInboxCount() {
         inboxToken &+= 1
         let count = inboxCount(feed: feed())
@@ -753,7 +753,7 @@ public enum InboxFilter: String, CaseIterable, Identifiable {
         return formatter.date(from: day).map(shortDate)
     }
     func dateTime(_ date: Date) -> String { DisplayDateFormatters.string(date, timeFormat.pattern("EEE, MMM d · HH:mm"), timeZone: timeZone) }
-    /// «2 h 6 min», «36 min»: the app's one length format (`MeetDuration`).
+    /// «2 h 6 min», «36 min»: the app's one length format (`DurationFormat`).
     static func duration(_ seconds: Double) -> String { DurationFormat.text(seconds) }
 }
 

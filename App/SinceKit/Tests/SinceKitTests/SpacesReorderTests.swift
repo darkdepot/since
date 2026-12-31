@@ -79,7 +79,7 @@ import UniformTypeIdentifiers
         XCTAssertEqual(List.order([a, b, c], dragging: a, target: pointer), drawn)
     }
 
-    func testDragPayloadIsPrivateToMeet() throws {
+    func testDragPayloadIsPrivateToSince() throws {
         let id = UUID()
         let provider = DSReorderList<SpaceRecord, EmptyView>.provider(id)
         XCTAssertEqual(provider.registeredTypeIdentifiers, [UTType.dsReorderRow.identifier], "no text: editors and Finder refuse it")
@@ -205,9 +205,9 @@ import UniformTypeIdentifiers
 
     func testSidebarRowKeepsItsNameAndAddsReorderActions() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/DesignSystem/SpacesComponents.swift"))
-        for snippet in ["MeetReorderList(items: list", "Button(\"Move up\")", "Button(\"Move down\")",
-                        ".meetMoveActions(up: spaces.canMove(space.id, by: -1), down: spaces.canMove(space.id, by: 1))"] {
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/DesignSystem/SpacesComponents.swift"))
+        for snippet in ["DSReorderList(items: list", "Button(\"Move up\")", "Button(\"Move down\")",
+                        ".dsMoveActions(up: spaces.canMove(space.id, by: -1), down: spaces.canMove(space.id, by: 1))"] {
             XCTAssertTrue(source.contains(snippet), snippet)
         }
         // The row is still the sidebar item: VoiceOver reads the space name only.

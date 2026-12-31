@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import SinceKit
 
-/// Meet Promises storage, line address and write layer.
+/// Since Promises storage, line address and write layer.
 @MainActor final class PromisesTests: XCTestCase {
     static let start = calendarDate("2026-11-12T10:00:00Z")
     static let firstTranscript = """

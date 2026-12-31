@@ -8,7 +8,7 @@ import XCTest
 @MainActor final class ControlContrastTests: XCTestCase {
     private let schemes: [ColorScheme] = [.light, .dark]
     private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
 
     // MARK: Avatars
 
@@ -97,7 +97,7 @@ import XCTest
 
     func testCreateMoreUsesTheSmallAppToggleAndTheOldOneIsGone() throws {
         let screens = try String(contentsOf: sources.appendingPathComponent("Screens/PromisesScreens.swift"), encoding: .utf8)
-        XCTAssertTrue(screens.contains(#"MeetToggle(label: "Create more", isOn: $promises.createMore, size: .small)"#))
+        XCTAssertTrue(screens.contains(#"DSToggle(label: "Create more", isOn: $promises.createMore, size: .small)"#))
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         for case let url as URL in enumerator where url.pathExtension == "swift" {
             XCTAssertFalse(try String(contentsOf: url, encoding: .utf8).contains("MeetPromiseSmallToggle"), url.lastPathComponent)

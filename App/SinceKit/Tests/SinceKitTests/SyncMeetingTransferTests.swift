@@ -569,8 +569,8 @@ import SinceCore
         // Forward-compatible future format with minReader = 1 + unknown columns is accepted (U5, U6).
         content.format = futureVersion
         content.minReader = 1
-        content.meet["notes"]?[0]["futureColumn"] = .string("ignored")
-        content.meet["futureTable"] = [["id": .string("ignored")]]
+        content.app["notes"]?[0]["futureColumn"] = .string("ignored")
+        content.app["futureTable"] = [["id": .string("ignored")]]
         let (compatData, compatDigest) = try content.compressed()
         let compatPackage = SyncMeetingPackage(
             metadata: SyncMeetingMetadata(noteID: noteID, format: futureVersion, minReader: 1, revision: 2, writer: "mac-a", contentSHA256: compatDigest),
@@ -1443,7 +1443,7 @@ import SinceCore
         // Both local group name (even with longer continuation!) and local line name survive!
         XCTAssertEqual(review2B.groupNames[1]?.externalID, localGroupPerson.id.uuidString)
         XCTAssertEqual(review2B.authors[remoteTurns2[1].id]?.externalID, localLinePerson.id.uuidString)
-        // Meet transcript also has both preserved local speaker names and new continuation words.
+        // Since transcript also has both preserved local speaker names and new continuation words.
         let noteB = try XCTUnwrap(try folderB.db.note(noteID))
         XCTAssertTrue(noteB.transcript.contains("Ольга Группа"))
         XCTAssertTrue(noteB.transcript.contains("Тимур Реплика"))
@@ -1639,7 +1639,7 @@ import SinceCore
         let folderB = try await makeFolder("s430-ac5-b")
         defer { Task { try? await folderA.close(); try? await folderB.close() } }
 
-        // Prepare both a Whispr recording and a PLAUD note with unique secret text.
+        // Prepare both a Since recording and a PLAUD note with unique secret text.
         let (recID, recNoteID, _) = try await recordAndProcess(
             in: folderA,
             lines: [(nil, 0, 2, "УникальныйТокенЗаписи"), (1, 3, 6, "СекретныйОтветЗаписи")]
@@ -1769,7 +1769,7 @@ import SinceCore
         try folder.db.notesModel.setBody("QuartzPlaudNoteBodyText", for: plaudNote.id)
         _ = try await folder.db.setSummary(id: plaudNote.id, markdown: "TopazPlaudSummaryWord")
 
-        // Ordinary local Whispr recording (no sync transfer) with unique words across every field.
+        // Ordinary local Since recording (no sync transfer) with unique words across every field.
         let (recID, recNoteID, _) = try await recordAndProcess(
             in: folder,
             lines: [(nil, 0, 2, "OnyxRecordingMicWord"), (1, 3, 6, "JasperRecordingRemoteWord")]
@@ -1912,7 +1912,7 @@ import SinceCore
             return (rows, searchBefore)
         }()
 
-        // Open with current MeetDatabase: runs v29-sync-reset + v30-fts-secure-delete + WAL truncation.
+        // Open with current AppDatabase: runs v29-sync-reset + v30-fts-secure-delete + WAL truncation.
         let upgraded = try AppDatabase(url: upgradeURL)
         try upgraded.writer.read { db in
             for table in ["notes_fts", "noteText_fts", "noteBodies_fts"] {
@@ -2673,7 +2673,7 @@ import SinceCore
                 try XCTUnwrap(readBack.compressedContent),
                 expectedSHA256: readBack.metadata.contentSHA256
             )
-            XCTAssertEqual(decompressed.meet["notes"]?.count, 1)
+            XCTAssertEqual(decompressed.app["notes"]?.count, 1)
 
             let leftoverTemps = try FileManager.default.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: nil)
                 .filter { $0.lastPathComponent.hasSuffix(".tmp") }

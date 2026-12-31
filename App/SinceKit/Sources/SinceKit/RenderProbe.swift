@@ -7,7 +7,7 @@ import Foundation
     private(set) static var counts: [String: Int] = [:]
     static func start() { counts = [:]; recording = true }
     @discardableResult static func stop() -> [String: Int] { recording = false; return counts }
-    /// `let _ = MeetRenderProbe.hit("Name")` at the top of a body.
+    /// `let _ = RenderProbe.hit("Name")` at the top of a body.
     @inline(__always) static func hit(_ name: StaticString) {
         guard recording else { return }
         counts["\(name)", default: 0] += 1

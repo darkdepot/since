@@ -64,24 +64,28 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
 @MainActor public final class GeneralSettingsModel: ObservableObject {
     public static let iCloudSyncEnabledKey = "meetICloudSyncEnabled"
     public static let iCloudSyncDisabledReasonKey = "meetICloudSyncDisabledReason"
+    public static let summaryPromptKey = "meetSummaryPrompt"
+    public static let timeFormatKey = "meetTimeFormat"
+    public static let timeZoneKey = "meetTimeZone"
+    public static let appearanceKey = "meetAppearance"
 
     @Published public var summaryPrompt: String {
-        didSet { defaults.set(summaryPrompt, forKey: "meetSummaryPrompt") }
+        didSet { defaults.set(summaryPrompt, forKey: Self.summaryPromptKey) }
     }
     @Published private(set) var timeZoneOptions = TimeZoneOption.options(at: Date())
     @Published public var timeFormat: TimeFormat {
-        didSet { defaults.set(timeFormat.rawValue, forKey: "meetTimeFormat") }
+        didSet { defaults.set(timeFormat.rawValue, forKey: Self.timeFormatKey) }
     }
     /// Empty means follow this Mac. This preference never changes the data timezone.
     @Published public var timeZoneIdentifier: String {
-        didSet { defaults.set(timeZoneIdentifier, forKey: "meetTimeZone") }
+        didSet { defaults.set(timeZoneIdentifier, forKey: Self.timeZoneKey) }
     }
     @Published public private(set) var loginStatus: LoginItemStatus
     @Published public private(set) var loginError: String?
     @Published public private(set) var changingLogin = false
     @Published public var appearance: AppAppearance {
         didSet {
-            defaults.set(appearance.rawValue, forKey: "meetAppearance")
+            defaults.set(appearance.rawValue, forKey: Self.appearanceKey)
             applyAppearance(appearanceName(for: appearance))
         }
     }
@@ -121,14 +125,14 @@ public enum LoginItemStatus: Equatable, Sendable { case enabled, requiresApprova
                 applyAppearance: @escaping (NSAppearance.Name?) -> Void = { _ in }) {
         self.defaults = defaults; self.login = login; self.iCloudSyncAvailable = iCloudSyncAvailable
         self.applyAppearance = applyAppearance
-        let savedPrompt = defaults.string(forKey: "meetSummaryPrompt")
+        let savedPrompt = defaults.string(forKey: Self.summaryPromptKey)
         summaryPrompt = (savedPrompt == nil || savedPrompt == SummaryPresentation.legacyDefaultPrompt)
             ? SummaryPresentation.defaultPrompt
             : savedPrompt!
-        timeFormat = defaults.string(forKey: "meetTimeFormat").flatMap(TimeFormat.init(rawValue:)) ?? .twentyFourHour
-        let savedZone = defaults.string(forKey: "meetTimeZone") ?? ""
+        timeFormat = defaults.string(forKey: Self.timeFormatKey).flatMap(TimeFormat.init(rawValue:)) ?? .twentyFourHour
+        let savedZone = defaults.string(forKey: Self.timeZoneKey) ?? ""
         timeZoneIdentifier = TimeZone(identifier: savedZone) == nil ? "" : savedZone
-        appearance = defaults.string(forKey: "meetAppearance").flatMap(AppAppearance.init(rawValue:)) ?? .system
+        appearance = defaults.string(forKey: Self.appearanceKey).flatMap(AppAppearance.init(rawValue:)) ?? .system
         let savedEnabled = iCloudSyncAvailable && defaults.bool(forKey: Self.iCloudSyncEnabledKey)
         iCloudSyncEnabled = savedEnabled
         if iCloudSyncAvailable && !savedEnabled,

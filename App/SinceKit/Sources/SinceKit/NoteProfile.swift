@@ -67,7 +67,7 @@ enum CardTextLimit {
 
 extension AppDatabase {
     /// Resolves calendar aliases and writes all supplied fields in one SQLite transaction.
-    /// A live calendar event must be materialized by the caller as MeetMeeting(event:).
+    /// A live calendar event must be materialized by the caller as CalendarMeeting(event:).
     @discardableResult public func updateCard(_ id: UUID, title: String? = nil, description: String? = nil,
                                               icon: CardIcon? = nil, materializing meeting: CalendarMeeting? = nil) throws -> NoteFeedItem {
         try updateCard(.reference(id.uuidString), title: title, description: description, icon: icon, materializing: meeting)

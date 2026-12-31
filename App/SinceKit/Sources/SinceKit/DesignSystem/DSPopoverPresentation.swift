@@ -25,7 +25,7 @@ enum DSPopoverDismissal {
 
 extension View {
     /// A separate transparent child window lets the surface escape sidebar/scroll clipping.
-    /// MeetPopover supplies all visible chrome; AppKit adds neither an arrow nor a shadow.
+    /// DSPopover supplies all visible chrome; AppKit adds neither an arrow nor a shadow.
     func dsPopover<Content: View>(isPresented: Binding<Bool>, alignment: HorizontalAlignment = .leading, gap: CGFloat = DSSpace.s050, dismissalTrigger: NSView? = nil, constrainToWindow: Bool = false, onCancel: (() -> Void)? = nil, @ViewBuilder content: () -> Content) -> some View {
         background(DSPopoverAnchor(isPresented: isPresented, alignment: alignment, gap: gap, dismissalTrigger: dismissalTrigger,
             content: isPresented.wrappedValue ? content() : nil,
@@ -76,7 +76,7 @@ extension DSPopoverKeyHandler {
     func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }
 
-/// Installs a shared key handler on the enclosing `MeetPopoverPanel`.
+/// Installs a shared key handler on the enclosing `DSPopoverPanel`.
 struct DSPopoverKeyBridge: NSViewRepresentable {
     let handler: any DSPopoverKeyHandler
     var onUpdate: (() -> Void)? = nil
@@ -281,7 +281,7 @@ final class DSPopoverHostingView: NSHostingView<AnyView> {
             // One picker at a time. Opening one closes any other, except those it opens from.
             DSOpenPopovers.opening(self, in: parent)
             parent.addChildWindow(window, ordered: .above)
-            // The content pops in from the trigger (MeetPopIn); the panel itself shows at once.
+            // The content pops in from the trigger (DSPopIn); the panel itself shows at once.
             window.alphaValue = 1
             if floating { window.orderFrontRegardless() }
             else { window.makeKeyAndOrderFront(nil) }
@@ -440,7 +440,7 @@ final class DSPopoverHostingView: NSHostingView<AnyView> {
             if let closingHost { Self.release(closingHost) }
             return
         }
-        // The surface fades out (MeetMotion.popOut) before its SwiftUI graph is released;
+        // The surface fades out (DSMotion.popOut) before its SwiftUI graph is released;
         // the presenter's own content and binding are already gone. Reduce Motion keeps this fade.
         closingPanel.ignoresMouseEvents = true
         // Detached from its parent, the panel would drop behind it at the click that closed it.
@@ -459,7 +459,7 @@ final class DSPopoverHostingView: NSHostingView<AnyView> {
     }
 }
 
-/// A popover's surface grows from the trigger's edge, 0.97 → 1 with a fade (MeetMotion.popIn).
+/// A popover's surface grows from the trigger's edge, 0.97 → 1 with a fade (DSMotion.popIn).
 /// Never from scale 0; Reduce Motion keeps the fade only.
 struct DSPopIn: ViewModifier {
     let anchor: UnitPoint

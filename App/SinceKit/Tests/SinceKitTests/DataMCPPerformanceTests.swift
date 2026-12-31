@@ -22,7 +22,7 @@ import GRDB
         return (db, card, promise)
     }
 
-    /// Meet's own speaker/timecode format, about 150k characters at 1,500 lines.
+    /// Since's own speaker/timecode format, about 150k characters at 1,500 lines.
     static func transcript(utterances: Int) -> String {
         (0..<utterances).map { index in
             "**Speaker \(index % 4 + 1)** · \(index / 60):\(String(format: "%02d", index % 60))\n"
@@ -109,7 +109,7 @@ import GRDB
 
     func testRealDatabaseNumbers() throws {
         guard let path = ProcessInfo.processInfo.environment["MEET_PERF_DB"] else { throw XCTSkip("MEET_PERF_DB is not set") }
-        // A private copy, migrated to this build like Meet would (the given file is never written).
+        // A private copy, migrated to this build like Since would (the given file is never written).
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("meet-perf-\(UUID().uuidString).sqlite")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }

@@ -92,7 +92,7 @@ import GRDB
                 f.host.layoutSubtreeIfNeeded()
             }
         }
-        for view in ["MeetView", "NotePageScreen", "MeetNotePage", "NoteScreen", "MeetNoteHeader", "MeetNoteSidebar", "NotesTabContent", "NotesEditor"] {
+        for view in ["AppView", "NotePageScreen", "DSNotePage", "NoteScreen", "DSNoteHeader", "DSNoteSidebar", "NotesTabContent", "NotesEditor"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for a sync progress step")
         }
     }
@@ -105,7 +105,7 @@ import GRDB
                 f.host.layoutSubtreeIfNeeded()
             }
         }
-        for view in ["MeetView", "HomeScreen", "HomeFeedList", "MeetAppSidebar"] {
+        for view in ["AppView", "HomeScreen", "HomeFeedList", "DSAppSidebar"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for a sync progress step")
         }
     }
@@ -121,10 +121,10 @@ import GRDB
                 f.host.layoutSubtreeIfNeeded()
             }
         }
-        for view in ["MeetView", "NotePageScreen", "MeetNotePage", "NotesTabContent", "NotesEditor", "MeetNoteSidebar"] {
+        for view in ["AppView", "NotePageScreen", "DSNotePage", "NotesTabContent", "NotesEditor", "DSNoteSidebar"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for a typed character")
         }
-        XCTAssertLessThanOrEqual(counts["MeetNoteHeader", default: 0], 5)
+        XCTAssertLessThanOrEqual(counts["DSNoteHeader", default: 0], 5)
     }
 
     func testSelectingAnotherMeeting() async throws {
@@ -133,7 +133,7 @@ import GRDB
             f.model.selectedID = f.second.id
             try await self.settle { f.model.selectedTranscript != .processing }
         }
-        XCTAssertLessThanOrEqual(counts["MeetView", default: 0], 3)
+        XCTAssertLessThanOrEqual(counts["AppView", default: 0], 3)
         XCTAssertLessThanOrEqual(counts["NoteScreen", default: 0], 4)
     }
 
@@ -144,7 +144,7 @@ import GRDB
             _ = try await f.db.setSummary(id: f.first.id, markdown: "# Agent summary\n\nBody")
             try await self.settle { f.model.selectedSummary?.body.contains("Agent summary") == true }
         }
-        for view in ["MeetView", "NotesTabContent", "NotesEditor", "MeetNoteSidebar"] {
+        for view in ["AppView", "NotesTabContent", "NotesEditor", "DSNoteSidebar"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for an agent Summary write")
         }
     }
@@ -156,7 +156,7 @@ import GRDB
             try await self.settle { f.model.selectedSummary?.body.contains("Agent summary") == true }
         }
         XCTAssertGreaterThan(counts["SummaryScreen", default: 0], 0, "The Summary tab shows the write")
-        XCTAssertEqual(counts["MeetView", default: 0], 0)
+        XCTAssertEqual(counts["AppView", default: 0], 0)
     }
 
     /// An agent saves a promise or a person card while the owner is in Notes.
@@ -167,7 +167,7 @@ import GRDB
             _ = try f.db.createPromise(PromiseDraft(title: "Send the deck", direction: .owe, personName: "Laura"))
             try await self.settle { f.promises.revision != revision }
         }
-        for view in ["MeetView", "NotesTabContent", "NotesEditor"] {
+        for view in ["AppView", "NotesTabContent", "NotesEditor"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for an agent promise write")
         }
     }
@@ -178,7 +178,7 @@ import GRDB
             _ = try f.db.savePerson(email: "laura@example.com", PersonChanges(name: "Laura"))
             try await self.settle { f.people.revision != revision }
         }
-        for view in ["MeetView", "NotesTabContent", "NotesEditor"] {
+        for view in ["AppView", "NotesTabContent", "NotesEditor"] {
             XCTAssertEqual(counts[view, default: 0], 0, "\(view) re-rendered for an agent person write")
         }
     }

@@ -45,12 +45,12 @@ import GRDB
     /// is English; the only Cyrillic left is the icon search fold of ё (data, not text).
     func testAgentSourcesHoldNoRussianText() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit")
+            .appendingPathComponent("Sources/SinceKit")
         let agent = try FileManager.default.contentsOfDirectory(at: sources.appendingPathComponent("Agent"), includingPropertiesForKeys: nil)
         let shared = ["AgentInput", "MeetingCardResolver", "NoteLinks", "NoteProfile", "Documents", "DocumentWrites", "PromisesDatabase",
                       "PromiseComments", "PeopleDatabase", "CompaniesDatabase", "SpacesDatabase", "IconCatalog", "PersonPhoto",
-                      "CalendarModel", "Spaces", "Companies", "DatabasePeopleStore", "DatabasePromisesStore", "MeetDatabase", "MeetModel",
-                      "NotesModel", "DesignSystem/MeetLinkEditor"].map { sources.appendingPathComponent($0 + ".swift") }
+                      "CalendarModel", "Spaces", "Companies", "DatabasePeopleStore", "DatabasePromisesStore", "AppDatabase", "AppModel",
+                      "NotesModel", "DesignSystem/DSLinkEditor"].map { sources.appendingPathComponent($0 + ".swift") }
         var checked = 0
         for file in agent + shared where file.pathExtension == "swift" {
             let lines = try String(contentsOf: file, encoding: .utf8).components(separatedBy: "\n")

@@ -537,10 +537,10 @@ import XCTest
         XCTAssertFalse(state.modalOpen, "Second Esc after editing ends must close the promise modal")
     }
 
-    /// Every other in-window MeetDialog (recording delete, meeting reset, document delete,
+    /// Every other in-window DSDialog (recording delete, meeting reset, document delete,
     /// space delete, company delete, label delete, status delete) closes on Esc without
     /// canceling or modifying the underlying editor, ignores ⌘Return, and still supports ⌘⌫.
-    func testAllInWindowMeetDialogsCloseOnEscapeWithoutTouchingEditor() throws {
+    func testAllInWindowDSDialogsCloseOnEscapeWithoutTouchingEditor() throws {
         let state = DialogEditorTestState()
         let (window, host) = makeWindow(rootView: AllDialogsEditorHarness(state: state))
         defer { tearDownWindow(window) }
@@ -578,7 +578,7 @@ import XCTest
             XCTAssertEqual(editor.selectedRange(), caret, "Caret must survive \(kind)")
         }
 
-        // Verify Return does not confirm deletion, while ⌘⌫ still confirms a MeetConfirmDialog.
+        // Verify Return does not confirm deletion, while ⌘⌫ still confirms a DSConfirmDialog.
         state.activeDialog = .spaceDelete
         host.layoutSubtreeIfNeeded()
         drain()
@@ -592,7 +592,7 @@ import XCTest
         XCTAssertEqual(state.dialogConfirms, 1)
     }
 
-    /// Standalone RecordingQuitPanel over the Meet window closes on Esc (whether
+    /// Standalone RecordingQuitPanel over the Since window closes on Esc (whether
     /// dispatched to the quit panel or to the host window) without losing unsaved text,
     /// focus, or caret in the underlying editor.
     func testRecordingQuitPanelEscapeAndCommandReturnPreserveEditor() throws {
@@ -693,7 +693,7 @@ import XCTest
         drain()
 
         // While marked text is active, neither the dialog nor the editor steals Esc;
-        // MeetOpenDialogs routes Esc straight to the first responder and consumes it
+        // DSOpenDialogs routes Esc straight to the first responder and consumes it
         // so the dialog's .cancelAction shortcut cannot fire ahead of IME.
         let imeEscape = try makeKeyDownEvent(keyCode: 53, characters: "\u{1b}", window: window)
         XCTAssertNil(DSOpenDialogs.handleKeyDown(imeEscape), "Esc during IME must be consumed by responder routing")
@@ -736,7 +736,7 @@ import XCTest
         XCTAssertEqual(state.cancels, 0)
         XCTAssertTrue(window.firstResponder === editor)
 
-        // Same defense-in-depth for MeetCommentTextView.
+        // Same defense-in-depth for DSCommentTextView.
         let commentState = DialogEditorTestState()
         commentState.commentFocused = true
         let (commentWindow, commentHost) = makeWindow(rootView: CommentComposerDialogHarness(state: commentState, controller: controller))

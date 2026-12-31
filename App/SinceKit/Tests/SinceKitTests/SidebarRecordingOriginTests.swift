@@ -215,7 +215,7 @@ import SinceCore
         )
         XCTAssertTrue(withDurationSidebar.contains("Another Mac · 36 min"), withDurationSidebar)
 
-        // NotePageScreen.sidebar uses MeetNoteSummary.isReceivedSync without duration when still recording.
+        // NotePageScreen.sidebar uses NoteRow.isReceivedSync without duration when still recording.
         let model = try await UITestHelpers.signedInModel()
         let receivedWithoutDuration = NoteFeedItem(
             recording: NoteRow(
@@ -254,7 +254,7 @@ import SinceCore
         let sharedEvent = makeEvent(externalID: "cal-shared-sync", title: "Weekly Architecture Sync", start: start)
         let plaudOnlyEvent = makeEvent(externalID: "cal-plaud-only", title: "Customer Feedback", start: start.addingTimeInterval(3600))
 
-        // Mac A records a 4 s Whispr meeting and imports a 48 min Plaud recording for the shared meeting,
+        // Mac A records a 4 s Since meeting and imports a 48 min Plaud recording for the shared meeting,
         // plus a standalone 25 min Plaud recording.
         let macARecordingID = try await recordAndProcess(
             in: macA, event: sharedEvent, startedAt: start, durationSeconds: 4, syncEligible: true
@@ -290,7 +290,7 @@ import SinceCore
         XCTAssertEqual(try macB.db.syncMeeting(plaudShared.id)?.origin, .received)
         XCTAssertEqual(try macB.db.syncMeeting(plaudStandalone.id)?.origin, .received)
 
-        // AC1 & AC2: On Mac B, the received Whispr recording says "Another Mac · 4 s",
+        // AC1 & AC2: On Mac B, the received Since recording says "Another Mac · 4 s",
         // while the received standalone Plaud recording still says "Plaud · 25 min".
         let now = start.addingTimeInterval(7200)
         let (modelA, taskA) = try await makeModel(for: macA, plaudEnabled: true, now: now)
@@ -313,7 +313,7 @@ import SinceCore
         XCTAssertTrue(macBReceivedBeforeOwn.contains("Plaud · 48 min"), macBReceivedBeforeOwn)
         XCTAssertFalse(macBReceivedBeforeOwn.contains("This Mac"), macBReceivedBeforeOwn)
 
-        // AC3 & AC4: Add an own 2 s Whispr recording on Mac B to the same calendar meeting.
+        // AC3 & AC4: Add an own 2 s Since recording on Mac B to the same calendar meeting.
         // Now the meeting has all three kinds of recordings: This Mac, Another Mac, and Plaud.
         let macBOwnID = try await recordAndProcess(
             in: macB, event: sharedEvent, startedAt: start.addingTimeInterval(120), durationSeconds: 2, syncEligible: false

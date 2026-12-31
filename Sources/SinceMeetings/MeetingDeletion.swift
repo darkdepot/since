@@ -177,7 +177,7 @@ extension MeetingDatabase {
 }
 
 extension MeetingStore {
-    /// Also run on open. Meet can drive the same sweep at the next restore deadline.
+    /// Also run on open. Since can drive the same sweep at the next restore deadline.
     public func expireCutPieces(now: Date = Date()) async throws {
         try await Self.io { try disk.expireCutPieces(now: now) }
     }
@@ -192,7 +192,7 @@ extension MeetingStore {
         }
     }
 
-    /// Pieces that still exist in the engine catalog or expiry journal and must not be marked erased in Meet yet.
+    /// Pieces that still exist in the engine catalog or expiry journal and must not be marked erased in Since yet.
     public func remainingCutPieces() async throws -> Set<UUID> {
         try await Self.io {
             try disk.db.read { db in

@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import SinceKit
 
-/// Meet Promises MCP: list_promises, get_promise, save_promise
+/// Since Promises MCP: list_promises, get_promise, save_promise
 /// through the helper, the socket and the app.
 @MainActor final class AgentPromisesTests: XCTestCase {
     private let now = calendarDate("2026-11-20T08:00:00Z")
@@ -167,7 +167,7 @@ import GRDB
         await assertCode("promise_not_found") { try await self.call(rig, "get_promise", ["id": UUID().uuidString]) }
     }
 
-    func testReadsWorkAndWritesNeedRunningMeet() async throws {
+    func testReadsWorkAndWritesNeedRunningSince() async throws {
         let db = try AppDatabase(url: nil)
         let promise = try db.createPromise(PromiseDraft(title: "Closed app read", direction: .owe, personName: "Лора")).promise
         let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt)

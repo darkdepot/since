@@ -156,7 +156,7 @@ enum NoteDateLine {
     }
 }
 
-/// Observe the mounted editor independently of MeetModel and never reuse a
+/// Observe the mounted editor independently of AppModel and never reuse a
 /// previous note's empty state while the next page is still loading.
 private struct NotesHintsPageState<Content: View>: View {
     var model: NotesModel

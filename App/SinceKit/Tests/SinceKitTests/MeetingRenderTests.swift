@@ -68,7 +68,7 @@ import GRDB
         }
     }
     func testNewScreensUseTokensAndApprovedHomeRowAndTileBytes() throws {
-        let root=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        let root=URL(fileURLWithPath:#filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         for name in ["Screens/NoteScreen.swift","Screens/HomeScreen.swift"] {
             let source=try String(contentsOf:root.appendingPathComponent(name))
             for literal in [#"Color\("#, #"\.system\("#, #"\.font\("#, #"Image\(systemName:"#, #"(?:spacing:|\.padding\([^,]*,|\.frame\((?:width|height):)\s*[1-9]"#] {
@@ -77,25 +77,26 @@ import GRDB
         }
         let rows = try String(contentsOf: root.appendingPathComponent("DesignSystem/IdentityRows.swift"))
         for (start, end, expected) in [
-            ("struct MeetTile: View {", "enum MeetAvatarTone", "9ad8a1595d4a3a672500c4233a8559957c5d2b4b6ea033f311423ee2c298bf02"),
+            ("struct DSTile: View {", "enum DSAvatarTone", "0fca1787c4e74703c555ed1b6f56b11e12db4e87ca4fc87ce2abb281e70cd42f"),
             // HomeFeed271Tests checks the rendered feed row contract.
             // Feed person avatars: linked people by id over the row; FeedPersonAvatarsTests checks it.
             // Feed row shows the space label left of the avatars, and a recording without a
             // calendar meeting draws the waveform; SpacesUITests checks both.
             // A recording's length appears after the title when its meeting has several recordings.
             // One trimmed VoiceOver label for the row; the drawing is unchanged.
-            // The label joins through the shared `MeetSpoken`; the drawing is unchanged.
+            // The label joins through the shared `DSSpoken`; the drawing is unchanged.
             // No 420 pt title cap; person, company and space pages draw this row with a summary under
             // the title and their own people; PageEdges336Tests checks the home row is unchanged otherwise.
             // Stable accessibility identifier for UI verification; the drawing is unchanged.
-            ("struct MeetNoteRow: View {", "struct MeetGroupLabel", "f8092afa0bbc6f62fa7c9f521fc2a78fe3bf032cd95c6c941c4728f499521f77")
+            // Mechanical Meet* -> DS* symbol rename; the drawing is unchanged.
+            ("struct DSNoteRow: View {", "struct DSGroupLabel", "07b49720cfb8e72660c3ff6ac59cae9e0a1b01e00e85f603e0b275cdee9fcf9d")
         ] {
             let lower = try XCTUnwrap(rows.range(of: start)?.lowerBound)
             let upper = try XCTUnwrap(rows.range(of: end)?.lowerBound)
             XCTAssertEqual(SHA256.hash(data: Data(rows[lower..<upper].utf8)).map { String(format: "%02x", $0) }.joined(), expected)
         }
         let components=try String(contentsOf:root.appendingPathComponent("DesignSystem/MeetingComponents.swift"))
-        XCTAssertFalse(components.contains(".check"));XCTAssertTrue(components.contains("MeetColor.accentTint"));XCTAssertTrue(components.contains("MeetColor.bgActive"))
+        XCTAssertFalse(components.contains(".check"));XCTAssertTrue(components.contains("DSColor.accentTint"));XCTAssertTrue(components.contains("DSColor.bgActive"))
     }
     func testAvatarDisksReachTheirEdgesAndOverlapWithoutRingsInBothThemes() throws {
         let names = ["Ellen Parker", "Robin Montgomery"]
@@ -264,7 +265,7 @@ import GRDB
             XCTAssertTrue(chips.contains(id), id)
         }
         XCTAssertEqual(DSType.footnote.size, 14)
-        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         for path in ["DesignSystem/MeetingComponents.swift", "DesignSystem/Buttons.swift", "DesignSystem/IdentityRows.swift", "DesignSystem/Previews/ComponentGallery.swift"] {
             let source = try String(contentsOf: root.appendingPathComponent(path))
                 .replacingOccurrences(of: #"//[^\n]*"#, with: "", options: .regularExpression)
@@ -274,7 +275,7 @@ import GRDB
             }
         }
         let source = try String(contentsOf: root.appendingPathComponent("DesignSystem/MeetingComponents.swift"))
-        let chip = try XCTUnwrap(source.components(separatedBy: "struct MeetMeetingOption: View {").last?.components(separatedBy: "struct MeetOption:").first)
+        let chip = try XCTUnwrap(source.components(separatedBy: "struct DSMeetingOption: View {").last?.components(separatedBy: "struct DSOption:").first)
         XCTAssertFalse(chip.contains(".pencil"))
     }
     private struct ChipShot { let frames: [String: CGRect]; let bitmap: NSBitmapImageRep }

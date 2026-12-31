@@ -185,7 +185,7 @@ import XCTest
         XCTAssertTrue(session.defaults !== UserDefaults.standard, "Standard UserDefaults must not be used in QA mode")
         XCTAssertNil(session.profile.contactsLookup, "Contacts lookup must not be started in QA mode")
         XCTAssertNil(session.model.backgroundWork, "Background sync timers must not run in QA mode")
-        XCTAssertTrue(session.model.runsInBackground, "MeetView must skip starting timers when QA mode disables background work")
+        XCTAssertTrue(session.model.runsInBackground, "AppView must skip starting timers when QA mode disables background work")
 
         // All runtime files stay inside qaDir.
         XCTAssertEqual(session.database.fileURL?.standardizedFileURL, config.databaseURL.standardizedFileURL)
@@ -272,17 +272,17 @@ import XCTest
 
     func testSchemesIsolateUITestsAndKeepVideos() throws {
         let packageRoot = URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // MeetKitTests
+            .deletingLastPathComponent() // SinceKitTests
             .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // MeetKit
-            .deletingLastPathComponent() // Meet
-        let schemesDir = packageRoot.appendingPathComponent("Meet.xcodeproj/xcshareddata/xcschemes", isDirectory: true)
+            .deletingLastPathComponent() // SinceKit
+            .deletingLastPathComponent() // Since
+        let schemesDir = packageRoot.appendingPathComponent("Since.xcodeproj/xcshareddata/xcschemes", isDirectory: true)
 
-        let sinceScheme = try String(contentsOf: schemesDir.appendingPathComponent("Meet.xcscheme"), encoding: .utf8)
-        XCTAssertFalse(sinceScheme.contains("MeetUITests"), "Default Meet scheme must not run UI tests")
+        let sinceScheme = try String(contentsOf: schemesDir.appendingPathComponent("Since.xcscheme"), encoding: .utf8)
+        XCTAssertFalse(sinceScheme.contains("SinceUITests"), "Default Meet scheme must not run UI tests")
 
-        let uiScheme = try String(contentsOf: schemesDir.appendingPathComponent("MeetUITests.xcscheme"), encoding: .utf8)
-        XCTAssertTrue(uiScheme.contains("MeetUITests.xctest"))
+        let uiScheme = try String(contentsOf: schemesDir.appendingPathComponent("SinceUITests.xcscheme"), encoding: .utf8)
+        XCTAssertTrue(uiScheme.contains("SinceUITests.xctest"))
         XCTAssertTrue(uiScheme.contains(#"systemAttachmentLifetime="keepAlways""#))
     }
 }

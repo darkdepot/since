@@ -30,7 +30,7 @@ public final class MCPServer {
     /// The name written into promise history: `--agent`, else clientInfo.name, else «Agent».
     var agentName: String { PromiseActor.agentName(agentOverride ?? clientName) }
     /// An upcoming page cursor: the filters, the absolute window and the last row returned.
-    /// `snapshot` names the list this process assembled; another process asks Meet again.
+    /// `snapshot` names the list this process assembled; another process asks Since again.
     private struct UpcomingCursor: Codable {
         let query: String; let from: String?; let to: String?; let person: String?; let company: String?
         let start: Date; let end: Date; let lastID: String; let lastDate: String; let snapshot: UUID
@@ -46,7 +46,7 @@ public final class MCPServer {
         database = { try shared.get() }; now = Date.init; timeZone = .current
         feed = { appIdentifier.flatMap(UserDefaults.init(suiteName:)).map(PersonFeedSettings.init(defaults:)) ?? PersonFeedSettings() }
     }
-    init(database: AppDatabase, now: @escaping () -> Date = Date.init, timeZone: TimeZone = .current, socketDirectory: URL = URL(fileURLWithPath: "/nonexistent-meet-test"),
+    init(database: AppDatabase, now: @escaping () -> Date = Date.init, timeZone: TimeZone = .current, socketDirectory: URL = URL(fileURLWithPath: "/nonexistent-since-test"),
          feed: @escaping () -> PersonFeedSettings = { PersonFeedSettings() }, agentName: String? = nil) {
         channel = AgentSocketClient(directory: socketDirectory); agentOverride = agentName
         self.database = { database }; self.now = now; self.timeZone = timeZone; self.feed = feed
@@ -62,7 +62,7 @@ public final class MCPServer {
             if let line = try? MCPJSON.string(response) { FileHandle.standardOutput.write(Data((line + "\n").utf8)) }
             exit(response["ok"] as? Bool == true ? 0 : 1)
         }
-        let server = MCPServer(url: directory.appendingPathComponent("meet.sqlite"), socketDirectory: directory,
+        let server = MCPServer(url: directory.appendingPathComponent(AppIdentity.databaseFileName), socketDirectory: directory,
                                    appIdentifier: AppIdentity.bundleIdentifier(forExecutable: executable),
                                    agentName: agentArgument(CommandLine.arguments))
         var input = BoundedLineReader(limit: AgentInput.frameBytes) { Darwin.read(STDIN_FILENO, $0, $1) }
@@ -219,7 +219,7 @@ public final class MCPServer {
             "meeting": ["type": "string"], "id": ["type": "string", "format": "uuid"],
             "url": ["type": "string", "maxLength": 2048], "title": ["type": "string", "maxLength": 200]
         ], required: [], readOnly: false, destructive: false, idempotent: true),
-        tool("save_document", "Create or edit a meeting document; requires running Since. Agents cannot delete documents or remove a document's last meeting (last_meeting). Edits use the revision read by get_document: conflict means the owner changed a line your patch touches, stale means your read is older than an hour; in both cases read get_document again and retry. editing means the owner is typing in the open document: retry. Errors change nothing. Without id: create on meeting (id or exact title, live calendar events too) with title, optional content/icon/iconColor. With id: change title, icon, iconColor, addMeetings, removeMeetings, and the body whole (content, needs the current revision) or in pieces (patch). patch runs in order, all or none: replace{old_string,new_string}, insert_before/insert_after{anchor,text}, prepend/append{text}; each anchor must occur exactly once (not_found: anchor missing; ambiguous: anchor repeated). Text is inserted as is: include newlines yourself. Up to 50 operations. A patch on an older revision is checked line by line against the version you read; prepend/append never conflict. An unknown id returns document_not_found. Returns id, title, revision, meetings, updatedAt, created. A revision newer than the document's returns invalid_request. On outcome_unknown, follow its message: after a create, look for the document with list_documents and get_document before retrying; after an edit, read get_document. Link another document in content, Notes or Summary as [Title](meet://document/<id>); Since opens it on click.", [
+        tool("save_document", "Create or edit a meeting document; requires running Since. Agents cannot delete documents or remove a document's last meeting (last_meeting). Edits use the revision read by get_document: conflict means the owner changed a line your patch touches, stale means your read is older than an hour; in both cases read get_document again and retry. editing means the owner is typing in the open document: retry. Errors change nothing. Without id: create on meeting (id or exact title, live calendar events too) with title, optional content/icon/iconColor. With id: change title, icon, iconColor, addMeetings, removeMeetings, and the body whole (content, needs the current revision) or in pieces (patch). patch runs in order, all or none: replace{old_string,new_string}, insert_before/insert_after{anchor,text}, prepend/append{text}; each anchor must occur exactly once (not_found: anchor missing; ambiguous: anchor repeated). Text is inserted as is: include newlines yourself. Up to 50 operations. A patch on an older revision is checked line by line against the version you read; prepend/append never conflict. An unknown id returns document_not_found. Returns id, title, revision, meetings, updatedAt, created. A revision newer than the document's returns invalid_request. On outcome_unknown, follow its message: after a create, look for the document with list_documents and get_document before retrying; after an edit, read get_document. Link another document in content, Notes or Summary as [Title](\(DocumentLinks.scheme)://\(DocumentLinks.host)/<id>); Since opens it on click.", [
             "id": ["type": "string", "format": "uuid", "description": "Document id to edit; omit to create."],
             "meeting": ["type": "string", "description": "Create only: recording/calendar id or exact meeting title."],
             "title": ["type": "string", "maxLength": CardTextLimit.maximum],
@@ -892,7 +892,7 @@ public final class MCPServer {
         let from = try string(args, "from"), to = try string(args, "to")
         let limit = try pageLimit(args)
         // The cursor carries the window and the last row, so any helper process
-        // continues the list by asking Meet again; it never expires with this process.
+        // continues the list by asking Since again; it never expires with this process.
         let clock = now()
         let start: Date, end: Date
         var after: UpcomingCursor?
@@ -919,7 +919,7 @@ public final class MCPServer {
         var rows: [[String: Any]] = []
         let token = after?.snapshot ?? UUID()
         if let saved = upcomingSnapshots[token] {
-            _ = try channel.request(["operation": "ping"])  // upcoming needs running Meet, even for a kept page
+            _ = try channel.request(["operation": "ping"])  // upcoming needs running Since, even for a kept page
             // This process assembled the list: a new calendar answer cannot reorder or drop its rows.
             rows = saved
         } else if end > clock {
@@ -958,7 +958,7 @@ public final class MCPServer {
     }
     /// get_transcript, list_documents and list_promises know the meetings
     /// get_meeting knows. A stored card or a live event passes; anything else throws
-    /// meeting_not_found (or asks to open Meet when only the live calendar could tell).
+    /// meeting_not_found (or asks to open Since when only the live calendar could tell).
     private func requireKnownMeeting(_ db: AppDatabase, _ reference: String, date: String?) throws {
         let zone = timeZone
         do { _ = try db.writer.read { try MeetingCardResolver.resolve(reference, date: date, timeZone: zone, in: $0) } }
@@ -1033,7 +1033,7 @@ extension AppDatabase {
     }
 }
 
-/// One read-only pool per helper process. A replaced database file (Meet wiped and
+/// One read-only pool per helper process. A replaced database file (Since wiped and
 /// refilled it) opens a new pool; every call re-checks the migration level.
 final class SharedReadOnlyDatabase {
     private let url: URL

@@ -149,7 +149,7 @@ extension AppModel {
     }
 }
 
-/// The menu scene lives without a main window. Track only the window carrying MeetView,
+/// The menu scene lives without a main window. Track only the window carrying AppView,
 /// never a key window that could be a menu, popover or the component gallery.
 @MainActor @Observable final class RecordingPanelController {
     private(set) var showInWindow = true

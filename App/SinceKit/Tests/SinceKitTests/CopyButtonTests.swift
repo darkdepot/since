@@ -16,7 +16,7 @@ final class CopyButtonTests: XCTestCase {
 
     func testSummaryEmptyStateUsesCopyButtonAndTwoSecondConfirmation() throws {
         let source = try String(contentsOf: URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-            .appendingPathComponent("../../Sources/MeetKit/Screens/SummaryScreen.swift").standardized, encoding: .utf8)
+            .appendingPathComponent("../../Sources/SinceKit/Screens/SummaryScreen.swift").standardized, encoding: .utf8)
         XCTAssertTrue(source.contains("button: \"Copy prompt\", copied: feedback.copied"))
         XCTAssertEqual(SummaryCopyFeedback.duration, .milliseconds(2000))
     }

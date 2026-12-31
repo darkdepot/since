@@ -30,7 +30,7 @@ import GRDB
         }
     }
     func testOneOverflowAvatarSaysOneMoreParticipant() async throws {
-        // The compact feed stack shows MeetHomeMetrics.avatarLimit avatars; one more makes «+1».
+        // The compact feed stack shows DSHomeMetrics.avatarLimit avatars; one more makes «+1».
         let names = (0...DSHomeMetrics.avatarLimit).map { "p\($0)@x.io" }
         let (window, host) = mount(DSAvatarStack(names: names, compact: true, open: { _ in }).padding(20), width: 400, height: 80)
         defer { window.close() }
@@ -57,8 +57,8 @@ import GRDB
         let companies = try String(contentsOf: Self.source("Screens/CompaniesScreens.swift"), encoding: .utf8)
         XCTAssertTrue(companies.contains("lucide: \"building-2\""))
         let promises = try String(contentsOf: Self.source("Screens/PromisesScreens.swift"), encoding: .utf8)
-        XCTAssertTrue(promises.contains("MeetPromisesEmptyState(detail: \"Promises made at this meeting will appear here.\""))
-        XCTAssertFalse(promises.contains("MeetEmptyState("), "The meeting tab uses the Promises empty state, never the calendar one")
+        XCTAssertTrue(promises.contains("DSPromisesEmptyState(detail: \"Promises made at this meeting will appear here.\""))
+        XCTAssertFalse(promises.contains("DSEmptyState("), "The meeting tab uses the Promises empty state, never the calendar one")
     }
     func testMeetingPromisesEmptyStatePutsTheGlyphAboveTheTitle() async throws {
         let (window, host) = mount(DSPromisesEmptyState(detail: "Promises made at this meeting will appear here.", measurement: "meeting-promises-empty"),
@@ -109,7 +109,7 @@ import GRDB
 
     // MARK: 7. MCP names the app it belongs to
 
-    func testClosedAppErrorNamesMeetOrMeetDev() throws {
+    func testClosedAppErrorNamesSinceOrSinceDev() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("app-" + UUID().uuidString.prefix(8))
         defer { try? FileManager.default.removeItem(at: root) }
         let dev = root.appendingPathComponent("Meet Dev"), prod = root.appendingPathComponent("Meet")
@@ -380,7 +380,7 @@ import GRDB
     }
     private static func source(_ path: String) -> URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit").appendingPathComponent(path)
+            .appendingPathComponent("Sources/SinceKit").appendingPathComponent(path)
     }
 }
 

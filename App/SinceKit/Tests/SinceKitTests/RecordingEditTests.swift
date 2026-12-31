@@ -331,7 +331,7 @@ extension RecordingEditTests {
         }
     }
 
-    func testPendingMeetAndInterruptedCleanupNeverPublishHalfASplit() async throws {
+    func testPendingAppAndInterruptedCleanupNeverPublishHalfASplit() async throws {
         for stage in 0...2 {
             let f = try await fixture(failAt: stage == 2 ? .splitCleanup : nil)
             let before = try f.read(1)
@@ -409,11 +409,11 @@ extension RecordingEditTests {
         XCTAssertEqual(try restored.db.summary(f.card)?.body, Self.marker)
     }
 
-    /// A full disk stops Meet after the engine saved the split; the edit says it finishes later, and it does on reopen.
+    /// A full disk stops Since after the engine saved the split; the edit says it finishes later, and it does on reopen.
     func testFullDiskAfterTheEngineSavedASplitFinishesItOnReopen() async throws {
         let f = try await fixture()
         let task = try await f.launch()
-        // The second card needs a megabyte Meet's database can't grow by, as on a full disk.
+        // The second card needs a megabyte Since's database can't grow by, as on a full disk.
         try await f.db.writer.writeWithoutTransaction { db in
             try db.execute(sql: """
                 CREATE TABLE fixturePad(bytes BLOB);
@@ -439,7 +439,7 @@ extension RecordingEditTests {
         XCTAssertEqual(try reopened.db.notes().count, 2, "Reopening Meet finishes the saved split")
     }
 
-    func testActualMeetConstraintRollsBackEngineAndAllowsRetry() async throws {
+    func testActualAppConstraintRollsBackEngineAndAllowsRetry() async throws {
         let f = try await fixture()
         let task = try await f.launch()
         defer { task.cancel() }
@@ -603,7 +603,7 @@ extension RecordingEditTests {
         XCTAssertTrue(note.transcript.contains("TealForest"))
     }
 
-    func testPendingMeetEditHidesUncommittedReviewFromTranscriptLoader() async throws {
+    func testPendingAppEditHidesUncommittedReviewFromTranscriptLoader() async throws {
         let f = try await fixture()
         let task = try await f.launch()
         defer { task.cancel() }
@@ -923,7 +923,7 @@ extension RecordingEditTests {
         try previous.close()
     }
 
-    func testFailedExpiryOfOnePieceStillErasesOtherPieceInMeetAndRetriesAutomatically() async throws {
+    func testFailedExpiryOfOnePieceStillErasesOtherPieceInAppAndRetriesAutomatically() async throws {
         let base = try await fixture()
         try await base.close()
         struct ProbeState {
@@ -958,7 +958,7 @@ extension RecordingEditTests {
         }
         f.controller.expiryRetryDelay = .milliseconds(50)
 
-        // Add a second recording with its own speech and summary in Meet.
+        // Add a second recording with its own speech and summary in Since.
         let recorder = try await f.store.createRecording()
         let secondID = recorder.id
         for ch in [Channel.mic, .remote] {
@@ -1000,7 +1000,7 @@ extension RecordingEditTests {
         try await setPieceExpiries([(pieceA, past - 1), (pieceB, past)], in: f)
         f.controller.schedulePieceExpiry(in: f.store)
 
-        // First, pieceB must finish erasing in Meet (and backups) while pieceA is still held failing.
+        // First, pieceB must finish erasing in Since (and backups) while pieceA is still held failing.
         try await Self.wait {
             try f.db.writer.read { db in
                 let stateB = try String.fetchOne(db, sql: "SELECT state FROM recordingPieces WHERE piece=?",
@@ -1092,7 +1092,7 @@ extension RecordingEditTests {
         let pieceB = try await f.controller.editRecording(f.id, .trim(.after, at: 400_000), now: Self.clock.addingTimeInterval(10))
         let pieceC = try await f.controller.editRecording(secondID, .trim(.before, at: 300_000), now: Self.clock.addingTimeInterval(20))
 
-        // First sweep: pieceA fails, sibling pieceB on the same meeting succeeds -> pieceB must be erased from Meet DB, WAL, and backup immediately.
+        // First sweep: pieceA fails, sibling pieceB on the same meeting succeeds -> pieceB must be erased from Since DB, WAL, and backup immediately.
         let deadlineAB = Self.clock.addingTimeInterval(30 * 86_400 + 10)
         probeState.withLock { $0.failFirst = true }
         do {
@@ -1311,7 +1311,7 @@ extension RecordingEditTests {
         let task = try await f.launch()
         defer { task.cancel() }
 
-        // Fail cleanup after Meet commits the split; both transcripts remain readable and pendingSplit shows leftover.
+        // Fail cleanup after Since commits the split; both transcripts remain readable and pendingSplit shows leftover.
         shouldFail.withLock { $0 = true }
         let second = try await f.controller.editRecording(f.id, .split(at: 400_000))
         let pending = try await f.store.pendingSplit()
@@ -1323,7 +1323,7 @@ extension RecordingEditTests {
         XCTAssertTrue(firstTranscript.lines.map(\.turn.text).joined(separator: " ").contains("AmberPine"))
         XCTAssertTrue(secondTranscript.lines.map(\.turn.text).joined(separator: " ").contains("TealForest"))
 
-        // Once the transient fault clears, Meet's retry loop cleans up automatically without reopening.
+        // Once the transient fault clears, Since's retry loop cleans up automatically without reopening.
         shouldFail.withLock { $0 = false }
         try await Self.wait {
             try f.store.disk.db.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM splitJournal") == 0 }

@@ -11,7 +11,7 @@ package struct SignedVoice: Sendable {
     /// `recordingRanges` origins. Pieces of one cut recording share one.
     package let origins: [String]
     package let voice: Int
-    /// The stable Meet person (`people.externalID`), never shown.
+    /// The stable Since person (`people.externalID`), never shown.
     package let person: String
     /// Voice activity rows (replies) without the lines the owner gave another person through «Only this line».
     package let intervals: [Span]
@@ -21,7 +21,7 @@ package struct SignedVoice: Sendable {
 
 extension MeetingStore {
     /// Reads a closed catalog copy. Meetings marked `syntheticVoiceMeetings` never count.
-    /// Only the latest group name of each voice counts; names without a Meet person are counted apart.
+    /// Only the latest group name of each voice counts; names without a Since person are counted apart.
     /// A named voice without activity in this run (a name inherited by a cut piece) is skipped.
     package static func signedVoices(_ db: Database, audioRoot: URL) throws -> (voices: [SignedVoice], unlinked: Int) {
         guard try db.tableExists("recordingRanges"), try db.tableExists("syntheticVoiceMeetings") else {

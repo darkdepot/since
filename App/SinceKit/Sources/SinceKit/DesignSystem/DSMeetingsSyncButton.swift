@@ -21,7 +21,7 @@ struct DSMeetingsSyncButton: View {
     }
 
     var body: some View {
-        let _ = RenderProbe.hit("MeetMeetingsSyncButton")
+        let _ = RenderProbe.hit("DSMeetingsSyncButton")
         Button(action: model.syncNow) {
             Group {
                 if model.busy { DSSpinner(icon: .refreshCw, color: hover ? .textPrimary : .textSecondary) }

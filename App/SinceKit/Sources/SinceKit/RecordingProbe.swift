@@ -19,10 +19,10 @@ public struct RecordingProbe {
     let queue: ProcessingQueue
 
     static func directory(for id: UUID, bundleID: String?, data: URL) throws -> URL {
-        guard bundleID == "io.darkdepot.meet.dev", data.lastPathComponent == "Meet Dev" else { throw Failure.invalidDirectory }
+        guard bundleID == AppIdentity.devBundleIdentifier, data.lastPathComponent == AppIdentity.devDataDirectoryName else { throw Failure.invalidDirectory }
         // The final directory does not exist yet. Resolving the whole URL can miss a linked parent.
         var root = data.deletingLastPathComponent()
-        for name in ["Meet Dev", "Whispr", "Probes", id.uuidString] {
+        for name in [AppIdentity.devDataDirectoryName, AppIdentity.devRecordingDirectoryName, "Probes", id.uuidString] {
             root.appendPathComponent(name, isDirectory: true)
             if (try? FileManager.default.destinationOfSymbolicLink(atPath: root.path)) != nil {
                 throw Failure.invalidDirectory
@@ -57,7 +57,7 @@ public struct RecordingProbe {
                     throw error
                 }
             }
-            let kit = ModelKit(root: data.appending(path: "Whispr"))
+            let kit = ModelKit(root: data.appending(path: AppIdentity.devRecordingDirectoryName))
             guard try await kit.readiness().allSatisfy(\.isReady) else { throw Failure.modelsUnavailable }
             let store = try await MeetingStore.open(in: EngineDirectory(root: root))
             let probe = Self(directory: root, store: store, queue: ProcessingQueue(store: store, kit: kit))
@@ -93,7 +93,7 @@ public struct RecordingProbe {
     static func checkReferenceDirectory(_ root: URL) throws {
         let fm = FileManager.default
         guard fm.fileExists(atPath: root.appending(path: "params.json").path),
-              fm.fileExists(atPath: root.appending(path: "localcalls.sqlite").path) else { throw Failure.invalidDirectory }
+              fm.fileExists(atPath: root.appending(path: EngineDirectory.databaseFileName).path) else { throw Failure.invalidDirectory }
         for path in try fm.subpathsOfDirectory(atPath: root.path) {
             let file = root.appending(path: path)
             guard try file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink == false

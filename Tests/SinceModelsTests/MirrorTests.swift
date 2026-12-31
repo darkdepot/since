@@ -4,10 +4,10 @@ import SinceAnalysis
 import SinceCore
 import SinceModels
 
-/// Set WHISPR_VERIFY_MODEL_MIRROR to a staged folder or to "published" after pinning the upload.
-@Test(.enabled(if: ProcessInfo.processInfo.environment["WHISPR_VERIFY_MODEL_MIRROR"] != nil))
+/// Set SINCE_VERIFY_MODEL_MIRROR to a staged folder or to "published" after pinning the upload.
+@Test(.enabled(if: ProcessInfo.processInfo.environment["SINCE_VERIFY_MODEL_MIRROR"] != nil))
 func completeMirrorPreparesAllModelsInAnEmptyKit() async throws {
-    let input = try #require(ProcessInfo.processInfo.environment["WHISPR_VERIFY_MODEL_MIRROR"])
+    let input = try #require(ProcessInfo.processInfo.environment["SINCE_VERIFY_MODEL_MIRROR"])
     let source: ModelSource
     if input == "published" {
         let revision = try #require(ModelCatalog.ownerRevision)

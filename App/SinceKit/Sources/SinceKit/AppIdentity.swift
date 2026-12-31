@@ -4,10 +4,19 @@ import Foundation
 #error("Since requires Apple Silicon.")
 #endif
 
-/// The production identifier is the only identity allowed to open Meet's data.
+/// The production identifier is the only identity allowed to open Since's data.
 public enum AppIdentity {
+    public static let releaseBundleIdentifier = "io.darkdepot.meet"
+    public static let devBundleIdentifier = "io.darkdepot.meet.dev"
+    public static let releaseDataDirectoryName = "Meet"
+    public static let devDataDirectoryName = "Meet Dev"
+    public static let devRecordingDirectoryName = "Whispr"
+    public static let databaseFileName = "meet.sqlite"
+    public static let reorderRowTypeIdentifier = "io.darkdepot.meet.reorder-row"
+    public static let unitTestingEnvironmentKey = "MEET_UNIT_TESTING"
+
     public static func dataDirectory(forBundleIdentifier identifier: String?) -> URL {
-        let name = identifier == "io.darkdepot.meet" ? "Meet" : "Meet Dev"
+        let name = identifier == releaseBundleIdentifier ? releaseDataDirectoryName : devDataDirectoryName
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support")
             .appendingPathComponent(name, isDirectory: true)
@@ -16,9 +25,9 @@ public enum AppIdentity {
     public static let dataDirectory = dataDirectory(forBundleIdentifier: Bundle.main.bundleIdentifier)
 
     /// Single gate for voice model download, voice memory, and voice naming.
-    /// Enabled for Meet and Meet Dev; disabled for any other or missing identifier.
+    /// Enabled for Since and Since Dev; disabled for any other or missing identifier.
     public static func voiceNamingEnabled(forBundleIdentifier identifier: String?) -> Bool {
-        identifier == "io.darkdepot.meet" || identifier == "io.darkdepot.meet.dev"
+        identifier == releaseBundleIdentifier || identifier == devBundleIdentifier
     }
     public static var voiceNamingEnabled: Bool {
         voiceNamingEnabled(forBundleIdentifier: Bundle.main.bundleIdentifier)
@@ -27,7 +36,7 @@ public enum AppIdentity {
     /// The app that owns a data directory, as the owner sees it: «Since Dev» for the Dev
     /// folder, else "Since". Messages such as "Open Since Dev." name it.
     public static func displayName(forDataDirectory directory: URL) -> String {
-        directory.standardizedFileURL.lastPathComponent == "Meet Dev" ? "Since Dev" : "Since"
+        directory.standardizedFileURL.lastPathComponent == devDataDirectoryName ? "Since Dev" : "Since"
     }
     public static var displayName: String { displayName(forDataDirectory: dataDirectory) }
 

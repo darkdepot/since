@@ -4,7 +4,7 @@ import Testing
 @Test func librarySourcesDoNotResolveTheHarnessDirectoryOverride() throws {
     let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         .deletingLastPathComponent().appendingPathComponent("Sources")
-    for target in ["WhisprCore", "WhisprAnalysis", "WhisprCapture", "WhisprCaptureHAL", "WhisprMeetings", "WhisprModels"] {
+    for target in ["SinceCore", "SinceAnalysis", "SinceCapture", "SinceCaptureHAL", "SinceMeetings", "SinceModels"] {
         let folder = sources.appendingPathComponent(target)
         let entries = try #require(FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil))
         let files = entries.compactMap { $0 as? URL }.filter { ["swift", "c", "h"].contains($0.pathExtension) }

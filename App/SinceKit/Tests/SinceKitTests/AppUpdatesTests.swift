@@ -27,10 +27,10 @@ import SinceCore
 
     private func appRoot() -> URL {
         URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // MeetKitTests
+            .deletingLastPathComponent() // SinceKitTests
             .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // MeetKit
-            .deletingLastPathComponent() // Meet
+            .deletingLastPathComponent() // SinceKit
+            .deletingLastPathComponent() // Since
     }
 
     private func waitUntil(_ condition: @escaping @MainActor () -> Bool) async throws {
@@ -306,7 +306,7 @@ import SinceCore
     func testBuildSettingsInfoPlistAndProjectPinSparkleWithoutSecrets() throws {
         let root = appRoot()
 
-        let plistData = try Data(contentsOf: root.appendingPathComponent("Meet/Info.plist"))
+        let plistData = try Data(contentsOf: root.appendingPathComponent("SinceApp/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
         XCTAssertEqual(plist["CFBundleShortVersionString"] as? String, "$(MARKETING_VERSION)")
         XCTAssertEqual(plist["CFBundleVersion"] as? String, "$(CURRENT_PROJECT_VERSION)")
@@ -329,7 +329,7 @@ import SinceCore
         XCTAssertEqual(settings["SPARKLE_FEED_URL"], "")
         XCTAssertEqual(settings["SPARKLE_PUBLIC_ED_KEY"], "")
 
-        let pbxproj = try String(contentsOf: root.appendingPathComponent("Meet.xcodeproj/project.pbxproj"), encoding: .utf8)
+        let pbxproj = try String(contentsOf: root.appendingPathComponent("Since.xcodeproj/project.pbxproj"), encoding: .utf8)
         XCTAssertTrue(pbxproj.contains(#"repositoryURL = "https://github.com/sparkle-project/Sparkle";"#))
         XCTAssertTrue(pbxproj.contains("kind = exactVersion;"))
         XCTAssertTrue(pbxproj.contains("version = 2.11.1;"))

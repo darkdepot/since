@@ -42,7 +42,7 @@ extension TrimEditorModel {
         // A foreign (PLAUD) recording: grey with the reason on hover.
         XCTAssertEqual(availability(summary(recording: nil)), .unavailable(TrimRules.foreignReason))
         XCTAssertEqual(TrimRules.foreignReason, "Only recordings made on this Mac can be trimmed or split.")
-        // Still processing, in the Meet card or in the engine.
+        // Still processing, in the Since card or in the engine.
         XCTAssertEqual(availability(summary(.processing)), .unavailable(MeetingRecording.processingReason))
         XCTAssertEqual(availability(summary(.failed)), .unavailable(MeetingRecording.processingReason))
         XCTAssertEqual(availability(summary(), .loaded(facts(ready: false))), .unavailable(MeetingRecording.processingReason))
@@ -218,7 +218,7 @@ extension TrimEditorModel {
         XCTAssertEqual(TrimCards(editor: model).before.quote, TrimEditorModel.noSpeech)
     }
 
-    /// A saved edit that finishes when Meet reopens is not reported as «nothing changed», and isn't confirmed again.
+    /// A saved edit that finishes when Since reopens is not reported as «nothing changed», and isn't confirmed again.
     func testSavedEditThatFinishesLaterSaysSoAndConfirmsNothingMore() async {
         var calls = 0
         var closed = false
@@ -509,14 +509,14 @@ extension TrimEditorModel {
         XCTAssertFalse(split.canConfirm(.split))
     }
 
-    /// «Trim or split» comes and goes through the shared MeetModal, with no variant of its own.
+    /// «Trim or split» comes and goes through the shared DSModal, with no variant of its own.
     func testTrimOrSplitUsesTheSharedWindowRule() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit")
-        let view = try String(contentsOf: sources.appendingPathComponent("MeetView.swift"), encoding: .utf8)
-        XCTAssertTrue(view.contains("MeetModal(model.settingsPresented ? nil : model.trimEditor) { TrimEditorSheet(editor: $0) }"))
+            .appendingPathComponent("Sources/SinceKit")
+        let view = try String(contentsOf: sources.appendingPathComponent("AppView.swift"), encoding: .utf8)
+        XCTAssertTrue(view.contains("DSModal(model.settingsPresented ? nil : model.trimEditor) { TrimEditorSheet(editor: $0) }"))
         let sheet = try String(contentsOf: sources.appendingPathComponent("Screens/TrimEditorSheet.swift"), encoding: .utf8)
-        XCTAssertTrue(sheet.contains(".meetModalExit { editor.cancel() }"))
+        XCTAssertTrue(sheet.contains(".dsModalExit { editor.cancel() }"))
         for live in ["onExitCommand", "keyboardShortcut(", ".animation(", ".transition(", "editor.player.playing", "editor.player.error", "blockedReason()"] {
             XCTAssertFalse(sheet.contains(live), "The sheet reads only what stays put while it leaves: \(live)")
         }

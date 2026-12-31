@@ -4,7 +4,7 @@ import CoreText
 /// One CoreText line keeps highlight geometry and truncation in the same layout.
 /// A row of independent Text views cannot truncate across SQLite highlight runs.
 struct SearchTextLine {
-    private static let match = NSAttributedString.Key("MeetSearchMatch")
+    private static let match = NSAttributedString.Key("SinceSearchMatch")
     private static let leadFraction: CGFloat = 0.25
     let value: SearchText
     var title = false

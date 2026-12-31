@@ -6,7 +6,7 @@ import PDFKit
 
 @MainActor final class WonderAlignmentTests: XCTestCase {
     private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
 
     func testUpdatedMetricsAndSingleContentColumnAreUsedByConsumers() throws {
         XCTAssertEqual(DSSize.noteRow, 44)
@@ -15,30 +15,30 @@ import PDFKit
         XCTAssertEqual(DSRadius.window, 16)
         XCTAssertEqual(DSRadius.panel, 8)
         let shell = try source("DesignSystem/Shells.swift")
-        let note = try source("DesignSystem/MeetNotePage.swift")
-        XCTAssertTrue(shell.contains("content.frame(maxWidth: MeetLayout.content"))
-        XCTAssertTrue(note.contains("MeetNoteColumn.frame(paneWidth:"))
-        XCTAssertFalse(shell.contains("MeetLayout.note :"))
-        XCTAssertFalse(try source("DesignSystem/MeetMetrics.swift").contains("note: CGFloat"))
-        XCTAssertEqual(shell.components(separatedBy: "cornerRadius: MeetRadius.panel").count - 1, 3) // clip, shadow backing, border
-        XCTAssertTrue(shell.contains("spacing: settings ? .zero : MeetLayout.sidebarItemGap"))
-        XCTAssertTrue(shell.contains("padding(.bottom, MeetLayout.sidebarTopGap + MeetSpace.s025)"))
+        let note = try source("DesignSystem/DSNotePage.swift")
+        XCTAssertTrue(shell.contains("content.frame(maxWidth: DSLayout.content"))
+        XCTAssertTrue(note.contains("DSNoteColumn.frame(paneWidth:"))
+        XCTAssertFalse(shell.contains("DSLayout.note :"))
+        XCTAssertFalse(try source("DesignSystem/DSMetrics.swift").contains("note: CGFloat"))
+        XCTAssertEqual(shell.components(separatedBy: "cornerRadius: DSRadius.panel").count - 1, 3) // clip, shadow backing, border
+        XCTAssertTrue(shell.contains("spacing: settings ? .zero : DSLayout.sidebarItemGap"))
+        XCTAssertTrue(shell.contains("padding(.bottom, DSLayout.sidebarTopGap + DSSpace.s025)"))
         XCTAssertEqual(DSSpace.s025, 2)
     }
 
     func testToolbarHasOneWindowOwnerAndStaticButtonAndIconFramesInBothHomeStates() async throws {
-        let view = try source("MeetView.swift")
+        let view = try source("AppView.swift")
         let shell = try source("DesignSystem/Shells.swift")
-        XCTAssertEqual(view.components(separatedBy: "MeetToolbarControls(").count - 1, 1)
+        XCTAssertEqual(view.components(separatedBy: "DSToolbarControls(").count - 1, 1)
         // Meetings and People pages share the sidebar and its window-owned controls.
-        XCTAssertNotNil(view.range(of: #"if route\.isMainSection\s*\{\s*MeetToolbarControls"#, options: .regularExpression))
-        XCTAssertTrue(view.contains("navigation.isCollapsed ? (fullScreen ? MeetSpace.s200 : MeetWindowChromeMetrics.collapsedToolbarLeading) : MeetWindowChromeMetrics.toolbarLeading"))
-        let sidebar = try XCTUnwrap(shell.components(separatedBy: "struct MeetAppSidebar:").last?
-            .components(separatedBy: "struct MeetPage").first)
+        XCTAssertNotNil(view.range(of: #"if route\.isMainSection\s*\{\s*DSToolbarControls"#, options: .regularExpression))
+        XCTAssertTrue(view.contains("navigation.isCollapsed ? (fullScreen ? DSSpace.s200 : DSWindowChromeMetrics.collapsedToolbarLeading) : DSWindowChromeMetrics.toolbarLeading"))
+        let sidebar = try XCTUnwrap(shell.components(separatedBy: "struct DSAppSidebar:").last?
+            .components(separatedBy: "struct DSPage").first)
         XCTAssertFalse(sidebar.contains("MeetSearchSoonButton"))
         XCTAssertFalse(sidebar.contains("navSidebar"))
         XCTAssertFalse(sidebar.contains("actionSearch"))
-        XCTAssertTrue(sidebar.contains("Color.clear.frame(height: MeetSpace.s300).padding(.bottom, MeetSpace.s200)"))
+        XCTAssertTrue(sidebar.contains("Color.clear.frame(height: DSSpace.s300).padding(.bottom, DSSpace.s200)"))
         XCTAssertFalse(view.contains("MeetShowSidebar"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sources.appendingPathComponent("DesignSystem/PlatformActions.swift").path))
         XCTAssertTrue(view.contains("NotePageScreen(model: model, note: note).id(note.id)"))
@@ -127,7 +127,7 @@ import PDFKit
     }
 
     func testNativeTrafficLightRectsConsumeSizeAndConvertBothParentOrientations() throws {
-        let chromeSource = try source("DesignSystem/MeetWindowChrome.swift")
+        let chromeSource = try source("DesignSystem/DSWindowChrome.swift")
         XCTAssertTrue(chromeSource.contains("let converted = convert(frame, to: parent)"))
         XCTAssertTrue(chromeSource.contains("button.frame = converted"))
         XCTAssertFalse(chromeSource.contains("frame.midX"))

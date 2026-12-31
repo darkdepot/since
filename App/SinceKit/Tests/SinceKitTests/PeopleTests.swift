@@ -30,7 +30,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     return (properties[kCGImagePropertyPixelWidth] as! Int, properties[kCGImagePropertyPixelHeight] as! Int, CGImageSourceGetType(source)! as String)
 }
 
-/// Meet People data layer: storage, calendar participants, reconcile, writes, photos.
+/// Since People data layer: storage, calendar participants, reconcile, writes, photos.
 @MainActor final class PeopleTests: XCTestCase {
     let now = calendarDate("2026-11-10T12:00:00Z")
     func context() -> ReconcileContext {
@@ -386,7 +386,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
     }
 
     /// Regression: attaching the database left `revision` at 0 because initial reads ran
-    /// before `onChange` was wired, so `MeetParticipantLink` kept the initial empty store.
+    /// before `onChange` was wired, so `DSParticipantLink` kept the initial empty store.
     func testAttachDatabaseAdvancesRevisionOnceAndExposesPeopleToParticipantLink() throws {
         let db = try AppDatabase(url: nil)
         let toby = try db.savePerson(email: "toby@silverline.test", PersonChanges(name: "Toby")).person

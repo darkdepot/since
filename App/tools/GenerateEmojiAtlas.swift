@@ -3,7 +3,7 @@ import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 
-/// Invoked by the Meet build phase, outside the running application's process.
+/// Invoked by the Since build phase, outside the running application's process.
 @main struct GenerateEmojiAtlas {
     private struct Row: Decodable {
         let emoji: String

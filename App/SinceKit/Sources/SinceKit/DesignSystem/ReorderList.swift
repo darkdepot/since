@@ -10,8 +10,8 @@ import UniformTypeIdentifiers
 // only: text views, Finder and other apps refuse it, and a list accepts only its own rows.
 
 extension UTType {
-    /// A row dragged inside one Meet list (declared in the app's Info.plist).
-    static let dsReorderRow = UTType(exportedAs: "io.darkdepot.meet.reorder-row")
+    /// A row dragged inside one Since list (declared in the app's Info.plist).
+    static let dsReorderRow = UTType(exportedAs: AppIdentity.reorderRowTypeIdentifier)
 }
 
 protocol DSReorderID: Hashable, Sendable {

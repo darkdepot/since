@@ -370,7 +370,7 @@ extension CallRecording: MeetingCapture {
     private func finishContinuation(_ link: RecordingContinuation, store: MeetingStore,
                                     scheduler: ProcessingScheduler) async throws {
         if try await store.hasJoined(link.id, to: link.original) {
-            // The engine committed before Meet could acknowledge the link.
+            // The engine committed before Since could acknowledge the link.
             try await scheduler.delete(meeting: link.id)
         } else {
             guard try await hasContinuationAudio(link.id, store: store, scheduler: scheduler) else { return }
@@ -658,7 +658,7 @@ extension CallRecording: MeetingCapture {
                 pendingJoins[link.original, default: []].append(link)
             }
             try await database.discardUnstartedIntents(keeping: keep)
-            // Drain Meet's committed deletions before either reconciliation or processing.
+            // Drain Since's committed deletions before either reconciliation or processing.
             // Completed deletions retain their tombstones, but have no work left in the store.
             let pendingDeletes = try await opened.pendingMeetingDeletions()
             let deleted = try await database.deletedRecordingIDs()
@@ -1104,15 +1104,15 @@ extension MeetingRecording {
     nonisolated static let processingReason = "Wait for this recording to finish processing, then try again."
     nonisolated static let rejectedEdit = "Couldn’t save the edit. The original recording is unchanged. Try again."
     nonisolated static let editFinishesLater = "The edit is saved. It will finish when you reopen Since."
-    /// Both journals keep the edit; Meet couldn't finish it now (a full disk) and reopening finishes it.
+    /// Both journals keep the edit; Since couldn't finish it now (a full disk) and reopening finishes it.
     struct EditFinishesLater: Error {}
 
     /// Returns the new recording ID for a split, the joined first part for an undo, the piece ID otherwise.
-    /// An unavailable undo throws its reason as `MeetReadError.invalid`.
+    /// An unavailable undo throws its reason as `CardReadError.invalid`.
     @discardableResult
     /// `basis`: the transcript a boundary was chosen on (the trim window). An edit since then —
     /// including a remote timeline replacement that kept the same `runID` (P2 #10) — refuses
-    /// the old boundary before anything is written (`MeetDatabase.recordingChanged`).
+    /// the old boundary before anything is written (`AppDatabase.recordingChanged`).
     func editRecording(_ id: UUID, _ action: RecordingEdit, basis: (revision: Int64, key: ReviewKey, partsSignature: String?)? = nil,
                        now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> UUID {
         guard let store else { throw MeetingAudioError.unavailable }

@@ -19,7 +19,7 @@ enum DSPromiseCommentMetrics {
     static let composerTop: CGFloat = 16
     static let body = DSDocumentType(size: 14, lineHeight: 20, weight: DSWeight.regular, tracking: 0)
     static let code = DSDocumentType(size: 13, lineHeight: 20, weight: DSWeight.regular, tracking: 0)
-    /// Wonder color/{light|dark}/border/card (dark aliases border/subtle); MeetColor.borderCard has no dark value.
+    /// Wonder color/{light|dark}/border/card (dark aliases border/subtle); DSColor.borderCard has no dark value.
     static let cardBorder = dynamic(light: "#00000016", dark: "#ffffff15")
     private static func dynamic(light: String, dark: String) -> Color {
         let light = DSColor.nsColor(hex: light), dark = DSColor.nsColor(hex: dark)

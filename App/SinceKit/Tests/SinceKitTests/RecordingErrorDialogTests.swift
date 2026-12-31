@@ -35,7 +35,7 @@ import SinceCore
         XCTAssertTrue(try check())
     }
 
-    func testRecordingErrorDialogAppearsInMeetWindowWithoutSystemAlertOrRetry() async throws {
+    func testRecordingErrorDialogAppearsInAppWindowWithoutSystemAlertOrRetry() async throws {
         let db = try AppDatabase(url: nil)
         let controller = MeetingRecording(database: db, settings: recordingSettings())
         let model = await makeModel(db: db, controller: controller)
@@ -57,10 +57,10 @@ import SinceCore
             XCTAssertFalse(text.contains("Recording Settings"), text)
         }
 
-        // Verify the legacy SwiftUI system .alert("Recording", ...) is gone from Meet screens.
+        // Verify the legacy SwiftUI system .alert("Recording", ...) is gone from Since screens.
         let packageRoot = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        for relative in ["Sources/MeetKit/Screens/RecordingControls.swift", "Sources/MeetKit/MeetView.swift"] {
+        for relative in ["Sources/SinceKit/Screens/RecordingControls.swift", "Sources/SinceKit/AppView.swift"] {
             let source = try String(contentsOf: packageRoot.appendingPathComponent(relative), encoding: .utf8)
             XCTAssertFalse(source.contains(".alert(\"Recording\""), "System alert must not be used in \(relative)")
         }

@@ -89,7 +89,7 @@ import PDFKit
     }
 
     func testSidebarCallsThePageMeetingsAndListsSpaces() throws {
-        // Meet Spaces replaced the «Coming soon» / «My notes» stub with Inbox and the Spaces section.
+        // Since Spaces replaced the «Coming soon» / «My notes» stub with Inbox and the Spaces section.
         let view = DSAppSidebar(settings: .constant(false), section: .constant(.general), spaces: SpacesPreview.model())
             .frame(height: 640)
         let data = NSMutableData()

@@ -24,7 +24,7 @@ public struct ModelDescriptor: Sendable {
 }
 
 public enum ModelCatalog {
-    public static let ownerRepository = "darkdepot/whispr-models"
+    public static let ownerRepository = "darkdepot/since"
     public static let ownerRevision: String? = "5ebf68f158e569191e55948f755a541e4acc534b"
 
     public static let models = [recognition, nemotron, fast128, silero, echo]

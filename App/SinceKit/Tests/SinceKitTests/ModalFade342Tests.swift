@@ -9,7 +9,7 @@ import XCTest
     var pageClicks = 0
 }
 
-/// Windows over a scrim fade in (MeetMotion.base) and leave faster (MeetMotion.fast)
+/// Windows over a scrim fade in (DSMotion.base) and leave faster (DSMotion.fast)
 /// through one shared rule; a leaving window gives keys, clicks and focus back at once.
 @MainActor final class ModalFade342Tests: XCTestCase {
     private struct Page<Overlay: View>: View {
@@ -194,7 +194,7 @@ import XCTest
         XCTAssertEqual(try corner(host), 255, accuracy: 2)
     }
 
-    func testNewPromiseInMeetViewKeepsItsTextWhileLeavingAndGivesUpTheKeys() async throws {
+    func testNewPromiseInAppViewKeepsItsTextWhileLeavingAndGivesUpTheKeys() async throws {
         let model = try await UITestHelpers.signedInModel()
         let promises = PromisesPreview.model()
         let (window, host) = UITestHelpers.makeWindow(rootView: AppView(model: model, people: promises.people, promises: promises)
@@ -227,7 +227,7 @@ import XCTest
         await UITestHelpers.settle(host); UITestHelpers.drain(0.3)
         let leavingTitle = try XCTUnwrap(field("Send contract", in: window))
 
-        // One update: New promise starts leaving (MeetMotion.fast) as New space arrives and picks its field.
+        // One update: New promise starts leaving (DSMotion.fast) as New space arrives and picks its field.
         // Awaits, not a nested run loop: the sheet picks its field in a main-queue block.
         func wait(_ ms: Int) async throws {
             for _ in 0..<(ms / 10) { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(10)) }
@@ -247,13 +247,13 @@ import XCTest
         XCTAssertNil(promises.draft)
     }
 
-    /// Create's enabled state and help as the sheet hands them to MeetCreateModal.
+    /// Create's enabled state and help as the sheet hands them to DSCreateModal.
     private func create<V: View>(in view: V) throws -> (enabled: Bool, help: String) {
         func modal(_ value: Any) -> Mirror? {
-            if String(describing: type(of: value)).hasPrefix("MeetCreateModal<") { return Mirror(reflecting: value) }
+            if String(describing: type(of: value)).hasPrefix("DSCreateModal<") { return Mirror(reflecting: value) }
             return Mirror(reflecting: value).children.lazy.compactMap { modal($0.value) }.first
         }
-        let found = try XCTUnwrap(modal(view.body), "No MeetCreateModal in \(V.self)")
+        let found = try XCTUnwrap(modal(view.body), "No DSCreateModal in \(V.self)")
         func field<T>(_ label: String) throws -> T { try XCTUnwrap(found.children.first { $0.label == label }?.value as? T) }
         return (try field("canSubmit"), try field("submitHelp"))
     }
@@ -348,25 +348,25 @@ import XCTest
 
     func testEveryWindowOverAScrimGoesThroughTheSharedRule() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit")
+            .appendingPathComponent("Sources/SinceKit")
         func source(_ path: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(path), encoding: .utf8) }
-        let view = try source("MeetView.swift")
-        for window in ["PromiseModalScreen(", "NewPromiseSheet(", "RecordingDeletionDialog(", "MeetDocumentDeleteOverlay(",
-                       "RestoreTrimmedSheet(", "TrimEditorSheet(", "RecordingErrorDialog(", "MeetLabelDeleteOverlay(", "MeetPromiseStatusDeleteOverlay("] {
+        let view = try source("AppView.swift")
+        for window in ["PromiseModalScreen(", "NewPromiseSheet(", "RecordingDeletionDialog(", "DSDocumentDeleteOverlay(",
+                       "RestoreTrimmedSheet(", "TrimEditorSheet(", "RecordingErrorDialog(", "DSLabelDeleteOverlay(", "DSPromiseStatusDeleteOverlay("] {
             let before = try XCTUnwrap(view.components(separatedBy: window).first?.suffix(220), window)
-            XCTAssertTrue(before.contains("MeetModal("), "\(window) in MeetView shows through MeetModal")
+            XCTAssertTrue(before.contains("DSModal("), "\(window) in AppView shows through DSModal")
         }
         let spaces = try source("Screens/SpacesScreens.swift")
-        XCTAssertTrue(spaces.contains("MeetModal(spaces.draft) { MeetNewSpaceSheet("))
-        XCTAssertTrue(spaces.contains("MeetModal(spaces.space(spaces.pendingDeletion))"))
-        XCTAssertTrue(try source("Screens/CompaniesScreens.swift").contains("MeetModal(confirmDelete ? company : nil)"))
-        XCTAssertEqual(try source("RecordingQuit.swift").components(separatedBy: "MeetModal((), fadesInOnFirstShow: true)").count - 1, 2)
-        // The motion lives once, in Interaction.swift, on MeetMotion's durations and curve.
+        XCTAssertTrue(spaces.contains("DSModal(spaces.draft) { DSNewSpaceSheet("))
+        XCTAssertTrue(spaces.contains("DSModal(spaces.space(spaces.pendingDeletion))"))
+        XCTAssertTrue(try source("Screens/CompaniesScreens.swift").contains("DSModal(confirmDelete ? company : nil)"))
+        XCTAssertEqual(try source("RecordingQuit.swift").components(separatedBy: "DSModal((), fadesInOnFirstShow: true)").count - 1, 2)
+        // The motion lives once, in Interaction.swift, on DSMotion's durations and curve.
         let interaction = try source("DesignSystem/Interaction.swift")
-        XCTAssertTrue(interaction.contains(".animation(visible ? MeetMotion.arrive : .easeOut(duration: MeetMotion.fast)) { $0.opacity(visible ? 1 : 0) }"))
+        XCTAssertTrue(interaction.contains(".animation(visible ? DSMotion.arrive : .easeOut(duration: DSMotion.fast)) { $0.opacity(visible ? 1 : 0) }"))
         XCTAssertEqual(DSMotion.base, 0.2); XCTAssertEqual(DSMotion.fast, 0.12)
         // Opacity is not motion: Reduce Motion keeps the fade, as it does for menus.
-        let modal = try XCTUnwrap(interaction.components(separatedBy: "struct MeetModal<").last?.components(separatedBy: "extension View {").first)
+        let modal = try XCTUnwrap(interaction.components(separatedBy: "struct DSModal<").last?.components(separatedBy: "extension View {").first)
         XCTAssertFalse(modal.contains("reduceMotion"))
         XCTAssertFalse(modal.contains(".offset(") || modal.contains(".scaleEffect(") || modal.contains(".blur("))
     }

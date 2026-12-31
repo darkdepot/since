@@ -192,7 +192,7 @@ extension MeetingTrimTests {
             await #expect(throws: MeetingAudioError.self) {
                 try await store.finishSplit(operation, appCommitted: true)
             }
-            // Meet already shows one meeting. It stays readable while the cleanup waits.
+            // Since already shows one meeting. It stays readable while the cleanup waits.
             try await check(store, key, [0, 1, 2, 4, 5])
             try await store.close()
             store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())

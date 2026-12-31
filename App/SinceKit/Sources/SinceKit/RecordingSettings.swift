@@ -13,10 +13,10 @@ import SinceMeetings
     static func root(bundleID: String?, data: URL) -> URL? {
         let root: URL
         switch (bundleID, data.lastPathComponent) {
-        case ("io.darkdepot.meet", "Meet"):
+        case (AppIdentity.releaseBundleIdentifier, AppIdentity.releaseDataDirectoryName):
             root = data.deletingLastPathComponent().appending(path: EngineDirectory.rootName)
-        case ("io.darkdepot.meet.dev", "Meet Dev"):
-            root = data.appending(path: "Whispr")
+        case (AppIdentity.devBundleIdentifier, AppIdentity.devDataDirectoryName):
+            root = data.appending(path: AppIdentity.devRecordingDirectoryName)
         default: return nil
         }
         for folder in [data, root] {

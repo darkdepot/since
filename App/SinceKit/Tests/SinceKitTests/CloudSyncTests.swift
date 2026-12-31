@@ -708,36 +708,36 @@ import SinceCore
         })
         XCTAssertEqual(settings["ICLOUD_CONTAINER"], "", "ICLOUD_CONTAINER must be empty in public Base.xcconfig")
         XCTAssertEqual(settings["DEVELOPMENT_TEAM"], "", "DEVELOPMENT_TEAM must be empty in public Base.xcconfig")
-        XCTAssertEqual(settings["MEET_ENT_"], "Meet/Meet.entitlements")
-        XCTAssertEqual(settings["MEET_ENT_EMPTY_ONLY"], "$(MEET_ENT_$(ICLOUD_CONTAINER:identifier))")
-        XCTAssertEqual(settings["MEET_RELEASE_ENTITLEMENTS"], "$(MEET_ENT_EMPTY_ONLY:default=Meet/Meet-iCloud.entitlements)")
+        XCTAssertEqual(settings["SINCE_ENT_"], "SinceApp/Since.entitlements")
+        XCTAssertEqual(settings["SINCE_ENT_EMPTY_ONLY"], "$(SINCE_ENT_$(ICLOUD_CONTAINER:identifier))")
+        XCTAssertEqual(settings["SINCE_RELEASE_ENTITLEMENTS"], "$(SINCE_ENT_EMPTY_ONLY:default=SinceApp/Since-iCloud.entitlements)")
 
-        let infoData = try Data(contentsOf: root.appendingPathComponent("Meet/Info.plist"))
+        let infoData = try Data(contentsOf: root.appendingPathComponent("SinceApp/Info.plist"))
         let info = try XCTUnwrap(PropertyListSerialization.propertyList(from: infoData, format: nil) as? [String: Any])
         XCTAssertEqual(info[CloudSyncConfiguration.containerIdentifierKey] as? String, "$(ICLOUD_CONTAINER)")
 
-        // Default Meet.entitlements stays free of iCloud and push entitlements so open-source builds need no Apple capabilities.
-        let baseEntData = try Data(contentsOf: root.appendingPathComponent("Meet/Meet.entitlements"))
+        // Default Since.entitlements stays free of iCloud and push entitlements so open-source builds need no Apple capabilities.
+        let baseEntData = try Data(contentsOf: root.appendingPathComponent("SinceApp/Since.entitlements"))
         let baseEnt = try XCTUnwrap(PropertyListSerialization.propertyList(from: baseEntData, format: nil) as? [String: Any])
         XCTAssertNil(baseEnt["com.apple.developer.icloud-container-identifiers"])
         XCTAssertNil(baseEnt["com.apple.developer.icloud-services"])
         XCTAssertNil(baseEnt["com.apple.developer.aps-environment"])
 
         // Release iCloud entitlements file lives separately and uses $(ICLOUD_CONTAINER) with zero hardcoded IDs.
-        let cloudEntData = try Data(contentsOf: root.appendingPathComponent("Meet/Meet-iCloud.entitlements"))
+        let cloudEntData = try Data(contentsOf: root.appendingPathComponent("SinceApp/Since-iCloud.entitlements"))
         let cloudEnt = try XCTUnwrap(PropertyListSerialization.propertyList(from: cloudEntData, format: nil) as? [String: Any])
         XCTAssertEqual(cloudEnt["com.apple.developer.icloud-container-identifiers"] as? [String], ["$(ICLOUD_CONTAINER)"])
         XCTAssertEqual(cloudEnt["com.apple.developer.icloud-services"] as? [String], ["CloudKit"])
         XCTAssertEqual(cloudEnt["com.apple.developer.aps-environment"] as? String, "production")
         XCTAssertNil(cloudEnt["com.apple.developer.team-identifier"])
 
-        let pbxproj = try String(contentsOf: root.appendingPathComponent("Meet.xcodeproj/project.pbxproj"), encoding: .utf8)
-        let strippedPbxproj = pbxproj.replacingOccurrences(of: "Meet-iCloud.entitlements", with: "")
+        let pbxproj = try String(contentsOf: root.appendingPathComponent("Since.xcodeproj/project.pbxproj"), encoding: .utf8)
+        let strippedPbxproj = pbxproj.replacingOccurrences(of: "Since-iCloud.entitlements", with: "")
         XCTAssertFalse(strippedPbxproj.contains("iCloud."), "project.pbxproj must not hardcode any iCloud container ID")
         XCTAssertFalse(pbxproj.contains("DEVELOPMENT_TEAM ="), "project.pbxproj must not hardcode any team ID")
-        XCTAssertTrue(pbxproj.contains("Meet-iCloud.entitlements"))
-        XCTAssertTrue(pbxproj.contains("CODE_SIGN_ENTITLEMENTS = Meet/Meet.entitlements;"))
-        XCTAssertTrue(pbxproj.contains(#"CODE_SIGN_ENTITLEMENTS = "$(MEET_RELEASE_ENTITLEMENTS)";"#))
+        XCTAssertTrue(pbxproj.contains("Since-iCloud.entitlements"))
+        XCTAssertTrue(pbxproj.contains("CODE_SIGN_ENTITLEMENTS = SinceApp/Since.entitlements;"))
+        XCTAssertTrue(pbxproj.contains(#"CODE_SIGN_ENTITLEMENTS = "$(SINCE_RELEASE_ENTITLEMENTS)";"#))
     }
 
     // MARK: - AC6: Logs contain no meeting titles, participant names, or meeting IDs
@@ -857,7 +857,7 @@ import SinceCore
         var pkgV2 = try await transfer.exportPackage(noteID: noteV2, writer: "writer-src", revision: 1)
         // Re-encode content with format=2, minReader=2 to simulate a future Since release.
         let decodedV2 = try SyncMeetingContent.decompress(try XCTUnwrap(pkgV2.compressedContent))
-        let futureContent = SyncMeetingContent(format: 2, minReader: 2, meet: decodedV2.meet, recording: decodedV2.recording)
+        let futureContent = SyncMeetingContent(format: 2, minReader: 2, app: decodedV2.app, recording: decodedV2.recording)
         let (futureCompressed, futureSHA) = try futureContent.compressed()
         pkgV2.metadata.format = 2
         pkgV2.metadata.minReader = 2
@@ -1068,7 +1068,7 @@ import SinceCore
         XCTAssertEqual(fetchesLater, fetchesAfterDisable, "No fetches may occur after disabling")
     }
 
-    func testMeetModelConfigureCloudSyncWiresToggleAndStatusWithoutTouchingCloudKitWhenUnconfigured() async throws {
+    func testAppModelConfigureCloudSyncWiresToggleAndStatusWithoutTouchingCloudKitWhenUnconfigured() async throws {
         let mac = try await makeMac("model-wire")
         defer { Task { try? await mac.close() } }
 
@@ -1239,7 +1239,7 @@ import SinceCore
             retryBaseSeconds: 0.01
         )
 
-        // First fetch: store is nil so importing a Whispr recording fails with recordingStoreRequired -> rollback!
+        // First fetch: store is nil so importing a Since recording fails with recordingStoreRequired -> rollback!
         await serviceB.setEnabled(true)
         await serviceB.waitForIdle()
         XCTAssertNil(try macB.db.note(note1))
@@ -1305,7 +1305,7 @@ import SinceCore
         XCTAssertEqual(try macA.db.syncMeeting(noteID)?.stage, .pending)
     }
 
-    func testMeetModelReconfiguresCloudSyncAfterDatabaseRecovery() async throws {
+    func testAppModelReconfiguresCloudSyncAfterDatabaseRecovery() async throws {
         let mac = try await makeMac("r1-db-recover")
         defer { Task { try? await mac.close() } }
 
@@ -3136,7 +3136,7 @@ import SinceCore
         let audioSavesAfterInitial = await transportA.saveAudioCalls.count
         XCTAssertEqual(savesAfterInitial, 2)
 
-        // Open the meeting in MeetModel, load transcript, inspect trim state, reconcile, and edit unsynced fields.
+        // Open the meeting in AppModel, load transcript, inspect trim state, reconcile, and edit unsynced fields.
         let controller = makeRecordingController(for: macA)
         let runTask = Task { await controller.run(store: macA.store) }
         defer { runTask.cancel() }
@@ -3723,7 +3723,7 @@ import SinceCore
         await serviceB.setEnabled(false)
     }
 
-    func testMeetModelCloudSyncNotifierDoesNotCreateRetainCycle() async throws {
+    func testAppModelCloudSyncNotifierDoesNotCreateRetainCycle() async throws {
         let mac = try await makeMac("notifier-weak")
         defer { Task { try? await mac.close() } }
 
@@ -3748,11 +3748,11 @@ import SinceCore
             }
             XCTAssertNotNil(weakService)
         }
-        // Without clearing wireRecordingCloudSync, releasing MeetModel must allow CloudSyncService to deallocate.
+        // Without clearing wireRecordingCloudSync, releasing AppModel must allow CloudSyncService to deallocate.
         for _ in 0..<50 where weakService != nil {
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertNil(weakService, "MeetDatabase.syncDirtyNotifier must not strongly retain CloudSyncService")
+        XCTAssertNil(weakService, "AppDatabase.syncDirtyNotifier must not strongly retain CloudSyncService")
     }
 
     func testOfflineAndUnconfirmedAccountEditsUploadOnceToOwnAccountAndNeverToForeignAccount() async throws {

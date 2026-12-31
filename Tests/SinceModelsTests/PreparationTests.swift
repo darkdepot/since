@@ -241,7 +241,7 @@ extension PreparationTests {
                                         ownerRevision: revision, files: model.files)
         for file in model.files {
             let url = try ModelPreparation.sourceURL(file, model: published)
-            #expect(url.absoluteString == "https://huggingface.co/darkdepot/whispr-models/resolve/\(revision)/\(file.path)")
+            #expect(url.absoluteString == "https://huggingface.co/darkdepot/since/resolve/\(revision)/\(file.path)")
         }
     }
 }

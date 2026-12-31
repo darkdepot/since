@@ -68,18 +68,18 @@ import SinceCore
         XCTAssertNil(model.selectedNote, "A click at this point goes Back to Home with no window over the page")
     }
 
-    /// Every scrim is the one `MeetScrim`: a tap scrim again would let the top bar answer under its window.
+    /// Every scrim is the one `DSScrim`: a tap scrim again would let the top bar answer under its window.
     func testEveryScrimIsTheSharedButton() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit")
+            .appendingPathComponent("Sources/SinceKit")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
         var inline: [String] = []
         for case let file as URL in files where file.pathExtension == "swift" {
             let name = file.lastPathComponent
-            guard name != "MeetColor.swift", name != "Interaction.swift" else { continue }
+            guard name != "DSColor.swift", name != "Interaction.swift" else { continue }
             if try String(contentsOf: file, encoding: .utf8).contains("overlayScrim") { inline.append(name) }
         }
-        XCTAssertEqual(inline, [], "Scrims drawn outside MeetScrim")
+        XCTAssertEqual(inline, [], "Scrims drawn outside DSScrim")
     }
 
     private func trimEditor() -> TrimEditorModel {

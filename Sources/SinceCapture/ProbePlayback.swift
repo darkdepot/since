@@ -2,7 +2,7 @@ import Foundation
 import SinceMeetings
 
 /// Output-only system players give the global tap two distinct audio processes.
-/// The recording owns the write ends. EOF also stops the players if Whispr exits.
+/// The recording owns the write ends. EOF also stops the players if Since exits.
 final class ProbePlayback {
     private var players: [(Process, FileHandle)] = []
     private let root: URL

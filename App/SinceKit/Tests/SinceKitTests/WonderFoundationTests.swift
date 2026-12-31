@@ -43,9 +43,9 @@ import CryptoKit
         let meet = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         var source = ""
-        for root in ["MeetKit/Sources", "Meet", "since-mcp"] {
+        for root in ["SinceKit/Sources", "Meet", "since-mcp"] {
             let files = try XCTUnwrap(FileManager.default.enumerator(at: meet.appendingPathComponent(root), includingPropertiesForKeys: nil))
-            for case let file as URL in files where file.pathExtension == "swift" && file.lastPathComponent != "MeetColor.swift" {
+            for case let file as URL in files where file.pathExtension == "swift" && file.lastPathComponent != "DSColor.swift" {
                 source += try String(contentsOf: file, encoding: .utf8) + "\n"
             }
         }
@@ -104,7 +104,7 @@ import CryptoKit
     }
     func testEveryApprovedVectorMatchesSourceChecksumAndRendersAsTintedTemplate() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let catalog = root.appendingPathComponent("Sources/MeetKit/Resources/Icons.xcassets")
+        let catalog = root.appendingPathComponent("Sources/SinceKit/Resources/Icons.xcassets")
         XCTAssertEqual(Set(DSIcon.allCases.map(\.rawValue)), Set(WonderReference.icons.keys))
         let expectedAssets = Set(DSIcon.allCases.map { "\($0.rawValue).imageset" })
             .union(WonderReference.linkIcons.keys.map { "\($0).imageset" })
@@ -135,7 +135,7 @@ import CryptoKit
     }
     func testScreensCannotIntroduceStyleLiteralsOrSystemIcons() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let roots = [repo.appendingPathComponent("MeetKit/Sources/MeetKit"), repo.appendingPathComponent("Meet")]
+        let roots = [repo.appendingPathComponent("SinceKit/Sources/SinceKit"), repo.appendingPathComponent("Meet")]
         let patterns = [#"\bColor\s*\("#, #"\.font\s*\("#, #"Image\s*\(\s*systemName"#,
             #"\.padding\s*\([^\)]*\b\d+(?:\.\d+)?"#, #"\.frame\s*\([^\)]*:\s*-?\d"#,
             #"cornerRadius:\s*\d"#, #"spacing:\s*\d"#]

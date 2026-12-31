@@ -6,10 +6,10 @@ import AppKit
 @MainActor final class SearchAccessibility268Tests: XCTestCase {
     func testIgnoredSearchRowChildrenKeepExplicitButtonTraitAndDefaultOpenAction() throws {
         let sourceURL = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/DesignSystem/Search.swift")
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/DesignSystem/Search.swift")
         let source = try String(contentsOf: sourceURL)
-        let row = try XCTUnwrap(source.components(separatedBy: "struct MeetSearchResult: View {").last?
-            .components(separatedBy: "struct MeetSearchNoResults:").first)
+        let row = try XCTUnwrap(source.components(separatedBy: "struct DSSearchResult: View {").last?
+            .components(separatedBy: "struct DSSearchNoResults:").first)
         // Ignoring children replaces the native Button's accessibility element.
         // These explicit semantics must accompany the replacement label.
         XCTAssertTrue(row.contains(".accessibilityElement(children: .ignore)"))

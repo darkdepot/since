@@ -7,10 +7,10 @@ import SwiftUI
 
     private func appRoot() -> URL {
         URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent() // MeetKitTests
+            .deletingLastPathComponent() // SinceKitTests
             .deletingLastPathComponent() // Tests
-            .deletingLastPathComponent() // MeetKit
-            .deletingLastPathComponent() // Meet
+            .deletingLastPathComponent() // SinceKit
+            .deletingLastPathComponent() // Since
     }
 
     private func defaultsSuite() -> UserDefaults {
@@ -142,7 +142,7 @@ import SwiftUI
         XCTAssertFalse(upgraded.canResetSummaryPrompt)
         XCTAssertEqual(legacyDefaults.string(forKey: "meetSummaryPrompt"), SummaryPresentation.legacyDefaultPrompt)
 
-        // 3. Owner-customized prompt (even one mentioning Meet) is never overwritten.
+        // 3. Owner-customized prompt (even one mentioning Since) is never overwritten.
         let customDefaults = defaultsSuite()
         let custom = "Summarize {title} from Meet MCP in bullet points."
         customDefaults.set(custom, forKey: "meetSummaryPrompt")
@@ -179,7 +179,7 @@ import SwiftUI
         XCTAssertEqual(try reopened.note(newID)?.transcript, "Created in Since")
     }
 
-    // MARK: 2. Saved legacy Plaud error messages from Meet are still recognized
+    // MARK: 2. Saved legacy Plaud error messages from Since are still recognized
 
     func testSavedLegacyMeetPlaudErrorsAreRecognizedAndClearedOnUnconnectedStartup() async throws {
         let legacyMessages = [
@@ -262,7 +262,7 @@ import SwiftUI
         }
 
         let root = appRoot()
-        let plistData = try Data(contentsOf: root.appendingPathComponent("Meet/Info.plist"))
+        let plistData = try Data(contentsOf: root.appendingPathComponent("SinceApp/Info.plist"))
         let plist = try XCTUnwrap(PropertyListSerialization.propertyList(from: plistData, format: nil) as? [String: Any])
         XCTAssertEqual(plist["CFBundleDisplayName"] as? String, "$(PRODUCT_NAME)")
         XCTAssertEqual(plist["CFBundleName"] as? String, "$(PRODUCT_NAME)")
@@ -275,9 +275,9 @@ import SwiftUI
         XCTAssertEqual(utTypes.first?["UTTypeIdentifier"] as? String, "io.darkdepot.meet.reorder-row")
         XCTAssertEqual(utTypes.first?["UTTypeDescription"] as? String, "Since list row")
 
-        let pbxproj = try String(contentsOf: root.appendingPathComponent("Meet.xcodeproj/project.pbxproj"), encoding: .utf8)
-        XCTAssertTrue(pbxproj.contains(#"PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet.dev; PRODUCT_MODULE_NAME = Meet; PRODUCT_NAME = "Since Dev";"#))
-        XCTAssertTrue(pbxproj.contains(#"PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet; PRODUCT_MODULE_NAME = Meet; PRODUCT_NAME = Since;"#))
+        let pbxproj = try String(contentsOf: root.appendingPathComponent("Since.xcodeproj/project.pbxproj"), encoding: .utf8)
+        XCTAssertTrue(pbxproj.contains(#"PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet.dev; PRODUCT_MODULE_NAME = SinceApp; PRODUCT_NAME = "Since Dev";"#))
+        XCTAssertTrue(pbxproj.contains(#"PRODUCT_BUNDLE_IDENTIFIER = io.darkdepot.meet; PRODUCT_MODULE_NAME = SinceApp; PRODUCT_NAME = Since;"#))
         XCTAssertTrue(pbxproj.contains(#"TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Since Dev.app/Contents/MacOS/Since Dev";"#))
         XCTAssertTrue(pbxproj.contains(#"TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Since.app/Contents/MacOS/Since";"#))
         XCTAssertTrue(pbxproj.contains(#"name = "since-mcp";"#))
@@ -287,7 +287,7 @@ import SwiftUI
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("since-mcp/main.swift").path))
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.appendingPathComponent("meet-mcp").path))
 
-        let appSwift = try String(contentsOf: root.appendingPathComponent("Meet/MeetApp.swift"), encoding: .utf8)
+        let appSwift = try String(contentsOf: root.appendingPathComponent("SinceApp/SinceApp.swift"), encoding: .utf8)
         XCTAssertTrue(appSwift.contains(#"Window("Since", id: "main")"#))
         XCTAssertFalse(appSwift.contains(#"Window("Meet", id: "main")"#))
     }
@@ -319,33 +319,24 @@ import SwiftUI
     func testNoUserVisibleMeetStringsRemainInAppSources() throws {
         let root = appRoot()
         let allowedFilesAndSubstrings: [String: [String]] = [
-            "MeetApplication.swift": ["\"Meet\"", "\"Meet Dev\""],
-            "MeetRecordingProbe.swift": ["\"Meet Dev\""],
-            "RecordingSettings.swift": ["\"Meet\"", "\"Meet Dev\""],
+            "AppIdentity.swift": ["\"Meet\"", "\"Meet Dev\""],
             "PlaudSource.swift": ["legacyToolSetupMessage", "legacyToolSyncFailureMessage", "legacyRateLimitedMessage"],
             "SummaryPresentation.swift": ["legacyDefaultPrompt"],
             "SyncHealth.swift": [
                 "then reopen Meet.",
                 "Meet requires @plaud-ai/mcp@"
             ],
-            "MeetDatabase.swift": ["\"MeetKit\""],
-            "MeetModel.swift": ["\"MeetKit\""],
+            "AppDatabase.swift": ["\"MeetKit\""],
+            "AppModel.swift": ["\"MeetKit\""],
             "MeetingRecording.swift": ["\"MeetKit\""],
             "AgentConnection.swift": ["\"MeetKit\""],
-            "MeetView.swift": ["\"MeetView\""],
-            "IdentityRows.swift": ["\"MeetNoteHeader\""],
-            "MeetNotePage.swift": ["\"MeetNotePage\""],
-            "MeetNoteSidebar.swift": ["\"MeetNoteSidebar\""],
-            "MeetWindowProbe.swift": ["\"MeetWindowProbe.route\""],
-            "SearchTextLine.swift": ["\"MeetSearchMatch\""],
-            "Shells.swift": ["\"MeetAppSidebar\""],
-            "NotesFormat.swift": ["\"Meet.Notes.Format."],
+            "CloudSyncService.swift": ["\"MeetKit\""],
             "AgentSocket.swift": ["\"Meet.agent.accept\""]
         ]
         let wordMeet = try NSRegularExpression(pattern: #"(?<![A-Za-z])Meet(?![A-Za-z])"#)
         var violations: [String] = []
         let fm = FileManager.default
-        for subdir in ["Meet", "MeetKit/Sources", "since-mcp"] {
+        for subdir in ["SinceApp", "SinceKit/Sources", "since-mcp"] {
             let dir = root.appendingPathComponent(subdir)
             guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
             for case let file as URL in enumerator where file.pathExtension == "swift" {

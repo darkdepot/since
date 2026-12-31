@@ -119,7 +119,7 @@ import CoreText
     private func matchedTexts(in line: CTLine, width: CGFloat) -> [String] {
         var result: [String] = [], current = ""
         for run in CTLineGetGlyphRuns(line) as! [CTRun] {
-            if (CTRunGetAttributes(run) as NSDictionary)[NSAttributedString.Key("MeetSearchMatch")] as? Bool == true {
+            if (CTRunGetAttributes(run) as NSDictionary)[NSAttributedString.Key("SinceSearchMatch")] as? Bool == true {
                 let data = NSMutableData()
                 if let consumer = CGDataConsumer(data: data) {
                     var bounds = CGRect(x: 0, y: 0, width: max(width, 200), height: 30)

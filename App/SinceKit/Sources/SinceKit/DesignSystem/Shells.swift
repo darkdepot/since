@@ -67,7 +67,7 @@ struct DSAppSidebar: View {
     var syncIssue: SyncIssue? = nil
     var selectMain: (DSMainSection) -> Void = { _ in }
     var body: some View {
-        let _ = RenderProbe.hit("MeetAppSidebar")
+        let _ = RenderProbe.hit("DSAppSidebar")
         VStack(alignment: .leading, spacing: settings ? .zero : DSLayout.sidebarItemGap) {
             if settings {
                 Color.clear.frame(height: DSSpace.s300)
@@ -244,7 +244,7 @@ struct DSMeetingsToolbar: View {
     var collapsed = false
     var fullScreen = false
     var body: some View {
-        let _ = RenderProbe.hit("MeetMeetingsToolbar")
+        let _ = RenderProbe.hit("DSMeetingsToolbar")
         DSPageBar(id: "meetings-toolbar", collapsed: collapsed, fullScreen: fullScreen, divider: true) {
             Text("Meetings").dsText(.footnoteStrong).foregroundStyle(DSColor.textPrimary.color)
                 .dsShellMeasurement("meetings-title")

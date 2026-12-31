@@ -32,7 +32,7 @@ public struct PromiseTranscriptIndex: Sendable {
     /// Allowed distance between the named second and the line's heading.
     static let proofWindow = 2
 
-    /// nil when the text is not Meet's own `**Name** · mm:ss` transcript.
+    /// nil when the text is not Since's own `**Name** · mm:ss` transcript.
     public init?(transcript: String) {
         guard let utterances = TranscriptUtterance.parse(transcript) else { return nil }
         self.init(utterances)

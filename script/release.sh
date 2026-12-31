@@ -1014,8 +1014,8 @@ main() {
   local expected_icloud_container=""
 
   local xcode_args=(
-    -project "$REPO_ROOT/Meet/Meet.xcodeproj"
-    -scheme Meet
+    -project "$REPO_ROOT/App/Since.xcodeproj"
+    -scheme Since
     -configuration Release
     -destination "platform=macOS,arch=arm64"
     -archivePath "$archive_path"
@@ -1031,7 +1031,7 @@ main() {
       "SPARKLE_FEED_URL="
       "SPARKLE_PUBLIC_ED_KEY="
       "ICLOUD_CONTAINER="
-      "MEET_PROVISIONING_PROFILE_SPECIFIER="
+      "SINCE_PROVISIONING_PROFILE_SPECIFIER="
       "CODE_SIGNING_ALLOWED=NO"
       "CODE_SIGNING_REQUIRED=NO"
       "CODE_SIGN_IDENTITY="
@@ -1054,12 +1054,12 @@ main() {
       expected_icloud_container="$ICLOUD_CONTAINER"
       xcode_args+=(
         "ICLOUD_CONTAINER=$ICLOUD_CONTAINER"
-        "MEET_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID"
+        "SINCE_PROVISIONING_PROFILE_SPECIFIER=$PROFILE_UUID"
       )
     else
       xcode_args+=(
         "ICLOUD_CONTAINER="
-        "MEET_PROVISIONING_PROFILE_SPECIFIER="
+        "SINCE_PROVISIONING_PROFILE_SPECIFIER="
       )
     fi
   fi

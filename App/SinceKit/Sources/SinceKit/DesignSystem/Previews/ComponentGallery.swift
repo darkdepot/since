@@ -202,7 +202,7 @@ enum DSComponentSamples {
     }
 }
 
-/// Debug-only window content: all Meet components and states, side by side in both themes.
+/// Debug-only window content: all Since components and states, side by side in both themes.
 public struct ComponentGallery: View {
     public init() {}
     public var body: some View {

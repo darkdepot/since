@@ -54,7 +54,7 @@ enum DSAvatarPalette {
     static func color(for key: String) -> Color { colors[index(for: key)] }
 }
 
-/// Lucide glyph from the bundled catalog without a design-library MeetIcon case.
+/// Lucide glyph from the bundled catalog without a design-library DSIcon case.
 struct DSLucideIcon: View {
     /// Interface glyphs outside the curated picker catalog (Companies and Labels).
     static let interfaceGlyphs = ["building-2", "tag", "smile", "circle-dashed", "undo-2", "rotate-ccw", "arrow-left-to-line", "arrow-right-to-line"]
@@ -133,7 +133,7 @@ struct DSLucideIcon: View {
     }
 }
 /// Photo, else initials on the person's palette color. Accepts a known person or a name
-/// (resolved through `MeetParticipantLink.directory`). A photo not decoded yet shows the
+/// (resolved through `DSParticipantLink.directory`). A photo not decoded yet shows the
 /// initials for the frame or two its background decode takes.
 struct DSPersonAvatar: View {
     let person: Person?
@@ -442,7 +442,7 @@ struct DSPersonTopBar: View {
 }
 
 /// How a participants list opens a person page; set by the window, absent in previews.
-/// Equal by `revision`: the closures are rebuilt on every MeetView update, and an
+/// Equal by `revision`: the closures are rebuilt on every AppView update, and an
 /// environment value SwiftUI can't compare redraws every row that reads it.
 struct DSParticipantLink: Equatable {
     static func == (lhs: Self, rhs: Self) -> Bool { lhs.revision == rhs.revision }

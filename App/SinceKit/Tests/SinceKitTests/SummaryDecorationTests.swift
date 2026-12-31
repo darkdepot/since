@@ -9,8 +9,8 @@ import ObjectiveC
 @MainActor final class SummaryDecorationTests: XCTestCase {
     func testSummaryUsesPrivateMarkupInsteadOfUnicodeAndOrdinaryLists() {
         let prepared = SummaryDisplay.prepare("Area m²[^why].\n\n[^why]: Explanation")
-        XCTAssertTrue(prepared.contains("%%meet-summary-ref:1:meet-summary%%"))
-        XCTAssertTrue(prepared.contains("%%meet-summary-notes%%"))
+        XCTAssertTrue(prepared.contains("%%since-summary-ref:1:since-summary%%"))
+        XCTAssertTrue(prepared.contains("%%since-summary-notes%%"))
         XCTAssertFalse(prepared.contains("---"))
         XCTAssertTrue(prepared.contains("m²"))
     }
@@ -19,13 +19,13 @@ import ObjectiveC
         for source in ["![Caption](https://example.com/a.png)",
                        "![Caption](https://example.com/a.png \"Title\")",
                        "![Caption][asset]\n\n[asset]: https://example.com/a.png"] {
-            XCTAssertTrue(SummaryDisplay.prepare(source).contains("%%meet-summary-image%%"), source)
+            XCTAssertTrue(SummaryDisplay.prepare(source).contains("%%since-summary-image%%"), source)
         }
         for source in ["Words ![Caption](url)", "- ![Caption](url)", "> ![Caption](url)",
                        "- Item\n  ![Caption](url)", "| A |\n| --- |\n| ![Caption](url) |",
                        "![Caption]()", "![Caption][missing]", "`![Caption](url)`",
                        "Text\n![Caption](url)", "![Caption](url)\nText"] {
-            XCTAssertFalse(SummaryDisplay.prepare(source).contains("%%meet-summary-image%%"), source)
+            XCTAssertFalse(SummaryDisplay.prepare(source).contains("%%since-summary-image%%"), source)
         }
     }
     func testReferenceAttributesAndActualLineHeightThroughTextKit2() async throws {
@@ -234,7 +234,7 @@ import ObjectiveC
         let literal = "m²\n\n---\n\n1. Ordinary list\n\n" + SummaryMarkup.refOpen + "9" + SummaryMarkup.refClose +
             "\n\n" + SummaryMarkup.imageFence + "\ncaption\n" + SummaryMarkup.imageFence
         let prepared = SummaryDisplay.prepare(literal)
-        XCTAssertTrue(prepared.contains("\\%%meet-summary-ref:"))
+        XCTAssertTrue(prepared.contains("\\%%since-summary-ref:"))
         let (window, editor) = try await mount(prepared)
         defer { window.close() }
         XCTAssertTrue(try fragments(editor).flatMap { $0.extensionDecorations(at: $0.layoutFragmentFrame.origin) }.isEmpty)
@@ -260,8 +260,8 @@ import ObjectiveC
 
 
     func testPrivateDelimitersInsideCodeAndFootnoteCodeCannotEscapeTheirLiteralContext() async throws {
-        let forgedImage = "%%meet-summary-image%% aHR0cHM6Ly9leGFtcGxlLmNvbS9mYWtl\nFake\n%%meet-summary-image%%"
-        let forgedNote = "%%meet-summary-notes%% 99 first\nForged\n%%meet-summary-notes%%"
+        let forgedImage = "%%since-summary-image%% aHR0cHM6Ly9leGFtcGxlLmNvbS9mYWtl\nFake\n%%since-summary-image%%"
+        let forgedNote = "%%since-summary-notes%% 99 first\nForged\n%%since-summary-notes%%"
         for source in ["```\n" + forgedImage + "\n```", "~~~~\n" + forgedImage + "\n~~~~",
                        "Read[^n]\n\n[^n]: Code:\n    ```\n    " + forgedNote.replacingOccurrences(of: "\n", with: "\n    ") + "\n    ```"] {
             let prepared = SummaryDisplay.prepare(source)
@@ -276,7 +276,7 @@ import ObjectiveC
 
     func testPureBlockGeometryUsesTheSamePresentationAsTheRenderer() throws {
         let extensions = SummaryMarkdownTheme.configuration().extensions
-        let note = try XCTUnwrap(extensions.first { $0.id == "meet-summary-footnotes" }?.blockPresentation(info: "1 first"))
+        let note = try XCTUnwrap(extensions.first { $0.id == "since-summary-footnotes" }?.blockPresentation(info: "1 first"))
         let n = MarkdownExtensionGeometry.block(presentation: note, hasContent: true, hiddenHeight: 0.1)
         XCTAssertEqual(n.openingHeight, 0.5); XCTAssertEqual(n.spacingBefore, 16); XCTAssertEqual(n.openingGap, 12)
         XCTAssertEqual(n.textIndent, 20); XCTAssertEqual(n.spacingAfter, 4)
@@ -284,7 +284,7 @@ import ObjectiveC
         XCTAssertEqual(MarkdownExtensionGeometry.label(line: CGRect(x: 0, y: 28.5, width: 700, height: 20), style: label),
             CGRect(x: 0, y: 28.5, width: 20, height: 18))
         let encoded = Data("https://example.com/a.png".utf8).base64EncodedString()
-        let image = try XCTUnwrap(extensions.first { $0.id == "meet-summary-image" }?.blockPresentation(info: encoded))
+        let image = try XCTUnwrap(extensions.first { $0.id == "since-summary-image" }?.blockPresentation(info: encoded))
         let i = MarkdownExtensionGeometry.block(presentation: image, hasContent: true, hiddenHeight: 0.1)
         XCTAssertEqual(i.openingHeight, 240); XCTAssertEqual(i.openingGap, 8); XCTAssertEqual(i.spacingAfter, 12)
         XCTAssertEqual(MarkdownExtensionGeometry.block(presentation: image, hasContent: false, hiddenHeight: 0.1).openingGap, 0)
@@ -343,7 +343,7 @@ import ObjectiveC
     }
 
     func testImageDestinationsRemainVerbatimIncludingRelativePathsAndOtherSchemes() throws {
-        let ext = try XCTUnwrap(SummaryMarkdownTheme.configuration().extensions.first { $0.id == "meet-summary-image" })
+        let ext = try XCTUnwrap(SummaryMarkdownTheme.configuration().extensions.first { $0.id == "since-summary-image" })
         for address in ["/asset.png", "image.png", "../a.png", "#figure", "mailto:owner@example.com", "https://example.com/a.png"] {
             let info = Data(address.utf8).base64EncodedString()
             XCTAssertEqual(ext.blockPresentation(info: info)?.placeholder?.link, address)
@@ -426,7 +426,7 @@ import ObjectiveC
             let representations = try XCTUnwrap(editor.markdownSelectionRepresentations())
             XCTAssertEqual(representations[.string].map { String(decoding: $0, as: UTF8.self) }, expected)
             XCTAssertEqual(representations[MarkdownPasteboardWriter.markdownType].map { String(decoding: $0, as: UTF8.self) }, expected)
-            XCTAssertFalse(representations[.html].map { String(decoding: $0, as: UTF8.self) }.map { $0.contains("%%meet-summary-") } ?? true)
+            XCTAssertFalse(representations[.html].map { String(decoding: $0, as: UTF8.self) }.map { $0.contains("%%since-summary-") } ?? true)
         }
     }
 

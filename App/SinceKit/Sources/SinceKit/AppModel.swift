@@ -29,43 +29,51 @@ extension FeedPreferences {
 }
 
 @MainActor public final class DefaultsFeedPreferences: FeedPreferences {
+    public static let firstLaunchKey = "meetFirstLaunch"
+    public static let lastSyncKey = "meetLastSync"
+    public static let lastFullScanKey = "meetLastFullScan"
+    public static let automaticSyncKey = "meetAutomaticSync"
+    public static let hasConnectedKey = "plaudHasConnected"
+    public static let plaudEnabledKey = "meetPlaudEnabled"
+    public static let plaudFailureKey = "meetPlaudFailure"
+    public static let plaudUnreadableKey = "meetPlaudUnreadable"
     private let defaults: UserDefaults
     public let firstLaunch: Date
     public init(defaults: UserDefaults = .standard, now: Date = Date()) {
         self.defaults = defaults
-        firstLaunch = defaults.object(forKey: "meetFirstLaunch") as? Date ?? now
-        defaults.set(firstLaunch, forKey: "meetFirstLaunch")
+        firstLaunch = defaults.object(forKey: Self.firstLaunchKey) as? Date ?? now
+        defaults.set(firstLaunch, forKey: Self.firstLaunchKey)
     }
     public var lastSync: Date? {
-        get { defaults.object(forKey: "meetLastSync") as? Date }
-        set { defaults.set(newValue, forKey: "meetLastSync") }
+        get { defaults.object(forKey: Self.lastSyncKey) as? Date }
+        set { defaults.set(newValue, forKey: Self.lastSyncKey) }
     }
     public var lastFullScan: Date? {
-        get { defaults.object(forKey: "meetLastFullScan") as? Date }
-        set { defaults.set(newValue, forKey: "meetLastFullScan") }
+        get { defaults.object(forKey: Self.lastFullScanKey) as? Date }
+        set { defaults.set(newValue, forKey: Self.lastFullScanKey) }
     }
     public var automaticSync: Bool {
-        get { defaults.object(forKey: "meetAutomaticSync") as? Bool ?? true }
-        set { defaults.set(newValue, forKey: "meetAutomaticSync") }
+        get { defaults.object(forKey: Self.automaticSyncKey) as? Bool ?? true }
+        set { defaults.set(newValue, forKey: Self.automaticSyncKey) }
     }
     public var hasConnected: Bool {
-        get { defaults.bool(forKey: "plaudHasConnected") }
-        set { defaults.set(newValue, forKey: "plaudHasConnected") }
+        get { defaults.bool(forKey: Self.hasConnectedKey) }
+        set { defaults.set(newValue, forKey: Self.hasConnectedKey) }
     }
     public var plaudEnabled: Bool? {
-        get { defaults.object(forKey: "meetPlaudEnabled") as? Bool }
+        get { defaults.object(forKey: Self.plaudEnabledKey) as? Bool }
         set {
-            if let newValue { defaults.set(newValue, forKey: "meetPlaudEnabled") }
-            else { defaults.removeObject(forKey: "meetPlaudEnabled") }
+            if let newValue { defaults.set(newValue, forKey: Self.plaudEnabledKey) }
+            else { defaults.removeObject(forKey: Self.plaudEnabledKey) }
         }
     }
     public var plaudFailure: SyncFailure? {
-        get { defaults.defaultsDecoded(SyncFailure.self, forKey: "meetPlaudFailure") }
-        set { defaults.defaultsEncode(newValue, forKey: "meetPlaudFailure") }
+        get { defaults.defaultsDecoded(SyncFailure.self, forKey: Self.plaudFailureKey) }
+        set { defaults.defaultsEncode(newValue, forKey: Self.plaudFailureKey) }
     }
     public var unreadableRecordings: [StoredUnreadableRecording] {
-        get { defaults.defaultsDecoded([StoredUnreadableRecording].self, forKey: "meetPlaudUnreadable") ?? [] }
-        set { defaults.defaultsEncode(newValue.isEmpty ? nil : newValue, forKey: "meetPlaudUnreadable") }
+        get { defaults.defaultsDecoded([StoredUnreadableRecording].self, forKey: Self.plaudUnreadableKey) ?? [] }
+        set { defaults.defaultsEncode(newValue.isEmpty ? nil : newValue, forKey: Self.plaudUnreadableKey) }
     }
 }
 
@@ -97,7 +105,7 @@ public enum NotePickerMode: Equatable {
 }
 
 /// The pointer/keyboard highlight of a list (search results, meeting picker). Kept
-/// outside MeetModel's @Published state: hovering re-renders only the list, not
+/// outside AppModel's @Published state: hovering re-renders only the list, not
 /// every view that observes the model.
 @MainActor final class ListHighlight<ID: Hashable>: ObservableObject {
     @Published var id: ID?
@@ -142,7 +150,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
     /// Card id -> position in `feedItems` (first one, like `first(where:)`).
     @ObservationIgnored private var feedIndex: [UUID: Int] = [:]
-    /// Meet Spaces: spaces, card rows, proposals, Inbox promises and the open space
+    /// Since Spaces: spaces, card rows, proposals, Inbox promises and the open space
     /// page. Its database store is attached with the feed observation.
     public let spaces: SpacesModel
     /// Settings store shared with auxiliary UI controls such as recent icons.
@@ -226,7 +234,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// Runtime problem (missing Plaud tool, missing Node.js, or version mismatch) discovered when
     /// checking, connecting, or syncing Plaud; nil once the tool responds.
     public private(set) var plaudToolIssue: PlaudError?
-    /// Meet database-unavailable error surfaced when sync/import runs without an open database;
+    /// Since database-unavailable error surfaced when sync/import runs without an open database;
     /// never recorded as a Plaud sync failure.
     private(set) var databaseSyncError: String?
     /// Explicit Plaud sync state derived from `plaudFailure` and prior connection state.
@@ -856,7 +864,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     /// The Meetings feed starts on the first launch day; People counts follow it.
     var feedFirstLaunch: Date { preferences.firstLaunch }
     public convenience init() {
-        self.init(databaseOpener: { try AppDatabase(url: ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1" ? nil : AppDatabase.defaultURL) })
+        self.init(databaseOpener: { try AppDatabase(url: ProcessInfo.processInfo.environment[AppIdentity.unitTestingEnvironmentKey] == "1" ? nil : AppDatabase.defaultURL) })
     }
     public convenience init(databaseOpener: @escaping () throws -> AppDatabase) {
         let preferences = DefaultsFeedPreferences()
@@ -1056,7 +1064,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         return databaseOpener == nil ? nil : AppDatabase.defaultURL
     }
     public var selectedNote: NoteFeedItem? {
-        // MeetView reads this several times per body: a lookup, not a scan of the feed.
+        // AppView reads this several times per body: a lookup, not a scan of the feed.
         guard let id = selectedID else { return nil }
         if let index = feedIndex[id] { return feedItems[index] }
         if let card = resolved.cardsByID[id] { return card }
@@ -1218,7 +1226,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
     }
 
     /// The app session starts the timers with the app, before any window, and they
-    /// run until Meet quits: a closed window keeps Plaud sync, calendar reconcile and
+    /// run until Since quits: a closed window keeps Plaud sync, calendar reconcile and
     /// Calendar's own refreshes going. Views and tests without a session call `run()`.
     public func startBackgroundWork(calendars: CalendarModel, general: GeneralSettingsModel,
                                     cloudSyncConfiguration: CloudSyncConfiguration? = nil) {

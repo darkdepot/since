@@ -342,7 +342,7 @@ struct NativeIconCollection: NSViewRepresentable {
     override func updateTrackingAreas() {
         super.updateTrackingAreas(); stopTracking()
         let area = NSTrackingArea(rect: .zero, options: [.activeInKeyWindow, .inVisibleRect, .mouseMoved, .mouseEnteredAndExited],
-                                  owner: self, userInfo: ["meetEmojiHover": true])
+                                  owner: self, userInfo: ["sinceEmojiHover": true])
         addTrackingArea(area); hoverArea = area
     }
     func stopTracking() { if let hoverArea { removeTrackingArea(hoverArea) }; hoverArea = nil }

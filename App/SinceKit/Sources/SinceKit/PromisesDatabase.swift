@@ -1,7 +1,7 @@
 import Foundation
 import GRDB
 
-// Meet Promises data layer. A promise is a row in
+// Since Promises data layer. A promise is a row in
 // `promises`; `promiseLinks` holds its links and `promiseEvents` its history.
 // The owner (app screens) and agents (socket) write through the same functions,
 // with `PromiseActor` deciding the agent-only rules: create only in Triage, close
@@ -692,7 +692,7 @@ extension AppDatabase {
             partyKey($0.personID, $0.personName) == key && PromiseTranscriptIndex.normalize($0.title) == normalized
         }
     }
-    /// The card's stored transcript, parsed once; nil without a recording or Meet's own format.
+    /// The card's stored transcript, parsed once; nil without a recording or Since's own format.
     static func transcriptIndex(cardID: UUID?, in db: Database) throws -> PromiseTranscriptIndex? {
         guard let cardID, let recording = try MeetingCardResolver.resolve(cardID, in: db).recording else { return nil }
         let text = try String.fetchOne(db, sql: "SELECT transcript FROM notes WHERE id = ?", arguments: [recording.id.uuidString]) ?? ""

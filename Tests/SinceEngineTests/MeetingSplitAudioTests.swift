@@ -242,7 +242,7 @@ extension MeetingSplitAudioTests {
     }
 
     @Test(arguments: [true, false])
-    func splitPendingRestartKeepsOriginalsUntilMeetDecides(commit: Bool) async throws {
+    func splitPendingRestartKeepsOriginalsUntilAppDecides(commit: Bool) async throws {
         let f = ReviewFixture()
         defer { try? files.removeItem(at: f.root) }
         let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock())
@@ -930,7 +930,7 @@ extension MeetingSplitAudioTests {
         try await store.assign(.existing(ice.id), to: .turn("remote-1"), in: key)
         try await store.assign(.new("Снег"), to: .turn("remote-0"), in: key, externalID: "snow")
 
-        // Pending trim -> forget -> Meet rejects -> rollback preserves merged authorship.
+        // Pending trim -> forget -> Since rejects -> rollback preserves merged authorship.
         let trimOp = UUID()
         _ = try await store.trimRecording(key.meetingID, edge, at: 150_000, operation: trimOp)
         #expect(try await store.forget(externalID: "ice") == [key.meetingID])
@@ -940,7 +940,7 @@ extension MeetingSplitAudioTests {
         #expect(afterTrimRollback.meeting.turns.map(\.text) == ["луна море", "ветер"])
         #expect(afterTrimRollback.meeting.turns.map(afterTrimRollback.author) == ["Снег", "Голос 9"])
 
-        // Now repeat for a pending restorePiece -> forget -> Meet rejects.
+        // Now repeat for a pending restorePiece -> forget -> Since rejects.
         try await store.assign(.new("Иней"), to: .turn("remote-0"), in: key, externalID: "frost")
         let frost = try #require(try await store.review(key).authors["remote-0"])
         try await store.assign(.existing(frost.id), to: .turn("remote-2"), in: key)

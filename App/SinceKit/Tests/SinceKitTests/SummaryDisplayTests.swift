@@ -365,12 +365,12 @@ final class SummaryDisplayTests: XCTestCase {
             }
         }
     }
-    private func reference(_ number: Int) -> String { "%%meet-summary-ref:\(number):meet-summary%%" }
+    private func reference(_ number: Int) -> String { "%%since-summary-ref:\(number):since-summary%%" }
     private func footnote(_ number: Int, _ body: String, first: Bool = true, last: Bool = true, newline: String = "\n") -> String {
-        "%%meet-summary-notes%% \(number)" + (first ? " first" : "") + (last ? " last" : "") + newline + body + " \u{FFFC}" + newline + "%%meet-summary-notes%%" + newline
+        "%%since-summary-notes%% \(number)" + (first ? " first" : "") + (last ? " last" : "") + newline + body + " \u{FFFC}" + newline + "%%since-summary-notes%%" + newline
     }
     private func image(_ caption: String, _ url: String) -> String {
-        "%%meet-summary-image%% " + Data(url.utf8).base64EncodedString() + "\n" + caption + "\n%%meet-summary-image%%"
+        "%%since-summary-image%% " + Data(url.utf8).base64EncodedString() + "\n" + caption + "\n%%since-summary-image%%"
     }
 
 }

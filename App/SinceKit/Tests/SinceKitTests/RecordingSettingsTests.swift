@@ -68,7 +68,7 @@ import XCTest
         }
     }
 
-    func testReleaseUsesFormerWhisprLibraryOnlyWithReleaseIdentity() throws {
+    func testReleaseUsesStandardEngineLibraryOnlyWithReleaseIdentity() throws {
         let support = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         let data = support.appending(path: "Meet")
         let root = try XCTUnwrap(RecordingSettings.root(bundleID: "io.darkdepot.meet", data: data))
@@ -78,7 +78,7 @@ import XCTest
         XCTAssertNil(RecordingSettings.root(bundleID: nil, data: data))
     }
 
-    func testOnlyMeetDevCanUseItsOwnRecordingDirectory() throws {
+    func testOnlySinceDevCanUseItsOwnRecordingDirectory() throws {
         let dev = "io.darkdepot.meet.dev"
         let data = AppIdentity.dataDirectory(forBundleIdentifier: dev)
         let root = try XCTUnwrap(RecordingSettings.root(bundleID: dev, data: data))

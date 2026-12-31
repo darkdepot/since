@@ -82,7 +82,7 @@ struct DSNoteSidebar: View {
     var chooseMeeting: () -> Void = {}
     var pickerPresented: Binding<Bool> = .constant(false)
     var pickerContent = AnyView(EmptyView())
-    /// «Plaud · 1 h 50 min»: `MeetDuration`, matching the Inbox format.
+    /// «Plaud · 1 h 50 min»: `DurationFormat`, matching the Inbox format.
     var recordingLength: String? = nil
     var recordedHere = false
     var plaudEnabled = true
@@ -110,7 +110,7 @@ struct DSNoteSidebar: View {
         return DurationFormat.text(microseconds: microseconds)
     }
     var body: some View {
-        let _ = RenderProbe.hit("MeetNoteSidebar")
+        let _ = RenderProbe.hit("DSNoteSidebar")
         let linked = cardID.flatMap { id in link?.participants(id) } ?? []
         VStack(alignment: .leading, spacing: DSNoteSidebarMetrics.cardGap) {
             DSSidebarCard {
@@ -342,7 +342,7 @@ struct DSSidebarEventProperty<Picker: View>: View {
 }
 
 /// A property row (label 76, value) whose value opens its picker or runs `action`, with the
-/// `MeetInlineButton` fill. Not `editable`: plain text that does not answer hover.
+/// `DSInlineButton` fill. Not `editable`: plain text that does not answer hover.
 struct DSProperty<Value: View, Picker: View>: View {
     let label: String
     var editable = true

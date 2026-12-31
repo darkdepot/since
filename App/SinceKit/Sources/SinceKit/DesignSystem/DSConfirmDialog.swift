@@ -11,7 +11,7 @@ enum DSConfirmMetrics {
     static let width: CGFloat = 380
 }
 
-/// Shared Meet in-window modal dialog frame: scrim, Esc dismiss, card surface, and title/message header.
+/// Shared Since in-window modal dialog frame: scrim, Esc dismiss, card surface, and title/message header.
 struct DSDialog<Content: View>: View {
     let title: String
     let message: String
@@ -164,7 +164,7 @@ enum DSTopLayer: Equatable { case popover, dialog, search, sheet, settings, page
     var revision = 0
 }
 
-/// Tracks open modal `MeetDialog` and `MeetPromiseSheet` overlays per window and resolves
+/// Tracks open modal `DSDialog` and `DSPromiseSheet` overlays per window and resolves
 /// the single topmost layer (`popover > dialog > search > sheet > settings > page`).
 @MainActor enum DSOpenDialogs {
     enum Kind: Equatable { case dialog, sheet, settings }
@@ -438,7 +438,7 @@ struct DSDialogHost: NSViewRepresentable {
     }
 
     func updateNSView(_ view: HostView, context: Context) {
-        // A leaving window (`MeetModal`) gives Esc, ⌘⌫ and Return back to the page at once.
+        // A leaving window (`DSModal`) gives Esc, ⌘⌫ and Return back to the page at once.
         view.presented = context.environment.dsModalPresented
         view.kind = kind
         view.dismiss = dismiss
@@ -522,7 +522,7 @@ struct DSDialogHost: NSViewRepresentable {
             let cardRect = convert(bounds, to: nil)
             guard !cardRect.isEmpty else { return }
             var fields: [(field: NSTextField, rect: NSRect)] = []
-            // A window that is still fading out (`MeetModal`) takes no clicks: a click on its field
+            // A window that is still fading out (`DSModal`) takes no clicks: a click on its field
             // reaches the new window, so only fields a click reaches can take the caret.
             func reachable(_ field: NSTextField, _ rect: NSRect) -> Bool {
                 let point = NSPoint(x: rect.midX, y: rect.midY)

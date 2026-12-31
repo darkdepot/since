@@ -721,7 +721,7 @@ import SinceCore
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
         let transportB = ArchiveFakeCloudTransport(server: server, clientID: "mac-b", enforceConflicts: true)
 
-        // Seed BOTH a Whispr recording (positive control with playback button) and a PLAUD card on Mac A.
+        // Seed BOTH a Since recording (positive control with playback button) and a PLAUD card on Mac A.
         let controlStart = Date(timeIntervalSince1970: 1_798_558_000)
         let localNoteID = try await recordAndProcessTone(
             in: macA, title: "Control Whispr Call", startedAt: controlStart, syncEligible: true
@@ -765,7 +765,7 @@ import SinceCore
         let closedOnB = try await macB.store.closedMeetingIDs()
         XCTAssertFalse(closedOnB.contains(savedA.id), "PLAUD card must not create a Whispr recording row on Mac B")
 
-        // Open Mac B in a real MeetModel wired to Mac B's database & recording controller.
+        // Open Mac B in a real AppModel wired to Mac B's database & recording controller.
         let recModels = SpeechModels(inspect: { [] }, prepare: { _ in })
         let recPrefs = RecordingPreferences(defaults: macB.defaults)
         let recSettings = RecordingSettings(root: macB.dir, preferences: recPrefs, models: recModels)
@@ -785,7 +785,7 @@ import SinceCore
         )
         model.refreshFeed(now: start.addingTimeInterval(3600), timeZone: .gmt)
 
-        // Positive control: mount NotePageScreen for the received Whispr recording and verify the accessibility
+        // Positive control: mount NotePageScreen for the received Since recording and verify the accessibility
         // tree exposes its per-line playback button.
         model.selectedID = localNoteID
         model.selectedTab = .transcript
@@ -866,9 +866,9 @@ import SinceCore
         await serviceB.setEnabled(false)
     }
 
-    // MARK: - P2 Regression: Own Whispr recording with WAV stays playable & editable after remote tombstone
+    // MARK: - P2 Regression: Own Since recording with WAV stays playable & editable after remote tombstone
 
-    func testOwnWhisprArchiveRecordingReceivingRemoteTombstoneStaysPlayableEditableAndNotReuploaded() async throws {
+    func testOwnLocalArchiveRecordingReceivingRemoteTombstoneStaysPlayableEditableAndNotReuploaded() async throws {
         let macA = try await makeMac("tombstone-whispr-a")
         defer { Task { try? await macA.close() } }
 
@@ -876,7 +876,7 @@ import SinceCore
         let transportA = ArchiveFakeCloudTransport(server: server, clientID: "mac-a", enforceConflicts: true)
         try macA.db.setSyncStateValue(Data("writer-a".utf8), forKey: CloudSyncService.writerIDKey)
 
-        // Case A: Own archive Whispr recording with WAV on disk and NO `syncMeetings` row yet (fetch path).
+        // Case A: Own archive Since recording with WAV on disk and NO `syncMeetings` row yet (fetch path).
         let noteNoRow = try await recordAndProcessTone(
             in: macA, title: "Own Local Fetch Tombstone", startedAt: Date(timeIntervalSince1970: 1_798_572_000), syncEligible: false
         )
@@ -898,7 +898,7 @@ import SinceCore
         await serviceA.setEnabled(true)
         await serviceA.waitForIdle()
 
-        // Case B: Own archive Whispr recording with WAV on disk and `revision == 0` in `syncMeetings` (upload-conflict path).
+        // Case B: Own archive Since recording with WAV on disk and `revision == 0` in `syncMeetings` (upload-conflict path).
         let noteRev0 = try await recordAndProcessTone(
             in: macA, title: "Own Local Rev0 Tombstone", startedAt: Date(timeIntervalSince1970: 1_798_571_000), syncEligible: false
         )
@@ -922,7 +922,7 @@ import SinceCore
         await serviceA.syncNow()
         await serviceA.waitForIdle()
 
-        // Both own Whispr recordings must remain `origin == .own`, playable from local WAV, and editable.
+        // Both own Since recordings must remain `origin == .own`, playable from local WAV, and editable.
         let recModels = SpeechModels(inspect: { [] }, prepare: { _ in })
         let recPrefs = RecordingPreferences(defaults: macA.defaults)
         let recSettings = RecordingSettings(root: macA.dir, preferences: recPrefs, models: recModels)

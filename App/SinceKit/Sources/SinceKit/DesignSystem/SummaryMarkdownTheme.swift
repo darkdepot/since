@@ -40,7 +40,7 @@ enum SummaryDecorationGeometry {
 }
 
 private struct SummaryFootnoteReference: MarkdownExtension {
-    let id = "meet-summary-reference"
+    let id = "since-summary-reference"
     var inline: InlineSyntax? { .init(open: SummaryMarkup.refOpen, close: SummaryMarkup.refClose, parsesContent: false, rejectsOpenerRun: false) }
     func contentAttributes(theme: MarkdownEditorTheme) -> [NSAttributedString.Key: Any] {
         let metrics = SummaryDecorationGeometry.reference()
@@ -51,7 +51,7 @@ private struct SummaryFootnoteReference: MarkdownExtension {
 }
 
 private struct SummaryFootnotes: MarkdownExtension {
-    let id = "meet-summary-footnotes"
+    let id = "since-summary-footnotes"
     var block: BlockSyntax? { .init(fence: SummaryMarkup.notesFence) }
     var presentationFingerprint: String { "wonder-footnotes-v1" }
     func contentAttributes(theme: MarkdownEditorTheme) -> [NSAttributedString.Key: Any] { [:] }
@@ -72,7 +72,7 @@ private struct SummaryFootnotes: MarkdownExtension {
 }
 
 private struct SummaryImage: MarkdownExtension {
-    let id = "meet-summary-image"
+    let id = "since-summary-image"
     var block: BlockSyntax? { .init(fence: SummaryMarkup.imageFence) }
     var presentationFingerprint: String { "wonder-image-v1" }
     func contentAttributes(theme: MarkdownEditorTheme) -> [NSAttributedString.Key: Any] { [:] }

@@ -11,7 +11,7 @@ struct DSWindowChrome: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: ChromeView, context: Context) {
-        // Relayout only on a change: every MeetView update reached here.
+        // Relayout only on a change: every AppView update reached here.
         guard view.searchPresented != searchPresented || view.layoutKind != layoutKind else { return }
         view.searchPresented = searchPresented; view.layoutKind = layoutKind; view.needsLayout = true
     }

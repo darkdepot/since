@@ -4,7 +4,7 @@ import AppKit
 final class DSWindowProbe {
     static let enabled = ProcessInfo.processInfo.environment["MEET_WINDOW_PROBE"] == "1"
     private static var currentRoute = "unknown"
-    private static let routeNotification = Notification.Name("MeetWindowProbe.route")
+    private static let routeNotification = Notification.Name("DSWindowProbe.route")
     private static let buttons: [(String, NSWindow.ButtonType)] = [
         ("closeButton", .closeButton), ("miniaturizeButton", .miniaturizeButton), ("zoomButton", .zoomButton)
     ]

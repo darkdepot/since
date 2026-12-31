@@ -4,7 +4,7 @@ import AppKit
 import PDFKit
 @testable import SinceKit
 
-/// Spaces UI (project Meet Spaces): model behaviour over the in-memory store, and screen
+/// Spaces UI (project Since Spaces): model behaviour over the in-memory store, and screen
 /// renders across Spaces screens in both themes.
 @MainActor final class SpacesUITests: XCTestCase {
 
@@ -324,8 +324,8 @@ import PDFKit
     func testMeetingPickerHasNoMoveToInbox() throws {
         // Placed meetings omit «Move to Inbox» on purpose; only the Inbox offers «Keep in Inbox».
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let components = try String(contentsOf: root.appendingPathComponent("Sources/MeetKit/DesignSystem/SpacesComponents.swift"), encoding: .utf8)
-        let screens = try String(contentsOf: root.appendingPathComponent("Sources/MeetKit/Screens/SpacesScreens.swift"), encoding: .utf8)
+        let components = try String(contentsOf: root.appendingPathComponent("Sources/SinceKit/DesignSystem/SpacesComponents.swift"), encoding: .utf8)
+        let screens = try String(contentsOf: root.appendingPathComponent("Sources/SinceKit/Screens/SpacesScreens.swift"), encoding: .utf8)
         XCTAssertNil((components + screens).range(of: "\"Move to Inbox\""), "the meeting page picker offers spaces only")
         XCTAssertNotNil(screens.range(of: "clearTitle: \"Keep in Inbox\""))
     }

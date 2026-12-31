@@ -1681,9 +1681,9 @@ import SinceCore
         await service.setEnabled(false)
     }
 
-    /// B1 Scenario 2: Toggle switched ON just before recording starts (via real MeetModel + MeetingRecording
+    /// B1 Scenario 2: Toggle switched ON just before recording starts (via real AppModel + MeetingRecording
     /// before account check finishes) -> queued immediately and uploads once when account confirms.
-    func testB1ToggleOnJustBeforeRecordingQueuesViaMeetModelAndUploadsOnce() async throws {
+    func testB1ToggleOnJustBeforeRecordingQueuesViaAppModelAndUploadsOnce() async throws {
         let mac = try await makeMac("b1-toggle-race")
         defer { Task { try? await mac.close() } }
 
@@ -1760,9 +1760,9 @@ import SinceCore
         await fulfillment(of: [readyExp], timeout: 5)
 
         // Flip toggle ON and immediately start recording before account check completes!
-        // Real MeetModel.wireRecordingCloudSync must report isSyncEnabled == true even while syncAccountHash == nil.
+        // Real AppModel.wireRecordingCloudSync must report isSyncEnabled == true even while syncAccountHash == nil.
         general.iCloudSyncEnabled = true
-        XCTAssertTrue(controller.isSyncEnabled(), "B1: MeetModel.wireRecordingCloudSync must queue when toggle is ON even before account confirms")
+        XCTAssertTrue(controller.isSyncEnabled(), "B1: AppModel.wireRecordingCloudSync must queue when toggle is ON even before account confirms")
         XCTAssertNil(controller.syncAccountHash())
         let startedRec = await controller.start(at: Date(timeIntervalSince1970: 1_798_605_000), callApp: "Zoom") { nil }
         let recID = try XCTUnwrap(startedRec)

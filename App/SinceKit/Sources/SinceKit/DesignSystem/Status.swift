@@ -78,7 +78,7 @@ struct DSEmptyState: View {
     var spinning = false
     var button: String? = nil
     var buttonIcon: DSIcon? = nil
-    /// Set for a copy action: the button confirms the copy in place (MeetCopyButton).
+    /// Set for a copy action: the button confirms the copy in place (DSCopyButton).
     var copied: Bool? = nil
     var layout: Layout = .inline
     /// A drawn glyph instead of `icon`/`lucide` (the Promises status ring).

@@ -8,13 +8,13 @@ final class ButtonAccessibilitySourceTests: XCTestCase {
     }
 
     func testButtonBodiesDoNotOverrideCallerWithFixedAccessibilityLabels() throws {
-        let design = sources.appendingPathComponent("MeetKit/DesignSystem")
+        let design = sources.appendingPathComponent("SinceKit/DesignSystem")
         let button = try String(contentsOf: design.appendingPathComponent("Buttons.swift"))
-            .components(separatedBy: "struct MeetButtonStyle:")[0]
-        let menu = try String(contentsOf: design.appendingPathComponent("MeetMenuButton.swift"))
-            .components(separatedBy: "private struct MeetMenuAnchor:")[0]
+            .components(separatedBy: "struct DSButtonStyle:")[0]
+        let menu = try String(contentsOf: design.appendingPathComponent("DSMenuButton.swift"))
+            .components(separatedBy: "private struct DSMenuTriggerAnchor:")[0]
         let fixedLabel = try NSRegularExpression(pattern: #"\.accessibilityLabel\s*\(\s*""#)
-        for (name, source) in [("MeetButton", button), ("MeetMenuButton", menu)] {
+        for (name, source) in [("DSButton", button), ("DSMenuButton", menu)] {
             XCTAssertEqual(fixedLabel.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source)), 0, name)
             XCTAssertFalse(source.contains("\"Action\""), name)
             XCTAssertFalse(source.contains("\"Back to Home\""), name)
@@ -26,7 +26,7 @@ final class ButtonAccessibilitySourceTests: XCTestCase {
 
     func testEveryIconOnlyButtonCallInSourcesHasAnExternalLabelInTheSameExpression() throws {
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil))
-        let calls = try NSRegularExpression(pattern: #"\bMeet(?:Menu)?Button\s*\("#)
+        let calls = try NSRegularExpression(pattern: #"\bDS(?:Menu)?Button\s*\("#)
         let title = try NSRegularExpression(pattern: #"\btitle\s*:"#)
         let emptyTitle = try NSRegularExpression(pattern: #"\btitle\s*:\s*""\s*[,)]"#)
         var iconOnlyCount = 0

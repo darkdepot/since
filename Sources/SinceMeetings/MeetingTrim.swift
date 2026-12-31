@@ -14,7 +14,7 @@ public struct CutPiece: Sendable {
 }
 
 extension MeetingStore {
-    /// The visible run alone cannot tell Meet about a trial still in progress.
+    /// The visible run alone cannot tell Since about a trial still in progress.
     public func recordingEditPosition(_ meeting: UUID) async throws -> (startUS: Int64, durationUS: Int64, processing: Bool) {
         try await Self.io {
             try disk.db.read { db in
@@ -67,7 +67,7 @@ extension MeetingStore {
         }
     }
 
-    /// One turn positioned on the original source timeline for rewriting an older Meet backup
+    /// One turn positioned on the original source timeline for rewriting an older Since backup
     /// without misordering turns, misattributing speakers, or dropping another live piece.
     public struct BackupTranscriptEntry: Sendable {
         public let piece: UUID?

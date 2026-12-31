@@ -13,8 +13,8 @@ concurrency:
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
-  whispr:
-    name: Test Whispr engine
+  since-engine:
+    name: Test SinceEngine
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -29,11 +29,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Test Whispr engine
+      - name: Test SinceEngine
         run: swift test
 
-  meetkit-a-m:
-    name: Test MeetKit (A-M)
+  sincekit-a-m:
+    name: Test SinceKit (A-M)
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -48,11 +48,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Test MeetKit (A-M)
-        run: swift test --package-path Meet/MeetKit --filter '^[^.]+\.[A-M]'
+      - name: Test SinceKit (A-M)
+        run: swift test --package-path App/SinceKit --filter '^[^.]+\.[A-M]'
 
-  meetkit-n-r:
-    name: Test MeetKit (N-R)
+  sincekit-n-r:
+    name: Test SinceKit (N-R)
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -67,11 +67,11 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Test MeetKit (N-R)
-        run: swift test --package-path Meet/MeetKit --filter '^[^.]+\.[N-R]'
+      - name: Test SinceKit (N-R)
+        run: swift test --package-path App/SinceKit --filter '^[^.]+\.[N-R]'
 
-  meetkit-rest:
-    name: Test MeetKit (other)
+  sincekit-rest:
+    name: Test SinceKit (other)
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
@@ -86,8 +86,8 @@ jobs:
           xcodebuild -version
           swift --version
 
-      - name: Test MeetKit (other)
-        run: swift test --package-path Meet/MeetKit --skip '^[^.]+\.[A-M]' --skip '^[^.]+\.[N-R]'
+      - name: Test SinceKit (other)
+        run: swift test --package-path App/SinceKit --skip '^[^.]+\.[A-M]' --skip '^[^.]+\.[N-R]'
 
   build-unsigned:
     name: Build Since without signing
@@ -118,10 +118,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     needs:
-      - whispr
-      - meetkit-a-m
-      - meetkit-n-r
-      - meetkit-rest
+      - since-engine
+      - sincekit-a-m
+      - sincekit-n-r
+      - sincekit-rest
       - build-unsigned
     if: ${{ always() }}
     steps:
@@ -133,7 +133,7 @@ jobs:
           import json, os, sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
-          expected = {"whispr", "meetkit-a-m", "meetkit-n-r", "meetkit-rest", "build-unsigned"}
+          expected = {"since-engine", "sincekit-a-m", "sincekit-n-r", "sincekit-rest", "build-unsigned"}
           missing = sorted(expected - set(needs))
           failed = {
               name: info.get("result")

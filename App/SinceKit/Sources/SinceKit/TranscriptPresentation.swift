@@ -77,7 +77,7 @@ struct TranscriptUtterance: Identifiable, Equatable, Sendable {
         return content
     }
 
-    /// Parses only Meet's own speaker/timecode headings. The caller falls back
+    /// Parses only Since's own speaker/timecode headings. The caller falls back
     /// to Markdown for any other document, retaining the complete source text.
     static func parse(_ text: String) -> [TranscriptUtterance]? {
         guard let pattern = try? NSRegularExpression(pattern: #"(?m)^\*\*((?:\\.|[^\\\n])+?)\*\* · ([0-9]+:[0-5][0-9])\r?$"#) else { return nil }

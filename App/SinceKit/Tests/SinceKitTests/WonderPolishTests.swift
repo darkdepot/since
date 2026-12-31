@@ -48,8 +48,8 @@ import PDFKit
         defaults.setVolatileDomain(["AppleFontSmoothing": 2], forName: UserDefaults.argumentDomain)
         TextRendering.configure(defaults: defaults)
         XCTAssertEqual(defaults.integer(forKey: "AppleFontSmoothing"), 2)
-        let app = try String(contentsOf: sources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Meet/MeetApp.swift"))
-        XCTAssertTrue(app.contains("init() { MeetTextRendering.configure() }"))
+        let app = try String(contentsOf: sources.deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("SinceApp/SinceApp.swift"))
+        XCTAssertTrue(app.contains("init() { TextRendering.configure() }"))
     }
 
     func testHomeTitleFillsTheRowAndDetailsAndTabsKeepApprovedGeometry() throws {
@@ -86,10 +86,10 @@ import PDFKit
         XCTAssertEqual(selected.colorAt(x: 140, y: 18), tint.colorAt(x: 4, y: 4))
         XCTAssertEqual(regular.colorAt(x: 140, y: 18)?.alphaComponent ?? 0, 0, accuracy: 0.01)
         let source = try String(contentsOf: sources.appendingPathComponent("DesignSystem/DateRangePicker.swift"))
-        let preset = try XCTUnwrap(source.components(separatedBy: "struct MeetPresetItem").last)
-        // The removed slot was `MeetIconView(icon: .check, ...)`; guard the real symbol.
+        let preset = try XCTUnwrap(source.components(separatedBy: "struct DSPresetItem").last)
+        // The removed slot was `DSIconView(icon: .check, ...)`; guard the real symbol.
         XCTAssertFalse(preset.contains(".check"))
-        XCTAssertFalse(preset.contains("MeetIconView"))
+        XCTAssertFalse(preset.contains("DSIconView"))
         XCTAssertEqual(DSSize.presets, 168)
     }
 
@@ -142,7 +142,7 @@ import PDFKit
     }
 
     private let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        .deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
 
     private func bitmap<V: View>(_ view: V) throws -> NSBitmapImageRep {
         NSBitmapImageRep(cgImage: try XCTUnwrap(ImageRenderer(content: view.environment(\.colorScheme, .dark)).cgImage))

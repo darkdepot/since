@@ -197,7 +197,7 @@ public actor ProcessingQueue {
         return savedMeetings
     }
 
-    /// Computes voice-matched Meet person IDs before `.turns` commits.
+    /// Computes voice-matched Since person IDs before `.turns` commits.
     /// Syncs missing memory and rejection fingerprints first (even during another active recording);
     /// any non-cancellation error yields an empty map.
     private func computeVoiceNames(recording: StoredRecording, activity: [Activity]) async throws -> [Int: String] {

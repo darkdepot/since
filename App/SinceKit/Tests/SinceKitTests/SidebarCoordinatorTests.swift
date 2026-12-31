@@ -152,13 +152,13 @@ import AppKit
     }
 
     func testScreensAndShellsHaveNoCustomMotionOrCursor() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
-        var files = [sources.appendingPathComponent("MeetView.swift")]
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
+        var files = [sources.appendingPathComponent("AppView.swift")]
         for folder in ["Screens"] {
             files += try FileManager.default.contentsOfDirectory(at: sources.appendingPathComponent(folder), includingPropertiesForKeys: nil)
                 .filter { $0.pathExtension == "swift" && $0.lastPathComponent != "Status.swift" }
         }
-        files += ["Shells.swift", "Navigation.swift", "MeetWindowChrome.swift", "MeetSplitView.swift"].map { sources.appendingPathComponent("DesignSystem/" + $0) }
+        files += ["Shells.swift", "Navigation.swift", "DSWindowChrome.swift", "DSSplitView.swift"].map { sources.appendingPathComponent("DesignSystem/" + $0) }
         for file in files {
             let source = try String(contentsOf: file)
             for forbidden in ["withAnimation", ".transition(", ".animation(", "NSCursor"] {
@@ -167,19 +167,19 @@ import AppKit
         }
         // The meeting panel slides like Linear's project details; nothing else moves.
         // Under Reduce Motion it fades instead (UI smoothness audit, 2026-11-21) and the note column snaps immediately.
-        let page = try String(contentsOf: sources.appendingPathComponent("DesignSystem/MeetNotePage.swift"))
+        let page = try String(contentsOf: sources.appendingPathComponent("DesignSystem/DSNotePage.swift"))
         XCTAssertEqual(page.components(separatedBy: ".transition(").count - 1, 1)
         XCTAssertTrue(page.contains(".transition(reduceMotion ? .opacity : .move(edge: .trailing))"))
         XCTAssertEqual(page.components(separatedBy: ".animation(").count - 1, 2)
-        XCTAssertTrue(page.contains(".animation(reduceMotion ? nil : MeetMotion.panel, value: sidebarVisible)"))
-        XCTAssertTrue(page.contains(".animation(MeetMotion.panel, value: sidebarVisible)"))
+        XCTAssertTrue(page.contains(".animation(reduceMotion ? nil : DSMotion.panel, value: sidebarVisible)"))
+        XCTAssertTrue(page.contains(".animation(DSMotion.panel, value: sidebarVisible)"))
         let pageBody = try XCTUnwrap(page.components(separatedBy: "private var page: some View").last?
             .components(separatedBy: "private func panel(").first)
-        let noteAnimRange = try XCTUnwrap(pageBody.range(of: ".animation(reduceMotion ? nil : MeetMotion.panel, value: sidebarVisible)"))
+        let noteAnimRange = try XCTUnwrap(pageBody.range(of: ".animation(reduceMotion ? nil : DSMotion.panel, value: sidebarVisible)"))
         let panelRange = try XCTUnwrap(pageBody.range(of: "if inline, let sidebar, sidebarVisible { panel(sidebar) }"))
-        let panelAnimRange = try XCTUnwrap(pageBody.range(of: ".animation(MeetMotion.panel, value: sidebarVisible)"))
+        let panelAnimRange = try XCTUnwrap(pageBody.range(of: ".animation(DSMotion.panel, value: sidebarVisible)"))
         XCTAssertLessThan(noteAnimRange.upperBound, panelRange.lowerBound, "Reduce Motion must disable note column width animation without disabling panel fade")
-        XCTAssertLessThan(panelRange.upperBound, panelAnimRange.lowerBound, "Panel container must keep MeetMotion.panel so slide and Reduce Motion fade both animate")
+        XCTAssertLessThan(panelRange.upperBound, panelAnimRange.lowerBound, "Panel container must keep DSMotion.panel so slide and Reduce Motion fade both animate")
         for forbidden in ["withAnimation", "NSCursor"] { XCTAssertFalse(page.contains(forbidden), forbidden) }
         let shell = try String(contentsOf: sources.appendingPathComponent("DesignSystem/Shells.swift"))
         XCTAssertFalse(shell.contains(".frame(minWidth:"))
@@ -200,14 +200,14 @@ extension SidebarCoordinatorTests {
     /// List changes animate only through the shared
     /// DesignSystem modifiers, never with screen-local animation calls.
     func testListsAnimateOnlyThroughTheSharedModifiers() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         let inbox = try String(contentsOf: sources.appendingPathComponent("Screens/SpacesScreens.swift"))
-        XCTAssertTrue(inbox.contains(".meetListChanges(items.map(\\.id), instant:"))
-        XCTAssertTrue(inbox.contains(".meetCaughtUp(caughtUp && arrive)"))
+        XCTAssertTrue(inbox.contains(".dsListChanges(items.map(\\.id), instant:"))
+        XCTAssertTrue(inbox.contains(".dsCaughtUp(caughtUp && arrive)"))
         let promises = try String(contentsOf: sources.appendingPathComponent("Screens/PromisesScreens.swift"))
-        XCTAssertTrue(promises.contains(".meetListChanges(promises.groups"))
+        XCTAssertTrue(promises.contains(".dsListChanges(promises.groups"))
         let shared = try String(contentsOf: sources.appendingPathComponent("DesignSystem/Interaction.swift"))
-        XCTAssertTrue(shared.contains("reduceMotion ? nil : MeetMotion.listChange"), "Reduce Motion makes list changes instant")
+        XCTAssertTrue(shared.contains("reduceMotion ? nil : DSMotion.listChange"), "Reduce Motion makes list changes instant")
     }
 
     /// One clock, slow-fast-slow over 0.25 s from the first frame; a second click turns
@@ -311,12 +311,12 @@ extension SidebarCoordinatorTests {
         XCTAssertEqual(try leadingX(besideSidebar: false), DSSpace.s200)
         XCTAssertEqual(try leadingX(besideSidebar: true), DSPageBar<Text, EmptyView>.leadingInset(collapsed: true, fullScreen: false))
 
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         let files = try XCTUnwrap(FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)).compactMap { $0 as? URL }
             .filter { $0.pathExtension == "swift" }
         var bars = 0
         for file in files {
-            for line in try String(contentsOf: file, encoding: .utf8).components(separatedBy: .newlines) where line.contains("MeetPageBar(id:") {
+            for line in try String(contentsOf: file, encoding: .utf8).components(separatedBy: .newlines) where line.contains("DSPageBar(id:") {
                 bars += 1
                 XCTAssertTrue(line.contains("collapsed: collapsed") || line.contains("besideSidebar: false"),
                               "\(file.lastPathComponent): \(line.trimmingCharacters(in: .whitespaces))")

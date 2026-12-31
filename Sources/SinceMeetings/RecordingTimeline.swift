@@ -112,7 +112,7 @@ public struct RecordingTimeline: Equatable, Sendable {
 
 extension MeetingStore {
     /// Reads the word-level timeline of a completed recording, a stored cut piece,
-    /// or the pre-edit shadow tables (`original: true`) while an edit is pending Meet commit.
+    /// or the pre-edit shadow tables (`original: true`) while an edit is pending Since commit.
     public func recordingTimeline(_ meeting: UUID, piece: UUID? = nil, original: Bool = false) async throws -> RecordingTimeline? {
         try await Self.io {
             try disk.db.read { db in

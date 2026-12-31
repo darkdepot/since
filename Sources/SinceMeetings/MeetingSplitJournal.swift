@@ -3,7 +3,7 @@ import Foundation
 import GRDB
 import SinceCore
 
-/// The Meet transaction is retried by operation ID. Only an explicit rejection rolls back the engine.
+/// The Since transaction is retried by operation ID. Only an explicit rejection rolls back the engine.
 public struct PendingSplit: Sendable {
     public enum Kind: String, Sendable { case split, before, after, restore, expire, merge }
     public let kind: Kind
@@ -15,7 +15,7 @@ public struct PendingSplit: Sendable {
     public let people: [String: String]
     /// The engine has already rolled back. Only file cleanup needs a retry.
     public let appRejected: Bool
-    /// Meet has already committed. Only file and shadow-table cleanup needs a retry.
+    /// Since has already committed. Only file and shadow-table cleanup needs a retry.
     public let appCommitted: Bool
 
     public init(kind: Kind, operation: UUID, source: UUID, meetingID: UUID, cutUS: Int64,
@@ -32,7 +32,7 @@ public struct PendingSplit: Sendable {
 }
 
 extension MeetingStore {
-    /// The caller excludes both IDs until it resolves the Meet transaction.
+    /// The caller excludes both IDs until it resolves the Since transaction.
     public func splitRecording(_ meeting: UUID, at cut: Int64, into target: UUID, operation: UUID,
                                editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
         try await cutRecording(meeting, at: cut, target: target, operation: operation, trim: nil, now: Date(),
@@ -102,9 +102,9 @@ extension MeetingStore {
                     )
                     let unreadable = staged.lost.map { $0.1.file.lastPathComponent }
                     let people = trim == nil ? split.people : [:]
-                    try db.execute(sql: "UPDATE splitJournal SET people=?,unreadable=?,runMap=?,state='pending-meet' WHERE id=?",
+                    try db.execute(sql: "UPDATE splitJournal SET people=?,unreadable=?,runMap=?,state=? WHERE id=?",
                                    arguments: [try JSONEncoder().encode(people), try JSONEncoder().encode(unreadable),
-                                               try JSONEncoder().encode(split.runs), operation.uuidString])
+                                               try JSONEncoder().encode(split.runs), MeetingDatabase.pendingAppSplitState, operation.uuidString])
                     return PendingSplit(kind: trim == nil ? .split : (trim == .before ? .before : .after),
                                         operation: operation, source: meeting, meetingID: target, cutUS: cut,
                                         people: people, appRejected: false)
@@ -148,7 +148,7 @@ extension MeetingStore {
                                                  arguments: [operation.uuidString]) else { return }
                 guard row["people"] as Data? != nil else { throw MeetingAudioError.busy }
                 let state: String = row["state"]
-                if state == "pending-meet" {
+                if state == MeetingDatabase.pendingAppSplitState {
                     try db.inTransaction {
                         if !appCommitted { try MeetingDatabase.undoSplit(db, row) }
                         // Persist the decision before touching either set of files.
@@ -222,7 +222,7 @@ extension MeetingDatabase {
     }
 
     /// Retries cleanup for a confirmed ('done') edit in the current session without touching
-    /// uncommitted preparations, pending Meet decisions, or per-piece expiry rows.
+    /// uncommitted preparations, pending Since decisions, or per-piece expiry rows.
     func retryDoneSplitCleanup() throws {
         guard let lease = duplicateLease() else { throw MeetingAudioError.closed }
         defer { try? lease.close() }
@@ -244,7 +244,7 @@ extension MeetingDatabase {
     func cleanSplit(_ db: Database, onlyDone: Bool = false) throws {
         let sql = onlyDone
             ? "SELECT * FROM splitJournal WHERE state='done' AND kind!='expire'"
-            : "SELECT * FROM splitJournal WHERE state!='pending-meet' AND kind!='expire'"
+            : "SELECT * FROM splitJournal WHERE state!='\(MeetingDatabase.pendingAppSplitState)' AND kind!='expire'"
         guard let row = try Row.fetchOne(db, sql: sql) else { return }
         guard let source = UUID(uuidString: row["source"]), let target = UUID(uuidString: row["target"]),
               let operation = UUID(uuidString: row["id"]) else {

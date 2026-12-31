@@ -4,7 +4,7 @@ import AppKit
 @testable import SinceKit
 
 @MainActor final class GlassMenuTests: XCTestCase {
-    func testRecordingMenuUsesStandardRowsAndAsksBeforeDeletingOnlyLocalCalls() async throws {
+    func testRecordingMenuUsesStandardRowsAndAsksBeforeDeletingOnlyLocalRecordings() async throws {
         _ = NSApplication.shared
         let db = try AppDatabase(url: nil)
         let id = UUID()

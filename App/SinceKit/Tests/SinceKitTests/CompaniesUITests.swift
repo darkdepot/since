@@ -175,9 +175,9 @@ import PDFKit
         XCTAssertEqual(filledText.split(whereSeparator: \.isWhitespace).count, 6,
                        "Populated company row renders logo letter, name, avatar initial, tabular count, and last met: \(filledText)")
 
-        // Verify MeetCompanyPeopleStack uses MeetTableEmptyCell with VoiceOver label None when empty.
+        // Verify DSCompanyPeopleStack uses DSTableEmptyCell with VoiceOver label None when empty.
         let emptyStackDump = viewTreeDump(DSCompanyPeopleStack(people: []).body)
-        XCTAssertTrue(emptyStackDump.contains("MeetTableEmptyCell"), emptyStackDump)
+        XCTAssertTrue(emptyStackDump.contains("DSTableEmptyCell"), emptyStackDump)
         let emptyCellDump = viewTreeDump(DSTableEmptyCell().body)
         XCTAssertTrue(emptyCellDump.contains("\"None\""), emptyCellDump)
         XCTAssertTrue(emptyCellDump.contains("AccessibilityAttachmentModifier"), emptyCellDump)
@@ -314,7 +314,7 @@ import PDFKit
 
         let companies = CompaniesPreview.model()
         let headerBody = DSCompaniesTableHeader(sort: Binding(get: { companies.sort }, set: { companies.sort = $0 })).body
-        // Each column is the shared MeetSortColumnTitle (People uses it too).
+        // Each column is the shared DSSortColumnTitle (People uses it too).
         let titles = descendants(of: headerBody, as: DSSortColumnTitle.self)
         XCTAssertEqual(titles.map(\.title), ["Name", "People", "Meetings", "Last met"])
         let headerDump = titles.map { viewTreeDump($0.body) }.joined(separator: "\n")
@@ -327,12 +327,12 @@ import PDFKit
         for column in expectedColumns {
             XCTAssertTrue(headerDump.contains(column.help), "Header must set tooltip \(column.help): \(headerDump)")
         }
-        // Each column is the shared MeetInlineButton (a Button with the hover fill).
-        let buttonTypes = headerDump.components(separatedBy: "\n").filter { $0.hasPrefix("Button<") || $0.hasPrefix("MeetInlineButton<") }
+        // Each column is the shared DSInlineButton (a Button with the hover fill).
+        let buttonTypes = headerDump.components(separatedBy: "\n").filter { $0.hasPrefix("Button<") || $0.hasPrefix("DSInlineButton<") }
         XCTAssertEqual(buttonTypes.count, 4, "All 4 Companies header columns must be Button controls")
-        // Verify CompaniesListScreen wires $companies.sort into MeetCompaniesTableHeader.
+        // Verify CompaniesListScreen wires $companies.sort into DSCompaniesTableHeader.
         let screenHeader = try XCTUnwrap(descendants(of: CompaniesListScreen(companies: companies).body, as: DSCompaniesTableHeader.self).first)
-        XCTAssertNotNil(screenHeader.sort, "CompaniesListScreen must pass a sort binding to MeetCompaniesTableHeader")
+        XCTAssertNotNil(screenHeader.sort, "CompaniesListScreen must pass a sort binding to DSCompaniesTableHeader")
         XCTAssertEqual(screenHeader.sort?.wrappedValue, .lastMet)
         for column in expectedColumns {
             screenHeader.sort?.wrappedValue = column.sort

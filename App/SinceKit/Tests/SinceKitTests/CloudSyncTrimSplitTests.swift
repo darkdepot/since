@@ -935,7 +935,7 @@ import SinceCore
             .available
         )
 
-        // Verify `MeetModel.recordingEditActions` gating for a received meeting after trimming (Restore trimmed…).
+        // Verify `AppModel.recordingEditActions` gating for a received meeting after trimming (Restore trimmed…).
         _ = try await enabledController.editRecording(recID, .trim(.before, at: 1 * sec), editedAt: 1000, writer: "mac-b")
         modelDisabled.selectedID = noteID
         modelEnabled.selectedID = noteID
@@ -1279,7 +1279,7 @@ import SinceCore
         await serviceB.syncNow(); await serviceB.waitForIdle()
         await serviceA.syncNow(); await serviceA.waitForIdle()
 
-        // P2 #10: Confirming with stale basis MUST fail with `MeetDatabase.recordingChanged`!
+        // P2 #10: Confirming with stale basis MUST fail with `AppDatabase.recordingChanged`!
         do {
             _ = try await controllerA.editRecording(
                 recID,

@@ -1363,7 +1363,7 @@ import SinceCore
         await service.recordingBecameReady(noteID: noteB)
         await service.waitForIdle()
 
-        // Split the Account B meeting through real MeetDatabase.applyRecordingEdit!
+        // Split the Account B meeting through real AppDatabase.applyRecordingEdit!
         let op = UUID()
         let targetRec = UUID()
         let targetNote = RecordingNote.id(targetRec)

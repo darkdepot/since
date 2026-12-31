@@ -70,7 +70,7 @@ import Darwin
         let completed = try XCTUnwrap(first["cursor"] as? String)
         let second = try await call(completed)
         // A cursor is a position, never an expiring handle: reusing it after the list
-        // ended, or after more than eight other lists, asks Meet again and continues after that row.
+        // ended, or after more than eight other lists, asks Since again and continues after that row.
         let reused = try await call(completed)
         XCTAssertEqual(ids(reused), ids(second))
         var cursors: [String] = []

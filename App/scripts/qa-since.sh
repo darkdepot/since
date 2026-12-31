@@ -5,7 +5,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
-PROJECT="$REPO_ROOT/Meet/Meet.xcodeproj"
+PROJECT="$REPO_ROOT/App/Since.xcodeproj"
 
 WORKSPACE=""
 OUTPUT_DIR=""
@@ -27,9 +27,9 @@ while [ $# -gt 0 ]; do
       ;;
     -h|--help)
       cat <<'EOF'
-Usage: bash Meet/scripts/qa-since.sh [--workspace <dir>] [--output <dir>] [--keep-workspace]
+Usage: bash App/scripts/qa-since.sh [--workspace <dir>] [--output <dir>] [--keep-workspace]
 
-Builds Since Dev and MeetUITests (scheme MeetUITests), runs the Feed, Meeting, and
+Builds Since Dev and SinceUITests (scheme SinceUITests), runs the Feed, Meeting, and
 Promises scenarios with isolated synthetic data, verifies the readiness file, and
 exports feed.mp4, meeting.mp4, and promises.mp4 into <output>/videos/.
 EOF
@@ -112,11 +112,11 @@ if [ -f "$LOCAL_SIGNING" ]; then
   SIGNING_ARGS=(-xcconfig "$LOCAL_SIGNING")
 fi
 
-echo "Building MeetUITests for commit $COMMIT..."
+echo "Building SinceUITests for commit $COMMIT..."
 xcodebuild build-for-testing \
   ${SIGNING_ARGS[@]+"${SIGNING_ARGS[@]}"} \
   -project "$PROJECT" \
-  -scheme MeetUITests \
+  -scheme SinceUITests \
   -configuration Debug \
   -destination "platform=macOS" \
   -skipMacroValidation \
@@ -129,14 +129,14 @@ TEST_RUNNER_MEET_QA_ROOT="$QA_ROOT" \
 TEST_RUNNER_MEET_QA_EXPECTED_COMMIT="$COMMIT" \
 xcodebuild test-without-building \
   -project "$PROJECT" \
-  -scheme MeetUITests \
+  -scheme SinceUITests \
   -configuration Debug \
   -destination "platform=macOS" \
   -derivedDataPath "$DERIVED_DATA" \
   -resultBundlePath "$RESULT_BUNDLE" \
-  -only-testing:MeetUITests/SinceUITests/testFeedScenario \
-  -only-testing:MeetUITests/SinceUITests/testMeetingScenario \
-  -only-testing:MeetUITests/SinceUITests/testPromisesScenario
+  -only-testing:SinceUITests/SinceUITests/testFeedScenario \
+  -only-testing:SinceUITests/SinceUITests/testMeetingScenario \
+  -only-testing:SinceUITests/SinceUITests/testPromisesScenario
 
 echo "Exporting screen recordings from $RESULT_BUNDLE..."
 mkdir -p "$ATTACHMENTS_DIR" "$VIDEOS_DIR"

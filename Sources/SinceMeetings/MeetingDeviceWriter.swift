@@ -60,7 +60,7 @@ package final class MeetingDeviceWriter: Sendable {
             try MeetingDatabase.configureDurability(db)
             try db.execute(sql: "PRAGMA checkpoint_fullfsync=ON")
         }
-        return try DatabaseQueue(path: root.appending(path: "localcalls.sqlite").path, configuration: config)
+        return try DatabaseQueue(path: root.appending(path: EngineDirectory.databaseFileName).path, configuration: config)
     }
 
     package func append(_ device: MeetingDevice, role: Role, at startUS: Int64) {

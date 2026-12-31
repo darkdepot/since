@@ -606,7 +606,7 @@ public struct PromiseJump: Equatable, Identifiable {
     @ObservationIgnored public var people: PeopleModel?
     /// Opens a meeting at a transcript line (the window sets it).
     @ObservationIgnored public var openMeeting: ((PromiseJump) -> Void)?
-    /// Opens «Restore trimmed» of a recording (MeetModel wires it); nil in previews.
+    /// Opens «Restore trimmed» of a recording (AppModel wires it); nil in previews.
     @ObservationIgnored public var openRestoreTrimmed: ((UUID) -> Void)?
     /// Leaves the meeting page before a promise page opens (the window sets it).
     @ObservationIgnored public var leaveMeeting: (() -> Void)?
@@ -687,7 +687,7 @@ public struct PromiseJump: Equatable, Identifiable {
     public func present(_ id: UUID) { modalPromiseID = id; editError = nil }
     public func dismissModal() { modalPromiseID = nil }
 
-    /// Unsent comment and reply text per promise, kept in memory while Meet runs.
+    /// Unsent comment and reply text per promise, kept in memory while Since runs.
     struct CommentDraft: Equatable {
         var text = ""
         var replies: [UUID: String] = [:]

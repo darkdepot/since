@@ -8,7 +8,7 @@ public struct ReviewMetrics: Sendable {
     private let catalog: URL
 
     public init(in directory: EngineDirectory) {
-        catalog = directory.root.appending(path: "localcalls.sqlite")
+        catalog = directory.root.appending(path: EngineDirectory.databaseFileName)
     }
 
     private func connection(readOnly: Bool) throws -> DatabaseQueue {

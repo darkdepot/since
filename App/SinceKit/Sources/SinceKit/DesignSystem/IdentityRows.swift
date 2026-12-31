@@ -171,7 +171,7 @@ struct DSTranscriptUtterance: View {
     let timecode: String
     let text: String
     let accessibilityText: String
-    /// Resolved once: nil for non-owner named speakers (drawn by `MeetPersonAvatar`).
+    /// Resolved once: nil for non-owner named speakers (drawn by `DSPersonAvatar`).
     let tone: DSAvatarTone?
     /// Another line of the speaker above: no avatar or name; time and Copy on hover.
     let continuation: Bool
@@ -278,7 +278,7 @@ struct DSNoteHeader: View {
     var documentActions = DSNoteDocumentActions()
     var shortcutsEnabled = true
     var body: some View {
-        let _ = RenderProbe.hit("MeetNoteHeader")
+        let _ = RenderProbe.hit("DSNoteHeader")
         VStack(alignment: .leading, spacing: 0) {
             DSPageIconButton(label: "Change icon", open: iconPresented.wrappedValue, action: { iconPresented.wrappedValue.toggle() }) {
                 DSNoteIcon(title: title, icon: icon, tileColor: tileColor, size: DSSize.controlMd)

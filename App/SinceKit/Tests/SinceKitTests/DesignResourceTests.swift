@@ -52,7 +52,7 @@ final class TranscriptPresentationTests: XCTestCase {
 final class LinkDesignResourceTests: XCTestCase {
     func testAllLinkBrandsHavePinnedAssetsAndBundledLicenseAndProvenance() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/Resources")
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/Resources")
         XCTAssertEqual(Set(BuiltInLinkIcon.all.map(\.assetName)), Set(WonderReference.linkIcons.keys))
         for brand in BuiltInLinkIcon.all {
             let ext = brand.hex == nil ? "png" : "svg"
@@ -93,7 +93,7 @@ final class LinkDesignResourceTests: XCTestCase {
         let resolvedFiles = [
             sinceKitRoot.appendingPathComponent("Package.resolved"),
             repoRoot.appendingPathComponent("Package.resolved"),
-            repoRoot.appendingPathComponent("Meet/Meet.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"),
+            repoRoot.appendingPathComponent("App/Since.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"),
         ]
         struct ResolvedFile: Decodable {
             struct Pin: Decodable {

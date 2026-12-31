@@ -1,7 +1,7 @@
 import SwiftUI
 
 /// A meeting document in place of the tabs. The page
-/// follows the shared column rules of MeetNotePage and has no meeting panel.
+/// follows the shared column rules of DSNotePage and has no meeting panel.
 struct DocumentPageScreen: View {
     @Bindable var model: AppModel
     let page: AppModel.DocumentPageState

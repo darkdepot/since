@@ -31,7 +31,7 @@ struct DSNotePage<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        let _ = RenderProbe.hit("MeetNotePage")
+        let _ = RenderProbe.hit("DSNotePage")
         if let topBar {
             // Person page: a plain stacked bar, so the column starts below it in every host.
             VStack(spacing: .zero) { topBar; page }
@@ -126,7 +126,7 @@ struct DSNotePage<Content: View>: View {
                     .padding(.vertical, DSSpace.s300)
             }
         }
-        // ⌘R Rename and ⇧⌘C Copy transcript live in the Edit menu (`MeetWindowCommands`):
+        // ⌘R Rename and ⇧⌘C Copy transcript live in the Edit menu (`WindowCommands`):
         // hidden shortcut buttons here stayed in the Accessibility tree on every tab.
     }
 }

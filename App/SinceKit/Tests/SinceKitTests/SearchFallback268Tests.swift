@@ -18,9 +18,9 @@ import SwiftUI
 
     func testFallbackViewInitializerDoesNotParseAXMarkdown() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
         let identity = try String(contentsOf: root.appendingPathComponent("DesignSystem/IdentityRows.swift"))
-        let fallback = try XCTUnwrap(identity.components(separatedBy: "struct MeetTranscriptText: View {").last)
+        let fallback = try XCTUnwrap(identity.components(separatedBy: "struct DSTranscriptText: View {").last)
         let initializer = try XCTUnwrap(fallback.components(separatedBy: "init(text:").last?.components(separatedBy: "var body: some View").first)
         XCTAssertFalse(initializer.contains("displayPlainText"), "Creating the fallback view must not parse its document")
     }

@@ -22,17 +22,17 @@ final class OnAppearAnimationGuardTests: XCTestCase {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .deletingLastPathComponent()
-            .appendingPathComponent("Sources/MeetKit")
+            .appendingPathComponent("Sources/SinceKit")
     }
 
-    func testNoWithAnimationInsideOnAppearInMeetKitSources() throws {
+    func testNoWithAnimationInsideOnAppearInSinceKitSources() throws {
         let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: sourcesRoot, includingPropertiesForKeys: nil))
         var swiftFiles: [URL] = []
         for case let file as URL in enumerator where file.pathExtension == "swift" {
             swiftFiles.append(file)
         }
         swiftFiles.sort { $0.path < $1.path }
-        XCTAssertGreaterThan(swiftFiles.count, 0, "Guard must scan MeetKit Swift sources")
+        XCTAssertGreaterThan(swiftFiles.count, 0, "Guard must scan SinceKit Swift sources")
 
         var totalOnAppearCalls = 0
         var violations: [Violation] = []
@@ -43,7 +43,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
             violations.append(contentsOf: result.violations)
         }
 
-        XCTAssertGreaterThan(totalOnAppearCalls, 0, "Guard must inspect real onAppear modifiers in MeetKit")
+        XCTAssertGreaterThan(totalOnAppearCalls, 0, "Guard must inspect real onAppear modifiers in SinceKit")
         XCTAssertTrue(
             violations.isEmpty,
             "Found withAnimation inside onAppear (use scoped .animation(_:body:) instead): "
@@ -56,7 +56,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         struct SamplePopIn: ViewModifier {
             func body(content: Content) -> some View {
                 content
-                    .onAppear { withAnimation(MeetMotion.popIn) { shown = true } }
+                    .onAppear { withAnimation(DSMotion.popIn) { shown = true } }
             }
         }
         struct SampleCaughtUp: ViewModifier {
@@ -64,7 +64,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
                 content
                     .onAppear {
                         if play {
-                            withAnimation(MeetMotion.caughtUp) {
+                            withAnimation(DSMotion.caughtUp) {
                                 shown = true
                             }
                         }
@@ -78,19 +78,19 @@ final class OnAppearAnimationGuardTests: XCTestCase {
             }
         }
         struct SampleSafe: ViewModifier {
-            // .onAppear { withAnimation(MeetMotion.popIn) { shown = true } }
+            // .onAppear { withAnimation(DSMotion.popIn) { shown = true } }
             /* .onAppear { withAnimation { shown = true } } */
             let note = ".onAppear { withAnimation { shown = true } }"
             func body(content: Content) -> some View {
                 content
-                    .animation(MeetMotion.popIn) { $0.opacity(shown ? 1 : 0) }
+                    .animation(DSMotion.popIn) { $0.opacity(shown ? 1 : 0) }
                     .onAppear {
                         let label = "withAnimation { \\("}") }"
                         _ = label
                         shown = true
                     }
                     .onHover { inside in
-                        if !inside { withAnimation(MeetMotion.hoverOut) { hovering = false } }
+                        if !inside { withAnimation(DSMotion.hoverOut) { hovering = false } }
                     }
             }
         }
@@ -119,22 +119,22 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         XCTAssertEqual(DSMotion.popOut, 0.1)
 
         let design = sourcesRoot.appendingPathComponent("DesignSystem")
-        let popover = try String(contentsOf: design.appendingPathComponent("MeetPopoverPresentation.swift"), encoding: .utf8)
-        XCTAssertTrue(popover.contains(".animation(MeetMotion.popIn) { $0"))
-        XCTAssertTrue(popover.contains(".scaleEffect(shown || reduceMotion ? 1 : MeetMotion.popScale, anchor: anchor)"))
-        XCTAssertTrue(popover.contains("context.duration = MeetMotion.popOut"))
+        let popover = try String(contentsOf: design.appendingPathComponent("DSPopoverPresentation.swift"), encoding: .utf8)
+        XCTAssertTrue(popover.contains(".animation(DSMotion.popIn) { $0"))
+        XCTAssertTrue(popover.contains(".scaleEffect(shown || reduceMotion ? 1 : DSMotion.popScale, anchor: anchor)"))
+        XCTAssertTrue(popover.contains("context.duration = DSMotion.popOut"))
 
         let interaction = try String(contentsOf: design.appendingPathComponent("Interaction.swift"), encoding: .utf8)
-        XCTAssertTrue(interaction.contains(".animation(MeetMotion.arrive) { $0"))
+        XCTAssertTrue(interaction.contains(".animation(DSMotion.arrive) { $0"))
         XCTAssertTrue(interaction.contains("let visible = shown || preview != nil"))
-        XCTAssertTrue(interaction.contains(".offset(y: visible || reduceMotion ? 0 : MeetMotion.arriveOffset)"))
-        XCTAssertTrue(interaction.contains(".animation(play ? MeetMotion.caughtUp : nil) { $0"))
+        XCTAssertTrue(interaction.contains(".offset(y: visible || reduceMotion ? 0 : DSMotion.arriveOffset)"))
+        XCTAssertTrue(interaction.contains(".animation(play ? DSMotion.caughtUp : nil) { $0"))
         XCTAssertTrue(interaction.contains("let visible = shown || !play"))
-        XCTAssertTrue(interaction.contains(".offset(y: visible || reduceMotion ? 0 : MeetMotion.caughtUpRise)"))
+        XCTAssertTrue(interaction.contains(".offset(y: visible || reduceMotion ? 0 : DSMotion.caughtUpRise)"))
     }
 
     @MainActor
-    func testMeetCaughtUpStaysVisibleWhenPlayTurnsOnAfterAppear() throws {
+    func testDSCaughtUpStaysVisibleWhenPlayTurnsOnAfterAppear() throws {
         struct ProbeView: View {
             let driver: CaughtUpDriver
             var body: some View {
@@ -156,7 +156,7 @@ final class OnAppearAnimationGuardTests: XCTestCase {
         driver.play = true
         pumpLiveWindow(window, host, for: 0.45)
         let after = try redPixelCount(in: host)
-        XCTAssertEqual(after, before, "MeetCaughtUp must keep content visible when play turns true after appear")
+        XCTAssertEqual(after, before, "DSCaughtUp must keep content visible when play turns true after appear")
     }
 
     @MainActor

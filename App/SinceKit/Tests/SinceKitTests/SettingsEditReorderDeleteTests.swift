@@ -243,7 +243,7 @@ import XCTest
         DSOpenPopovers.open.reversed().forEach { $0.dismiss() }; await UITestHelpers.settle(host)
     }
 
-    /// Checks 6, 7 & 8: scrim covers sidebar and blocks section switch, Return/Esc/⌘⌫, disappearing item closes dialog, MeetView does not re-render.
+    /// Checks 6, 7 & 8: scrim covers sidebar and blocks section switch, Return/Esc/⌘⌫, disappearing item closes dialog, AppView does not re-render.
     func testWindowLevelDeleteDialogsScrimActionsAndRenderScope() async throws {
         enum Kind { case label, status }
         for kind in [Kind.label, .status] {
@@ -258,7 +258,7 @@ import XCTest
             RenderProbe.start()
             if kind == .label { companies.pendingLabelDeletion = companies.labels[0].id } else { promises.pendingStatusDeletion = extra.id }
             await UITestHelpers.settle(host)
-            XCTAssertEqual(RenderProbe.stop()["MeetView", default: 0], 0, "Opening \(kind) delete must not re-render MeetView")
+            XCTAssertEqual(RenderProbe.stop()["AppView", default: 0], 0, "Opening \(kind) delete must not re-render AppView")
 
             let dialogKey = kind == .label ? "label-delete-dialog" : "status-delete-dialog", pageKey = kind == .label ? "labels-add" : "status-stage-unstarted"
             let generalBtn = try XCTUnwrap(frames["General"]), sidebarPt = NSPoint(x: generalBtn.midX, y: host.bounds.height - generalBtn.midY)

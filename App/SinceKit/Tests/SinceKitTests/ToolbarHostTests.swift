@@ -8,7 +8,7 @@ import Combine
 @MainActor final class ToolbarHostTests: XCTestCase {
     func testPinnedControlsReceiveWindowClicksAboveBothSplitViewStates() async throws {
         guard ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] == "1" else {
-            throw XCTSkip("Requires WindowServer; opt in with MEET_HOST_UI_TESTS=1 swift test --package-path Meet/MeetKit")
+            throw XCTSkip("Requires WindowServer; opt in with MEET_HOST_UI_TESTS=1 swift test --package-path App/SinceKit")
         }
         _ = NSApplication.shared
         let source = ImportSource([[]])
@@ -68,7 +68,7 @@ import Combine
     /// with the sidebar. Every frame is compared with the sidebar column's own width in that frame.
     func testButtonsTitleAndPanelEdgeMoveWithTheSidebarFrameByFrame() async throws {
         guard ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] == "1" else {
-            throw XCTSkip("Requires WindowServer; opt in with MEET_HOST_UI_TESTS=1 swift test --package-path Meet/MeetKit")
+            throw XCTSkip("Requires WindowServer; opt in with MEET_HOST_UI_TESTS=1 swift test --package-path App/SinceKit")
         }
         _ = NSApplication.shared
         let now = Date()

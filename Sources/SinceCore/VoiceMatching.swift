@@ -56,7 +56,7 @@ public enum VoiceMatching {
         return (people[winner], scores[winner])
     }
 
-    /// Active naming rule for Meet: best match meeting the threshold,
+    /// Active naming rule for Since: best match meeting the threshold,
     /// suppressed when the voice is closer to a stored rejection of that person than to their memory.
     /// Changing the active rule happens only here.
     public static func match(_ voice: [Float], memory: [String: [Float]],

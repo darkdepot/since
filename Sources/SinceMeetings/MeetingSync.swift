@@ -143,7 +143,7 @@ public struct SyncRecordingSnapshot: Equatable, Sendable, Codable {
         tables["meetings"]?.first?["id"]?.stringValue.flatMap(UUID.init(uuidString:))
     }
 
-    /// External Meet person UUIDs referenced by speaker assignments, voice names, or voice rejections.
+    /// External Since person UUIDs referenced by speaker assignments, voice names, or voice rejections.
     public var mentionedExternalPersonIDs: Set<UUID> {
         var ids = Set<UUID>()
         for table in ["people", "voiceNames", "voiceRejections"] {
@@ -1153,8 +1153,8 @@ extension MeetingDatabase {
                       incomingTimelineInfo.stamp.writer != (localWriter ?? ""),
                       (lastAccepted?.timelineSHA256 ?? lastAccepted?.contentSHA256) != incomingFingerprints.timelineSHA256 {
                 // Retry after a crash between Step 1 (`localcalls.sqlite`) and Step 2 (`meet.sqlite`):
-                // local already matches a peer-authored incoming timeline that Meet has not yet accepted,
-                // so still inform Meet to finish applying the winning timeline metadata and retiring any
+                // local already matches a peer-authored incoming timeline that Since has not yet accepted,
+                // so still inform Since to finish applying the winning timeline metadata and retiring any
                 // losing local split parts (P1 #5). Never fires on speaker-only updates with identical timeline.
                 timelineOutcome = .replacedByIncoming(winningHistory: incomingTimelineInfo.history)
             }

@@ -141,7 +141,7 @@ extension RecordingTranscriptTests {
         try await store.close()
     }
 
-    func testGroupLineAndUndoUseMeetIDsAndRefreshTheSameIndexedText() async throws {
+    func testGroupLineAndUndoUseAppIDsAndRefreshTheSameIndexedText() async throws {
         let db = try AppDatabase(url: nil)
         let store = try await MeetingStore.open(in: EngineDirectory(root: root))
         let key = try await call(in: store)

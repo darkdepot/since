@@ -4,8 +4,8 @@ import Observation
 // Linear-style undo. An owner action that is easy to get wrong
 // (Inbox Accept and Decline, a status, Move to space, a label, a delete) registers its
 // inverse on the window's UndoManager, so ⌘Z and Edit › Undo revert it, and shows one
-// small toast at the bottom with «Undo». Every model shares the window's `MeetUndo`;
-// `MeetUndoToast` draws it in one place (the motion pass animates it there).
+// small toast at the bottom with «Undo». Every model shares the window's `AppUndo`;
+// `DSUndoToast` draws it in one place (the motion pass animates it there).
 
 /// Puts back what a delete removed: the same rows with the same ids and links.
 public typealias UndoRestore = @MainActor () throws -> Void
@@ -21,7 +21,7 @@ public typealias UndoRestore = @MainActor () throws -> Void
         public var working = false
     }
     public private(set) var toast: Toast?
-    /// The window's undo manager (`MeetView` passes `\.undoManager`); tests use their own.
+    /// The window's undo manager (`AppView` passes `\.undoManager`); tests use their own.
     @ObservationIgnored public var manager: UndoManager? {
         didSet { if manager !== oldValue { hide(); observeUndoManager() } }
     }

@@ -111,7 +111,7 @@ import Combine
         feedback.cancel()
     }
 
-    func testTopBarCopyFollowsMoreAndUsesMeetButtonTokensOnEveryTab() throws {
+    func testTopBarCopyFollowsMoreAndUsesDSButtonTokensOnEveryTab() throws {
         for tab in NoteTab.allCases {
             var frames: [String: CGRect] = [:]
             let view = DSWindowTopBar(back: {}, copyTranscript: .init(transcript: .processing),

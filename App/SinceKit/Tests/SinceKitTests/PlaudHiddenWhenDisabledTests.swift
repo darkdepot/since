@@ -400,7 +400,7 @@ import SinceCore
         XCTAssertFalse(leakyHelpViolations.isEmpty, "A screen with a Plaud help label must fail; got AX: \(leakyHelpAX)")
         XCTAssertTrue(leakyHelpViolations.contains { $0.localizedCaseInsensitiveContains("plaud") }, "\(leakyHelpViolations)")
 
-        // 6. Native MeetSearchField with a Plaud placeholder/accessibility label must be detected and fail.
+        // 6. Native DSSearchField with a Plaud placeholder/accessibility label must be detected and fail.
         let leakySearchMounted = try await mountLive(
             DSSearchInput(query: .constant(""), clear: {}, placeholder: "Search Plaud meetings"),
             size: CGSize(width: 500, height: 80),
@@ -409,11 +409,11 @@ import SinceCore
         defer { leakySearchMounted.tearDown() }
         XCTAssertNotNil(
             findView(in: leakySearchMounted.host, as: DSSearchField.FocusField.self),
-            "Native controls must mount MeetSearchField.FocusField"
+            "Native controls must mount DSSearchField.FocusField"
         )
         let leakySearchAX = collectAccessibilityStrings(from: leakySearchMounted.host)
         let leakySearchViolations = accessibilityViolations(in: leakySearchAX, screen: "LeakyNativeSearchField", expected: ["Search"])
-        XCTAssertFalse(leakySearchViolations.isEmpty, "Native MeetSearchField with a Plaud label must fail; got AX: \(leakySearchAX)")
+        XCTAssertFalse(leakySearchViolations.isEmpty, "Native DSSearchField with a Plaud label must fail; got AX: \(leakySearchAX)")
         XCTAssertTrue(leakySearchViolations.contains { $0.localizedCaseInsensitiveContains("plaud") }, "\(leakySearchViolations)")
     }
 
@@ -544,7 +544,7 @@ import SinceCore
                 assertAccessibility(ax, screen: "Meeting page \(targetID) (\(scheme))", expected: expectedAX)
             }
 
-            // Search overlay (empty query, matching query & no results) with real native MeetSearchField
+            // Search overlay (empty query, matching query & no results) with real native DSSearchField
             model.selectedID = nil
             model.openSearch()
             for (query, expectedSearchAX) in [
@@ -561,14 +561,14 @@ import SinceCore
                 defer { searchMounted.tearDown() }
                 XCTAssertNotNil(
                     findView(in: searchMounted.host, as: DSSearchField.FocusField.self),
-                    "Search (\(query), \(scheme)) must mount the native MeetSearchField"
+                    "Search (\(query), \(scheme)) must mount the native DSSearchField"
                 )
                 let searchAX = collectAccessibilityStrings(from: searchMounted.host)
                 assertAccessibility(searchAX, screen: "Search (\(query), \(scheme))", expected: expectedSearchAX)
             }
             model.closeSearch()
 
-            // Direct MeetSearchField default placeholder check with native controls enabled
+            // Direct DSSearchField default placeholder check with native controls enabled
             do {
                 let defaultFieldMounted = try await mountLive(
                     DSSearchField(query: .constant(""), move: { _ in }, open: {}, close: {}),
@@ -579,10 +579,10 @@ import SinceCore
                 defer { defaultFieldMounted.tearDown() }
                 XCTAssertNotNil(
                     findView(in: defaultFieldMounted.host, as: DSSearchField.FocusField.self),
-                    "MeetSearchField (\(scheme)) must mount FocusField"
+                    "DSSearchField (\(scheme)) must mount FocusField"
                 )
                 let fieldAX = collectAccessibilityStrings(from: defaultFieldMounted.host)
-                assertAccessibility(fieldAX, screen: "MeetSearchField default (\(scheme))", expected: ["Search meetings and transcripts"])
+                assertAccessibility(fieldAX, screen: "DSSearchField default (\(scheme))", expected: ["Search meetings and transcripts"])
             }
 
             // Settings sidebar + EVERY Settings section except Integrations
@@ -697,7 +697,7 @@ import SinceCore
         try await db.attachRecording(localSilent)
         try await db.updateRecording(localSilent, status: .none, seconds: 300, text: "")
 
-        // Verify the MeetEmptyState configuration itself has no spinner and empty detail.
+        // Verify the DSEmptyState configuration itself has no spinner and empty detail.
         XCTAssertEqual(DSEmptyState.noTranscriptWithoutPlaud.title, "No transcript")
         XCTAssertEqual(DSEmptyState.noTranscriptWithoutPlaud.detail, "")
         XCTAssertFalse(DSEmptyState.noTranscriptWithoutPlaud.spinning)
@@ -896,7 +896,7 @@ import SinceCore
             )
             XCTAssertNotNil(
                 findAccessible(in: mounted.host) { axString($0, #selector(NSAccessibilityProtocol.accessibilityLabel)) == "Sync now" },
-                "Open MeetMeetingsToolbar did not show Sync now button on toggle ON: \(onAX)"
+                "Open DSMeetingsToolbar did not show Sync now button on toggle ON: \(onAX)"
             )
 
             emptyModel.plaudEnabled = false
@@ -1071,7 +1071,7 @@ import SinceCore
     }
 
     func testCalendarAndAgentErrorsAndEmptyStateSpacingWithoutDetail() async throws {
-        // Verify MeetNoRecordingState omits detail line completely when Plaud is off (tighter layout height).
+        // Verify DSNoRecordingState omits detail line completely when Plaud is off (tighter layout height).
         let offShot = try XCTUnwrap(ImageRenderer(content: DSNoRecordingState(time: "09:00", plaudEnabled: false).frame(width: 500)).cgImage)
         let onShot = try XCTUnwrap(ImageRenderer(content: DSNoRecordingState(time: "09:00", plaudEnabled: true).frame(width: 500)).cgImage)
         XCTAssertLessThan(offShot.height, onShot.height, "Omitting detail text must not leave a blank phantom line")

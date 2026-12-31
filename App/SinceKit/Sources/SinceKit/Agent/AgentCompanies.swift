@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 import GRDB
 
-// Meet Companies MCP: reads in the helper (Meet may be closed),
+// Since Companies MCP: reads in the helper (Since may be closed),
 // writes through the app socket, validated identically on both sides.
 
 /// save_company arguments.

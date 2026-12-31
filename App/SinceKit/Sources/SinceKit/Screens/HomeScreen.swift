@@ -37,7 +37,7 @@ struct HomeScreen: View {
         }
     }
 }
-/// The days themselves. Observes only the feed state: MeetModel publishes for sync
+/// The days themselves. Observes only the feed state: AppModel publishes for sync
 /// progress, selection, tabs and pickers, and re-diffing hundreds of day sections on
 /// each of those cost ~30 ms at 2,000 meetings (Debug).
 private struct HomeFeedList: View {
@@ -55,7 +55,7 @@ private struct HomeFeedList: View {
         .accessibilityIdentifier("meetings-feed")
     }
 }
-/// One day of the feed. Equatable on what it shows, so the many MeetModel changes that do
+/// One day of the feed. Equatable on what it shows, so the many AppModel changes that do
 /// not touch the feed (sync progress, selection, tabs, People) skip its rows. Each section
 /// stays its own LazyVStack child, so only visible days are built.
 private struct HomeDaySection: View, Equatable {

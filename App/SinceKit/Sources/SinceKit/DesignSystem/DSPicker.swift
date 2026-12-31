@@ -2,8 +2,8 @@ import AppKit
 import SwiftUI
 
 // Shared picker for every property: a filter line, rows, an empty-results
-// line and a bounded list on one glass sheet. Presentation stays in `meetPopover`
-// (MeetPopoverPresentation.swift), which also keeps a single picker open at a time.
+// line and a bounded list on one glass sheet. Presentation stays in `dsPopover`
+// (DSPopoverPresentation.swift), which also keeps a single picker open at a time.
 
 /// The one copy rule for picker filter lines (Linear: «Change status…»):
 /// «Change <property>…» when the item has a value, «Choose <property>…» when it has none.

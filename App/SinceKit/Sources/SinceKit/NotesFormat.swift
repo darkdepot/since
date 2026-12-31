@@ -27,7 +27,7 @@ public enum NotesFormatAction: String, CaseIterable, Identifiable {
 
 /// A private bus per model prevents an offscreen editor consuming another card's command.
 struct NotesFormatBus {
-    private let prefix = "Meet.Notes.Format.\(UUID().uuidString)."
+    private let prefix = "Since.Notes.Format.\(UUID().uuidString)."
     func name(for action: NotesFormatAction) -> Notification.Name {
         Notification.Name(prefix + (action.heading == nil ? action.rawValue : "Heading"))
     }

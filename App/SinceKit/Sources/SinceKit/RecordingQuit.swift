@@ -191,7 +191,7 @@ struct RecordingQuitDialog: View {
 }
 
 /// Modal-compatible borderless panel so the confirmation works during AppKit's
-/// `.terminateLater` modalPanel runloop, both over Meet's window and when closed.
+/// `.terminateLater` modalPanel runloop, both over Since's window and when closed.
 final class RecordingQuitPanel: NSPanel {
     var onCancel: (() -> Void)?
 

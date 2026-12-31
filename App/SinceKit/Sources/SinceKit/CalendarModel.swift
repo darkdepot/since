@@ -4,20 +4,23 @@ import Observation
 import AppKit
 
 @MainActor public final class CalendarPreferences {
+    public static let disabledIDsKey = "meetDisabledCalendarIDs"
+    public static let lastReconcileKey = "meetLastReconcile"
+    public static let reconcileFailureKey = "meetReconcileFailure"
     private let defaults: UserDefaults
     public init(defaults: UserDefaults) { self.defaults = defaults }
     public var disabledIDs: Set<String> {
-        get { Set(defaults.stringArray(forKey: "meetDisabledCalendarIDs") ?? []) }
-        set { defaults.set(newValue.sorted(), forKey: "meetDisabledCalendarIDs") }
+        get { Set(defaults.stringArray(forKey: Self.disabledIDsKey) ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: Self.disabledIDsKey) }
     }
     public var lastReconcile: Date? {
-        get { defaults.object(forKey: "meetLastReconcile") as? Date }
-        set { defaults.set(newValue, forKey: "meetLastReconcile") }
+        get { defaults.object(forKey: Self.lastReconcileKey) as? Date }
+        set { defaults.set(newValue, forKey: Self.lastReconcileKey) }
     }
     /// The last failed reconcile, until one succeeds (survives a relaunch).
     public var reconcileFailure: SyncFailure? {
-        get { defaults.defaultsDecoded(SyncFailure.self, forKey: "meetReconcileFailure") }
-        set { defaults.defaultsEncode(newValue, forKey: "meetReconcileFailure") }
+        get { defaults.defaultsDecoded(SyncFailure.self, forKey: Self.reconcileFailureKey) }
+        set { defaults.defaultsEncode(newValue, forKey: Self.reconcileFailureKey) }
     }
     public func isEnabled(_ id: String) -> Bool { !disabledIDs.contains(id) }
     public func setEnabled(_ enabled: Bool, id: String) {

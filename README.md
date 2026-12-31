@@ -70,25 +70,25 @@ args = ["--agent", "Codex"]
 
 ## Build from source
 
-Requires an Apple Silicon Mac running macOS 27+ and Xcode 27. From the repository root (`Meet/`, `Sources/`, `Tests/`):
+Requires an Apple Silicon Mac running macOS 27+ and Xcode 27. From the repository root (`App/`, `Sources/`, `Tests/`):
 
 ```sh
 # Build the Debug app (Since Dev.app, isolated data directory)
-xcodebuild -project Meet/Meet.xcodeproj -scheme Meet -configuration Debug -skipMacroValidation build
+xcodebuild -project App/Since.xcodeproj -scheme Since -configuration Debug -skipMacroValidation build
 
 # Build the Release app (Since.app)
-xcodebuild -project Meet/Meet.xcodeproj -scheme Meet -configuration Release -skipMacroValidation build
+xcodebuild -project App/Since.xcodeproj -scheme Since -configuration Release -skipMacroValidation build
 ```
 
-You can also open `Meet/Meet.xcodeproj` in Xcode, select the **Meet** scheme, and choose your signing team under **Signing & Capabilities**. To build locally from the command line without a signing certificate, append `CODE_SIGNING_ALLOWED=NO`.
+You can also open `App/Since.xcodeproj` in Xcode, select the **Since** scheme, and choose your signing team under **Signing & Capabilities**. To build locally from the command line without a signing certificate, append `CODE_SIGNING_ALLOWED=NO`.
 
 For test commands and contribution guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md#build-and-test).
 
 ## Third-party licenses
 
-- **Swift packages and incorporated code:** GRDB.swift (MIT), SQLiteData (MIT), FluidAudio (Apache-2.0), swift-markdown-engine (Apache-2.0, vendored in `Meet/MeetKit/Vendor/swift-markdown-engine/`), Sparkle (MIT), AudioCap TCC preflight ABI (BSD-2-Clause), and their transitive SwiftPM dependencies (MIT / Apache-2.0); full notices in `Meet/MeetKit/Sources/MeetKit/Resources/Licenses/THIRD_PARTY_NOTICES.txt`.
-- **Bundled fonts, icons, and data** (full notices in `Meet/MeetKit/Sources/MeetKit/Resources/Licenses/`): Inter Variable and Geist Mono Variable (SIL OFL 1.1), Lucide icons (ISC / MIT), Simple Icons (CC0 1.0), Unicode CLDR and Emoji data (Unicode-3.0), and `free-email-domains` (MIT).
-- **On-device models** (downloaded on demand, not bundled): WeSpeaker ResNet34-LM Core ML (`wespeaker_v2.mlmodelc`, source: [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml)) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), attributed to WeSpeaker, pyannote, and Fluid Inference (Core ML conversion); see `Meet/MeetKit/Sources/MeetKit/Resources/Licenses/WeSpeaker-LICENSE.txt`.
+- **Swift packages and incorporated code:** GRDB.swift (MIT), SQLiteData (MIT), FluidAudio (Apache-2.0), swift-markdown-engine (Apache-2.0, vendored in `App/SinceKit/Vendor/swift-markdown-engine/`), Sparkle (MIT), AudioCap TCC preflight ABI (BSD-2-Clause), and their transitive SwiftPM dependencies (MIT / Apache-2.0); full notices in `App/SinceKit/Sources/SinceKit/Resources/Licenses/THIRD_PARTY_NOTICES.txt`.
+- **Bundled fonts, icons, and data** (full notices in `App/SinceKit/Sources/SinceKit/Resources/Licenses/`): Inter Variable and Geist Mono Variable (SIL OFL 1.1), Lucide icons (ISC / MIT), Simple Icons (CC0 1.0), Unicode CLDR and Emoji data (Unicode-3.0), and `free-email-domains` (MIT).
+- **On-device models** (downloaded on demand, not bundled): WeSpeaker ResNet34-LM Core ML (`wespeaker_v2.mlmodelc`, source: [FluidInference/speaker-diarization-coreml](https://huggingface.co/FluidInference/speaker-diarization-coreml)) is licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), attributed to WeSpeaker, pyannote, and Fluid Inference (Core ML conversion); see `App/SinceKit/Sources/SinceKit/Resources/Licenses/WeSpeaker-LICENSE.txt`.
 
 ## License
 

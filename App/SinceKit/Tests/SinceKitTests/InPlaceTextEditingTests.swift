@@ -427,7 +427,7 @@ import XCTest
     // MARK: Test 6 — Refused save, then fix and Return in the same field succeeds
 
     func testRefusedSaveThenFixAndReturnInSameFieldSucceeds() async throws {
-        // 1. Meeting title via MeetModel + NoteScreen
+        // 1. Meeting title via AppModel + NoteScreen
         do {
             let db = try AppDatabase(url: nil)
             let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t6-note", name: "Original", start: now, duration: 60), transcript: "Body"))

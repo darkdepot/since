@@ -11,7 +11,7 @@ Thanks for helping improve Since.
 ## Repository layout
 
 - `Sources/` and `Tests/` — audio capture, meeting storage, on-device analysis, and model download libraries (`Package.swift`).
-- `Meet/` — the macOS app (`Meet/Meet.xcodeproj`), `Meet/MeetKit/` Swift package, and the local MCP helper (`Meet/since-mcp/`).
+- `App/` — the macOS app (`App/Since.xcodeproj`), `App/SinceKit/` Swift package, and the local MCP helper (`App/since-mcp/`).
 
 ## Build and test
 
@@ -21,16 +21,16 @@ From the repository root:
 
 ```sh
 # Build the app (append CODE_SIGNING_ALLOWED=NO if building without a signing certificate)
-xcodebuild -project Meet/Meet.xcodeproj -scheme Meet -configuration Debug -skipMacroValidation build
+xcodebuild -project App/Since.xcodeproj -scheme Since -configuration Debug -skipMacroValidation build
 
 # Run engine package tests
 swift test
 
-# Run MeetKit package tests
-swift test --package-path Meet/MeetKit
+# Run SinceKit package tests
+swift test --package-path App/SinceKit
 
 # Run hosted app tests
-xcodebuild -project Meet/Meet.xcodeproj -scheme Meet -configuration Debug -skipMacroValidation test
+xcodebuild -project App/Since.xcodeproj -scheme Since -configuration Debug -skipMacroValidation test
 ```
 
 ## Submitting a change

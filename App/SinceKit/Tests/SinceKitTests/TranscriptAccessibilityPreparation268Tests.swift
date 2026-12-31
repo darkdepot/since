@@ -5,7 +5,7 @@ import SwiftUI
 @MainActor final class TranscriptAccessibilityPreparation268Tests: XCTestCase {
     private var sourceRoot: URL {
         URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-            .deletingLastPathComponent().appendingPathComponent("Sources/MeetKit")
+            .deletingLastPathComponent().appendingPathComponent("Sources/SinceKit")
     }
 
     func testSelectionWrapsAllUtterancesWhileEachRowKeepsOneAXElement() throws {
@@ -13,8 +13,8 @@ import SwiftUI
         let transcript = try XCTUnwrap(screen.components(separatedBy: "struct TranscriptScreenContent: View {").last)
         XCTAssertTrue(transcript.contains("}.textSelection(.enabled)"), "The list must enable selection for speaker, timecode and text across rows")
         let identity = try String(contentsOf: sourceRoot.appendingPathComponent("DesignSystem/IdentityRows.swift"))
-        let row = try XCTUnwrap(identity.components(separatedBy: "struct MeetTranscriptUtterance: View {").last?
-            .components(separatedBy: "struct MeetNoteHeader:").first)
+        let row = try XCTUnwrap(identity.components(separatedBy: "struct DSTranscriptUtterance: View {").last?
+            .components(separatedBy: "struct DSNoteHeader:").first)
         XCTAssertFalse(row.contains(".textSelection(.enabled)"), "Selection belongs to the whole transcript, not only its body Text")
         XCTAssertTrue(row.contains(".accessibilityElement(children: .ignore)"))
         XCTAssertTrue(row.contains(".accessibilityAction(named: \"Copy utterance\")"))
@@ -70,8 +70,8 @@ import SwiftUI
 
     func testProductionBodiesConsumePreparedLabelsWithoutParsingAXMarkdown() throws {
         let identity = try String(contentsOf: sourceRoot.appendingPathComponent("DesignSystem/IdentityRows.swift"))
-        for (start, end) in [("struct MeetTranscriptUtterance: View {", "struct MeetNoteHeader:"),
-                             ("struct MeetTranscriptText: View {", "__end_of_file__")] {
+        for (start, end) in [("struct DSTranscriptUtterance: View {", "struct DSNoteHeader:"),
+                             ("struct DSTranscriptText: View {", "__end_of_file__")] {
             let component = try XCTUnwrap(identity.components(separatedBy: start).last?.components(separatedBy: end).first)
             let body = try XCTUnwrap(component.components(separatedBy: "var body: some View {").last)
             XCTAssertTrue(body.contains(".accessibilityLabel(accessibilityText)"))
@@ -84,7 +84,7 @@ import SwiftUI
         let screen = try String(contentsOf: sourceRoot.appendingPathComponent("Screens/NoteScreen.swift"))
         let transcript = try XCTUnwrap(screen.components(separatedBy: "struct TranscriptScreenContent: View {").last)
         XCTAssertTrue(transcript.contains("accessibilityText: utterance.accessibilityText"))
-        XCTAssertFalse(try XCTUnwrap(transcript.components(separatedBy: "var body: some View {").last).contains("MeetTranscriptText(text:"))
+        XCTAssertFalse(try XCTUnwrap(transcript.components(separatedBy: "var body: some View {").last).contains("DSTranscriptText(text:"))
     }
 
     private func storedLabel(_ value: Any) -> String? {

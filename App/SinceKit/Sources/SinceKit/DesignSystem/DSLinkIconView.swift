@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-/// A link's 16pt slot. This intentionally does not use MeetIconView, which makes
+/// A link's 16pt slot. This intentionally does not use DSIconView, which makes
 /// every resource a template and would discard the original PNG brand colors.
 struct DSLinkIconView: View {
     let url: URL

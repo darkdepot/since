@@ -145,7 +145,7 @@ enum TrimTime {
         var words: [Word] = []
     }
 
-    /// `finishesLater`: the edit is saved but finishes when Meet reopens; nothing more is confirmed.
+    /// `finishesLater`: the edit is saved but finishes when Since reopens; nothing more is confirmed.
     enum Phase: Equatable { case editing, working(TrimAction), failed(TrimAction), finishesLater }
     enum Side: String { case before, after }
 

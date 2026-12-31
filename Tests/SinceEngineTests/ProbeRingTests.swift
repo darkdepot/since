@@ -439,7 +439,7 @@ func replacementDrainsRetiredPacketsAndPlacesBothMarkersOnTheMicrophoneGrid(play
 }
 #endif
 
-@Test func whisprControlsUseSeparateExplicitOutputsOnTheRecordingClock() {
+@Test func engineControlsUseSeparateExplicitOutputsOnTheRecordingClock() {
     let controls = ProbeSelfTone.controls(speaker: 17, output: 31)
     #expect(controls.map(\.second) == [15, 30])
     #expect(controls.map(\.frequency) == [1450, 2600])

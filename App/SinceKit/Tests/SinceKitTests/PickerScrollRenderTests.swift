@@ -6,7 +6,7 @@ import Darwin
 
 @MainActor final class PickerScrollRenderTests: XCTestCase {
     /// A/B the existing content shadow against the backing-shape pattern that
-    /// MeetMainPanel already uses. The grid/controller/glyph source are identical.
+    /// DSMainPanel already uses. The grid/controller/glyph source are identical.
     func testMountedCollectionScrollCPUAndPostCloseRSS() async throws {
         guard let variant = ProcessInfo.processInfo.environment["MEET_PICKER_SCROLL_RENDER"] else {
             throw XCTSkip("Opt in to the mounted scroll/render comparison")

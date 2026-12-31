@@ -164,14 +164,14 @@ import GRDB
     }
 
     func testPresetSwatchesUseContrastingLucideCheckmarkInBothThemes() throws {
-        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/MeetKit/DesignSystem")
+        let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/SinceKit/DesignSystem")
         let pickerSource = try String(contentsOf: sources.appendingPathComponent("NoteIconPicker.swift"), encoding: .utf8)
         let colorSource = try String(contentsOf: sources.appendingPathComponent("NoteIconColor.swift"), encoding: .utf8)
         for (name, source) in [("NoteIconPicker.swift", pickerSource), ("NoteIconColor.swift", colorSource)] {
             XCTAssertFalse(source.contains("systemName:"), "\(name) must not use SF Symbols for swatch checkmarks")
             XCTAssertTrue(source.contains("NoteIconColorCheckmark("), "\(name) must use the shared Lucide swatch checkmark")
         }
-        XCTAssertTrue(colorSource.contains("MeetIconView(icon: .check, size: MeetSize.iconXs)"))
+        XCTAssertTrue(colorSource.contains("DSIconView(icon: .check, size: DSSize.iconXs)"))
         XCTAssertTrue(colorSource.contains("color.checkmarkColor(dark:"))
 
         let scale = 2

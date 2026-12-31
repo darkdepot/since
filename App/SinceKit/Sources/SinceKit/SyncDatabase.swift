@@ -257,7 +257,7 @@ extension AppDatabase {
                 let mergedTargets = Set(try String.fetchAll(db, sql: "SELECT target FROM recordingEdits WHERE kind = 'merge'"))
                 let candidates = try Row.fetchAll(db, sql: """
                     SELECT id, plaudID, start FROM notes
-                    WHERE plaudID GLOB 'whispr:*'
+                    WHERE plaudID GLOB '\(RecordingNote.globPattern)'
                       AND id NOT IN (SELECT noteID FROM syncMeetings)
                       AND plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                     """)
@@ -329,7 +329,7 @@ extension AppDatabase {
             let sources = try String.fetchAll(db, sql: """
                 SELECT n.plaudID FROM notes n
                 JOIN syncMeetings s ON s.noteID = n.id
-                WHERE s.origin = 'received' AND n.plaudID GLOB 'whispr:*'
+                WHERE s.origin = 'received' AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                 """)
             return Set(sources.compactMap(RecordingNote.recordingID))
         }
@@ -369,7 +369,7 @@ extension AppDatabase {
                   AND s.deletedAt IS NULL
                   AND (s.archive = 0 OR (s.archive = 1 AND s.revision > 0 AND s.dirtyAt IS NOT NULL))
                   AND s.stage IN ('pending', 'uploading', 'quotaWait')
-                  AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB 'whispr:*') AND n.transcriptStatus = 'none'))
+                  AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB '\(RecordingNote.globPattern)') AND n.transcriptStatus = 'none'))
                   AND n.plaudID <> ''
                   AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                 ORDER BY s.archive ASC, s.sortTime DESC, s.noteID ASC
@@ -397,7 +397,7 @@ extension AppDatabase {
                       AND s.deletedAt IS NULL
                       AND s.archive = 0
                       AND s.stage IN ('pending', 'uploading', 'audioPending', 'quotaWait')
-                      AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB 'whispr:*') AND n.transcriptStatus = 'none'))
+                      AND (n.transcriptStatus = 'ready' OR (NOT (n.plaudID GLOB '\(RecordingNote.globPattern)') AND n.transcriptStatus = 'none'))
                       AND n.plaudID <> ''
                       AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                 )
@@ -430,13 +430,13 @@ extension AppDatabase {
                       AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                       AND (
                           (
-                              n.plaudID GLOB 'whispr:*'
+                              n.plaudID GLOB '\(RecordingNote.globPattern)'
                               AND n.transcriptStatus = 'ready'
                               AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
                               AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
                           )
                           OR (
-                              NOT (n.plaudID GLOB 'whispr:*')
+                              NOT (n.plaudID GLOB '\(RecordingNote.globPattern)')
                               AND n.transcriptStatus IN ('ready', 'none')
                           )
                       )
@@ -448,13 +448,13 @@ extension AppDatabase {
                       AND n.id NOT IN (SELECT noteID FROM syncMeetings)
                       AND (
                           (
-                              n.plaudID GLOB 'whispr:*'
+                              n.plaudID GLOB '\(RecordingNote.globPattern)'
                               AND n.transcriptStatus = 'ready'
                               AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
                               AND substr(n.plaudID, 8) NOT IN (SELECT target FROM recordingEdits WHERE kind = 'merge')
                           )
                           OR (
-                              NOT (n.plaudID GLOB 'whispr:*')
+                              NOT (n.plaudID GLOB '\(RecordingNote.globPattern)')
                               AND n.transcriptStatus IN ('ready', 'none')
                           )
                       )
@@ -572,7 +572,7 @@ extension AppDatabase {
                   AND s.stage = 'synced'
                   AND s.deletedAt IS NULL
                   AND n.transcriptStatus = 'ready'
-                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                   AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                   AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
                 """, arguments: [accountHash])
@@ -647,7 +647,7 @@ extension AppDatabase {
                       AND s.archive = 0
                       AND s.stage = 'audioPending'
                       AND n.transcriptStatus = 'ready'
-                      AND n.plaudID GLOB 'whispr:*'
+                      AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                       AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                       AND (s.sortTime < ? OR (s.sortTime = ? AND s.noteID > ?))
                     ORDER BY s.sortTime DESC, s.noteID ASC
@@ -662,7 +662,7 @@ extension AppDatabase {
                   AND s.archive = 0
                   AND s.stage = 'audioPending'
                   AND n.transcriptStatus = 'ready'
-                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                   AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                 ORDER BY s.sortTime DESC, s.noteID ASC
                 LIMIT ?
@@ -693,7 +693,7 @@ extension AppDatabase {
                     WHERE \(originFilter)
                       AND s.accountHash = ?
                       AND s.audioRefs <> '[]'
-                      AND n.plaudID GLOB 'whispr:*'
+                      AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                       AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                       AND (s.sortTime < ? OR (s.sortTime = ? AND s.noteID > ?))
                     ORDER BY s.sortTime DESC, s.noteID ASC
@@ -706,7 +706,7 @@ extension AppDatabase {
                 WHERE \(originFilter)
                   AND s.accountHash = ?
                   AND s.audioRefs <> '[]'
-                  AND n.plaudID GLOB 'whispr:*'
+                  AND n.plaudID GLOB '\(RecordingNote.globPattern)'
                   AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
                 ORDER BY s.sortTime DESC, s.noteID ASC
                 LIMIT ?

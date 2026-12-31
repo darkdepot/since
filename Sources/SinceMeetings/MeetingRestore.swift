@@ -48,8 +48,8 @@ extension MeetingStore {
                         db, meeting: meeting, operation: operation,
                         editedAt: editedAt, writer: writer, now: now
                     )
-                    try db.execute(sql: "UPDATE splitJournal SET state='pending-meet',people=? WHERE id=?",
-                                   arguments: [try JSONEncoder().encode([String: String]()), operation.uuidString])
+                    try db.execute(sql: "UPDATE splitJournal SET state=?,people=? WHERE id=?",
+                                   arguments: [MeetingDatabase.pendingAppSplitState, try JSONEncoder().encode([String: String]()), operation.uuidString])
                     return PendingSplit(kind: .restore, operation: operation, source: meeting, meetingID: piece,
                                         cutUS: 0, people: [:], appRejected: false)
                 }

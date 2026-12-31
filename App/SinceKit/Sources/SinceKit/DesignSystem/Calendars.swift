@@ -259,7 +259,7 @@ struct DSCalendarSettingsRow<Accessory: View>: View {
 extension DSCalendarSettingsRow where Accessory == EmptyView {
     init(calendar: SourceCalendar, enabled: Binding<Bool>) { self.init(calendar: calendar, enabled: enabled) { EmptyView() } }
 }
-/// The whole visible segment clicks; hover fills bg/hover, the chosen one bg/active (as `MeetTab`).
+/// The whole visible segment clicks; hover fills bg/hover, the chosen one bg/active (as `DSTab`).
 struct DSAppearanceControl: View {
     @Binding var selection: AppAppearance
     @State private var hovered: AppAppearance?

@@ -197,7 +197,7 @@ import PDFKit
         let patterns = [#"\bColor\s*\("#, #"\.font\s*\("#, #"Image\s*\(\s*systemName"#, #"#[0-9a-fA-F]{6}"#,
                         #"\.padding\s*\([^\)]*\b\d+(?:\.\d+)?"#, #"(?:width|height|cornerRadius|spacing|lineWidth):\s*-?\d"#]
         for path in paths {
-            let source = try String(contentsOf: root.appendingPathComponent("Sources/MeetKit/" + path))
+            let source = try String(contentsOf: root.appendingPathComponent("Sources/SinceKit/" + path))
             for pattern in patterns { XCTAssertNil(source.range(of: pattern, options: .regularExpression), "\(path): \(pattern)") }
         }
     }
@@ -268,7 +268,7 @@ import PDFKit
     }
     func testCalendarSourceAndConfigurationStayReadOnlyAndIsolated() throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let sources = root.appendingPathComponent("MeetKit/Sources")
+        let sources = root.appendingPathComponent("SinceKit/Sources")
         let files = FileManager.default.enumerator(at: sources, includingPropertiesForKeys: nil)!.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
         let imports = try files.filter { try String(contentsOf: $0).contains("import EventKit") }
         XCTAssertEqual(imports.map(\.lastPathComponent), ["EventKitCalendarSource.swift"])
@@ -276,16 +276,16 @@ import PDFKit
         let adapter = try String(contentsOf: imports[0])
         XCTAssertTrue(adapter.contains("requestFullAccessToEvents()")); XCTAssertFalse(adapter.contains("cgColor")); XCTAssertFalse(adapter.contains("store.save")); XCTAssertFalse(adapter.contains("store.remove"))
         for name in ["CalendarSource.swift", "CalendarModel.swift"] {
-            let source = try String(contentsOf: sources.appendingPathComponent("MeetKit/" + name))
-            XCTAssertFalse(source.contains("MeetDatabase")); XCTAssertFalse(source.contains("hashValue"))
+            let source = try String(contentsOf: sources.appendingPathComponent("SinceKit/" + name))
+            XCTAssertFalse(source.contains("AppDatabase")); XCTAssertFalse(source.contains("hashValue"))
         }
-        let info = try plist(root.appendingPathComponent("Meet/Info.plist"))
+        let info = try plist(root.appendingPathComponent("SinceApp/Info.plist"))
         XCTAssertFalse((info["NSCalendarsFullAccessUsageDescription"] as? String ?? "").isEmpty)
-        let entitlements = try plist(root.appendingPathComponent("Meet/Meet.entitlements"))
+        let entitlements = try plist(root.appendingPathComponent("SinceApp/Since.entitlements"))
         XCTAssertEqual(entitlements["com.apple.security.personal-information.calendars"] as? Bool, true)
         XCTAssertEqual(DSCalendarActions.settingsURL.absoluteString, "x-apple.systempreferences:com.apple.preference.security?Privacy_Calendars")
-        let view = try String(contentsOf: sources.appendingPathComponent("MeetKit/MeetView.swift"))
-        XCTAssertTrue(view.contains("MeetSettingsSection = .general"))
+        let view = try String(contentsOf: sources.appendingPathComponent("SinceKit/AppView.swift"))
+        XCTAssertTrue(view.contains("DSSettingsSection = .general"))
     }
     private func plist(_ url: URL) throws -> [String: Any] { try XCTUnwrap(PropertyListSerialization.propertyList(from: Data(contentsOf: url), format: nil) as? [String: Any]) }
     private func render<V: View>(_ view: V, _ name: String) throws -> String {

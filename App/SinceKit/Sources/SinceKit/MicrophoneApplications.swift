@@ -19,7 +19,7 @@ struct MicrophoneApplicationResolver {
     static let excludedAppsDefaultsKey = "ExcludedMicrophoneApps"
 
     static let excludedPrefixes = [
-        "io.darkdepot.meet", // Includes Meet Dev.
+        AppIdentity.releaseBundleIdentifier, // Includes Since Dev.
         "com.electron.wispr-flow",
         "com.superduper.superwhisper",
         "com.goodsnooze.MacWhisper",

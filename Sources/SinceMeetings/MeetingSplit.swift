@@ -3,7 +3,7 @@ import GRDB
 import SinceCore
 
 extension MeetingStore {
-    /// The standalone probe has no Meet transaction.
+    /// The standalone probe has no Since transaction.
     package func splitAnalysis(_ meeting: UUID, at cut: Int64, into target: UUID = UUID()) async throws
         -> (meetingID: UUID, people: [String: String]) {
         let operation = UUID()

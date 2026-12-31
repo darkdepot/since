@@ -239,7 +239,7 @@ import GRDB
             XCTAssertFalse(text.contains("@")); XCTAssertFalse(text.contains("Kate Smith"))
             let frames = try helper.measure(view)
             XCTAssertNil(frames["participants-name"])
-            // Details retains the existing MeetAvatarStack's 22 pt avatars and 6 pt overlap.
+            // Details retains the existing DSAvatarStack's 22 pt avatars and 6 pt overlap.
             XCTAssertEqual(try XCTUnwrap(frames["avatar-0"]).width, 22)
             if names.count > 1 {
                 XCTAssertEqual(try XCTUnwrap(frames["avatar-1"]).minX - XCTUnwrap(frames["avatar-0"]).minX, 16)

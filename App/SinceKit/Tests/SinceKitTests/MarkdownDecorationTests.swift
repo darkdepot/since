@@ -198,7 +198,7 @@ import CoreText
         XCTAssertEqual(DSType.caption.size, 13); XCTAssertEqual(DSType.caption.tracking, -0.04)
     }
 
-    func testGeistMonoRegistersFromMeetKitResources() throws {
+    func testGeistMonoRegistersFromSinceKitResources() throws {
         XCTAssertNotNil(DSTypography.bundle.url(forResource: "GeistMonoVariable", withExtension: "ttf"))
         XCTAssertTrue(DSTypography.monoRegistered)
         let font = DSTypography.monoFont(size: 14)
@@ -352,7 +352,7 @@ import CoreText
         XCTAssertEqual(output.string, source)
     }
 
-    func testPureGeometryUsesMeetTokensForDotRingNumbersCheckboxAndChip() throws {
+    func testPureGeometryUsesDSTokensForDotRingNumbersCheckboxAndChip() throws {
         let c = config, line = CGRect(x: 0, y: 40, width: 200, height: 24)
         let bullet = DocumentDecorationGeometry.bullet(columnX: 48, line: line, style: c.lists)
         XCTAssertEqual(bullet, CGRect(x: 53, y: 50, width: 4, height: 4))

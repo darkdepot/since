@@ -44,7 +44,7 @@ public enum OwnerNameDefault {
         return counts.max { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }?.key
     }
 
-    /// The «Me» card only when Contacts access is already granted: Meet never asks for it.
+    /// The «Me» card only when Contacts access is already granted: Since never asks for it.
     public static func contactsMeName() -> String? {
         guard CNContactStore.authorizationStatus(for: .contacts) == .authorized else { return nil }
         let keys = [CNContactFormatter.descriptorForRequiredKeys(for: .fullName)]

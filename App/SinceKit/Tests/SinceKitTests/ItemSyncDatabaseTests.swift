@@ -1022,7 +1022,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             }
         }
 
-        // Open with MeetDatabase -> runs v34-sync-items migration.
+        // Open with AppDatabase -> runs v34-sync-items migration.
         let migratedDB = try AppDatabase(url: url, syncClock: { t1 })
         XCTAssertEqual(AppDatabase.latestMigration, "v34-sync-items")
         XCTAssertTrue(try migratedDB.writer.read { try $0.tableExists("syncItems") })

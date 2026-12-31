@@ -3,8 +3,8 @@ import Darwin
 import CoreFoundation
 
 public enum AgentChannel {
-    /// 2: save_promise (Meet Promises). 3: companies and labels (Meet Companies). 4: save_promise_comment.
-    /// 5: editable promise statuses. 6: Meet Spaces (save_space, update_meeting space, save_person space).
+    /// 2: save_promise (Since Promises). 3: companies and labels (Since Companies). 4: save_promise_comment.
+    /// 5: editable promise statuses. 6: Since Spaces (save_space, update_meeting space, save_person space).
     public static let version = 6
     public static let directory = AppIdentity.dataDirectory
     public static var pingResponse: [String: Any] {
@@ -155,7 +155,7 @@ public final class AgentInstanceLock: @unchecked Sendable {
 
     /// The channel state the helper reads when agent.sock does not answer,
     /// written into agent.lock (the app holds that file for its whole life). One JSON line:
-    /// pid, executable path (a reused pid never reads as Meet) and state.
+    /// pid, executable path (a reused pid never reads as Since) and state.
     public func publish(_ state: AgentChannelState) {
         var line: [String: Any] = ["pid": Int(getpid()), "path": Self.executablePath(getpid()) ?? "", "state": state.name]
         if case .failed(let reason) = state { line["reason"] = reason }

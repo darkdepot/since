@@ -100,7 +100,7 @@ public struct AppView: View {
         route.isNote ? .note : .home
     }
     public var body: some View {
-        let _ = RenderProbe.hit("MeetView")
+        let _ = RenderProbe.hit("AppView")
         DSRoot(searchPresented: model.searchPresented, layoutKind: windowLayout) {
             Group {
                 if nativeControls {
@@ -129,7 +129,7 @@ public struct AppView: View {
                 }
             }
         }
-        // Every window over a scrim comes and goes through MeetModal.
+        // Every window over a scrim comes and goes through DSModal.
         .overlay {
             DSModal(model.settingsPresented ? nil : promises.modalPromise) { PromiseModalScreen(promises: promises, promise: $0) }
         }
@@ -193,7 +193,7 @@ public struct AppView: View {
         // People changes (any card write) reach the participant chips, not this body.
         .modifier(ParticipantScope(people: people, link: { participantLink(revision: $0) }))
         .onChange(of: model.days, initial: true) { _, _ in
-            // SwiftUI may build MeetView more than once and keep only one set of @State models:
+            // SwiftUI may build AppView more than once and keep only one set of @State models:
             // wire the kept ones, so Inbox Accept and Decline write through the database store
             // and every section records into the window's undo.
             spaces.people = people; spaces.promises = promises; promises.people = people
@@ -238,7 +238,7 @@ public struct AppView: View {
         .onChange(of: section) { _, _ in markWindowProbeRoute() }
         .onChange(of: model.searchPresented) { _, _ in markWindowProbeRoute() }
         // In the app the session owns the timers (they outlive a closed window);
-        // a MeetView without a session (previews, tests) runs them while it is shown.
+        // a AppView without a session (previews, tests) runs them while it is shown.
         .task {
             guard !model.runsInBackground else { return }
             model.configureTimeSettings(general)
@@ -399,7 +399,7 @@ public struct AppView: View {
 }
 
 /// Window overlays for Settings › Labels and Promise statuses delete confirmations;
-/// reads their pending IDs here so opening a dialog does not re-render `MeetView`.
+/// reads their pending IDs here so opening a dialog does not re-render `AppView`.
 private struct SettingsDeleteOverlays: View {
     let companies: CompaniesModel
     let promises: PromisesModel
@@ -424,7 +424,7 @@ private struct SettingsDeleteOverlays: View {
 }
 
 /// Reads `people.revision` in its own body, so a People store change re-renders this
-/// modifier and the views reading `meetParticipantLink`, not the whole window.
+/// modifier and the views reading `dsParticipantLink`, not the whole window.
 private struct ParticipantScope: ViewModifier {
     let people: PeopleModel
     let link: (Int) -> DSParticipantLink

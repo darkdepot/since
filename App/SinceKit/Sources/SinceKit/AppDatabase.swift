@@ -81,7 +81,7 @@ public struct DeletedPlaudID: Identifiable, Sendable, Equatable {
 
 /// SQLite owns serialization, atomicity and observation. No filesystem note cache.
 public final class AppDatabase: Sendable {
-    public static let defaultURL = AppIdentity.dataDirectory.appendingPathComponent("meet.sqlite")
+    public static let defaultURL = AppIdentity.dataDirectory.appendingPathComponent(AppIdentity.databaseFileName)
     private static let logger = Logger(subsystem: "MeetKit", category: "Database")
     public let wasCreated: Bool
     let writer: any DatabaseWriter
@@ -160,7 +160,7 @@ public final class AppDatabase: Sendable {
         try pool.read(Self.checkMigrations)
         writer = pool
     }
-    /// The helper keeps one pool per process: every call re-checks that Meet has
+    /// The helper keeps one pool per process: every call re-checks that Since has
     /// not migrated the database past this helper (one small query).
     func checkMigrations() throws { try writer.read(Self.checkMigrations) }
     private static func checkMigrations(_ db: Database) throws {
@@ -576,7 +576,8 @@ public final class AppDatabase: Sendable {
         }
     }
 
-    public static let plaudNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")!, name: "app.meetnotes")
+    static let noteNamespaceName = "app.meetnotes"
+    public static let plaudNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")!, name: noteNamespaceName)
     public static func noteID(for plaudID: String) -> UUID { uuidV5(namespace: plaudNamespace, name: plaudID) }
     static func uuidV5(namespace: UUID, name: String) -> UUID {
         var uuid = namespace.uuid
@@ -672,9 +673,10 @@ public final class AppDatabase: Sendable {
     /// PLAUD account change. Local recordings, including starts in flight,
     /// belong to this Mac and retain their calendar cards and editor contents.
     @MainActor public func deleteLocalData() async throws {
+        let localGlob = RecordingNote.globPattern
         let hasLocalCards = try await writer.read { db in
             try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(SELECT 1 FROM recordingIntents) OR EXISTS(SELECT 1 FROM notes WHERE plaudID GLOB 'whispr:*')
+                SELECT EXISTS(SELECT 1 FROM recordingIntents) OR EXISTS(SELECT 1 FROM notes WHERE plaudID GLOB '\(localGlob)')
                 """) == true
         }
         try await notesModel.deleting(closesEditor: !hasLocalCards) {
@@ -688,6 +690,7 @@ public final class AppDatabase: Sendable {
     /// A full reset is distinct from changing the PLAUD account. Keep the deletion
     /// markers even if the process stops before the first engine call.
     @MainActor func commitMeetingReset(recordings: Set<UUID>) async throws {
+        let localGlob = RecordingNote.globPattern
         try await notesModel.deleting(closesEditor: true) {
             try await self.notesModel.changeCards { db, texts in
                 let resetDate = Date()
@@ -698,13 +701,13 @@ public final class AppDatabase: Sendable {
                 }
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO deletedPlaudIDs (id, plaudID, deletedAt)
-                    SELECT id, plaudID, ? FROM notes WHERE plaudID GLOB 'whispr:*'
+                    SELECT id, plaudID, ? FROM notes WHERE plaudID GLOB '\(localGlob)'
                     """, arguments: [date])
                 try db.execute(sql: """
                     INSERT OR IGNORE INTO syncResetTombstones (plaudID)
-                    SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB 'whispr:*'
+                    SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB '\(localGlob)'
                     """)
-                for source in try String.fetchAll(db, sql: "SELECT plaudID FROM notes WHERE plaudID GLOB 'whispr:*'") {
+                for source in try String.fetchAll(db, sql: "SELECT plaudID FROM notes WHERE plaudID GLOB '\(localGlob)'") {
                     if let id = RecordingNote.recordingID(source) { try Self.eraseRecordingHistory(id.uuidString, at: resetDate, in: db) }
                 }
                 try texts.eraseAll()
@@ -716,7 +719,7 @@ public final class AppDatabase: Sendable {
                     DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*';
                     DELETE FROM notes;
                     DELETE FROM meetings;
-                    DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB 'whispr:*';
+                    DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';
                     """)
                 try Self.rebuildSearchIndex(in: db)
             }

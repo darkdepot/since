@@ -81,7 +81,7 @@ import XCTest
         XCTAssertFalse(unavailableText.contains(dbOnlyText), "Unreadable folder must not fall back to database size: \(unavailableText)")
     }
 
-    func testContinuationGapLabelFormatsLongGapsWithMeetDurationAndClampsSubMinute() {
+    func testContinuationGapLabelFormatsLongGapsWithDurationFormatAndClampsSubMinute() {
         func label(seconds: Int64) -> String {
             RecordingContinuation(id: UUID(), original: UUID(), offsetUS: 0, gapUS: seconds * 1_000_000).label
         }

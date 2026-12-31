@@ -9,7 +9,7 @@ private struct SearchPresentedKey: EnvironmentKey { static let defaultValue = fa
 private struct SurfaceKey: EnvironmentKey { static let defaultValue: DSColor = .bgMain }
 private struct ModalPresentedKey: EnvironmentKey { static let defaultValue = true }
 extension EnvironmentValues {
-    /// False inside a window that is leaving (`MeetModal`): it keeps no keys, shortcuts or focus.
+    /// False inside a window that is leaving (`DSModal`): it keeps no keys, shortcuts or focus.
     var dsModalPresented: Bool { get { self[ModalPresentedKey.self] } set { self[ModalPresentedKey.self] = newValue } }
     var dsSearchPresented: Bool { get { self[SearchPresentedKey.self] } set { self[SearchPresentedKey.self] = newValue } }
     var dsNativeControls: Bool { get { self[NativeControlsKey.self] } set { self[NativeControlsKey.self] = newValue } }
@@ -20,7 +20,7 @@ extension EnvironmentValues {
 }
 struct DSHover: ViewModifier {
     @Binding var hovering: Bool
-    /// Hover-in is instant so a pointer sweep never lags; hover-out fades (MeetMotion.hoverOut).
+    /// Hover-in is instant so a pointer sweep never lags; hover-out fades (DSMotion.hoverOut).
     /// A colour fade is not motion, so Reduce Motion keeps it.
     func body(content: Content) -> some View {
         content.onHover { inside in
@@ -55,7 +55,7 @@ extension View {
 }
 
 /// A one-shot arrival for content that appears on its own (an error after a failed save):
-/// fades in and settles 4 pt into place (MeetMotion.arrive). Give the content a new `id`
+/// fades in and settles 4 pt into place (DSMotion.arrive). Give the content a new `id`
 /// to replay it for a new message. Reduce Motion keeps the fade.
 struct DSArrive: ViewModifier {
     @State private var shown = false
@@ -75,11 +75,11 @@ extension View {
 }
 
 /// Shared presentation for windows over a scrim (dialogs, sheets, the promise window) that come and
-/// goes. The window and its scrim fade in together (MeetMotion.arrive) and leave faster
-/// (MeetMotion.fast); opacity only, so Reduce Motion keeps it. A window open on the first show
+/// goes. The window and its scrim fade in together (DSMotion.arrive) and leave faster
+/// (DSMotion.fast); opacity only, so Reduce Motion keeps it. A window open on the first show
 /// stands at once, and a new item in an open window does not fade it. A leaving window keeps
 /// its last item on screen but takes no clicks, keys, shortcuts, focus or VoiceOver, and its
-/// `MeetDialogHost` leaves `MeetOpenDialogs` at once; opening it again brings it back.
+/// `DSDialogHost` leaves `DSOpenDialogs` at once; opening it again brings it back.
 struct DSModal<Item, Content: View>: View {
     private let item: Item?
     private let content: (Item) -> Content
@@ -122,7 +122,7 @@ struct DSModal<Item, Content: View>: View {
 /// The scrim under every modal, covering the whole window. A click on it, the top bar
 /// included, does `action`. A button, not a tap: over the titlebar band (the top safe area)
 /// SwiftUI gives clicks only to controls, so a tap let the page's top bar answer under the window.
-/// Dismiss only on a stationary click. When Meet or the pointer moved between press and release (Meet dragged
+/// Dismiss only on a stationary click. When Since or the pointer moved between press and release (Since dragged
 /// by its top), nothing happens.
 struct DSScrim: View {
     let action: () -> Void
@@ -135,7 +135,7 @@ struct DSScrim: View {
     /// No pressed look: the scrim stays as it is until the window leaves.
     private struct Style: ButtonStyle { func makeBody(configuration: Configuration) -> some View { configuration.label } }
 
-    /// The last press and release: where Meet stood and where the pointer was in it.
+    /// The last press and release: where Since stood and where the pointer was in it.
     @MainActor private final class Press {
         private var monitor: Any?
         private weak var window: NSWindow?
@@ -159,7 +159,7 @@ struct DSScrim: View {
             if let monitor { NSEvent.removeMonitor(monitor) }
             monitor = nil
         }
-        /// Meet still where it stood at the press, and the release on the press point.
+        /// Since still where it stood at the press, and the release on the press point.
         func stayed() -> Bool {
             defer { origin = nil; down = nil; up = nil }
             if let origin, let window, window.frame.origin != origin { return false }
@@ -172,9 +172,9 @@ struct DSScrim: View {
 }
 
 extension View {
-    /// A window's keyboard shortcut; a leaving window (`MeetModal`) drops it, so the key reaches the page.
+    /// A window's keyboard shortcut; a leaving window (`DSModal`) drops it, so the key reaches the page.
     func dsModalShortcut(_ shortcut: KeyboardShortcut?) -> some View { modifier(DSModalKeys(shortcut: shortcut)) }
-    /// A window's Esc; a leaving window (`MeetModal`) drops it.
+    /// A window's Esc; a leaving window (`DSModal`) drops it.
     func dsModalExit(_ action: @escaping () -> Void) -> some View { modifier(DSModalKeys(exit: action)) }
 }
 private struct DSModalKeys: ViewModifier {
@@ -190,8 +190,8 @@ private struct DSModalKeys: ViewModifier {
     }
 }
 
-/// Captures the exact window click point that opened a `MeetEditTrigger`, so
-/// `MeetInPlaceTextView` places the caret where the click landed even if the pointer
+/// Captures the exact window click point that opened a `DSEditTrigger`, so
+/// `DSInPlaceTextView` places the caret where the click landed even if the pointer
 /// moves before focus arrives, while keyboard/menu/VoiceOver starts place it at the end.
 @MainActor enum DSEditClickPoint {
     private struct Entry {
@@ -305,7 +305,7 @@ extension View {
 }
 
 /// The app sidebar's slide. One clock moves the AppKit column (`onFrame`) and everything
-/// SwiftUI places beside it (`meetSidebarPadding`, `meetSidebarOffset`) on MeetMotion's sidebar
+/// SwiftUI places beside it (`dsSidebarPadding`, `dsSidebarOffset`) on DSMotion's sidebar
 /// duration and curve, so they start, turn back and stop together. No SwiftUI transaction carries
 /// it: the split columns are separate hosting controllers, and nothing else on a page animates
 /// with it. A move that is not animated (navigation, Reduce Motion) lands at once.

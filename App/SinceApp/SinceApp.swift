@@ -44,7 +44,7 @@ struct MainApp: App {
     var body: some Scene {
         Window("Since", id: "main") {
             Group {
-                if ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1" {
+                if ProcessInfo.processInfo.environment[AppIdentity.unitTestingEnvironmentKey] == "1" {
                     EmptyView()
                 } else {
                     #if DEBUG
@@ -108,7 +108,7 @@ struct MainApp: App {
 /// App-owned state for the whole process: it survives a closed Window. Order matters:
 /// the instance lock, then agent.sock (answering since_starting at once), then the
 /// database, then serving agents and the background timers. Lock acquisition precedes
-/// every working database opener, including the retry path in MeetModel.
+/// every working database opener, including the retry path in AppModel.
 @MainActor private final class AppSession {
     #if DEBUG
     static var pendingQAConfiguration: QAVerificationConfiguration?
@@ -123,7 +123,7 @@ struct MainApp: App {
     let showsMenuBarExtra: Bool
     /// The owner's profile with its run-time name sources (Contacts only when already allowed).
     let profile: OwnerProfileModel
-    /// nil only in unit tests or when another Meet holds the lock.
+    /// nil only in unit tests or when another Since holds the lock.
     private(set) var agent: AgentConnection?
     private var lease: AgentInstanceLock?
     private init() {
@@ -160,7 +160,7 @@ struct MainApp: App {
         defaults = .standard
         profile = OwnerProfileModel.app()
         calendars = CalendarModel.live()
-        let isUnitTesting = ProcessInfo.processInfo.environment["MEET_UNIT_TESTING"] == "1"
+        let isUnitTesting = ProcessInfo.processInfo.environment[AppIdentity.unitTestingEnvironmentKey] == "1"
         #if DEBUG
         let cloudSyncConfiguration: CloudSyncConfiguration? = nil
         #else

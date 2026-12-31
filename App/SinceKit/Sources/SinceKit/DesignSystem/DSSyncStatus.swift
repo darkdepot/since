@@ -5,7 +5,7 @@ import SwiftUI
 // sidebar shows one muted row only while something is broken. Both survive a relaunch
 // (the calendar and Plaud failures are stored; the channel is checked at every start).
 
-/// The background sources the app keeps running while Meet runs, window or not.
+/// The background sources the app keeps running while Since runs, window or not.
 @MainActor struct DSSyncSources {
     let model: AppModel
     let calendars: CalendarModel
@@ -105,7 +105,7 @@ private struct DSSyncAgentRow: View {
 }
 
 /// One source: a status dot with its name, a quiet detail, or the shared inline error
-/// with Try again (`MeetInlineError`).
+/// with Try again (`DSInlineError`).
 private struct DSSyncSourceRow: View {
     let title: String
     let status: DSConnectionStatus

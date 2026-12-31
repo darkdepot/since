@@ -271,7 +271,7 @@ struct DSCopyButton: View {
 /// The round icon button of the whole window: 24 in rows and card headers, 32 in bars, 28 for Send.
 /// The size is both the hover circle and the click area; `slot` keeps an older 20 or 22 pt place,
 /// so neighbours do not move. On a highlighted row (`.raised`) or the gray promise group header
-/// (`.header`) the fill steps up: bg/hover on bg/hover is invisible (so does glass/sheet, as `MeetButton`).
+/// (`.header`) the fill steps up: bg/hover on bg/hover is invisible (so does glass/sheet, as `DSButton`).
 struct DSIconButton<Glyph: View>: View {
     enum Backdrop { case plain, raised, header }
     let label: String

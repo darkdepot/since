@@ -283,7 +283,7 @@ import SinceModels
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
-    func testSettingsPagesShareWidthHeaderAndGroupAlignmentInMeetPage() throws {
+    func testSettingsPagesShareWidthHeaderAndGroupAlignmentInDSPage() throws {
         let suite = "test-settings-layout-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

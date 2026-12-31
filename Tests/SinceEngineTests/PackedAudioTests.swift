@@ -715,7 +715,7 @@ private func samplesMatchWithinOneLSB(_ actual: [Int16], _ expected: ArraySlice<
     let remoteM4A = try #require(packed[.remote]?.audio.file)
     let micM4A = try #require(packed[.mic]?.audio.file)
 
-    // 1. Split + reject (meetCommitted: false) rolls back cleanly and restores packedAudio + m4a files.
+    // 1. Split + reject (appCommitted: false) rolls back cleanly and restores packedAudio + m4a files.
     let splitRejectOp = UUID()
     _ = try await store.splitRecording(recording.id, at: 3 * secUS, into: UUID(), operation: splitRejectOp)
     #expect(try await store.packedAudio(for: recording.id, channel: .remote) == nil)

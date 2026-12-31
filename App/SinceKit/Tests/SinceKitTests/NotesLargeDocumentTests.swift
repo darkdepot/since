@@ -6,10 +6,10 @@ import AppKit
 
 /// A 1 MB note must open in the Notes tab without blocking the main thread
 /// for seconds, and switching tabs must not rebuild the editor. Times the real
-/// NotesEditor (TextKit 2 engine, Meet theme, fitsContent in a page ScrollView)
+/// NotesEditor (TextKit 2 engine, Since theme, fitsContent in a page ScrollView)
 /// from mount to the end of the first layout and display pass.
 ///
-/// Run: swift test --package-path MeetKit --filter NotesLargeDocumentTests
+/// Run: swift test --package-path SinceKit --filter NotesLargeDocumentTests
 /// Prints open and tab-switch timings for diagnostics.
 @MainActor final class NotesLargeDocumentTests: XCTestCase {
     private var databases: [AppDatabase] = []

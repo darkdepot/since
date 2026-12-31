@@ -4,7 +4,7 @@ import Combine
 import GRDB
 @testable import SinceKit
 
-/// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path MeetKit --filter DatabaseWriteCostTests
+/// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path SinceKit --filter DatabaseWriteCostTests
 /// Uses temporary files and fake sources, never the owner's database or network.
 /// Thresholds are judged on a Release or Meet Dev build outside the test sandbox.
 @MainActor final class DatabaseWriteCostTests: XCTestCase {

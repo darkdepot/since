@@ -12,7 +12,7 @@ final class DatabaseStorageSourceTests: XCTestCase {
             ("Note", "Metadata"), ("Storage", "Availability"), ("NoteFile", "Issue"), ("NoteFile", "Listing"), ("NoteStorage", "Error"),
             ("Meet", "Reveal"), ("MeetFilesAnd", "FoldersButton"), ("prepare", "Access"), ("NSFileProvider", "DomainUsageDescription"),
             ("iCloud Drive", " › Meet"), ("Downloading", " transcript")]
-        var files = [repository.appendingPathComponent("Meet/Info.plist")]
+        var files = [repository.appendingPathComponent("SinceApp/Info.plist")]
         for root in roots {
             let enumerator = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
             files += enumerator.compactMap { $0 as? URL }.filter { $0.pathExtension == "swift" }
@@ -25,7 +25,7 @@ final class DatabaseStorageSourceTests: XCTestCase {
                 XCTAssertNil(source.range(of: pattern, options: .regularExpression), "\(file.lastPathComponent): \(token)")
             }
         }
-        let storage = try String(contentsOf: package.appendingPathComponent("Sources/MeetKit/Screens/StorageScreen.swift"))
+        let storage = try String(contentsOf: package.appendingPathComponent("Sources/SinceKit/Screens/StorageScreen.swift"))
         XCTAssertFalse(storage.contains("Notes are stored in Meet on this Mac."))
         XCTAssertTrue(storage.contains("model.noteCount"))
         // The database file's size and location, revealed in Finder (not the old iCloud folders).

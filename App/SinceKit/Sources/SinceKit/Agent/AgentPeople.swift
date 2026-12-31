@@ -11,7 +11,7 @@ struct PersonSave {
     var photo: String?
 
     init(_ args: [String: Any]) throws {
-        // Agents with instructions from before Meet Companies still send `type`.
+        // Agents with instructions from before Since Companies still send `type`.
         if args["type"] != nil {
             throw PersonError.invalid("There is no type field: a person's type is now a label. Pass label: a label name from list_labels (by default Team, Client, Partner, Personal), or an empty string to clear it.")
         }

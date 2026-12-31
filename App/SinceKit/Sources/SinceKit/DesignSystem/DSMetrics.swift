@@ -34,7 +34,7 @@ enum DSMotion {
     static let spin = 0.8
     /// Linear project details panel: ~0.25 s, most travel in the first 60 ms.
     static let panel = Animation.timingCurve(0.16, 1, 0.3, 1, duration: 0.25)
-    /// The app sidebar and everything beside it (`MeetSidebarMotion`): slow, fast, slow
+    /// The app sidebar and everything beside it (`DSSidebarMotion`): slow, fast, slow
     /// over the same 0.25 s, so the first frame moves a few points, not a third of the way.
     static let sidebarCurve = UnitCurve.bezier(startControlPoint: UnitPoint(x: 0.42, y: 0), endControlPoint: UnitPoint(x: 0.58, y: 1))
     static let sidebarDuration = 0.25

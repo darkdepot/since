@@ -88,7 +88,7 @@ extension AppDatabase {
         }
     }
 
-    /// Undo split locks both existing cards; the second one disappears when Meet commits.
+    /// Undo split locks both existing cards; the second one disappears when Since commits.
     @MainActor func markRecordingMerge(_ op: UUID, first: UUID, second: UUID, startUS: Int64) async throws {
         try await notesModel.changeCards { db, _ in
             guard try Int.fetchOne(db, sql: "SELECT 1 FROM recordingEditLocks") == nil
@@ -175,7 +175,7 @@ extension AppDatabase {
         }
     }
 
-    /// Reuse the same projection as reconciliation, including Meet's current speaker names.
+    /// Reuse the same projection as reconciliation, including Since's current speaker names.
     @MainActor func applyRecordingEdit(_ edit: PendingSplit, in store: MeetingStore,
                                        calendar: (@MainActor (Date) async -> SplitCalendarContext)? = nil,
                                        showVoiceNames: Bool = false,
@@ -201,7 +201,7 @@ extension AppDatabase {
         let pieces = try await store.cutPieces(second ?? source, now: .distantPast)
         try await migratePromiseQuoteSources(using: store, recordingID: source, original: true)
         if let merged {
-            // The engine keeps the second part's rows readable until Meet decides.
+            // The engine keeps the second part's rows readable until Since decides.
             try await migratePromiseQuoteSources(using: store, recordingID: merged, original: false)
         }
         let quotePlan = try await prepareQuoteEditPlan(for: edit, pieces: pieces, in: store)

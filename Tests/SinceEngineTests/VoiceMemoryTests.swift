@@ -621,7 +621,7 @@ private func recordVoiceMeeting(
     try await queue.syncVoiceFingerprints()
     #expect(try await store.storedVoiceFingerprints().count == 1)
 
-    // Mark the meeting synthetic and run the pass with that meeting in `excluding` (as Meet does on launch).
+    // Mark the meeting synthetic and run the pass with that meeting in `excluding` (as Since does on launch).
     try await store.disk.db.write { db in
         try db.execute(sql: "INSERT INTO syntheticVoiceMeetings VALUES (?)", arguments: [key.meetingID.uuidString])
     }

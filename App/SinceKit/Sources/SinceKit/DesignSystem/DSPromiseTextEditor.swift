@@ -29,7 +29,7 @@ struct InPlaceEditSession<Field: Hashable> {
 /// ⌘Return saves. Both: Tab / Shift-Tab and leaving the field save, Esc cancels.
 struct DSInPlaceTextEditor: View {
     enum LimitMode: Equatable {
-        /// Cuts typed or pasted text to `limit` characters and shows `MeetLimitCaption` from 90%.
+        /// Cuts typed or pasted text to `limit` characters and shows `DSLimitCaption` from 90%.
         case truncate
         /// Rejects any edit whose text exceeds `limit` characters, keeping the previous text
         /// and showing the limit caption at `limit` or after a rejected edit.
@@ -395,7 +395,7 @@ struct DSInPlaceTextView: NSViewRepresentable {
             paragraph.lineSpacing = Self.extraLeading(style)
             return [.font: font, .kern: style.tracking, .paragraphStyle: paragraph, .foregroundColor: resolvedNSColor]
         }
-        /// The leading `meetDocumentText` adds: the same lines as the resting `Text`.
+        /// The leading `dsDocumentText` adds: the same lines as the resting `Text`.
         static func extraLeading(_ style: DSDocumentType) -> CGFloat {
             let font = DSTypography.font(size: style.size, weight: style.weight) as NSFont
             return max(0, style.lineHeight - NSLayoutManager().defaultLineHeight(for: font))

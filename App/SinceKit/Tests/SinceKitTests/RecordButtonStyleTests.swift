@@ -143,19 +143,19 @@ import AppKit
 
             // Focus ring draws outside the capsule bounds only when focused.
             XCTAssertEqual(opaquePixelsOutside(normal, pad: pad), 0, "Normal button must not draw focus ring dark=\(dark)")
-            XCTAssertGreaterThan(opaquePixelsOutside(focus, pad: pad), 20, "Focused button must draw MeetFocusRing outside bounds dark=\(dark)")
+            XCTAssertGreaterThan(opaquePixelsOutside(focus, pad: pad), 20, "Focused button must draw DSFocusRing outside bounds dark=\(dark)")
         }
     }
 
-    func testRecordButtonUsesMeetButtonStyleWithoutForcedDarkSchemeOrCustomStateLogic() throws {
+    func testRecordButtonUsesDSButtonStyleWithoutForcedDarkSchemeOrCustomStateLogic() throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let controls = try String(contentsOf: root.appendingPathComponent("Sources/MeetKit/Screens/RecordingControls.swift"), encoding: .utf8)
+        let controls = try String(contentsOf: root.appendingPathComponent("Sources/SinceKit/Screens/RecordingControls.swift"), encoding: .utf8)
         let section = try XCTUnwrap(controls.components(separatedBy: "struct RecordButton: View {").dropFirst().first?
             .components(separatedBy: "struct RecordingControls: View {").first)
-        XCTAssertTrue(section.contains("MeetButtonStyle(variant: .record, size: .sm, focused: focused, horizontalPadding: MeetSpace.s150)"))
+        XCTAssertTrue(section.contains("DSButtonStyle(variant: .record, size: .sm, focused: focused, horizontalPadding: DSSpace.s150)"))
         XCTAssertTrue(section.contains(".focused($focused).focusEffectDisabled()"))
-        XCTAssertTrue(section.contains(".meetShellMeasurement(\"meeting-record\")"))
+        XCTAssertTrue(section.contains(".dsShellMeasurement(\"meeting-record\")"))
         XCTAssertFalse(section.contains(".environment(\\.colorScheme, .dark)"))
         XCTAssertFalse(section.contains(".onHover"))
         XCTAssertFalse(section.contains(".scaleEffect"))
@@ -177,7 +177,7 @@ import AppKit
         XCTAssertEqual(measured.height, DSSize.controlSm, accuracy: 0.5)
     }
 
-    func testOtherMeetButtonVariantsKeepExistingNormalHoverPressedDisabledColors() {
+    func testOtherDSButtonVariantsKeepExistingNormalHoverPressedDisabledColors() {
         let primary = DSButtonStyle(variant: .primary, size: .md)
         XCTAssertEqual(primary.colors(.normal).bg, .buttonPrimaryBg)
         XCTAssertEqual(primary.colors(.normal).fg, .buttonPrimaryFg)

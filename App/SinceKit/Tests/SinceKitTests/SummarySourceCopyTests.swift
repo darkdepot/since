@@ -97,7 +97,7 @@ import AppKit
             XCTAssertEqual(resource["WebResourceData"] as? Data, Data(expectedHTML.utf8))
             for type in [NSPasteboard.PasteboardType.string, .html, MarkdownPasteboardWriter.markdownType] {
                 let string = String(decoding: try XCTUnwrap(actual[type]), as: UTF8.self)
-                XCTAssertFalse(string.contains("%%meet-summary-"))
+                XCTAssertFalse(string.contains("%%since-summary-"))
                 XCTAssertFalse(string.contains("\u{FFFC}"))
                 XCTAssertFalse(string.contains(Data("https://example.com/a.png".utf8).base64EncodedString()))
             }

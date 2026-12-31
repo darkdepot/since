@@ -6,7 +6,7 @@ import GRDB
 @testable import SinceKit
 
 /// Agent replacements in the real Notes engine NSTextView, in a
-/// window with the Meet theme, next to the owner's native input and undo.
+/// window with the Since theme, next to the owner's native input and undo.
 @MainActor final class NotesProgrammaticEditTests: XCTestCase {
     private final class KeyWindow: NSWindow { override var isKeyWindow: Bool { true } }
     private let action = "Agent edit"

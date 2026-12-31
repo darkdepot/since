@@ -13,7 +13,7 @@ import GRDB
         return note.id
     }
 
-    func testDeletingLastMeetRecordingWithBlankNotesLeavesOnlyPlaudInFeedAndAgentLookup() async throws {
+    func testDeletingLastLocalRecordingWithBlankNotesLeavesOnlyPlaudInFeedAndAgentLookup() async throws {
         let db = try AppDatabase(url: nil)
         let event = meetingEvent("Review meeting", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)
@@ -42,7 +42,7 @@ import GRDB
         }
     }
 
-    func testBlankCalendarNotesKeepMeetAndPlaudSeparateAndAmbiguous() async throws {
+    func testBlankCalendarNotesKeepLocalAndPlaudSeparateAndAmbiguous() async throws {
         let db = try AppDatabase(url: nil)
         let event = meetingEvent("Planning", now.addingTimeInterval(-7200))
         let plaud = try await linkPlaud(in: db, to: event)

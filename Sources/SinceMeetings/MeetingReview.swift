@@ -16,7 +16,7 @@ public enum MeetingPerson: Sendable {
 public struct MeetingReview: Sendable {
     public let meeting: Meeting
     public let groupNames: [Int: Participant]
-    /// Voice-matched Meet person external IDs (`voiceNames`), kept separate from owner signatures (`groupNames`).
+    /// Voice-matched Since person external IDs (`voiceNames`), kept separate from owner signatures (`groupNames`).
     public let voiceNames: [Int: String]
     public let authors: [String: Participant]
     public let finished: Bool
@@ -39,7 +39,7 @@ public struct MeetingReview: Sendable {
         return nil
     }
 
-    /// Voice-matched Meet person ID when the turn has no owner signature (neither line nor group).
+    /// Voice-matched Since person ID when the turn has no owner signature (neither line nor group).
     public func voiceName(for turn: Turn) -> String? {
         guard participant(for: turn) == nil, case .remote(let voice) = turn.speaker else { return nil }
         return voiceNames[voice]

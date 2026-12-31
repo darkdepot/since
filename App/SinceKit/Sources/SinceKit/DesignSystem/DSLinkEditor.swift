@@ -197,7 +197,7 @@ struct DSLinkEditor: View {
     }
 }
 
-/// Shared Return/Enter submit helper for link popovers (`MeetLinkEditor` and `MeetResourceEditor`).
+/// Shared Return/Enter submit helper for link popovers (`DSLinkEditor` and `DSResourceEditor`).
 /// Ignores Return during active IME composition and deduplicates field/default-button dispatch for one event.
 @MainActor final class LinkPopoverSubmitter {
     fileprivate var suppressNextSubmit = false

@@ -46,7 +46,7 @@ public struct QAVerificationConfiguration: Equatable, Sendable {
     public let directory: URL
     public let referenceNow: Date
 
-    public var databaseURL: URL { directory.appendingPathComponent("meet.sqlite") }
+    public var databaseURL: URL { directory.appendingPathComponent(AppIdentity.databaseFileName) }
     public var preferencesURL: URL { directory.appendingPathComponent("preferences.plist") }
     public var readinessURL: URL { directory.appendingPathComponent(Self.readinessFilename) }
     public var faviconsDirectory: URL { directory.appendingPathComponent("favicons", isDirectory: true) }
@@ -316,7 +316,7 @@ private struct QADisabledFaviconTransport: FaviconTransport {
 
 // MARK: - Deterministic Synthetic Fixtures
 
-/// Deterministic fictional dataset built through ordinary `MeetDatabase` APIs.
+/// Deterministic fictional dataset built through ordinary `AppDatabase` APIs.
 public enum QAVerificationFixtures {
     public static let ownerName = "Nora Lin"
     public static let ownerEmail = "nora@northstar-labs.example"
@@ -670,9 +670,9 @@ public struct QAReadinessRecord: Codable, Equatable, Sendable {
         self.configuration = configuration
 
         let defaults = QAIsolatedUserDefaults(fileURL: configuration.preferencesURL)
-        defaults.set("UTC", forKey: "meetTimeZone")
-        defaults.set(TimeFormat.twentyFourHour.rawValue, forKey: "meetTimeFormat")
-        defaults.set(AppAppearance.light.rawValue, forKey: "meetAppearance")
+        defaults.set("UTC", forKey: GeneralSettingsModel.timeZoneKey)
+        defaults.set(TimeFormat.twentyFourHour.rawValue, forKey: GeneralSettingsModel.timeFormatKey)
+        defaults.set(AppAppearance.light.rawValue, forKey: GeneralSettingsModel.appearanceKey)
         self.defaults = defaults
 
         let lease = try AgentInstanceLock(directory: configuration.directory)

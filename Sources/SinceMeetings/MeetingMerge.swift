@@ -5,7 +5,7 @@ import SinceCore
 extension MeetingStore {
     /// Undoes a split: appends `second` after the end of `first` with the restore operation,
     /// treating the whole second meeting as one returned piece. `people` is the split's map from
-    /// first's person IDs to second's. The caller excludes both IDs until it resolves the Meet transaction.
+    /// first's person IDs to second's. The caller excludes both IDs until it resolves the Since transaction.
     public func mergeRecording(_ first: UUID, _ second: UUID, people: [String: String], operation: UUID,
                                now: Date = Date(), editedAt: Int64? = nil, writer: String? = nil) async throws -> PendingSplit {
         await closePlayback(for: first)
@@ -69,9 +69,9 @@ extension MeetingStore {
                     try MeetingDatabase.moveMergedPieces(db, merge)
                     let runs = Dictionary(uniqueKeysWithValues: merge.runs.map { ($0.second, $0.first) })
                     // A merge has no unreadable files; that column keeps the piece pins a rejection removes.
-                    try db.execute(sql: "UPDATE splitJournal SET people=?,runMap=?,unreadable=?,state='pending-meet' WHERE id=?",
+                    try db.execute(sql: "UPDATE splitJournal SET people=?,runMap=?,unreadable=?,state=? WHERE id=?",
                                    arguments: [try JSONEncoder().encode(merge.people), try JSONEncoder().encode(runs),
-                                               try JSONEncoder().encode(pins), operation.uuidString])
+                                               try JSONEncoder().encode(pins), MeetingDatabase.pendingAppSplitState, operation.uuidString])
                     return PendingSplit(kind: .merge, operation: operation, source: first, meetingID: second,
                                         cutUS: merge.firstDuration, people: merge.people, appRejected: false)
                 }
@@ -341,7 +341,7 @@ extension MeetingDatabase {
             if let from = merge.runs.first(where: { $0.first == run })?.second {
                 piecePins += try pinPieceWords(db, merge, run: from, conflict)
             }
-            // Check every word's shown author against the part it came from before Meet sees anything.
+            // Check every word's shown author against the part it came from before Since sees anything.
             func shown(_ author: TranscriptLines.Author, _ groups: [Int: String]) -> String {
                 switch author {
                 case .person(let id): "person:" + id
@@ -439,7 +439,7 @@ extension MeetingDatabase {
         }
     }
 
-    /// Meet rejected the merge. Return second's pieces and people before restoring first's rows.
+    /// Since rejected the merge. Return second's pieces and people before restoring first's rows.
     static func undoMerge(_ db: Database, _ row: Row) throws {
         let a: String = row["source"], b: String = row["target"]
         let people = try JSONDecoder().decode([String: String].self, from: row["people"])
@@ -468,7 +468,7 @@ extension MeetingDatabase {
         try erasePieceRows(db, b)
     }
 
-    /// After Meet commits: move second's piece folders, install the joined audio, then drop second.
+    /// After Since commits: move second's piece folders, install the joined audio, then drop second.
     /// Every step can repeat after a crash. The rows go with the journal in the caller's transaction.
     func cleanMerge(_ db: Database, _ row: Row, _ source: UUID, _ target: UUID, done: Bool) throws {
         guard let operation = UUID(uuidString: row["id"]) else { throw MeetingAudioError.unavailable }

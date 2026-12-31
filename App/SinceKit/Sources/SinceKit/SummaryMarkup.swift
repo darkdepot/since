@@ -3,10 +3,10 @@ import Foundation
 /// Private display syntax is never persisted or copied. Source collisions are
 /// escaped before generated markup is inserted, including inside footnote text.
 enum SummaryMarkup {
-    static let refOpen = "%%meet-summary-ref:"
-    static let refClose = ":meet-summary%%"
-    static let notesFence = "%%meet-summary-notes%%"
-    static let imageFence = "%%meet-summary-image%%"
+    static let refOpen = "%%since-summary-ref:"
+    static let refClose = ":since-summary%%"
+    static let notesFence = "%%since-summary-notes%%"
+    static let imageFence = "%%since-summary-image%%"
     static func reference(_ number: Int) -> String { refOpen + String(number) + refClose }
     static func note(number: Int, body: SummarySourceText, header: SummarySourceText, ending: SummarySourceText,
                      first: Bool, last: Bool, newline: String) -> SummarySourceText {

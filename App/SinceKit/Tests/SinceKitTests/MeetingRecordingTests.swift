@@ -2476,7 +2476,7 @@ extension MeetingRecordingTests {
             try await waitFor { controller.activeID != nil && !controller.busy }
             let first = try XCTUnwrap(controller.activeID)
             read(30, [discord])
-            // Stopped by hand while the call goes on: Meet stays quiet until it ends.
+            // Stopped by hand while the call goes on: Since stays quiet until it ends.
             await controller.stop()
             try await waitFor { !panel.isVisible }
             for second in [31, 40, 120] { read(second, [discord]) }

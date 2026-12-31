@@ -2,7 +2,7 @@ import XCTest
 import GRDB
 @testable import SinceKit
 
-/// Meet Promises wiring: the database store behind the screens, the meeting tab,
+/// Since Promises wiring: the database store behind the screens, the meeting tab,
 /// the line under a transcript line, «Said at the meeting», and promises on live
 /// calendar meetings that are not stored yet.
 @MainActor final class PromisesWiringTests: XCTestCase {

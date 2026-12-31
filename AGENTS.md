@@ -5,8 +5,8 @@ Since is a native macOS app that records meetings, transcribes them on the Mac a
 ## Checks
 
 - Run `git status --short` before editing and keep changes you did not make.
-- Engine tests: `swift test`. App package tests: `swift test --package-path Meet/MeetKit`. Both must pass before a pull request is ready.
-- Window scenarios: `bash Meet/scripts/qa-since.sh`. They use fictional data in a temporary directory. Look at the screen first: if a system prompt from another app is open, do not start, because the test runner can dismiss it.
+- Engine tests: `swift test`. App package tests: `swift test --package-path App/SinceKit`. Both must pass before a pull request is ready.
+- Window scenarios: `bash App/scripts/qa-since.sh`. They use fictional data in a temporary directory. Look at the screen first: if a system prompt from another app is open, do not start, because the test runner can dismiss it.
 - Window scenarios need a signing team. Keep it outside the repository in `~/.config/since/LocalSigning.xcconfig` (one line, `DEVELOPMENT_TEAM = ...`) or point `SINCE_SIGNING_XCCONFIG` to another file.
 - Every fixed bug gets a test that failed before the fix. Finish with `git diff --check`.
 - Report what you ran separately from what still needs a check on a Mac.
@@ -14,8 +14,8 @@ Since is a native macOS app that records meetings, transcribes them on the Mac a
 ## Architecture
 
 - Swift 6, SwiftPM, macOS 27 or later, Apple Silicon.
-- `Package.swift` is the audio and speech engine. `Meet/MeetKit` holds almost all app code. The engine does not depend on the app.
-- `WhisprCore` contains values and deterministic rules only: no SwiftUI, AppKit, database or model imports.
+- `Package.swift` is the audio and speech engine. `App/SinceKit` holds almost all app code. The engine does not depend on the app.
+- `SinceCore` contains values and deterministic rules only: no SwiftUI, AppKit, database or model imports.
 - UI is SwiftUI with Observation, and UI state lives on the main actor. Audio callbacks never touch UI, files, network or inference.
 - Pass dependencies through initializers. Avoid new singletons, base classes and dependency containers. A new package must solve a current need and have a compatible license.
 

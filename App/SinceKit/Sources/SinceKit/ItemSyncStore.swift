@@ -391,7 +391,7 @@ extension AppDatabase {
 
 // MARK: - ItemSyncStore
 
-/// Bridges `MeetDatabase` tables (`people`, `companies`, `labels`, `spaces`, `ownerEmails`)
+/// Bridges `AppDatabase` tables (`people`, `companies`, `labels`, `spaces`, `ownerEmails`)
 /// with `ItemSyncMerge` through `syncItems` (U1, U2, U4, U5, U12, U13, U15).
 /// When `enabled` is `false` (default: `ItemSync.enabled`), no exchange runs and the database
 /// is never modified by sync operations.

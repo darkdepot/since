@@ -50,7 +50,7 @@ import SinceKit
         let configuration = AppUpdateConfiguration.resolve(
             infoDictionary: bundle.infoDictionary,
             isDebug: isDebug,
-            isUnitTesting: environment["MEET_UNIT_TESTING"] == "1"
+            isUnitTesting: environment[AppIdentity.unitTestingEnvironmentKey] == "1"
         )
         self.init(configuration: configuration, relaunchCoordinator: relaunchCoordinator)
     }
