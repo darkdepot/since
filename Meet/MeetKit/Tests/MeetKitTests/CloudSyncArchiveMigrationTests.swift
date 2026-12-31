@@ -1308,9 +1308,8 @@ import WhisprCore
         // 4. Switch BACK to Account A -> remaining archive meeting (`note1`) finishes cleanly!
         await transportA.setAccountState(.available(accountHash: hashA), server: serverA)
         await transportA.emitAccountEvent(.switchAccounts(previousAccountHash: hashB, currentAccountHash: hashA))
-        let backDeadline = ContinuousClock.now + .seconds(5)
-        while (await service.activeAccount()) != hashA && ContinuousClock.now < backDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Archive meeting did not finish syncing after returning to Account A") {
+            try macA.db.syncMeeting(note1)?.stage == .synced
         }
         await service.waitForIdle()
 
@@ -1343,11 +1342,13 @@ import WhisprCore
         await service.waitForIdle()
 
         // Switch to Account B and record a 6-second meeting under Account B.
+        let commitsBeforeSwitchToB = await transport.commitCalls
         await transport.setAccountState(.available(accountHash: hashB), server: serverB)
         await transport.emitAccountEvent(.switchAccounts(previousAccountHash: hashA, currentAccountHash: hashB))
-        let bDeadline = ContinuousClock.now + .seconds(5)
-        while (await service.activeAccount()) != hashB && ContinuousClock.now < bDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Account B sync pass did not complete after switch") {
+            let active = await service.activeAccount()
+            let commits = await transport.commitCalls
+            return active == hashB && commits > commitsBeforeSwitchToB
         }
         await service.waitForIdle()
 
@@ -1376,11 +1377,13 @@ import WhisprCore
         XCTAssertEqual(try macA.db.syncMeeting(targetNote)?.accountHash, hashB)
 
         // Switch BACK to Account A -> neither part of Account B's split meeting may upload to Account A!
+        let commitsBeforeSwitchToA = await transport.commitCalls
         await transport.setAccountState(.available(accountHash: hashA), server: serverA)
         await transport.emitAccountEvent(.switchAccounts(previousAccountHash: hashB, currentAccountHash: hashA))
-        let aDeadline = ContinuousClock.now + .seconds(5)
-        while (await service.activeAccount()) != hashA && ContinuousClock.now < aDeadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await waitForCloudSyncCondition("Account A sync pass did not complete after returning from Account B") {
+            let active = await service.activeAccount()
+            let commits = await transport.commitCalls
+            return active == hashA && commits > commitsBeforeSwitchToA
         }
         await service.waitForIdle()
         await service.syncNow()
@@ -2400,6 +2403,7 @@ actor ArchiveFakeCloudTransport: CloudSyncTransport {
     private(set) var saveCalls: [CloudSyncOutgoingMeeting] = []
     private(set) var saveAudioCalls: [String] = []
     private(set) var fetchAudioCalls: [String] = []
+    private(set) var commitCalls = 0
 
     init(
         server: ArchiveFakeCloudServer,
@@ -2453,6 +2457,7 @@ actor ArchiveFakeCloudTransport: CloudSyncTransport {
     }
 
     func commitFetchState(_ stateSerialization: Data?) async {
+        commitCalls += 1
         hasUncommittedFetch = false
         committedCursor = engineCursor
     }
