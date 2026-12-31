@@ -71,7 +71,7 @@ final class PlaudStuckRecordingsTests: XCTestCase {
         XCTAssertEqual(try store.transcript(for: note), .ready("**Speaker 1** · 00:00\nTranscribed later.\n"))
     }
 
-    /// Meet Dev's failing sync: the full scan refreshed a recent note whose recording was
+    /// Since Dev's failing sync: the full scan refreshed a recent note whose recording was
     /// deleted in Plaud; the 404 became "Plaud stopped responding" and failed every sync.
     func testRecordingDeletedInPlaudKeepsItsNoteAndDoesNotFailTheSync() async throws {
         let store = try AppDatabase(url: nil)

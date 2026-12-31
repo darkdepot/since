@@ -354,10 +354,10 @@ import GRDB
         return nil
     }
     /// As FeedPersonAvatarsTests: offscreen hosts here expose no SwiftUI AX tree; the live
-    /// Meet Dev pass (axtool) checks these elements then.
+    /// Since Dev pass (axtool) checks these elements then.
     private func requireAccessibility(_ host: NSView) throws {
         if (host.accessibilityChildren() ?? []).isEmpty {
-            throw XCTSkip("SwiftUI AX tree is unavailable offscreen; verified live on Meet Dev with axtool")
+            throw XCTSkip("SwiftUI AX tree is unavailable offscreen; verified live on Since Dev with axtool")
         }
     }
     private func findField(_ view: NSView) -> DSTitleField.Field? {

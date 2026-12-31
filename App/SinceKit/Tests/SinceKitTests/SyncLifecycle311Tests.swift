@@ -316,7 +316,7 @@ import SwiftUI
         lease.publish(.starting)
         let starting = await code(dir)
         XCTAssertEqual(starting, "since_starting")
-        XCTAssertTrue(AgentChannelError.starting("Meet Dev").message.hasPrefix("Meet Dev is starting. Retry in a few seconds"))
+        XCTAssertTrue(AgentChannelError.starting("Since Dev").message.hasPrefix("Since Dev is starting. Retry in a few seconds"))
     }
 
     func testFailedStartIsReportedToTheHelperAndToSettingsAndRetries() async throws {
@@ -335,7 +335,7 @@ import SwiftUI
             do { _ = try AgentSocketClient(directory: dir).request(["operation": "ping"]); return nil }
             catch { return error as? AgentChannelError }
         }.value
-        // A folder where agent.sock belongs: the helper names the failed channel, never "open Meet".
+        // A folder where agent.sock belongs: the helper names the failed channel, never "open Since".
         XCTAssertEqual(error?.code, "agent_unavailable")
 
         // Settings › General shows it, with Try again; once the path is free the retry serves.

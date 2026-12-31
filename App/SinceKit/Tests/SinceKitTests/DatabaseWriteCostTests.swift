@@ -4,9 +4,9 @@ import Combine
 import GRDB
 @testable import SinceKit
 
-/// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path SinceKit --filter DatabaseWriteCostTests
+/// Diagnostic only: MEET_WRITE_COST=1 swift test --package-path App/SinceKit --filter DatabaseWriteCostTests
 /// Uses temporary files and fake sources, never the owner's database or network.
-/// Thresholds are judged on a Release or Meet Dev build outside the test sandbox.
+/// Thresholds are judged on a Release or Since Dev build outside the test sandbox.
 @MainActor final class DatabaseWriteCostTests: XCTestCase {
     private enum Mode: String, CaseIterable, Codable { case normal = "NORMAL", durable = "FULL+fullfsync" }
     private struct Stats: Codable {

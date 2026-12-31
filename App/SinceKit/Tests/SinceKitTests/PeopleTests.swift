@@ -53,7 +53,7 @@ func pixelSize(_ data: Data) -> (Int, Int, String) {
         for bad in ["", "vs", "@x.io", "vs@", "vs@x", "v s@x.io", "a@b@c.io"] { XCTAssertFalse(PersonEmail.isValid(bad), bad) }
         XCTAssertFalse(PersonEmail.isPerson("c_188@resource.calendar.google.com"))
         XCTAssertFalse(PersonEmail.isPerson("team@group.calendar.google.com"))
-        XCTAssertFalse(PersonEmail.isPerson("unknownorganizer@calendar.google.com"), "Google's placeholder organizer (seen on Meet Dev)")
+        XCTAssertFalse(PersonEmail.isPerson("unknownorganizer@calendar.google.com"), "Google's placeholder organizer (seen on Since Dev)")
         XCTAssertTrue(PersonEmail.isPerson("toby@silverline.test"))
         let id = AppDatabase.personID(for: "Vs@Trellis.example")
         XCTAssertEqual(id, AppDatabase.personID(for: "mailto:vs@trellis.example?x=1"))

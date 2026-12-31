@@ -124,7 +124,7 @@ import SinceCore
         let m1Key = try await store.analysisRun(for: m1ID).key
         try await store.assign(.new(aglaya.displayName), to: .group(1), in: m1Key, externalID: aglaya.id.uuidString)
 
-        // Meeting 2: queued for Meet Dev controller to process automatically!
+        // Meeting 2: queued for Since Dev controller to process automatically!
         // Voice 1 = Aglaya (20s + 16s so we can split/trim), Voice 2 = stranger (15s).
         let m2Parts = [
             VoicePart(voice: 1, startUS: 0, endUS: 18 * sec, level: levels[0], text: "Начало доклада"),

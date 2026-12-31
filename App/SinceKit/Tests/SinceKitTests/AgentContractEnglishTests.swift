@@ -80,7 +80,7 @@ import GRDB
             CompanyError.nameTaken("Acme", UUID()), CompanyError.domainTaken(domain: "acme.com", company: UUID()),
             SpaceError.notFound([]), SpaceError.nameTaken("x"), SpaceError.conflict("context"), SpaceError.resourceNotFound,
             NoteLinkError.notFound, NoteLinkError.exists(UUID()), NoteLinkError.titleTooLong, NoteLinkError.urlTooLong,
-            NoteLinkError.titleNotOneLine, NoteLinkError.invalid, AgentChannelError.closed("Meet"), AgentChannelError.unauthorized,
+            NoteLinkError.titleNotOneLine, NoteLinkError.invalid, AgentChannelError.closed("Since"), AgentChannelError.unauthorized,
             AgentChannelError.unknownWriteOutcome(for: "set_summary")
         ]
         for error in errors {

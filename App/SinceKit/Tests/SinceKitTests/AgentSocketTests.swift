@@ -10,11 +10,11 @@ final class AgentSocketTests: XCTestCase {
         let dev = root.appendingPathComponent(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet.dev").lastPathComponent)
         let productionLease = try AgentInstanceLock(directory: production)
         let devLease = try AgentInstanceLock(directory: dev)
-        let productionServer = try AgentSocketServer(lease: productionLease) { _ in ["ok": true, "app": "Meet"] }
-        let devServer = try AgentSocketServer(lease: devLease) { _ in ["ok": true, "app": "Meet Dev"] }
+        let productionServer = try AgentSocketServer(lease: productionLease) { _ in ["ok": true, "app": "Since"] }
+        let devServer = try AgentSocketServer(lease: devLease) { _ in ["ok": true, "app": "Since Dev"] }
         defer { productionServer.stop(); devServer.stop() }
-        XCTAssertEqual(try AgentSocketClient(directory: production).request(["operation": "ping"])["app"] as? String, "Meet")
-        XCTAssertEqual(try AgentSocketClient(directory: dev).request(["operation": "ping"])["app"] as? String, "Meet Dev")
+        XCTAssertEqual(try AgentSocketClient(directory: production).request(["operation": "ping"])["app"] as? String, "Since")
+        XCTAssertEqual(try AgentSocketClient(directory: dev).request(["operation": "ping"])["app"] as? String, "Since Dev")
         XCTAssertThrowsError(try AgentInstanceLock(directory: production))
         XCTAssertThrowsError(try AgentInstanceLock(directory: dev))
     }
@@ -35,7 +35,7 @@ final class AgentSocketTests: XCTestCase {
         XCTAssertEqual((try fm.attributesOfItem(atPath: directory.appendingPathComponent("agent.sock").path)[.posixPermissions] as? NSNumber)?.intValue, 0o600)
         XCTAssertThrowsError(try AgentInstanceLock(directory: directory))
         server.stop()
-        // stop() returns with the socket gone; a client right after it hears "Open Meet", not a cut connection.
+        // stop() returns with the socket gone; a client right after it hears "Open Since", not a cut connection.
         XCTAssertFalse(fm.fileExists(atPath: directory.appendingPathComponent("agent.sock").path))
         XCTAssertThrowsError(try client.request(["operation": "ping"])) { XCTAssertTrue($0.localizedDescription.contains("Open Since")) }
     }

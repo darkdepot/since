@@ -40,7 +40,7 @@ import AppKit
         let expected = buttons.enumerated().map { index, button in
             chrome.convert(DSWindowChrome.trafficLightFrame(index: index, size: button.frame.size), to: button.superview)
         }
-        // Values recorded twice in the Meet Dev probe. No ChromeView layout follows.
+        // Values recorded twice in the Since Dev probe. No ChromeView layout follows.
         buttons[0].setFrameOrigin(CGPoint(x: 9, y: 9))
         buttons[1].setFrameOrigin(CGPoint(x: 32, y: 9))
         XCTAssertNotEqual(buttons.map(\.frame), expected, "The fixture must actually reproduce the external frame reset")
