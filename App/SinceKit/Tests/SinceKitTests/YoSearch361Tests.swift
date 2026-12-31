@@ -16,7 +16,7 @@ import XCTest
         _ = try XCTUnwrap(db.save(recording: syntheticRecord("other", "2026-11-05T08:00:00", title: "Другое"), transcript: "дорогу план"))
 
         for query in ["волонтёров", "волонтеров", "волонтёр"] {
-            XCTAssertEqual(Set(try db.appSearch(query).map(\.id)), [plain.id, yo.id, notes.id, calendar], "\(query) in Meet")
+            XCTAssertEqual(Set(try db.appSearch(query).map(\.id)), [plain.id, yo.id, notes.id, calendar], "\(query) in Since")
             XCTAssertEqual(Set(try db.search(query).map(\.id)), [plain.id, yo.id], "\(query) via Claude")
             XCTAssertEqual(Set(try claude(db, query).map(\.id)), [plain.id, yo.id, calendar], "\(query) via Claude, paged")
         }

@@ -40,14 +40,17 @@ import CryptoKit
     }
     // The palette keeps only roles a screen, since-mcp or the gallery reads.
     func testEveryColorRoleIsReadOutsideItsDeclaration() throws {
-        let meet = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let appRoot = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
         var source = ""
-        for root in ["SinceKit/Sources", "Meet", "since-mcp"] {
-            let files = try XCTUnwrap(FileManager.default.enumerator(at: meet.appendingPathComponent(root), includingPropertiesForKeys: nil))
+        for root in ["SinceKit/Sources", "SinceApp", "since-mcp"] {
+            let files = try XCTUnwrap(FileManager.default.enumerator(at: appRoot.appendingPathComponent(root), includingPropertiesForKeys: nil))
+            var readCount = 0
             for case let file as URL in files where file.pathExtension == "swift" && file.lastPathComponent != "DSColor.swift" {
                 source += try String(contentsOf: file, encoding: .utf8) + "\n"
+                readCount += 1
             }
+            XCTAssertGreaterThan(readCount, 0, "Expected Swift sources under \(root)")
         }
         let range = NSRange(source.startIndex..., in: source)
         let unused = try DSColor.allCases.filter { role in
@@ -135,18 +138,21 @@ import CryptoKit
     }
     func testScreensCannotIntroduceStyleLiteralsOrSystemIcons() throws {
         let repo = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let roots = [repo.appendingPathComponent("SinceKit/Sources/SinceKit"), repo.appendingPathComponent("Meet")]
+        let roots = [repo.appendingPathComponent("SinceKit/Sources/SinceKit"), repo.appendingPathComponent("SinceApp")]
         let patterns = [#"\bColor\s*\("#, #"\.font\s*\("#, #"Image\s*\(\s*systemName"#,
             #"\.padding\s*\([^\)]*\b\d+(?:\.\d+)?"#, #"\.frame\s*\([^\)]*:\s*-?\d"#,
             #"cornerRadius:\s*\d"#, #"spacing:\s*\d"#]
         for root in roots {
             let files = try XCTUnwrap(FileManager.default.enumerator(at: root, includingPropertiesForKeys: nil))
+            var readCount = 0
             for case let file as URL in files where file.pathExtension == "swift" && !file.path.contains("/DesignSystem/") {
+                readCount += 1
                 let source = try String(contentsOf: file)
                 for pattern in patterns {
                     XCTAssertNil(source.range(of: pattern, options: .regularExpression), "\(file.lastPathComponent) violates \(pattern)")
                 }
             }
+            XCTAssertGreaterThan(readCount, 0, "Expected Swift sources under \(root.path)")
         }
     }
 }

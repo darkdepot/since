@@ -134,7 +134,7 @@ import ObjectiveC
             XCTAssertNil(DocumentLinks.documentID(try XCTUnwrap(URL(string: bad))), bad)
         }
         let links = DocumentLinks()
-        XCTAssertTrue(links.claims(try XCTUnwrap(URL(string: "meet://document/nope"))), "Every meet: link stays in Meet")
+        XCTAssertTrue(links.claims(try XCTUnwrap(URL(string: "meet://document/nope"))), "Every meet: link stays in Since")
         XCTAssertFalse(links.claims(try XCTUnwrap(URL(string: "https://linear.app"))))
     }
 

@@ -724,7 +724,7 @@ import SinceCore
         // Seed BOTH a Since recording (positive control with playback button) and a PLAUD card on Mac A.
         let controlStart = Date(timeIntervalSince1970: 1_798_558_000)
         let localNoteID = try await recordAndProcessTone(
-            in: macA, title: "Control Whispr Call", startedAt: controlStart, syncEligible: true
+            in: macA, title: "Control Local Call", startedAt: controlStart, syncEligible: true
         )
 
         let start = Date(timeIntervalSince1970: 1_798_560_000)
@@ -763,7 +763,7 @@ import SinceCore
         XCTAssertEqual(syncB.origin, .received)
         XCTAssertTrue(syncB.audioRefs.isEmpty)
         let closedOnB = try await macB.store.closedMeetingIDs()
-        XCTAssertFalse(closedOnB.contains(savedA.id), "PLAUD card must not create a Whispr recording row on Mac B")
+        XCTAssertFalse(closedOnB.contains(savedA.id), "PLAUD card must not create a local recording row on Mac B")
 
         // Open Mac B in a real AppModel wired to Mac B's database & recording controller.
         let recModels = SpeechModels(inspect: { [] }, prepare: { _ in })
@@ -807,7 +807,7 @@ import SinceCore
         }
         XCTAssertTrue(
             controlFoundPlay,
-            "Positive control: Whispr recording must expose a playback button in accessibility tree; saw: \(accessibilityStrings(in: controlHost))"
+            "Positive control: local recording must expose a playback button in accessibility tree; saw: \(accessibilityStrings(in: controlHost))"
         )
 
         // Target card: switch to the received PLAUD card and mount NotePageScreen.
@@ -818,7 +818,7 @@ import SinceCore
         }
 
         let item = try XCTUnwrap(model.selectedNote)
-        XCTAssertNil(item.recording?.recordingID, "PLAUD card must have nil Whispr recordingID")
+        XCTAssertNil(item.recording?.recordingID, "PLAUD card must have nil local recordingID")
         XCTAssertEqual(item.recording?.isReceivedSync, true)
         XCTAssertEqual(model.selectedTranscript, .ready(plaudTranscript))
         XCTAssertNil(model.transcriptError)
@@ -869,7 +869,7 @@ import SinceCore
     // MARK: - P2 Regression: Own Since recording with WAV stays playable & editable after remote tombstone
 
     func testOwnLocalArchiveRecordingReceivingRemoteTombstoneStaysPlayableEditableAndNotReuploaded() async throws {
-        let macA = try await makeMac("tombstone-whispr-a")
+        let macA = try await makeMac("tombstone-local-a")
         defer { Task { try? await macA.close() } }
 
         let server = ArchiveFakeCloudServer()
@@ -953,7 +953,7 @@ import SinceCore
 
         for (noteID, recID) in [(noteNoRow, recNoRow), (noteRev0, recRev0)] {
             let sync = try XCTUnwrap(try macA.db.syncMeeting(noteID))
-            XCTAssertEqual(sync.origin, .own, "Own Whispr recording with WAV must keep origin .own after remote tombstone")
+            XCTAssertEqual(sync.origin, .own, "Own local recording with WAV must keep origin .own after remote tombstone")
             XCTAssertEqual(sync.stage, .synced)
             XCTAssertNotNil(sync.deletedAt)
             let isReceived: Bool = try await macA.db.isReceivedSyncMeeting(noteID)

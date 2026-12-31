@@ -40,7 +40,7 @@ import GRDB
         XCTAssertEqual(save?["readOnlyHint"] as? Bool, false); XCTAssertEqual(save?["destructiveHint"] as? Bool, false)
         XCTAssertNil(tools["delete_promise"], "agents never delete promises")
         XCTAssertTrue(AgentChannel.isWrite(["operation": "save_promise"]))
-        XCTAssertEqual(AgentChannel.version, 6, "6 since Meet Spaces")
+        XCTAssertEqual(AgentChannel.version, 6, "6 since Spaces")
         for text in ["list_promises", "save_promise", "mention", "proof", "reason"] { XCTAssertTrue(MCPServer.instructions.contains(text), text) }
         XCTAssertLessThanOrEqual(MCPServer.instructions.unicodeScalars.count, 4096)
         XCTAssertTrue(AgentChannelError.unknownWriteOutcome(for: "save_promise").message.contains("list_promises"))

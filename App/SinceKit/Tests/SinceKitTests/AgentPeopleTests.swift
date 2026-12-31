@@ -72,7 +72,7 @@ import GRDB
         XCTAssertEqual(card["label"] as? String, "Partner")
         XCTAssertEqual(card["meetingsCount"] as? Int, 1)
         XCTAssertEqual((card["meetings"] as? [[String: Any]])?.first?["title"] as? String, "Созвон: Brightmark <> SL")
-        XCTAssertEqual((card["company"] as? [String: Any])?["name"] as? String, "trellis.example", "Meet linked the work domain; unnamed shows the domain")
+        XCTAssertEqual((card["company"] as? [String: Any])?["name"] as? String, "trellis.example", "Since linked the work domain; unnamed shows the domain")
 
         let meeting = try await call(rig, "get_meeting", ["meeting": "Созвон: Brightmark <> SL"])
         let participants = try XCTUnwrap(meeting["participants"] as? [[String: Any]])

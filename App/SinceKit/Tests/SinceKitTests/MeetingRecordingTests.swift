@@ -1094,7 +1094,7 @@ extension MeetingRecordingTests {
         let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController(visibleFrame: { NSRect(x: -8000, y: -8000, width: 800, height: 600) })
-        overlay.connect(model: model) { XCTFail("Warnings must not open Meet") }
+        overlay.connect(model: model) { XCTFail("Warnings must not open Since") }
         model.record()
         try await waitFor { overlay.panel?.isVisible == true && !controller.busy }
         let panel = try XCTUnwrap(overlay.panel)
@@ -1199,7 +1199,7 @@ extension MeetingRecordingTests {
             model.configureMeetings(calendars)
             await calendars.refresh()
             let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-            overlay.connect(model: model) { XCTFail("A cross must not open Meet") }
+            overlay.connect(model: model) { XCTFail("A cross must not open Since") }
             read(0, [zoom])
             read(2, [zoom])
             let hint = try XCTUnwrap(controller.callHints.first)
@@ -1388,7 +1388,7 @@ extension MeetingRecordingTests {
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         model.configureMeetings(calendars)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-        overlay.connect(model: model) { XCTFail("Record must not activate Meet") }
+        overlay.connect(model: model) { XCTFail("Record must not activate Since") }
         await calendars.refresh()
         try await waitFor { overlay.panel?.isVisible == true }
         let panel = try XCTUnwrap(overlay.panel)
@@ -2107,7 +2107,7 @@ extension MeetingRecordingTests {
         let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), now: { date }, recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-        overlay.connect(model: model) { XCTFail("Call controls must not activate Meet") }
+        overlay.connect(model: model) { XCTFail("Call controls must not activate Since") }
         model.record(application: app)
         try await waitFor { controller.question != nil && !controller.busy }
         let first = try XCTUnwrap(controller.activeID)
@@ -2187,7 +2187,7 @@ extension MeetingRecordingTests {
         let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-        overlay.connect(model: model) { XCTFail("Unexpected Open Meet") }
+        overlay.connect(model: model) { XCTFail("Unexpected Open Since") }
         let meeting = CalendarMeeting(event: meetingEvent("Weekly sync", Date()))
         let started = await controller.start(meeting)
         let first = try XCTUnwrap(started)
@@ -2335,7 +2335,7 @@ extension MeetingRecordingTests {
         let model = AppModel(source: ImportSource([[]]), databaseResult: .success(db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: controller)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-        overlay.connect(model: model) { XCTFail("A hint must not activate Meet") }
+        overlay.connect(model: model) { XCTFail("A hint must not activate Since") }
         let app = MicrophoneApplication(bundleID: "ru.keepcoder.Telegram", name: "Telegram")
         func read(_ second: Int, _ sample: MicrophoneSample) {
             instant = start + .seconds(second)
@@ -2464,7 +2464,7 @@ extension MeetingRecordingTests {
         let discord = MicrophoneApplication(bundleID: "com.hnc.Discord", name: "Discord")
         try await withIdleMicrophone { model, controller, read in
             let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-            overlay.connect(model: model) { XCTFail("Record must not open Meet") }
+            overlay.connect(model: model) { XCTFail("Record must not open Since") }
             read(0, [discord])
             read(1, [discord])
             XCTAssertTrue(controller.callHints.isEmpty)
@@ -2543,7 +2543,7 @@ extension MeetingRecordingTests {
         let zoom = MicrophoneApplication(bundleID: "us.zoom.xos", name: "Zoom")
         try await withIdleMicrophone { model, controller, read in
             let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-            overlay.connect(model: model) { XCTFail("Record must not open Meet") }
+            overlay.connect(model: model) { XCTFail("Record must not open Since") }
             read(0, [zoom])
             read(1, [zoom, telegram])
             read(8, [zoom, telegram])
@@ -2613,7 +2613,7 @@ extension MeetingRecordingTests {
                 clock: FakeCalendarClock(calendarDate("2026-12-18T14:07:00Z")))
             model.configureMeetings(calendars)
             let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-            overlay.connect(model: model) { XCTFail("Record must not open Meet") }
+            overlay.connect(model: model) { XCTFail("Record must not open Since") }
             read(0, [zoom])
             read(7, [zoom])
             try await waitFor { overlay.panel?.isVisible == true }
@@ -3333,7 +3333,7 @@ extension MeetingRecordingTests {
                               preferences: MemoryFeedPreferences(.distantPast), timeZone: .gmt, now: { clock.now }, recordings: controller)
         model.configureMeetings(calendars)
         let overlay = RecordingPanelController { NSRect(x: -8000, y: -8000, width: 800, height: 600) }
-        overlay.connect(model: model) { XCTFail("A plate must not activate Meet") }
+        overlay.connect(model: model) { XCTFail("A plate must not activate Since") }
         await calendars.refresh()
         let app = MicrophoneApplication(bundleID: "ru.keepcoder.Telegram", name: "Telegram")
         controller.readCallHints(.applications([app]))

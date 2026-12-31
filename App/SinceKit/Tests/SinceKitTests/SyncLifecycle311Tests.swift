@@ -375,7 +375,7 @@ import SwiftUI
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let lock = dir.appendingPathComponent("agent.lock")
         // A pid no process has.
-        try Data(#"{"pid":2147483000,"path":"/Applications/Meet.app/Contents/MacOS/Meet","state":"starting"}"#.utf8).write(to: lock)
+        try Data(#"{"pid":2147483000,"path":"/Applications/Since.app/Contents/MacOS/Since","state":"starting"}"#.utf8).write(to: lock)
         XCTAssertNil(AgentInstanceLock.published(in: dir))
         var closed = await code(dir)
         XCTAssertEqual(closed, "open_since")

@@ -36,7 +36,7 @@ import XCTest
             window.setFrameOrigin(NSPoint(x: origin.x + 48, y: origin.y))
             try send(.leftMouseUp, point, window)
             await settle(host)
-            XCTAssertEqual(closed, 0, "\(name): dragging Meet keeps the window open")
+            XCTAssertEqual(closed, 0, "\(name): dragging Since keeps the window open")
             window.setFrameOrigin(origin)
 
             // The pointer moves between press and release.

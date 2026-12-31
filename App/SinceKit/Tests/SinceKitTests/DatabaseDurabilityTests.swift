@@ -4,7 +4,7 @@ import GRDB
 
 final class DatabaseDurabilityTests: XCTestCase {
     func testFileWriterUsesFullDiskSyncInWALAfterOpeningAndReopening() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Meet-durability-" + UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-durability-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("meet.sqlite")
 
@@ -39,7 +39,7 @@ final class DatabaseDurabilityTests: XCTestCase {
             XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA fullfsync"), defaults.1)
         }
 
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Meet-readonly-durability-" + UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-readonly-durability-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("meet.sqlite")
         let writable = try AppDatabase(url: url)

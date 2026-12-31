@@ -14,7 +14,7 @@ import Darwin
         let state = HeaderTimelineState()
         let calls = PostCloseCalls()
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
-            ?? "/private/tmp/I263AtlasBuild/Built Products/Meet Dev.app/Contents/Resources/EmojiAtlas")
+            ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let suite = "test-picker-header-timeline-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let factory = HeaderTimelineFactory(calls: calls, defaults: defaults, directory: directory)
@@ -58,7 +58,7 @@ import Darwin
         let kind = mode.replacingOccurrences(of: "-ordered", with: "").replacingOccurrences(of: "-literal", with: "")
             .replacingOccurrences(of: "-onscreen", with: "").replacingOccurrences(of: "-noanimation", with: "")
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
-            ?? "/private/tmp/I263AtlasBuild/Built Products/Meet Dev.app/Contents/Resources/EmojiAtlas")
+            ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let noteWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 640),
             styleMask: [.titled], backing: .buffered, defer: true)
         noteWindow.isReleasedWhenClosed = false

@@ -424,7 +424,7 @@ extension RecordingEditTests {
         }
         do {
             try await f.controller.editRecording(f.id, .split(at: 500_000))
-            XCTFail("The full disk stops the split in Meet")
+            XCTFail("The full disk stops the split in Since")
         } catch is MeetingRecording.EditFinishesLater {}
         XCTAssertEqual(f.controller.problem, MeetingRecording.editFinishesLater)
         XCTAssertEqual(try f.db.notes().count, 1)
@@ -436,7 +436,7 @@ extension RecordingEditTests {
         let reopened = try await Fixture(root: f.root, id: f.id)
         let resumed = try await reopened.launch()
         defer { resumed.cancel() }
-        XCTAssertEqual(try reopened.db.notes().count, 2, "Reopening Meet finishes the saved split")
+        XCTAssertEqual(try reopened.db.notes().count, 2, "Reopening Since finishes the saved split")
     }
 
     func testActualAppConstraintRollsBackEngineAndAllowsRetry() async throws {
@@ -612,7 +612,7 @@ extension RecordingEditTests {
         let edit = try await f.store.trimRecording(f.id, .before, at: 300_000, operation: op, now: Self.clock)
         do {
             _ = try await f.controller.transcript(for: f.id)
-            XCTFail("Uncommitted engine review should not be returned while Meet lock is held")
+            XCTFail("Uncommitted engine review should not be returned while Since lock is held")
         } catch { XCTAssertTrue(error.localizedDescription.contains("Try again")) }
         try await f.db.applyRecordingEdit(edit, in: f.store)
         try await f.store.finishSplit(op, appCommitted: true)

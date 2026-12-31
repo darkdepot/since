@@ -92,7 +92,7 @@ Updated only by replacing this resource.
 
 Full license texts for all Swift packages linked into the app (from `Package.resolved`),
 the vendored `swift-markdown-engine`, the AudioCap BSD-2-Clause notice (TCC preflight ABI
-in `Sources/WhisprCapture/ProbeAudioPermission.swift`), references to the bundled font/icon/data
+in `Sources/SinceCapture/ProbeAudioPermission.swift`), references to the bundled font/icon/data
 license files above, and attributions for all on-demand downloaded speech and audio models
 (including WeSpeaker ResNet34-LM under CC BY 4.0) are collected in
 `THIRD_PARTY_NOTICES.txt`.

@@ -60,7 +60,7 @@ extension AgentReadTests {
         defer { try? FileManager.default.removeItem(at: root) }
         let url = root.appendingPathComponent("meet.sqlite")
         let app = try AppDatabase(url: url)
-        let note = try XCTUnwrap(app.save(recording: syntheticRecord("closed", "2026-11-03T08:00:00"), transcript: "Текст закрытого Meet"))
+        let note = try XCTUnwrap(app.save(recording: syntheticRecord("closed", "2026-11-03T08:00:00"), transcript: "Текст закрытого Since"))
         try app.writer.writeWithoutTransaction { try $0.checkpoint(.truncate) }
         try app.writer.close()
         // No open connections: these empty coordination files can safely be removed.

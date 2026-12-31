@@ -1362,7 +1362,7 @@ Role:     Build-time Swift compiler macro plugin dependency
 ========================================================================
 
 ------------------------------------------------------------------------
-Package:  swift-markdown-engine (vendored at Meet/MeetKit/Vendor/swift-markdown-engine)
+Package:  swift-markdown-engine (vendored at App/SinceKit/Vendor/swift-markdown-engine)
 Version:  0.15.0 (with local modifications; see VENDORED.md)
 Revision: f762ab7ec17472e6d3f3b652b97c747e507c66ec
 Source:   https://github.com/nodes-app/swift-markdown-engine
@@ -1572,7 +1572,7 @@ Source:   https://github.com/nodes-app/swift-markdown-engine
 
 
 ------------------------------------------------------------------------
-Component: AudioCap (read-only TCC preflight ABI in Sources/WhisprCapture/ProbeAudioPermission.swift)
+Component: AudioCap (read-only TCC preflight ABI in Sources/SinceCapture/ProbeAudioPermission.swift)
 Revision:  6f609e8
 Source:    https://github.com/insidegui/AudioCap
 License:   BSD-2-Clause
@@ -1606,7 +1606,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 3. BUNDLED FONTS, ICONS, AND DATA (SIBLING LICENSE FILES)
 ========================================================================
 
-The following third-party assets are bundled in MeetKit resources.
+The following third-party assets are bundled in SinceKit resources.
 Their full license texts live alongside this file in Resources/Licenses/,
 and exact source URLs and SHA-256 digests are recorded in SOURCES.md:
 
@@ -1649,28 +1649,28 @@ enabled), it downloads the pinned Core ML model files listed below:
 - GigaAM v4 raw RNN-T and VAD (Models/GigaAMCoreML)
   Use:      Local speech recognition and voice activity detection
   Upstream: https://github.com/salute-developers/GigaAM (revision e9bbf2e773eedd217c6f0d3b89b9728c41332b7d)
-  Download: https://huggingface.co/darkdepot/whispr-models (revision 5ebf68f158e569191e55948f755a541e4acc534b)
+  Download: https://huggingface.co/darkdepot/since (revision 5ebf68f158e569191e55948f755a541e4acc534b)
   License:  MIT License (Copyright (c) 2026 Giga); converted to Core ML (fp16) for Apple Silicon.
 
 - NVIDIA Nemotron 3 Diarization (Models/Nemotron3, offline and fast128)
   Use:      Speaker diarization on the Mac audio track
   Upstream: https://huggingface.co/nvidia/Nemotron-3-Diarization
   Core ML:  https://huggingface.co/FluidInference/nemotron-3-diarization-coreml (revision 25a90f97f254428d4b30374b76af9c74fdee8327)
-  Download: https://huggingface.co/darkdepot/whispr-models (revision 5ebf68f158e569191e55948f755a541e4acc534b)
+  Download: https://huggingface.co/darkdepot/since (revision 5ebf68f158e569191e55948f755a541e4acc534b)
   License:  OpenMDW License Agreement, Version 1.1 (OpenMDW-1.1); converted to Core ML by Fluid Inference.
 
 - Silero VAD v6.2.1 (Models/Silero/silero-vad-unified-256ms-v6.2.1.mlmodelc)
   Use:      Voice activity detection for filtered diarization
   Upstream: https://github.com/snakers4/silero-vad
   Core ML:  https://huggingface.co/FluidInference/silero-vad-coreml (revision b419383c55c110e2c9271fa6ee0ea83d03c70d96)
-  Download: https://huggingface.co/darkdepot/whispr-models (revision 5ebf68f158e569191e55948f755a541e4acc534b)
+  Download: https://huggingface.co/darkdepot/since (revision 5ebf68f158e569191e55948f755a541e4acc534b)
   License:  MIT License (Copyright (c) 2020-present Silero Team); converted to Core ML by Fluid Inference.
 
 - LocalVQE v1.2 1.3M (Models/LocalVQE/localvqe-v1.2-1.3M-256ms.mlmodelc)
   Use:      Microphone acoustic echo cleanup
   Upstream: https://huggingface.co/LocalAI-io/LocalVQE (https://github.com/localai-org/LocalVQE)
   Core ML:  https://huggingface.co/FluidInference/localvqe-coreml (revision 4205430781c240397073d6f7bf676fb4c732fc12)
-  Download: https://huggingface.co/darkdepot/whispr-models (revision 5ebf68f158e569191e55948f755a541e4acc534b)
+  Download: https://huggingface.co/darkdepot/since (revision 5ebf68f158e569191e55948f755a541e4acc534b)
   License:  Apache License 2.0 (Copyright 2024-2026 Richard Sherwood Palethorpe); converted to Core ML by Fluid Inference.
 
 - WeSpeaker ResNet34-LM Speaker Embedding Model (Models/SpeakerDiarization/wespeaker_v2.mlmodelc)

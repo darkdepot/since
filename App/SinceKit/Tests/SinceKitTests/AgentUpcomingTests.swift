@@ -134,7 +134,7 @@ import Darwin
             ("list_meetings", ["when": "upcoming", "query": "встреч*", "limit": 2, "cursor": cursor]),
             ("get_meeting", ["meeting": events[0].meetingID.uuidString])
         ] {
-            do { _ = try await call(name, args); XCTFail("Closed Meet accepted \(name)") }
+            do { _ = try await call(name, args); XCTFail("Closed Since accepted \(name)") }
             catch { XCTAssertTrue(error.localizedDescription.localizedCaseInsensitiveContains("open Since"), error.localizedDescription) }
         }
         XCTAssertEqual(try db.summaries(), before)

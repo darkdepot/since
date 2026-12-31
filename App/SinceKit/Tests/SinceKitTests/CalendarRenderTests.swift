@@ -339,11 +339,11 @@ extension CalendarRenderTests {
             let pause = RecordingTranscriptState(status: .recording, reason: "", paused: true, retry: {})
             let paused = try render(pause.frame(width: 668).environment(\.colorScheme, scheme), "transcript-paused-\(scheme)")
             XCTAssertTrue(paused.contains("Paused") && !paused.contains("Recording"), paused)
-            let failure = RecordingTranscriptState(status: .failed, reason: "Couldn’t save the transcript in Meet",
+            let failure = RecordingTranscriptState(status: .failed, reason: "Couldn’t save the transcript in Since",
                                                    failedUpdate: true, retry: {})
             let failed = try render(failure.frame(width: 668).environment(\.colorScheme, scheme), "sync-failed-\(scheme)")
             XCTAssertTrue(failed.contains("Couldn’t update recording"))
-            XCTAssertTrue(failed.contains("Couldn’t save the transcript in Meet"))
+            XCTAssertTrue(failed.contains("Couldn’t save the transcript in Since"))
             XCTAssertTrue(failed.contains("Retry"))
             XCTAssertFalse(failed.contains("recognize speech"))
         }

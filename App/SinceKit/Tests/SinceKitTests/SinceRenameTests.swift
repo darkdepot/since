@@ -297,7 +297,7 @@ import SwiftUI
         let agentRoot = root.appendingPathComponent("agent")
         try XCTSkipIf(
             !FileManager.default.fileExists(atPath: agentRoot.path),
-            "Internal Meet/agent plugin files are excluded from the exported Since tree"
+            "Internal App/agent plugin files are excluded from the exported Since tree"
         )
 
         let mcpData = try Data(contentsOf: agentRoot.appendingPathComponent("claude-plugin/.mcp.json"))
@@ -338,8 +338,10 @@ import SwiftUI
         let fm = FileManager.default
         for subdir in ["SinceApp", "SinceKit/Sources", "since-mcp"] {
             let dir = root.appendingPathComponent(subdir)
-            guard let enumerator = fm.enumerator(at: dir, includingPropertiesForKeys: nil) else { continue }
+            let enumerator = try XCTUnwrap(fm.enumerator(at: dir, includingPropertiesForKeys: nil), "Missing source directory \(subdir)")
+            var scannedCount = 0
             for case let file as URL in enumerator where file.pathExtension == "swift" {
+                scannedCount += 1
                 let text = try String(contentsOf: file, encoding: .utf8)
                 let filename = file.lastPathComponent
                 for forbidden in ["meet-mcp", "open_meet", "meet_starting"] {
@@ -366,6 +368,7 @@ import SwiftUI
                     }
                 }
             }
+            XCTAssertGreaterThan(scannedCount, 0, "Expected Swift sources under \(subdir)")
         }
         XCTAssertTrue(violations.isEmpty, "Unexpected user-visible Meet strings:\n" + violations.joined(separator: "\n"))
     }

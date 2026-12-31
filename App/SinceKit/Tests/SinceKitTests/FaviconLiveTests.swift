@@ -7,7 +7,7 @@ final class FaviconLiveTests: XCTestCase {
         guard ProcessInfo.processInfo.environment["MEET_LIVE_FAVICONS"] == "1" else {
             throw XCTSkip("Live network check; opt in with MEET_LIVE_FAVICONS=1")
         }
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Meet-live-favicons-" + UUID().uuidString)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("Since-live-favicons-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = FaviconStore(directory: dir)
         // Representative hosts checked for live favicon retrieval.

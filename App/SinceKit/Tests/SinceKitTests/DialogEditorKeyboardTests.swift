@@ -342,7 +342,7 @@ import XCTest
         textView.setSelectedRange(caret)
 
         // Background recording error opens the dialog over the focused editor.
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -380,7 +380,7 @@ import XCTest
         editor.insertText(" unsaved", replacementRange: editor.selectedRange())
         let caret = editor.selectedRange()
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         editHost.layoutSubtreeIfNeeded()
         drain()
 
@@ -410,7 +410,7 @@ import XCTest
         drain()
         XCTAssertTrue(commentWindow.firstResponder === commentView)
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         commentHost.layoutSubtreeIfNeeded()
         drain()
 
@@ -511,7 +511,7 @@ import XCTest
         editor.insertText(" in modal", replacementRange: editor.selectedRange())
         XCTAssertTrue(window.firstResponder === editor)
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -688,7 +688,7 @@ import XCTest
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         XCTAssertTrue(editor.hasMarkedText())
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -725,7 +725,7 @@ import XCTest
         defer { tearDownWindow(window) }
 
         let editor = try XCTUnwrap(findSubview(of: DSInPlaceTextView.TextView.self, in: window.contentView))
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -744,7 +744,7 @@ import XCTest
         let commentView = try XCTUnwrap(findSubview(of: DSCommentTextView.TextView.self, in: commentWindow.contentView))
         commentWindow.makeFirstResponder(commentView)
         drain()
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         commentHost.layoutSubtreeIfNeeded()
         drain()
         commentView.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
@@ -768,7 +768,7 @@ import XCTest
         editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
         editor.insertText(" committed by click", replacementRange: editor.selectedRange())
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -798,7 +798,7 @@ import XCTest
         let caret = NSRange(location: 7, length: 0)
         editor.setSelectedRange(caret)
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -1012,7 +1012,7 @@ import XCTest
 
         XCTAssertTrue(model.canSearch)
 
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
 
@@ -1036,7 +1036,7 @@ import XCTest
         XCTAssertTrue(model.searchPresented, "Search must open once the dialog closes")
 
         // If a dialog opens over an already-open Search, ⌘K / Search command must not close Search.
-        controller.problem = "Couldn’t update the recording in Meet"
+        controller.problem = "Couldn’t update the recording in Since"
         host.layoutSubtreeIfNeeded()
         drain()
         XCTAssertFalse(model.canSearch)

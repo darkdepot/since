@@ -24,7 +24,7 @@ import XCTest
             _ = try XCTUnwrap(db.save(recording: syntheticRecord("other", "2026-11-06T08:00:00", title: "Другое"), transcript: "дорогу план"))
 
             XCTAssertEqual(Set(try db.appSearch(query).map(\.id)), [title.id, transcript.id, notes.id, description.id, calendar],
-                           "\(query) → \(form) in Meet")
+                           "\(query) → \(form) in Since")
             XCTAssertEqual(Set(try db.search(query).map(\.id)), [title.id, transcript.id], "\(query) → \(form) via Claude")
             XCTAssertEqual(Set(try claude(db, query).map(\.id)),
                            [title.id, transcript.id, calendar], "\(query) → \(form) via Claude, paged")

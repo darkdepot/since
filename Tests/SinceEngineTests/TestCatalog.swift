@@ -18,7 +18,7 @@ enum TestCatalog {
         try lock.withLock {
             if let cached = cachedTemplate { return cached }
             let root = FileManager.default.temporaryDirectory
-                .appending(path: "whispr-test-catalog-seed-\(UUID().uuidString)")
+                .appending(path: "since-test-catalog-seed-\(UUID().uuidString)")
             do {
                 let database = try MeetingDatabase(root: root, probe: { _, _ in })
                 try database.db.writeWithoutTransaction { db in

@@ -752,7 +752,7 @@ import SinceCore
         let pMatched = UUID(), pAmbig = UUID(), pMissing = UUID(), pPlaud = UUID(), pNoQuote = UUID()
         let stamp = AppDatabase.timestamp(Self.baseStart)
         try await oldPool.write { db in
-            try db.execute(sql: "INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript) VALUES (?, ?, 'Whispr Call', ?, 1, 'ready', 'text')",
+            try db.execute(sql: "INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript) VALUES (?, ?, 'Local Call', ?, 1, 'ready', 'text')",
                            arguments: [noteID.uuidString, RecordingNote.source(recID), stamp])
             try db.execute(sql: "INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript) VALUES (?, 'plaud-legacy-1', 'Plaud Call', ?, 10, 'ready', 'text')",
                            arguments: [plaudID.uuidString, stamp])

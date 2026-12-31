@@ -110,13 +110,13 @@ import GRDB
     func testRealDatabaseNumbers() throws {
         guard let path = ProcessInfo.processInfo.environment["MEET_PERF_DB"] else { throw XCTSkip("MEET_PERF_DB is not set") }
         // A private copy, migrated to this build like Since would (the given file is never written).
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("meet-perf-\(UUID().uuidString).sqlite")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("since-perf-\(UUID().uuidString).sqlite")
         try FileManager.default.copyItem(at: URL(fileURLWithPath: path), to: url)
         defer { for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: url.path + suffix) } }
         try AppDatabase(url: url).writer.close()
         let db = try AppDatabase(readOnlyAt: url)
         let longest = try XCTUnwrap(db.writer.read { try String.fetchOne($0, sql: "SELECT id FROM notes ORDER BY length(transcript) DESC LIMIT 1") })
-        let helper = MCPServer(url: url, socketDirectory: URL(fileURLWithPath: "/nonexistent-meet-test"))
+        let helper = MCPServer(url: url, socketDirectory: URL(fileURLWithPath: "/nonexistent-since-test"))
         let server = MCPServer(database: db)
         let meeting = try best(of: 5) { _ = try server.call("get_meeting", ["meeting": longest]) }
         let helperMeeting = try best(of: 5) { _ = try helper.call("get_meeting", ["meeting": longest]) }

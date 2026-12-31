@@ -318,7 +318,7 @@ import XCTest
         let (window, host) = UITestHelpers.makeWindow(rootView: Page { SpacesOverlays(spaces: spaces) })
         window.appearance = NSAppearance(named: .aqua)
         defer { UITestHelpers.tearDownWindow(window) }
-        XCTAssertEqual(try corner(host), full, accuracy: 2, "A window open when Meet appears does not fade in")
+        XCTAssertEqual(try corner(host), full, accuracy: 2, "A window open when Since appears does not fade in")
     }
 
     // MARK: - Quit question

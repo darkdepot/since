@@ -279,7 +279,7 @@ import XCTest
         let schemesDir = packageRoot.appendingPathComponent("Since.xcodeproj/xcshareddata/xcschemes", isDirectory: true)
 
         let sinceScheme = try String(contentsOf: schemesDir.appendingPathComponent("Since.xcscheme"), encoding: .utf8)
-        XCTAssertFalse(sinceScheme.contains("SinceUITests"), "Default Meet scheme must not run UI tests")
+        XCTAssertFalse(sinceScheme.contains("SinceUITests"), "Default Since scheme must not run UI tests")
 
         let uiScheme = try String(contentsOf: schemesDir.appendingPathComponent("SinceUITests.xcscheme"), encoding: .utf8)
         XCTAssertTrue(uiScheme.contains("SinceUITests.xctest"))

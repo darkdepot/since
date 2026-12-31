@@ -55,7 +55,7 @@ import Darwin
             throw XCTSkip("Opt in to a single fresh-process picker memory probe")
         }
         let scenario = mode.replacingOccurrences(of: "-reset", with: "").replacingOccurrences(of: "note-", with: "")
-        let atlasDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"] ?? "/private/tmp/I263AtlasBuild/Built Products/Meet Dev.app/Contents/Resources/EmojiAtlas")
+        let atlasDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"] ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         // This optional comparison keeps a hosted note present before opening
         // the picker. It never opens/warms the picker before its baseline.
         var note: NSHostingView<AnyView>?

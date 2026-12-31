@@ -1143,7 +1143,7 @@ import SinceCore
 }
 
 @Test func deletedRecordingLeavesZeroTextInEngineDatabaseTablesAndRawBytes() async throws {
-    let dir = FileManager.default.temporaryDirectory.appending(path: "whispr-delete-bytes-\(UUID().uuidString)")
+    let dir = FileManager.default.temporaryDirectory.appending(path: "since-delete-bytes-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: dir) }
     let store = try await MeetingStore.open(in: EngineDirectory(root: dir), deadlineClock: TestRecordingClock())
     defer { Task { try? await store.close() } }

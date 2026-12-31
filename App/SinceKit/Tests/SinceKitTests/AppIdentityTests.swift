@@ -33,8 +33,8 @@ final class AppIdentityTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         for (name, identifier, expected) in [
-            ("Meet.app", "io.darkdepot.meet", "Meet"),
-            ("Meet Dev.app", "io.darkdepot.meet.dev", "Meet Dev"),
+            ("Since.app", "io.darkdepot.meet", "Meet"),
+            ("Since Dev.app", "io.darkdepot.meet.dev", "Meet Dev"),
             // The plist identity, not the app's filename, chooses the directory.
             ("Renamed.app", "io.darkdepot.meet", "Meet"),
             ("Unknown.app", "com.other.app", "Meet Dev")
@@ -51,7 +51,7 @@ final class AppIdentityTests: XCTestCase {
     func testNearestAppAndMissingOrInvalidIdentityDefaultToDev() throws {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
-        let production = root.appendingPathComponent("Meet.app")
+        let production = root.appendingPathComponent("Since.app")
         _ = try makeHelper(in: production, identifier: "io.darkdepot.meet")
         let nested = production.appendingPathComponent("Contents/Helpers/Nested.app")
         let helper = try makeHelper(in: nested, identifier: nil)

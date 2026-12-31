@@ -527,7 +527,7 @@ extension ProcessingSchedulerTests {
         defer { try? FileManager.default.removeItem(at: fixture.root) }
         let store = try await MeetingStore.open(in: fixture.directory, deadlineClock: TestRecordingClock(),
                                                 databaseClock: SuspendingClock())
-        let kit = ModelKit(root: URL(filePath: "/tmp").appending(path: "whispr-synthetic-" + UUID().uuidString))
+        let kit = ModelKit(root: URL(filePath: "/tmp").appending(path: "since-synthetic-" + UUID().uuidString))
         let issues = try await kit.readiness().flatMap(\.issues)
         #expect(!issues.isEmpty)
         let missing = try await record(store).meetingID

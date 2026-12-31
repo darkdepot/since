@@ -14,7 +14,7 @@ import Darwin
         _ = NSApplication.shared
         let displayOnly = variant.hasSuffix("-display")
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
-            ?? "/private/tmp/I263AtlasBuild/Built Products/Meet Dev.app/Contents/Resources/EmojiAtlas")
+            ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let note = NSHostingView(rootView: Text("Meeting notes").frame(width: 700, height: 640))
         note.frame.size = NSSize(width: 700, height: 640)
         try autoreleasepool { try paint(note) }

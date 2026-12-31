@@ -53,7 +53,7 @@ import GRDB
         guard ProcessInfo.processInfo.environment["MEET_WRITE_COST"] == "1" else {
             throw XCTSkip("Opt in with MEET_WRITE_COST=1 to run the database write-cost benchmark")
         }
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Meet-write-cost-" + UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-write-cost-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let body = String(repeating: "Notes text. ", count: 18_619) // Approximately 200 KiB, outside the measured setup.
         var results: [Mode: [String: Stats]] = [:]
@@ -114,7 +114,7 @@ import GRDB
         let model = AppModel(source: ImportSource([[]]), database: database,
             preferences: MemoryFeedPreferences(date.addingTimeInterval(-86_400)), timeZone: .gmt, now: { self.date })
         model.selectedID = note.id
-        let defaultsDomain = "Meet-write-cost-" + UUID().uuidString
+        let defaultsDomain = "Since-write-cost-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: defaultsDomain))
         defer { defaults.removePersistentDomain(forName: defaultsDomain) }
         let picker = DSNoteIconPicker(recents: RecentIcons(defaults: defaults), tileColor: .blue, select: model.setCardIcon)

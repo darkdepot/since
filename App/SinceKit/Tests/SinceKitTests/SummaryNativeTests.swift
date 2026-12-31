@@ -315,7 +315,7 @@ import CoreText
         let c = SummaryMarkdownTheme.configuration()
         let font = DSTypography.font(size: DSType.docBody.size, weight: DSType.docBody.weight) as NSFont
         let appearance = try XCTUnwrap(NSAppearance(named: .darkAqua))
-        let longURL = "https://example.com/teams/whispr/meetings/quarterly-architecture-review-notes"
+        let longURL = "https://example.com/teams/since/meetings/quarterly-architecture-review-notes"
         func render(_ source: String, style: MarkdownEngine.TableStyle = c.table) throws -> RenderedTableImage {
             let parsed = try XCTUnwrap(MarkdownStyler.parseTableSource(source))
             return try XCTUnwrap(MarkdownStyler.renderTable(parsed, baseFont: font, theme: c.theme,

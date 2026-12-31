@@ -766,7 +766,7 @@ func stopBoundsBothConsumersAndIgnoresStalledSpaceProbe(blockSetup: Bool) async 
     }
     #expect(try !playing { $0 == own })
     #expect(try playing { $0 == 8 })
-    #expect(try !playing { $0 == 9 }, "The tap excludes the microphone agent's voice, so Meet must not wait for it")
+    #expect(try !playing { $0 == 9 }, "The tap excludes the microphone agent's voice, so Since must not wait for it")
     #expect(throws: ProbeFailure.self) { try playing { _ in throw ProbeFailure("unreadable") } }
 }
 

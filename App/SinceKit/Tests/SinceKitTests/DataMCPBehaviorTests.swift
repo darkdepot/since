@@ -144,7 +144,7 @@ import GRDB
 
     /// The helper keeps one pool and notices a replaced database file.
     func testHelperReusesOnePoolAndReopensAReplacedFile() throws {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("meet-helper-\(UUID().uuidString)")
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("since-helper-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
         let url = directory.appendingPathComponent("meet.sqlite")
