@@ -3,10 +3,22 @@ import Testing
 @testable import SinceAnalysis
 import SinceMeetings
 
-let installedDirectory = try? EngineDirectory(root: ProcessInfo.processInfo.environment["SINCE_RECORDINGS_ROOT"])
+func resolvedInstalledDirectory(environment: [String: String]) -> EngineDirectory? {
+    guard let raw = environment["SINCE_RECORDINGS_ROOT"], !raw.isEmpty else { return nil }
+    return try? EngineDirectory(root: raw)
+}
+
+let installedDirectory = resolvedInstalledDirectory(environment: ProcessInfo.processInfo.environment)
 let installedModelsReady = Task {
     guard let installedDirectory else { return false }
     return try await ModelKit(root: installedDirectory.root).readiness().allSatisfy(\.isReady)
+}
+
+@Test func installedRecognitionDirectoryRequiresExplicitEnvironmentVariable() {
+    #expect(resolvedInstalledDirectory(environment: [:]) == nil)
+    #expect(resolvedInstalledDirectory(environment: ["SINCE_RECORDINGS_ROOT": ""]) == nil)
+    #expect(resolvedInstalledDirectory(environment: ["SINCE_RECORDINGS_ROOT": "relative/path"]) == nil)
+    #expect(resolvedInstalledDirectory(environment: ["SINCE_RECORDINGS_ROOT": "/tmp/custom-recordings"])?.root.path == "/tmp/custom-recordings")
 }
 
 // Developer integration checks run on the model-equipped Mac. Portable tests need no downloads.

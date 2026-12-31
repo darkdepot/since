@@ -28,7 +28,7 @@
       "description": "Deterministic fictional dataset seeded through AppDatabase inside an explicit empty temporary SINCE_QA_DIR with SINCE_QA_MODE=1 (fixed reference time 2026-11-18T14:30:00Z UTC; fictional owner Nora Lin, people Owen Park, Maya Sato, Liam Brooks; 3 meetings with transcripts, summaries, and notes; 3 promises). Scenarios in scheme SinceUITests: Feed (testFeedScenario), Meeting (testMeetingScenario), and Promises (testPromisesScenario)."
     },
     "forbiddenActions": [
-      "Never read or modify ~/Library/Application Support/Since, ~/Library/Application Support/Since Dev, standard UserDefaults, or Keychain",
+      "Never read or modify any application data directories under ~/Library/Application Support (only the temporary QA directory may be used), standard UserDefaults, or Keychain",
       "Never trigger EventKit calendar access, microphone or Mac audio capture, speech model downloads, Plaud login or sync, Sparkle updates, login item registration, or macOS permission prompts",
       "Never make external network requests or write outside the temporary QA directory and run workspace",
       "Never close unrelated user applications; inspect exported MP4 frames before publishing and discard any recording containing private windows or notifications"

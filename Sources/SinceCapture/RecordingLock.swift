@@ -10,12 +10,18 @@ public actor RecordingLock {
     private var descriptor: Int32
     private init(descriptor: Int32) { self.descriptor = descriptor }
 
+    public static let fileName = EngineDirectory.recordingLockFileName
+
+    public static func defaultDirectory(in applicationSupport: URL = URL.applicationSupportDirectory) -> URL {
+        EngineDirectory.sharedRoot(in: applicationSupport)
+    }
+
     public static func acquire() async throws -> RecordingLock {
-        try acquire(in: EngineDirectory.standardRoot)
+        try acquire(in: defaultDirectory())
     }
 
     static func acquire(in directory: URL) throws -> RecordingLock {
-        let file = directory.appending(path: "recording.lock")
+        let file = directory.appending(path: fileName)
         // flock uses the open file description. Like the build script, reuse the
         // existing lock read-only; creation is needed only on the first launch.
         var fd = open(file.path, O_RDONLY | O_CLOEXEC)
