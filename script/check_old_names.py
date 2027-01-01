@@ -34,6 +34,7 @@ APP_RE = re.compile(re.escape(OLD_APP), re.IGNORECASE)
 
 BINARY_ENCODINGS = ("utf-8", "utf-16-le", "utf-16-be")
 BINARY_CONTEXT_CHARS = 32
+LINE_BREAK_RE = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
 
 
 def _compile_byte_patterns(term: str) -> dict[str, re.Pattern[bytes]]:
@@ -139,8 +140,8 @@ def _decode_binary_context(raw: bytes, start: int, end: int, encoding: str) -> t
     if win_end < len(raw) and after_chars == 0:
         after = "\ufffd"
 
-    before = before.rsplit("\n", 1)[-1].rsplit("\r", 1)[-1]
-    after = after.split("\n", 1)[0].split("\r", 1)[0]
+    before = LINE_BREAK_RE.split(before)[-1]
+    after = LINE_BREAK_RE.split(after, maxsplit=1)[0]
     context = before + matched + after
     rel_start = len(before)
     return context, rel_start, rel_start + len(matched)
@@ -178,39 +179,20 @@ def check_binary_bytes(rel_path: str, raw: bytes) -> list[str]:
                 f"{rel_path}: byte {start} ({encoding}): forbidden legacy {label} name: {snippet}"
             )
 
-    for match in APP_BYTE_RES["utf-8"].finditer(raw):
-        allowed, snippet = _is_allowed_binary_app_match(raw, match.start(), match.end(), "utf-8")
-        if not allowed:
-            violations.append(
-                f"{rel_path}: byte {match.start()} (utf-8): forbidden legacy app name: {snippet}"
-            )
-            break
-
-    utf16_groups: dict[int, list[tuple[int, int, str]]] = {}
-    for encoding, letter_delta in (("utf-16-be", 1), ("utf-16-le", 0)):
+    for encoding in BINARY_ENCODINGS:
         for match in APP_BYTE_RES[encoding].finditer(raw):
-            letter_offset = match.start() + letter_delta
-            utf16_groups.setdefault(letter_offset, []).append((match.start(), match.end(), encoding))
-
-    for letter_offset in sorted(utf16_groups):
-        candidates = sorted(utf16_groups[letter_offset], key=lambda item: item[0])
-        first_violation: tuple[int, str, str] | None = None
-        allowed = False
-        for start, end, encoding in candidates:
-            is_ok, snippet = _is_allowed_binary_app_match(raw, start, end, encoding)
-            if is_ok:
-                allowed = True
+            allowed, snippet = _is_allowed_binary_app_match(raw, match.start(), match.end(), encoding)
+            if not allowed:
+                violations.append(
+                    f"{rel_path}: byte {match.start()} ({encoding}): forbidden legacy app name: {snippet}"
+                )
                 break
-            if first_violation is None:
-                first_violation = (start, encoding, snippet)
-        if not allowed and first_violation is not None:
-            start, encoding, snippet = first_violation
-            violations.append(
-                f"{rel_path}: byte {start} ({encoding}): forbidden legacy app name: {snippet}"
-            )
-            break
 
     return violations
+
+
+def _is_binary(raw: bytes) -> bool:
+    return b"\x00" in raw[:8192]
 
 
 def _iter_repo_files(root: Path, use_git: bool) -> list[str]:
@@ -242,12 +224,12 @@ def scan_repository(root: Path, *, use_git: bool = True) -> list[str]:
         if not full.is_file() or full.is_symlink():
             continue
         raw = full.read_bytes()
+        if not _is_binary(raw):
+            text = raw.decode("utf-8", errors="replace")
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                violations.extend(check_line(rel_path, line_no, line))
         if b"\x00" in raw:
             violations.extend(check_binary_bytes(rel_path, raw))
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            violations.extend(check_line(rel_path, line_no, line))
     return violations
 
 

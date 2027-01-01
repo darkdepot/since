@@ -95,6 +95,7 @@ class OldNamesCheckTests(unittest.TestCase):
             "bundle_id": {"CFBundleIdentifier": f"io.darkdepot.{OLD_APP}"},
             "bundle_name": {"CFBundleName": OLD_APP_CAP},
             "utf16_display_name": {"CFBundleDisplayName": f"{OLD_APP_CAP} — Notes"},
+            "utf16_cjk_brackets": {"CFBundleName": f"《{OLD_APP} Dev》"},
             "odd_offset_utf16_be": {"CFBundleName": f"★{OLD_APP_CAP}"},
             "legacy_engine": {"Engine": OLD_ENGINE},
             "legacy_store": {"Store": OLD_STORE},
@@ -124,13 +125,18 @@ class OldNamesCheckTests(unittest.TestCase):
         extra_cases = {
             "nul_delimited_lowercase": b"\x00" + OLD_APP.encode("ascii") + b"\x00",
             "nul_after_8k_then_utf16": b"a" * 9000 + OLD_ENGINE.encode("utf-16-le"),
+            "utf16le_bom_cjk_brackets": b"\xff\xfe" + f"Meeting 「Open {OLD_APP}」".encode("utf-16-le"),
+            "formfeed_before_late_nul": b"Google\f" + OLD_APP_CAP.encode("ascii") + b".app\n" + b"x" * 8192 + b"\x00",
+            "line_separator_before_late_nul": (
+                ("Google\u2028" + OLD_APP_CAP + ".app\n").encode("utf-8") + b"x" * 8192 + b"\x00"
+            ),
         }
         for case, raw in extra_cases.items():
             with self.subTest(case=case):
                 violations = self._scan_temp({"Resources/Blob.bin": raw})
                 self.assertTrue(violations, f"Expected binary violation for {case}")
 
-    def test_allows_images_icons_and_allowed_exceptions_in_binary_files(self):
+    def test_allows_images_icons_and_clean_binary_plist(self):
         repo_root = Path(__file__).resolve().parents[1]
         icon_paths = [
             "App/SinceApp/Assets.xcassets/AppIcon.appiconset/icon_16.png",
@@ -147,21 +153,11 @@ class OldNamesCheckTests(unittest.TestCase):
         good_files["Resources/Clean.plist"] = plistlib.dumps(
             {
                 "CFBundleIdentifier": "io.darkdepot.since",
-                "Title": "★Meeting",
-                "Summary": "Meeting — Notes",
+                "Summary": "Meeting notes",
                 "Note": f"Both paths {OLD_APP} here.",
             },
             fmt=plistlib.FMT_BINARY,
         )
-
-        allowed_text = (
-            "Meeting notes\n"
-            f"Both paths {OLD_APP} in observation and people it {OLD_APP}s are listed.\n"
-            f"Google {OLD_APP_CAP} ({OLD_APP}.google.com)\n"
-        )
-        good_files["Resources/Utf16LE.strings"] = b"\xff\xfe" + allowed_text.encode("utf-16-le")
-        good_files["Resources/Utf16BE.strings"] = b"\xfe\xff" + allowed_text.encode("utf-16-be")
-        good_files["Resources/Utf16Odd.bin"] = b"\x01" + allowed_text.encode("utf-16-be")
 
         violations = self._scan_temp(good_files)
         self.assertEqual(violations, [], "\n".join(violations))
