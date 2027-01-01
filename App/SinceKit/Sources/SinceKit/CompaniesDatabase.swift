@@ -576,7 +576,10 @@ extension AppDatabase {
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id])
                 company = id; created[domain] = id
             }
-            try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, row["id"] as String])
+            let personID: String = row["id"]
+            try withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.person, id: personID, in: db) {
+                try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, personID])
+            }
         }
         let orphan = "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)"
         try db.execute(sql: "DELETE FROM companyDomains WHERE companyID IN (\(orphan))")

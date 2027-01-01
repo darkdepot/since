@@ -407,8 +407,12 @@ extension AppDatabase {
         try db.execute(sql: "INSERT OR IGNORE INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
                        arguments: [id, participant.email, participant.name, stamp, stamp])
         if !participant.name.isEmpty {
-            try db.execute(sql: "UPDATE people SET name = ? WHERE id = ? AND name = ''", arguments: [participant.name, id])
-            if db.changesCount > 0 {
+            var updated = false
+            try withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.person, id: id, in: db) {
+                try db.execute(sql: "UPDATE people SET name = ? WHERE id = ? AND name = ''", arguments: [participant.name, id])
+                updated = db.changesCount > 0
+            }
+            if updated {
                 return try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, in: db)
             }
         }

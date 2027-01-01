@@ -4954,12 +4954,19 @@ actor FakeCloudServer {
         entriesByKey["\(CloudSyncZones.contentZoneName):\(CloudSyncSchema.itemRecordType):\(recordName)"]?.record
     }
 
+    enum PutItemOutcome: Sendable {
+        case saved(Data)
+        case conflict(CloudSyncIncomingRecord)
+        case unknownItem
+    }
+
     /// CloudKit-accurate optimistic concurrency save for `Item` records (U1, U3):
-    /// rejects inserts or stale change-tags with `.conflict(current)` and enforces the 200 KB inline/asset split.
+    /// rejects inserts or stale change-tags with `.conflict(current)`, rejects missing records
+    /// when a cached `serverRecordArchive` is supplied with `.unknownItem`, and enforces the 200 KB inline/asset split.
     func conditionalPutItem(
         _ outgoing: CloudSyncOutgoingItem,
         omitAssetOnConflict: Bool = false
-    ) -> (savedArchive: Data?, conflict: CloudSyncIncomingRecord?) {
+    ) -> PutItemOutcome {
         let key = "\(CloudSyncZones.contentZoneName):\(CloudSyncSchema.itemRecordType):\(outgoing.metadata.recordName)"
         if let existing = entriesByKey[key]?.record {
             guard let supplied = outgoing.serverRecordArchive,
@@ -4977,10 +4984,12 @@ actor FakeCloudServer {
                         ),
                         serverRecordArchive: existing.serverRecordArchive
                     )
-                    return (nil, stripped)
+                    return .conflict(stripped)
                 }
-                return (nil, existing)
+                return .conflict(existing)
             }
+        } else if outgoing.serverRecordArchive != nil {
+            return .unknownItem
         }
 
         let newArchive = Data("item-etag:\(outgoing.metadata.recordName):\(nextChange)".utf8)
@@ -5012,7 +5021,7 @@ actor FakeCloudServer {
         )
         entriesByKey[key] = Entry(changeNumber: nextChange, record: incoming)
         nextChange += 1
-        return (newArchive, nil)
+        return .saved(newArchive)
     }
 
     func corruptItemAssetBytes(recordName: String, transform: @Sendable (Data) -> Data) {
@@ -5096,6 +5105,7 @@ actor FakeCloudTransport: CloudSyncTransport {
     private var corruptAllAudioFetches: (@Sendable (Data) -> Data)?
     private var saveMeetingHook: (@Sendable (CloudSyncOutgoingMeeting) async throws -> Void)?
     private var saveItemHook: (@Sendable (CloudSyncOutgoingItem) async throws -> Void)?
+    private var fetchItemHook: (@Sendable (String) async throws -> Void)?
     private var queuedSaveItemErrors: [CloudSyncTransportError] = []
     private var loseNextItemSaveResponses = 0
     private var omitItemAssetOnConflict = false
@@ -5106,6 +5116,7 @@ actor FakeCloudTransport: CloudSyncTransport {
     private(set) var fetchCalls: [Bool] = []
     private(set) var saveCalls: [CloudSyncOutgoingMeeting] = []
     private(set) var saveItemCalls: [CloudSyncOutgoingItem] = []
+    private(set) var fetchItemCalls: [String] = []
     private(set) var saveAudioCalls: [String] = []
     private(set) var fetchAudioCalls: [String] = []
     private(set) var deleteAudioCalls: [String] = []
@@ -5189,6 +5200,10 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func setSaveItemHook(_ hook: (@Sendable (CloudSyncOutgoingItem) async throws -> Void)?) {
         saveItemHook = hook
+    }
+
+    func setFetchItemHook(_ hook: (@Sendable (String) async throws -> Void)?) {
+        fetchItemHook = hook
     }
 
     func queueSaveItemErrors(_ errors: [CloudSyncTransportError]) {
@@ -5310,11 +5325,21 @@ actor FakeCloudTransport: CloudSyncTransport {
             throw queuedSaveItemErrors.removeFirst()
         }
         let outcome = await server.conditionalPutItem(outgoing, omitAssetOnConflict: omitItemAssetOnConflict)
-        if let conflict = outcome.conflict {
+        let savedArchive: Data
+        switch outcome {
+        case .conflict(let conflict):
             return .conflict(
                 serverRecord: conflict,
                 stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8)
             )
+        case .unknownItem:
+            throw CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.unknownItem.rawValue,
+                category: .unknownItem
+            )
+        case .saved(let archive):
+            savedArchive = archive
         }
         if loseNextItemSaveResponses > 0 {
             loseNextItemSaveResponses -= 1
@@ -5326,9 +5351,18 @@ actor FakeCloudTransport: CloudSyncTransport {
             )
         }
         return .saved(
-            serverRecordArchive: outcome.savedArchive,
+            serverRecordArchive: savedArchive,
             stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8)
         )
+    }
+
+    func fetchItem(recordName: String) async throws -> CloudSyncIncomingRecord? {
+        try Task.checkCancellation()
+        fetchItemCalls.append(recordName)
+        if let hook = fetchItemHook {
+            try await hook(recordName)
+        }
+        return await server.itemRecord(named: recordName)
     }
 
     func saveAudio(recordName: String, metadata: CloudSyncAudioMetadata, fileURL: URL) async throws {

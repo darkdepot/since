@@ -2073,8 +2073,14 @@ public struct SyncMeetingTransfer: Sendable {
                     legacyVoiceNameIDs: legacyVoiceNameIDs,
                     in: db
                 ) {
-                    try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
-                                   arguments: [entry.name, stamp, existingID])
+                    try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
+                        kind: ItemSyncKind.person,
+                        id: existingID,
+                        in: db
+                    ) {
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
+                    }
                     changed = true
                 } else if existingName != entry.name,
                           lastAccepted?.peopleNames?[existingID] != nil || lastAccepted?.peopleNames?[targetID] != nil {

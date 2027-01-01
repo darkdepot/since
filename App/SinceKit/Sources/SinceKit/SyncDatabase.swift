@@ -1424,6 +1424,38 @@ extension AppDatabase {
         }
     }
 
+    public func setSyncStateValues(_ entries: [(key: String, value: Data?)]) throws {
+        guard !entries.isEmpty else { return }
+        try writer.write { db in
+            for (key, value) in entries {
+                if let value {
+                    try db.execute(sql: """
+                        INSERT INTO syncState(key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                        """, arguments: [key, value])
+                } else {
+                    try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [key])
+                }
+            }
+        }
+    }
+
+    public func syncStateValues(withPrefix prefix: String) throws -> [(key: String, value: Data)] {
+        try writer.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT key, value FROM syncState WHERE key LIKE ? ORDER BY key ASC",
+                arguments: ["\(prefix)%"]
+            )
+            return rows.compactMap { row in
+                guard let key: String = row["key"],
+                      key.hasPrefix(prefix),
+                      let value: Data = row["value"] else { return nil }
+                return (key: key, value: value)
+            }
+        }
+    }
+
     static func decodeSyncMeeting(_ row: Row) -> SyncMeetingRecord? {
         guard let noteID = UUID(uuidString: row["noteID"]),
               let origin = SyncMeetingOrigin(rawValue: row["origin"]),

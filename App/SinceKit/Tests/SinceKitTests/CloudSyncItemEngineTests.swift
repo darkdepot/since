@@ -2,6 +2,9 @@ import CloudKit
 import Foundation
 import GRDB
 import XCTest
+import SinceCore
+@testable import SinceAnalysis
+@testable import SinceMeetings
 @testable import SinceKit
 
 /// End-to-end tests for `Item` sync through Project 1's single `CloudSyncService` / `CloudSyncTransport`
@@ -32,6 +35,18 @@ import XCTest
         private var events: [CloudSyncLogEvent] = []
         func append(_ event: CloudSyncLogEvent) { lock.withLock { events.append(event) } }
         var all: [CloudSyncLogEvent] { lock.withLock { events } }
+    }
+
+    private final class LockedFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var claimed = false
+        func claim() -> Bool {
+            lock.withLock {
+                if claimed { return false }
+                claimed = true
+                return true
+            }
+        }
     }
 
     private struct ItemMacRig {
@@ -104,18 +119,23 @@ import XCTest
         await serviceB.setEnabled(true, trigger: .startup)
         await serviceB.waitForIdle()
 
-        // Create a person on Mac A (using a free email domain so only the person item is created)
-        // and simulate a LOST response on its first upload (rev 1):
+        // Create a person on Mac A and simulate a LOST response on its first person upload (rev 1):
         // the server commits rev 1, but transportA throws serverResponseLost before returning .saved.
         let maya = try macA.db.savePerson(
-            email: "maya.sato@gmail.com",
+            email: "maya.sato@example.com",
             PersonChanges(name: "Maya Sato", role: "Staff Designer"),
             at: clock.now
         ).person
-        await transportA.loseNextItemSaveResponse(count: 1)
+        let lostPersonOnce = LockedFlag()
+        await transportA.setSaveItemHook { outgoing in
+            if outgoing.metadata.kind == ItemSyncKind.person && lostPersonOnce.claim() {
+                await transportA.loseNextItemSaveResponse(count: 1)
+            }
+        }
 
         await serviceA.localItemsChanged()
         await serviceA.waitForIdle()
+        await transportA.setSaveItemHook(nil)
 
         // Pending upload is still durably recorded in SQLite because response was lost.
         let stateAfterLoss = try XCTUnwrap(try macA.db.syncItemState(kind: ItemSyncKind.person, id: maya.id.uuidString))
@@ -171,9 +191,9 @@ import XCTest
         XCTAssertEqual(finalB.role, finalA.role)
         XCTAssertEqual(finalB.about, finalA.about)
 
-        // Verify server holds exactly two Item records: `item-key` + Maya's single person record.
-        let serverItems = await server.itemRecords()
-        XCTAssertEqual(serverItems.count, 2, "Server must hold only the naming key and one person record")
+        // Verify server holds exactly one person Item record (plus naming key and auto-company).
+        let serverPersonItems = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        XCTAssertEqual(serverPersonItems.count, 1, "Server must hold exactly one person record")
 
         // Verify an additional unchanged pass uploads nothing (U16).
         let savesBefore = await restartedTransportA.saveItemCalls.count
@@ -700,7 +720,13 @@ import XCTest
         let logsB = LockedLogs()
 
         let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
-        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock, logs: logsB)
+        let serviceB = makeService(
+            db: macB.db,
+            transport: transportB,
+            clock: clock,
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            logs: logsB
+        )
 
         await serviceA.setEnabled(true, trigger: .startup)
         await serviceA.waitForIdle()
@@ -726,7 +752,8 @@ import XCTest
         XCTAssertNotNil(storedOnServer.item?.assetPayload, "Payload > 200 KB must use CKAsset")
         XCTAssertNotNil(storedOnServer.item?.metadata.contentSHA256)
 
-        // Corrupt asset bytes on the server before Mac B's first fetch.
+        // Corrupt asset bytes on the server, AND add an unreadable JSON Item, a healthy Item,
+        // and a healthy Meeting into the exact same fetch batch before Mac B's first fetch.
         let originalAsset = try XCTUnwrap(storedOnServer.item?.assetPayload)
         await server.corruptItemAssetBytes(recordName: personRecordName) { data in
             var copy = data
@@ -734,21 +761,65 @@ import XCTest
             return copy
         }
 
+        let unreadableName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: UUID().uuidString, key: key)
+        await server.put(CloudSyncIncomingRecord(
+            recordName: unreadableName,
+            recordType: CloudSyncSchema.itemRecordType,
+            item: CloudSyncIncomingItem(
+                metadata: SyncItemMetadata(
+                    recordName: unreadableName,
+                    revision: 1,
+                    writer: "mac-a",
+                    kind: ItemSyncKind.person
+                ),
+                inlinePayload: Data("{not-valid-json".utf8)
+            ),
+            serverRecordArchive: Data("bad-json-etag".utf8)
+        ))
+
+        let healthyPerson = try macA.db.savePerson(
+            email: "healthy.peer@example.com",
+            PersonChanges(name: "Healthy Peer", role: "QA"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        let (healthyMeetingID, meetingRecord) = try await makeIncomingMeetingRecord(
+            plaudID: "plaud-healthy-alongside-corrupt",
+            title: "Meeting Alongside Corrupt Item",
+            at: clock.now
+        )
+        await server.put(meetingRecord)
+
         await serviceB.setEnabled(true, trigger: .startup)
         await serviceB.waitForIdle()
 
-        // Checksum mismatch: record must NOT be applied and fetch state must have rolled back!
+        // Item 1: Corrupted Item(s) must NOT apply and MUST NOT roll back the batch!
+        // Healthy Item and Meeting in the same batch apply immediately and cursor advances.
         XCTAssertNil(try macB.db.person(person.id), "Corrupted CKAsset must never be applied")
+        XCTAssertEqual(try macB.db.person(healthyPerson.id)?.name, "Healthy Peer",
+                       "Healthy Item in the same batch must apply without being rolled back by a bad Item")
+        XCTAssertEqual(try macB.db.note(healthyMeetingID)?.title, "Meeting Alongside Corrupt Item",
+                       "Meeting in the same batch must apply without being rolled back by a bad Item")
         XCTAssertTrue(logsB.all.contains(where: { $0.kind == .itemChecksumMismatch }))
         let rollbacks = await transportB.rollbackCalls
-        XCTAssertGreaterThanOrEqual(rollbacks, 1)
+        XCTAssertEqual(rollbacks, 0, "Corrupted Item must not roll back the fetch batch")
 
-        // Restore intact bytes on server and re-fetch: Mac B downloads again and applies cleanly!
+        // Before backoff elapses, targeted refetch must not hammer the server immediately.
+        let fetchesBeforeBackoff = await transportB.fetchItemCalls
+        XCTAssertTrue(fetchesBeforeBackoff.isEmpty, "Targeted refetch must wait for retry backoff")
+
+        // Restore intact bytes on server and advance clock past retryBaseSeconds:
+        // Mac B re-fetches ONLY the queued bad recordNames individually and applies Tara cleanly!
         await server.corruptItemAssetBytes(recordName: personRecordName) { _ in originalAsset }
         clock.advance(by: 1.0)
-        await serviceB.syncNow(trigger: .manual)
+        await serviceB.syncNow(trigger: .itemRefetch)
         await serviceB.waitForIdle()
 
+        let refetchedNames = await transportB.fetchItemCalls
+        XCTAssertTrue(refetchedNames.contains(personRecordName), "Corrupted recordName must be re-fetched individually")
+        XCTAssertTrue(refetchedNames.contains(unreadableName), "Unreadable JSON recordName must also be re-fetched individually")
         XCTAssertEqual(try macB.db.person(person.id)?.name, "Tara Cho")
         XCTAssertEqual(try macB.db.personPhoto(person.id), largePhoto)
 
@@ -1038,5 +1109,965 @@ import XCTest
 
         await serviceA.setEnabled(false)
         await serviceB.setEnabled(false)
+    }
+
+    // MARK: - Review Regression Tests (P1 & P2)
+
+    func testTypingDeferredFetchDoesNotDeleteReReferencedServerAudio() async throws {
+        let clock = TestClock(baseTime)
+        let macB = try makeMac("typing-audio-del-b", clock: clock)
+        let server = FakeCloudServer()
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceB = makeService(
+            db: macB.db,
+            transport: transportB,
+            clock: clock,
+            itemTypingPauseSeconds: 10.0,
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        )
+
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+        // Ensure initial startup naming key is already reflected in transportB's cursor.
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        let rawKey = await serviceB.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key = try XCTUnwrap(rawKey)
+
+        // Seed a server Audio record and enqueue a stale deletion on Mac B.
+        let meetingPlaudID = "plaud-typing-reref-\(UUID().uuidString)"
+        let noteID = AppDatabase.noteID(for: meetingPlaudID)
+        let audioName = "\(noteID.uuidString)-mic-0123456789abcdef"
+        await server.putAudio(
+            recordName: audioName,
+            metadata: CloudSyncAudioMetadata(sha256: "0123456789abcdef", bytes: 128, frames: 24_000),
+            data: Data(repeating: 0x11, count: 128)
+        )
+        let staleSync = SyncMeetingRecord(
+            noteID: noteID,
+            accountHash: FakeCloudTransport.defaultAccountHash,
+            origin: .received,
+            revision: 1,
+            writer: "mac-a",
+            baseRevision: nil,
+            baseWriter: nil,
+            contentSHA256: "old",
+            format: 1,
+            minReader: 1,
+            stage: .synced,
+            deletedAt: nil,
+            lastAccepted: nil,
+            sortTime: AppDatabase.timestamp(clock.now),
+            updatedAt: AppDatabase.timestamp(clock.now),
+            audioRefs: []
+        )
+        try await macB.db.saveSyncMeeting(staleSync, enqueueAudioDeletions: [audioName], now: clock.now)
+
+        // Put BOTH a peer Meeting (re-referencing the server audio!) AND a peer Item into the same batch.
+        let (_, meetingReRef) = try await makeIncomingMeetingRecord(
+            plaudID: meetingPlaudID,
+            title: "Peer Re-Referenced Meeting",
+            revision: 2,
+            audio: [SyncAudioRef(channel: "mic", recordName: audioName, sha256: "0123456789abcdef", bytes: 128, frames: 24_000)],
+            at: clock.now
+        )
+        await server.put(meetingReRef)
+
+        let peerPersonID = AppDatabase.personID(for: "typing.peer@example.com")
+        var peerRecord = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: peerPersonID.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-a")
+        )
+        peerRecord.setField("email", value: .string("typing.peer@example.com"), at: 1_000_000, writer: "mac-a")
+        peerRecord.setField("name", value: .string("Typing Peer"), at: 1_000_000, writer: "mac-a")
+        let peerRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: peerPersonID.uuidString, key: key)
+        await server.put(CloudSyncIncomingRecord(
+            recordName: peerRecordName,
+            recordType: CloudSyncSchema.itemRecordType,
+            item: CloudSyncIncomingItem(
+                metadata: SyncItemMetadata(
+                    recordName: peerRecordName,
+                    revision: 1,
+                    writer: "mac-a",
+                    kind: ItemSyncKind.person
+                ),
+                inlinePayload: try JSONEncoder().encode(peerRecord)
+            ),
+            serverRecordArchive: Data("typing-item-etag".utf8)
+        ))
+
+        // Item 2: While owner is typing on Mac B, poll applies the Meeting IMMEDIATELY (cancelling the
+        // stale audio deletion so server audio stays intact!), persists the held Item durably to SQLite
+        // BEFORE committing the fetch cursor, and keeps the Item unapplied during typing!
+        await serviceB.setTypingActive(true)
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        let rollbacksWhileTyping = await transportB.rollbackCalls
+        XCTAssertEqual(rollbacksWhileTyping, 0, "Typing must not roll back the fetch batch when meetings are present")
+        XCTAssertEqual(try macB.db.note(noteID)?.title, "Peer Re-Referenced Meeting",
+                       "Meetings in the same batch must apply immediately while owner is typing")
+        XCTAssertNil(try macB.db.person(peerPersonID), "Held Item must not apply while owner is typing")
+        let deletedWhileTyping = await transportB.deleteAudioCalls
+        XCTAssertTrue(deletedWhileTyping.isEmpty, "Re-referenced server audio must never be deleted")
+        let audioStillOnServer = await server.getAudio(recordName: audioName)
+        XCTAssertNotNil(audioStillOnServer, "Server audio must remain intact after Meeting re-reference")
+        let persistedDeferred = try macB.db.syncStateValues(
+            withPrefix: "sync_deferred_item:\(FakeCloudTransport.defaultAccountHash):"
+        )
+        XCTAssertEqual(persistedDeferred.count, 1, "Held Item must be durably persisted to disk before cursor commit")
+
+        // Simulate full app restart BEFORE typing quiet window elapses, with a transport whose cursor
+        // is already past the server batch (server returns 0 records on next fetch):
+        // the durably persisted Item must STILL apply on startup!
+        await serviceB.setEnabled(false)
+        await serviceB.waitForIdle()
+        let reopenedDB = try reopenMac(macB)
+        let restartedTransport = FakeCloudTransport(server: server, clientID: "mac-b-restarted")
+        await restartedTransport.seedCursorToLatest()
+        let restartedService = makeService(
+            db: reopenedDB,
+            transport: restartedTransport,
+            clock: clock,
+            itemTypingPauseSeconds: 10.0,
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        )
+        await restartedService.setEnabled(true, trigger: .startup)
+        await restartedService.waitForIdle()
+
+        XCTAssertEqual(try reopenedDB.person(peerPersonID)?.name, "Typing Peer",
+                       "Durably held Item must apply after restart even when fetch cursor already advanced")
+        let deferredAfterRestart = try reopenedDB.syncStateValues(
+            withPrefix: "sync_deferred_item:\(FakeCloudTransport.defaultAccountHash):"
+        )
+        XCTAssertTrue(deferredAfterRestart.isEmpty, "Applied deferred items must be cleaned up from syncState")
+
+        await restartedService.setEnabled(false)
+    }
+
+    func testCalendarReconcileAndMeetingImportNeverLeakForeignAccountPersonIntoNewAccount() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("foreign-auto-write", clock: clock)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-auto")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-auto")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+        let transport = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-a",
+            accountState: .available(accountHash: acctA)
+        )
+        let service = makeService(db: mac.db, transport: transport, clock: clock)
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+
+        // Account A saves a person with empty name, private about, and a photo.
+        let secretPhoto = Data(repeating: 0x5A, count: 512)
+        let person = try mac.db.savePerson(
+            email: "secret.contact@example.com",
+            PersonChanges(name: "", role: "Advisor", about: "Private Account A notes"),
+            at: clock.now
+        ).person
+        try mac.db.setPersonPhoto(person.id, jpeg: secretPhoto, at: clock.now)
+
+        await service.localItemsChanged()
+        await service.waitForIdle()
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: person.id.uuidString)?.accountHash, acctA)
+
+        // Switch to Account B.
+        await transport.setAccountState(.available(accountHash: acctB), server: serverB)
+        await service.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await service.waitForIdle()
+
+        // Calendar reconcile sees the same email with a non-empty name (automatic write, NOT user edit).
+        let event = CalendarEvent(
+            calendarItemExternalID: "cal-auto-fill",
+            occurrenceStart: clock.now,
+            calendarID: "cal-1",
+            calendarTitle: "Work",
+            title: "Check-in",
+            start: clock.now,
+            end: clock.now.addingTimeInterval(1800),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: ["Secret Contact"],
+            participants: [
+                CalendarParticipant(email: "secret.contact@example.com", name: "Secret Contact", declined: false, organizer: false)
+            ],
+            ownerEmails: ["owner.b@example.test"]
+        )
+        try await mac.db.writer.write { db in
+            _ = try AppDatabase.reconcilePeople([event], enabledIDs: ["cal-1"], at: clock.now, in: db)
+        }
+
+        // Sync Account B: the Account A person must NEVER rebind to Account B or upload private fields to serverB!
+        await service.syncNow(trigger: .poll)
+        await service.waitForIdle()
+
+        let stateAfterReconcile = try mac.db.syncItemState(kind: ItemSyncKind.person, id: person.id.uuidString)
+        XCTAssertEqual(stateAfterReconcile?.accountHash, acctA, "Automatic calendar fill must not rebind a foreign-account person")
+        let serverBPeople = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        XCTAssertTrue(serverBPeople.isEmpty, "Account A person data must never leak into Account B via automatic calendar fill")
+
+        // Also verify automatic Meeting import updating a person name never rebinds a foreign-account person.
+        let person2 = try mac.db.savePerson(
+            email: "meeting.import@example.com",
+            PersonChanges(name: "", about: "Another Account A note"),
+            at: clock.now
+        ).person
+        // Bind person2 explicitly to Account A as if created before switching.
+        try await mac.db.writer.write { db in
+            try db.execute(
+                sql: "UPDATE syncItems SET accountHash = ?, dirty = 0 WHERE kind = ? AND id = ?",
+                arguments: [acctA, ItemSyncKind.person, person2.id.uuidString]
+            )
+        }
+        let transfer = SyncMeetingTransfer(database: mac.db, store: nil)
+        let (_, importedRecord) = try await makeIncomingMeetingRecord(
+            plaudID: "plaud-imported-foreign-person-\(UUID().uuidString)",
+            title: "Imported Meeting",
+            people: [(id: person2.id, email: "meeting.import@example.com", name: "Filled From Meeting")],
+            at: clock.now
+        )
+        let pkg = SyncMeetingPackage(
+            metadata: try XCTUnwrap(importedRecord.metadata),
+            compressedContent: importedRecord.compressedContent
+        )
+        _ = try await transfer.importPackage(pkg, accountHash: acctB, localWriter: "mac-a", now: clock.now)
+
+        await service.syncNow(trigger: .poll)
+        await service.waitForIdle()
+
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: person2.id.uuidString)?.accountHash, acctA)
+        let serverBPeopleAfterImport = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        XCTAssertTrue(serverBPeopleAfterImport.isEmpty, "Automatic Meeting import must never leak Account A person into Account B")
+
+        await service.setEnabled(false)
+    }
+
+    func testSecondMacAdoptsRotatedNamingKeyAfterPeerKeyResetWithoutDuplicateRecords() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("key-rotate-a", clock: clock)
+        let macB = try makeMac("key-rotate-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        // Seed a person and converge both Macs to rev 2 under key1.
+        let person = try macA.db.savePerson(
+            email: "lena.cho@example.com",
+            PersonChanges(name: "Lena Cho", role: "Designer"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        clock.advance(by: 2)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "Senior Designer"), at: clock.now)
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "Senior Designer")
+
+        let rawKey1 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Mac B goes offline; server zone is wiped by encrypted data key reset.
+        // Mac A handles encryptedDataReset, creates key2, edits `role` at t+10, and uploads under key2 (rev 1).
+        await serviceB.setEnabled(false)
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        clock.advance(by: 10)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "Staff Designer"), at: clock.now)
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let rawKey2 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+        XCTAssertNotEqual(key1, key2)
+
+        // Mac B (still offline, at a LATER timestamp t+20) edits a different field (`about`),
+        // then returns online seeing ONLY the recreated zone (NO encryptedDataReset error on Mac B).
+        clock.advance(by: 10)
+        try macB.db.updatePerson(person.id, PersonChanges(about: "Updated on Mac B after reset"), at: clock.now)
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        let rawAdoptedKeyB = await serviceB.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        XCTAssertEqual(rawAdoptedKeyB, key2, "Second Mac must adopt the rotated naming key from recreated zone")
+
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        // Server must contain ONLY ONE naming key and ONLY ONE person record (under key2),
+        // and BOTH post-reset edits (Mac A's role AND Mac B's about) must survive on both Macs!
+        let keyRecords = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.namingKey }
+        XCTAssertEqual(keyRecords.count, 1)
+        let personRecords = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        let expectedName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key2)
+        XCTAssertEqual(personRecords.map(\.recordName), [expectedName])
+        XCTAssertEqual(try macA.db.person(person.id)?.role, "Staff Designer")
+        XCTAssertEqual(try macA.db.person(person.id)?.about, "Updated on Mac B after reset")
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "Staff Designer")
+        XCTAssertEqual(try macB.db.person(person.id)?.about, "Updated on Mac B after reset")
+
+        // Also test the upload-first (.localChange) path when a second reset occurs and Mac B
+        // uploads before polling: stale change tag gets .unknownItem -> detects key3 -> merges cleanly.
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        clock.advance(by: 10)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "Principal Designer"), at: clock.now)
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+        let rawKey3 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key3 = try XCTUnwrap(rawKey3)
+        XCTAssertNotEqual(key2, key3)
+
+        clock.advance(by: 10)
+        try macB.db.updatePerson(person.id, PersonChanges(about: "Second post-reset edit on B"), at: clock.now)
+        await serviceB.localItemsChanged()
+        await serviceB.waitForIdle()
+
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let adoptedKey3 = await serviceB.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        XCTAssertEqual(adoptedKey3, key3)
+        let personRecordsAfter3 = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        let expectedName3 = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key3)
+        XCTAssertEqual(personRecordsAfter3.map(\.recordName), [expectedName3])
+        XCTAssertEqual(try macA.db.person(person.id)?.role, "Principal Designer")
+        XCTAssertEqual(try macA.db.person(person.id)?.about, "Second post-reset edit on B")
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "Principal Designer")
+        XCTAssertEqual(try macB.db.person(person.id)?.about, "Second post-reset edit on B")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testReturningToPreviousAccountDoesNotOverwriteHigherServerRevisionWithRevisionOne() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("rev-regress-a", clock: clock)
+        let macC = try makeMac("rev-regress-c", clock: clock)
+
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-rev")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-rev")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+
+        let transportA = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-a",
+            accountState: .available(accountHash: acctA)
+        )
+        let transportC = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-c",
+            accountState: .available(accountHash: acctA)
+        )
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceC = makeService(db: macC.db, transport: transportC, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceC.setEnabled(true, trigger: .startup)
+        await serviceC.waitForIdle()
+
+        // Mac A publishes person to rev 1, then rev 2; Mac C receives rev 2.
+        let person = try macA.db.savePerson(
+            email: "kai.sato@example.com",
+            PersonChanges(name: "Kai Sato", role: "v1"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        clock.advance(by: 5)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "v2"), at: clock.now)
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        await serviceC.syncNow(trigger: .poll)
+        await serviceC.waitForIdle()
+        XCTAssertEqual(try macC.db.person(person.id)?.role, "v2")
+        XCTAssertEqual(try macC.db.syncItemState(kind: ItemSyncKind.person, id: person.id.uuidString)?.serverRevision, 2)
+
+        // Item 3: Under Account A (before switching), Mac A makes an UNSENT edit (`about`).
+        clock.advance(by: 5)
+        try macA.db.updatePerson(person.id, PersonChanges(about: "unsent-from-A"), at: clock.now)
+
+        // Mac A switches to Account B, creates an Account B-only person, AND edits the same person in B.
+        await transportA.setAccountState(.available(accountHash: acctB), server: serverB)
+        await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await serviceA.waitForIdle()
+        clock.advance(by: 5)
+        let personOnlyB = try macA.db.savePerson(
+            email: "only.in.b@example.com",
+            PersonChanges(name: "Only In B", role: "B-Only"),
+            at: clock.now
+        ).person
+        try macA.db.updatePerson(person.id, PersonChanges(name: "Kai Sato (B)"), at: clock.now)
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        // Meanwhile Peer Mac C on Account A updates `role` to rev 3 on server A.
+        clock.advance(by: 5)
+        try macC.db.updatePerson(person.id, PersonChanges(role: "peer-C-rev3"), at: clock.now)
+        await serviceC.localItemsChanged()
+        await serviceC.waitForIdle()
+
+        // Mac A switches BACK to Account A without touching the person again:
+        // - Account A's unsent `about` edit MUST upload (never lost, rev >= 4, never rev 1!).
+        // - Peer Mac C's `peer-C-rev3` MUST arrive on Mac A!
+        // - Account B-only person MUST NEVER leak into Account A!
+        await transportA.setAccountState(.available(accountHash: acctA), server: serverA)
+        await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+        await serviceA.waitForIdle()
+
+        let rawKeyA = await serviceA.itemNamingKey(forAccountHash: acctA)
+        let keyA = try XCTUnwrap(rawKeyA)
+        let recordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: keyA)
+        let serverRecord = await serverA.itemRecord(named: recordName)
+        XCTAssertGreaterThanOrEqual(serverRecord?.item?.metadata.revision ?? 0, 4,
+                                    "Returning A->B->A must preserve baseline and merge to rev >= 4, never overwrite with rev 1")
+        let leakedRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: personOnlyB.id.uuidString, key: keyA)
+        let leakedRecord = await serverA.itemRecord(named: leakedRecordName)
+        XCTAssertNil(leakedRecord, "Person created under Account B must never leak into Account A")
+
+        XCTAssertEqual(try macA.db.person(person.id)?.role, "peer-C-rev3",
+                       "Peer Mac C's edit must arrive after returning A->B->A")
+        XCTAssertEqual(try macA.db.person(person.id)?.about, "unsent-from-A",
+                       "Unsent Account A edit must survive editing the same person in Account B")
+
+        await serviceC.syncNow(trigger: .poll)
+        await serviceC.waitForIdle()
+        XCTAssertEqual(try macC.db.person(person.id)?.about, "unsent-from-A",
+                       "Peer Mac C must receive Mac A's unsent edit after A->B->A return")
+        XCTAssertEqual(try macC.db.person(person.id)?.role, "peer-C-rev3")
+
+        await serviceA.setEnabled(false)
+        await serviceC.setEnabled(false)
+    }
+
+    func testTypingStartedDuringInFlightItemSaveDefersConflictAndFollowUpRetries() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("typing-retry-a", clock: clock)
+        let macB = try makeMac("typing-retry-b", clock: clock)
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(
+            db: macA.db,
+            transport: transportA,
+            clock: clock,
+            itemTypingPauseSeconds: 10.0,
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        )
+        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        let person = try macA.db.savePerson(
+            email: "rio.park@example.com",
+            PersonChanges(name: "Rio Park", role: "v1"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        // Mac B advances server to rev 2 so Mac A's upload hits a conflict requiring retry.
+        clock.advance(by: 5)
+        try macB.db.updatePerson(person.id, PersonChanges(about: "Peer edit"), at: clock.now)
+        await serviceB.localItemsChanged()
+        await serviceB.waitForIdle()
+
+        // While Mac A's rev-2 saveItem is in flight, the owner starts typing.
+        await transportA.setSaveItemHook { outgoing in
+            if outgoing.metadata.kind == ItemSyncKind.person {
+                await serviceA.setTypingActive(true)
+            }
+        }
+
+        clock.advance(by: 5)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "v2-local"), at: clock.now)
+        let savesBefore = await transportA.saveItemCalls.filter { $0.metadata.kind == ItemSyncKind.person }.count
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        let savesAfterConflict = await transportA.saveItemCalls.filter { $0.metadata.kind == ItemSyncKind.person }.count
+        XCTAssertEqual(savesAfterConflict, savesBefore + 1,
+                       "Conflict retry inside uploadOneItem must yield immediately when owner starts typing")
+
+        // Stop typing and clear hook; after 10 s of quiet the deferred retry completes.
+        await transportA.setSaveItemHook(nil)
+        await serviceA.setTypingActive(false)
+        clock.advance(by: 11.0)
+        await serviceA.syncNow(trigger: .itemTypingSettled)
+        await serviceA.waitForIdle()
+
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "v2-local")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testDownloadAudioOnDemandFetchDoesNotApplyItemsAfterRecordingStarts() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("ondemand-recording", clock: clock)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir.appending(path: "Recordings")))
+        defer { Task { try? await store.close() } }
+
+        let server = FakeCloudServer()
+        let transport = FakeCloudTransport(server: server, clientID: "mac-a")
+        let service = CloudSyncService(
+            database: mac.db,
+            recordingStore: { store },
+            expectsRecordingStore: true,
+            transportFactory: { transport },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            itemSyncEnabled: true,
+            now: { clock.now }
+        )
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+        let rawKey = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key = try XCTUnwrap(rawKey)
+
+        // Put a peer Item on the server.
+        let peerPersonID = AppDatabase.personID(for: "ondemand.peer@example.com")
+        var peerRecord = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: peerPersonID.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "mac-b")
+        )
+        peerRecord.setField("email", value: .string("ondemand.peer@example.com"), at: 1_000_000, writer: "mac-b")
+        peerRecord.setField("name", value: .string("OnDemand Peer"), at: 1_000_000, writer: "mac-b")
+        let peerRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: peerPersonID.uuidString, key: key)
+        await server.put(CloudSyncIncomingRecord(
+            recordName: peerRecordName,
+            recordType: CloudSyncSchema.itemRecordType,
+            item: CloudSyncIncomingItem(
+                metadata: SyncItemMetadata(
+                    recordName: peerRecordName,
+                    revision: 1,
+                    writer: "mac-b",
+                    kind: ItemSyncKind.person
+                ),
+                inlinePayload: try JSONEncoder().encode(peerRecord)
+            ),
+            serverRecordArchive: Data("ondemand-etag".utf8)
+        ))
+
+        // Start recording while downloadAudioOnDemand's extra fetch is awaiting the network.
+        await transport.setFetchHook {
+            await service.setRecordingActive(true)
+        }
+
+        do {
+            try await service.downloadAudioOnDemand(recordingID: UUID(), channel: .mic)
+        } catch {
+            // Expected: meeting has no audio refs; we only test the in-flight fetch guard.
+        }
+
+        // Item must NOT have been applied during recording, and fetch state must have rolled back.
+        XCTAssertNil(try mac.db.person(peerPersonID), "On-demand fetch must not apply Items once call recording starts")
+        let rollbacks = await transport.rollbackCalls
+        XCTAssertGreaterThanOrEqual(rollbacks, 1)
+
+        // Stopping recording resumes the deferred fetch and applies the Item cleanly.
+        await service.setRecordingActive(false)
+        await service.waitForIdle()
+        XCTAssertEqual(try mac.db.person(peerPersonID)?.name, "OnDemand Peer")
+
+        await service.setEnabled(false)
+    }
+
+    // MARK: - Independent Review Regression Tests (Items 5, 6, 7 + Helpers)
+
+    func testSingleItemServerRejectionDoesNotBlockOtherItemsWhilePassWideErrorStopsPass() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("per-item-reject", clock: clock)
+        let server = FakeCloudServer()
+        let transport = FakeCloudTransport(server: server, clientID: "mac-a")
+        let service = makeService(db: mac.db, transport: transport, clock: clock)
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+        let rawKey = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key = try XCTUnwrap(rawKey)
+
+        // Create two dirty people; reject the first (by sorted recordName/ID) with a per-item error.
+        let p1 = try mac.db.savePerson(
+            email: "alpha.reject@example.com",
+            PersonChanges(name: "Alpha Reject"),
+            at: clock.now
+        ).person
+        let p2 = try mac.db.savePerson(
+            email: "beta.healthy@example.com",
+            PersonChanges(name: "Beta Healthy"),
+            at: clock.now
+        ).person
+
+        let p1RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: p1.id.uuidString, key: key)
+        let p2RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: p2.id.uuidString, key: key)
+
+        await transport.setSaveItemHook { outgoing in
+            if outgoing.metadata.recordName == p1RecordName {
+                throw CloudSyncTransportError(domain: "ck", code: CKError.invalidArguments.rawValue, category: .other)
+            }
+        }
+
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        // Item 5: Rejecting p1 must NOT stop p2 from uploading in the same pass!
+        let serverP1 = await server.itemRecord(named: p1RecordName)
+        let serverP2 = await server.itemRecord(named: p2RecordName)
+        XCTAssertNil(serverP1, "Rejected item should remain unsent")
+        XCTAssertNotNil(serverP2, "Healthy sibling item must still upload when another item is rejected")
+
+        // Now clear the per-item hook, create two more dirty people, and inject a pass-wide error
+        // (networkTransient) on the very first item save: the pass MUST stop immediately.
+        await transport.setSaveItemHook(nil)
+        _ = try mac.db.savePerson(
+            email: "gamma.passwide@example.com",
+            PersonChanges(name: "Gamma"),
+            at: clock.now
+        )
+        _ = try mac.db.savePerson(
+            email: "delta.passwide@example.com",
+            PersonChanges(name: "Delta"),
+            at: clock.now
+        )
+        let savesBeforePassWide = await transport.saveItemCalls.count
+        await transport.queueSaveItemErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.networkUnavailable.rawValue, category: .networkTransient)
+        ])
+
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        let savesAfterPassWide = await transport.saveItemCalls.count
+        XCTAssertEqual(savesAfterPassWide, savesBeforePassWide + 1,
+                       "Pass-wide transient error must stop remaining item uploads in the pass")
+
+        await service.setEnabled(false)
+    }
+
+    func testItemQuotaExceededDoesNotDelayMeetingTextOrAudioUploads() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("item-quota-isolation", clock: clock)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir.appending(path: "Recordings")))
+        defer { Task { try? await store.close() } }
+
+        let server = FakeCloudServer()
+        let transport = FakeCloudTransport(server: server, clientID: "mac-a")
+        let service = CloudSyncService(
+            database: mac.db,
+            recordingStore: { store },
+            expectsRecordingStore: true,
+            transportFactory: { transport },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            retryBaseSeconds: 0.02,
+            retryMaxSeconds: 0.1,
+            quotaRetrySeconds: 3600,
+            itemSyncEnabled: true,
+            now: { clock.now },
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        )
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+
+        // Make `Item` person uploads hit `quotaExceeded`.
+        await transport.setSaveItemHook { outgoing in
+            if outgoing.metadata.kind == ItemSyncKind.person {
+                throw CloudSyncTransportError(domain: "ck", code: CKError.quotaExceeded.rawValue, category: .quotaExceeded)
+            }
+        }
+
+        // Create both a dirty Person AND a recorded Meeting M1 (with mic + remote audio).
+        _ = try mac.db.savePerson(
+            email: "quota.person@example.com",
+            PersonChanges(name: "Quota Person"),
+            at: clock.now
+        )
+        let (_, noteID1) = try await recordLocalMeeting(in: mac, store: store, title: "Meeting During Item Quota", at: clock.now)
+
+        await service.recordingBecameReady(noteID: noteID1)
+        await service.waitForIdle()
+
+        // Item 6: Item hit quotaExceeded (status shows storage full), YET M1 text AND audio uploaded immediately!
+        let status = await service.currentStatus()
+        XCTAssertEqual(status.waitReason, CloudSyncStatus.storageFullMessage)
+        let sync1 = try XCTUnwrap(try mac.db.syncMeeting(noteID1))
+        XCTAssertEqual(sync1.stage, .synced, "Item quotaExceeded must not block meeting text or audio upload")
+        XCTAssertEqual(sync1.audioRefs.count, 2, "Both mic and remote audio tracks must upload despite item quota")
+        let serverMeeting1 = await server.fetch(since: 0).records.first(where: { $0.recordName == noteID1.uuidString })
+        XCTAssertEqual(serverMeeting1?.metadata?.audio.count, 2)
+
+        // Advance only 60 seconds (still inside the 3600 s item quota cooldown) and record a SECOND meeting M2:
+        // M2 text and audio must ALSO upload immediately!
+        clock.advance(by: 60)
+        let (_, noteID2) = try await recordLocalMeeting(in: mac, store: store, title: "Second Meeting During Item Quota", at: clock.now)
+        await service.recordingBecameReady(noteID: noteID2)
+        await service.waitForIdle()
+
+        let sync2 = try XCTUnwrap(try mac.db.syncMeeting(noteID2))
+        XCTAssertEqual(sync2.stage, .synced, "Subsequent meeting must not wait for item quota cooldown")
+        XCTAssertEqual(sync2.audioRefs.count, 2)
+        let serverMeeting2 = await server.fetch(since: 0).records.first(where: { $0.recordName == noteID2.uuidString })
+        XCTAssertEqual(serverMeeting2?.metadata?.audio.count, 2)
+
+        await service.setEnabled(false)
+    }
+
+    func testUnknownTopLevelAndContentSectionsSurviveEditOnOlderVersion() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("unknown-sections", clock: clock)
+        let server = FakeCloudServer()
+        let transport = FakeCloudTransport(server: server, clientID: "mac-old")
+        let service = makeService(db: mac.db, transport: transport, clock: clock)
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+        let rawKey = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key = try XCTUnwrap(rawKey)
+
+        // Seed a server Item JSON payload from a newer Since version containing unknown top-level
+        // sections (`futureLinks`, `futureRevisionMeta`), an unknown section inside `content`
+        // (`futureBlocks`), AND an unknown field inside `content.fields` (`futureBadge`).
+        let personID = AppDatabase.personID(for: "future.schema@example.com")
+        let recordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: personID.uuidString, key: key)
+        var baseRecord = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: personID.uuidString,
+            version: ItemSyncVersion(revision: 1, writer: "future-mac")
+        )
+        baseRecord.setField("email", value: .string("future.schema@example.com"), at: 1_000_000, writer: "future-mac")
+        baseRecord.setField("name", value: .string("Original Future Name"), at: 1_000_000, writer: "future-mac")
+        baseRecord.setField("futureBadge", value: .string("gold"), at: 1_000_000, writer: "future-mac")
+        let baseData = try JSONEncoder().encode(baseRecord)
+        var futurePayloadObject = try XCTUnwrap(try JSONSerialization.jsonObject(with: baseData) as? [String: Any])
+        futurePayloadObject["futureLinks"] = [
+            ["id": "lnk-1", "weight": 2],
+            ["id": "lnk-2", "weight": 5]
+        ]
+        futurePayloadObject["futureRevisionMeta"] = [
+            "tag": "v9",
+            "active": true
+        ]
+        var contentDict = try XCTUnwrap(futurePayloadObject["content"] as? [String: Any])
+        contentDict["futureBlocks"] = ["alpha", "beta"]
+        futurePayloadObject["content"] = contentDict
+        let rawFutureJSON = try JSONSerialization.data(withJSONObject: futurePayloadObject, options: [.sortedKeys])
+
+        await server.put(CloudSyncIncomingRecord(
+            recordName: recordName,
+            recordType: CloudSyncSchema.itemRecordType,
+            item: CloudSyncIncomingItem(
+                metadata: SyncItemMetadata(
+                    recordName: recordName,
+                    format: 1,
+                    minReader: 1,
+                    revision: 1,
+                    writer: "future-mac",
+                    kind: ItemSyncKind.person
+                ),
+                inlinePayload: rawFutureJSON
+            ),
+            serverRecordArchive: Data("future-sections-etag".utf8)
+        ))
+
+        // Older Mac fetches the record, edits `name`, and uploads rev 2.
+        await service.syncNow(trigger: .poll)
+        await service.waitForIdle()
+        XCTAssertEqual(try mac.db.person(personID)?.name, "Original Future Name")
+
+        clock.advance(by: 10)
+        try mac.db.updatePerson(personID, PersonChanges(name: "Edited On Older Mac"), at: clock.now)
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        // Item 7: Server's new JSON payload must preserve ALL unknown top-level, content, and field sections verbatim!
+        let updatedRecord = await server.itemRecord(named: recordName)
+        XCTAssertEqual(updatedRecord?.item?.metadata.revision, 2)
+        let uploadedBytes = try XCTUnwrap(updatedRecord?.item?.inlinePayload)
+        let uploadedJSON = try XCTUnwrap(try JSONSerialization.jsonObject(with: uploadedBytes) as? [String: Any])
+
+        // Check unknown top-level sections.
+        let futureLinks = try XCTUnwrap(uploadedJSON["futureLinks"] as? [[String: Any]])
+        XCTAssertEqual(futureLinks.count, 2)
+        XCTAssertEqual(futureLinks[0]["id"] as? String, "lnk-1")
+        XCTAssertEqual(futureLinks[0]["weight"] as? Int, 2)
+        XCTAssertEqual(futureLinks[1]["id"] as? String, "lnk-2")
+        XCTAssertEqual(futureLinks[1]["weight"] as? Int, 5)
+        let futureMeta = try XCTUnwrap(uploadedJSON["futureRevisionMeta"] as? [String: Any])
+        XCTAssertEqual(futureMeta["tag"] as? String, "v9")
+        XCTAssertEqual(futureMeta["active"] as? Bool, true)
+
+        // Check unknown section inside `content` + unknown field + updated `name`.
+        let contentObj = try XCTUnwrap(uploadedJSON["content"] as? [String: Any])
+        XCTAssertEqual(contentObj["futureBlocks"] as? [String], ["alpha", "beta"])
+        let fieldsObj = try XCTUnwrap(contentObj["fields"] as? [String: Any])
+        let badgeObj = try XCTUnwrap(fieldsObj["futureBadge"] as? [String: Any])
+        XCTAssertEqual(badgeObj["value"] as? String, "gold")
+        let nameObj = try XCTUnwrap(fieldsObj["name"] as? [String: Any])
+        XCTAssertEqual(nameObj["value"] as? String, "Edited On Older Mac")
+
+        await service.setEnabled(false)
+    }
+
+    // MARK: - Meeting Test Helpers
+
+    private func makeIncomingMeetingRecord(
+        plaudID: String,
+        title: String,
+        revision: Int64 = 1,
+        audio: [SyncAudioRef] = [],
+        people: [(id: UUID, email: String, name: String)] = [],
+        at date: Date
+    ) async throws -> (noteID: UUID, record: CloudSyncIncomingRecord) {
+        let noteID = AppDatabase.noteID(for: plaudID)
+        let scratch = try makeMac("scratch-meeting-\(UUID().uuidString)")
+        let stamp = AppDatabase.timestamp(date)
+        try await scratch.db.writer.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO notes(id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256)
+                    VALUES (?, ?, ?, ?, 60, 'ready', '', '')
+                    """,
+                arguments: [noteID.uuidString, plaudID, title, stamp]
+            )
+            if !people.isEmpty {
+                let meetingID = UUID().uuidString
+                try db.execute(
+                    sql: """
+                        INSERT INTO meetings(id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees)
+                        VALUES (?, ?, ?, 'cal-1', 'Work', ?, ?, ?, '')
+                        """,
+                    arguments: [meetingID, "cal-\(meetingID)", stamp, title, stamp, stamp]
+                )
+                try db.execute(
+                    sql: "INSERT INTO noteMeetings(noteID, meetingID) VALUES (?, ?)",
+                    arguments: [noteID.uuidString, meetingID]
+                )
+                for person in people {
+                    try db.execute(
+                        sql: """
+                            INSERT OR REPLACE INTO people(id, email, name, role, companyID, companyManual, labelID, about, createdAt, updatedAt)
+                            VALUES (?, ?, ?, '', NULL, 0, NULL, '', ?, ?)
+                            """,
+                        arguments: [person.id.uuidString, person.email, person.name, stamp, stamp]
+                    )
+                    try db.execute(
+                        sql: """
+                            INSERT INTO meetingPeople(meetingID, personID, declined, organizer)
+                            VALUES (?, ?, 0, 0)
+                            """,
+                        arguments: [meetingID, person.id.uuidString]
+                    )
+                }
+            }
+        }
+        let transfer = SyncMeetingTransfer(database: scratch.db, store: nil)
+        let pkg = try await transfer.exportPackage(
+            noteID: noteID,
+            writer: "peer-mac",
+            revision: revision,
+            baseRevision: revision > 1 ? revision - 1 : nil,
+            baseWriter: revision > 1 ? "peer-mac" : nil,
+            audio: audio
+        )
+        let record = CloudSyncIncomingRecord(
+            recordName: noteID.uuidString,
+            recordType: CloudSyncSchema.meetingRecordType,
+            zoneName: CloudSyncZones.contentZoneName,
+            metadata: pkg.metadata,
+            compressedContent: pkg.compressedContent,
+            serverRecordArchive: Data("meeting-etag-\(noteID.uuidString)-\(revision)".utf8)
+        )
+        return (noteID, record)
+    }
+
+    private func recordLocalMeeting(
+        in rig: ItemMacRig,
+        store: MeetingStore,
+        title: String,
+        at startedAt: Date
+    ) async throws -> (recordingID: UUID, noteID: UUID) {
+        let sec: Int64 = 1_000_000
+        let recordingID = UUID()
+        let durationUS: Int64 = 4 * sec
+        let totalFrames = Int(durationUS * 3 / 125)
+        let micSamples = (0..<totalFrames).map { i in Int16((sin(2.0 * .pi * 440.0 * Double(i) / 24_000.0) * 8_000.0).rounded()) }
+        let remoteSamples = (0..<totalFrames).map { i in Int16((sin(2.0 * .pi * 660.0 * Double(i) / 24_000.0) * 7_500.0).rounded()) }
+        let writer = try await store.createRecording(id: recordingID)
+        var frame = 0
+        while frame < totalFrames {
+            let count = min(24_000, totalFrames - frame)
+            let startUS = Int64(frame) * 125 / 3
+            _ = try await writer.accept(Array(micSamples[frame..<frame + count]), channel: .mic, startUS: startUS)
+            _ = try await writer.accept(Array(remoteSamples[frame..<frame + count]), channel: .remote, startUS: startUS)
+            frame += count
+        }
+        _ = try await writer.close(endUS: durationUS)
+
+        let micWords = [TimedWord(text: "Quick update", span: Span(0, 2 * sec)!)]
+        let remoteWords = [TimedWord(text: "Confirmed", span: Span(2 * sec, 4 * sec)!)]
+        let activities = [Activity(group: 1, span: Span(2 * sec, 4 * sec)!)]
+        let queue = ProcessingQueue(
+            store: store,
+            transcribe: { track, _ in (track.channel == .mic ? micWords : remoteWords, 0) },
+            diarize: { _, _, _ in activities },
+            voiceNamingEnabled: false
+        )
+        try await queue.process(meeting: recordingID)
+        let run = try await store.analysisRun(for: recordingID)
+
+        try await rig.db.beginRecording(
+            recordingID,
+            for: nil,
+            at: startedAt,
+            callApp: "Zoom",
+            syncEligible: true,
+            syncAccountHash: FakeCloudTransport.defaultAccountHash
+        )
+        try await rig.db.attachRecording(recordingID)
+        let review = try await store.review(run.key)
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
+        let text = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
+        try await rig.db.updateRecording(recordingID, status: .ready, seconds: 4, text: text)
+        let noteID = RecordingNote.id(recordingID)
+        try rig.db.rename(noteID, to: title)
+        return (recordingID, noteID)
     }
 }

@@ -847,7 +847,7 @@ public struct CloudSyncTransportError: Error, Equatable, Sendable {
     }
 }
 
-public struct CloudSyncIncomingItem: Equatable, Sendable {
+public struct CloudSyncIncomingItem: Codable, Equatable, Sendable {
     public let metadata: SyncItemMetadata
     public let inlinePayload: Data?
     public let assetPayload: Data?
@@ -953,6 +953,8 @@ public protocol CloudSyncTransport: Sendable {
     func rollbackFetchState() async
     func saveMeeting(_ outgoing: CloudSyncOutgoingMeeting) async throws -> CloudSyncSaveResult
     func saveItem(_ outgoing: CloudSyncOutgoingItem) async throws -> CloudSyncSaveResult
+    /// Fetches a single `Item` record directly by name for targeted re-download after checksum/decode failure (U1).
+    func fetchItem(recordName: String) async throws -> CloudSyncIncomingRecord?
     /// Direct `CKDatabase` operations on the `audio` zone (excluded from `CKSyncEngine`, U2, U10).
     func saveAudio(recordName: String, metadata: CloudSyncAudioMetadata, fileURL: URL) async throws
     func fetchAudio(recordName: String) async throws -> CloudSyncDownloadedAudio
@@ -1217,6 +1219,27 @@ public actor CloudKitSyncTransport: CloudSyncTransport {
             to: baseRecord
         )
         return try await saveContentRecord(baseRecord)
+    }
+
+    public func fetchItem(recordName: String) async throws -> CloudSyncIncomingRecord? {
+        try Task.checkCancellation()
+        let recordID = CloudSyncSchema.itemRecordID(for: recordName)
+        let db = privateDatabase()
+        do {
+            let record = try await db.record(for: recordID)
+            return makeIncomingRecord(from: record)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            let classified = CloudSyncTransportError.classify(error)
+            if classified.category == .unknownItem {
+                return nil
+            }
+            if classified.category == .zoneNotFound || classified.category == .encryptedDataReset {
+                zonesEnsured = false
+            }
+            throw classified
+        }
     }
 
     private func saveContentRecord(_ record: CKRecord) async throws -> CloudSyncSaveResult {

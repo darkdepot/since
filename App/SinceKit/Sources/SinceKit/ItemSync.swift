@@ -212,23 +212,109 @@ public struct ItemTombstone: Codable, Equatable, Hashable, Sendable {
     }
 }
 
-/// Content body of an item: scalar fields, long text bodies, and owned child collections.
+/// Dynamic CodingKey for preserving unknown JSON sections losslessly across older app versions (U1).
+private struct ItemSyncDynamicKey: CodingKey {
+    var stringValue: String
+    var intValue: Int? { nil }
+    init?(stringValue: String) { self.stringValue = stringValue }
+    init?(intValue: Int) { nil }
+}
+
+/// Lossless JSON value tree for preserving unknown top-level and content sections across edits (U1).
+public enum ItemSyncJSONValue: Codable, Equatable, Hashable, Sendable {
+    case null
+    case bool(Bool)
+    case int(Int64)
+    case double(Double)
+    case string(String)
+    case array([ItemSyncJSONValue])
+    case object([String: ItemSyncJSONValue])
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        if container.decodeNil() {
+            self = .null
+        } else if let value = try? container.decode(Bool.self) {
+            self = .bool(value)
+        } else if let value = try? container.decode(Int64.self) {
+            self = .int(value)
+        } else if let value = try? container.decode(Double.self) {
+            self = .double(value)
+        } else if let value = try? container.decode(String.self) {
+            self = .string(value)
+        } else if let value = try? container.decode([ItemSyncJSONValue].self) {
+            self = .array(value)
+        } else if let value = try? container.decode([String: ItemSyncJSONValue].self) {
+            self = .object(value)
+        } else {
+            throw DecodingError.typeMismatch(
+                ItemSyncJSONValue.self,
+                .init(codingPath: decoder.codingPath, debugDescription: "Unsupported JSON value")
+            )
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        switch self {
+        case .null: try container.encodeNil()
+        case .bool(let value): try container.encode(value)
+        case .int(let value): try container.encode(value)
+        case .double(let value): try container.encode(value)
+        case .string(let value): try container.encode(value)
+        case .array(let value): try container.encode(value)
+        case .object(let value): try container.encode(value)
+        }
+    }
+}
+
+/// Content body of an item: scalar fields, long text bodies, owned child collections,
+/// and any unknown future sections preserved verbatim across edits (U1).
 public struct ItemContent: Codable, Equatable, Hashable, Sendable {
     public var fields: [String: ItemField]
     public var texts: [String: String]
     public var children: [String: ItemChildCollection]
+    public var unknownSections: [String: ItemSyncJSONValue]
 
     public init(
         fields: [String: ItemField] = [:],
         texts: [String: String] = [:],
-        children: [String: ItemChildCollection] = [:]
+        children: [String: ItemChildCollection] = [:],
+        unknownSections: [String: ItemSyncJSONValue] = [:]
     ) {
         self.fields = fields
         self.texts = texts
         self.children = children
+        self.unknownSections = unknownSections
     }
 
     public static let empty = ItemContent()
+
+    private static let knownKeys: Set<String> = ["fields", "texts", "children"]
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: ItemSyncDynamicKey.self)
+        fields = try container.decodeIfPresent([String: ItemField].self, forKey: ItemSyncDynamicKey(stringValue: "fields")!) ?? [:]
+        texts = try container.decodeIfPresent([String: String].self, forKey: ItemSyncDynamicKey(stringValue: "texts")!) ?? [:]
+        children = try container.decodeIfPresent([String: ItemChildCollection].self, forKey: ItemSyncDynamicKey(stringValue: "children")!) ?? [:]
+        var extras: [String: ItemSyncJSONValue] = [:]
+        for key in container.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            extras[key.stringValue] = try container.decode(ItemSyncJSONValue.self, forKey: key)
+        }
+        unknownSections = extras
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: ItemSyncDynamicKey.self)
+        try container.encode(fields, forKey: ItemSyncDynamicKey(stringValue: "fields")!)
+        try container.encode(texts, forKey: ItemSyncDynamicKey(stringValue: "texts")!)
+        try container.encode(children, forKey: ItemSyncDynamicKey(stringValue: "children")!)
+        for (key, value) in unknownSections where !Self.knownKeys.contains(key) {
+            if let codingKey = ItemSyncDynamicKey(stringValue: key) {
+                try container.encode(value, forKey: codingKey)
+            }
+        }
+    }
 }
 
 /// Complete syncable item snapshot (U1, U2, U5, U6, U8).
@@ -241,6 +327,8 @@ public struct ItemRecord: Codable, Equatable, Hashable, Sendable {
     public var incorporatedVersions: [String: Int64]
     public var content: ItemContent
     public var tombstone: ItemTombstone?
+    /// Unknown top-level JSON sections preserved verbatim across older versions (U1).
+    public var unknownSections: [String: ItemSyncJSONValue]
 
     public init(
         kind: String,
@@ -248,7 +336,8 @@ public struct ItemRecord: Codable, Equatable, Hashable, Sendable {
         version: ItemSyncVersion? = nil,
         incorporatedVersions: [String: Int64] = [:],
         content: ItemContent = .empty,
-        tombstone: ItemTombstone? = nil
+        tombstone: ItemTombstone? = nil,
+        unknownSections: [String: ItemSyncJSONValue] = [:]
     ) {
         self.kind = kind
         self.id = id
@@ -256,6 +345,42 @@ public struct ItemRecord: Codable, Equatable, Hashable, Sendable {
         self.incorporatedVersions = incorporatedVersions
         self.content = tombstone == nil ? content : .empty
         self.tombstone = tombstone
+        self.unknownSections = unknownSections
+    }
+
+    private static let knownKeys: Set<String> = [
+        "kind", "id", "version", "incorporatedVersions", "content", "tombstone"
+    ]
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: ItemSyncDynamicKey.self)
+        kind = try container.decode(String.self, forKey: ItemSyncDynamicKey(stringValue: "kind")!)
+        id = try container.decode(String.self, forKey: ItemSyncDynamicKey(stringValue: "id")!)
+        version = try container.decodeIfPresent(ItemSyncVersion.self, forKey: ItemSyncDynamicKey(stringValue: "version")!)
+        incorporatedVersions = try container.decodeIfPresent([String: Int64].self, forKey: ItemSyncDynamicKey(stringValue: "incorporatedVersions")!) ?? [:]
+        tombstone = try container.decodeIfPresent(ItemTombstone.self, forKey: ItemSyncDynamicKey(stringValue: "tombstone")!)
+        let decodedContent = try container.decodeIfPresent(ItemContent.self, forKey: ItemSyncDynamicKey(stringValue: "content")!) ?? .empty
+        content = tombstone == nil ? decodedContent : .empty
+        var extras: [String: ItemSyncJSONValue] = [:]
+        for key in container.allKeys where !Self.knownKeys.contains(key.stringValue) {
+            extras[key.stringValue] = try container.decode(ItemSyncJSONValue.self, forKey: key)
+        }
+        unknownSections = extras
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: ItemSyncDynamicKey.self)
+        try container.encode(kind, forKey: ItemSyncDynamicKey(stringValue: "kind")!)
+        try container.encode(id, forKey: ItemSyncDynamicKey(stringValue: "id")!)
+        try container.encodeIfPresent(version, forKey: ItemSyncDynamicKey(stringValue: "version")!)
+        try container.encode(incorporatedVersions, forKey: ItemSyncDynamicKey(stringValue: "incorporatedVersions")!)
+        try container.encode(content, forKey: ItemSyncDynamicKey(stringValue: "content")!)
+        try container.encodeIfPresent(tombstone, forKey: ItemSyncDynamicKey(stringValue: "tombstone")!)
+        for (key, value) in unknownSections where !Self.knownKeys.contains(key) {
+            if let codingKey = ItemSyncDynamicKey(stringValue: key) {
+                try container.encode(value, forKey: codingKey)
+            }
+        }
     }
 
     public var isDeleted: Bool { tombstone != nil }
@@ -312,6 +437,7 @@ public struct ItemRecord: Codable, Equatable, Hashable, Sendable {
 
     public mutating func markDeleted(at timestamp: Int64, writer: String) {
         content = .empty
+        unknownSections = [:]
         tombstone = ItemTombstone(deletedAt: timestamp, writer: writer)
     }
 }
@@ -438,7 +564,8 @@ public enum ItemSyncMerge {
             version: nextVersion,
             incorporatedVersions: mergeIncorporatedVersions([baseline?.accepted, effectiveLocal], including: nextVersion),
             content: effectiveLocal.isDeleted ? .empty : effectiveLocal.content,
-            tombstone: effectiveLocal.tombstone
+            tombstone: effectiveLocal.tombstone,
+            unknownSections: effectiveLocal.unknownSections
         )
         return (outgoing, ItemPendingUpload(version: nextVersion, snapshot: outgoing))
     }
@@ -496,14 +623,19 @@ public enum ItemSyncMerge {
         }
 
         let combinedIncorporated = mergeIncorporatedVersions([effectiveAccepted, local, server], including: nil)
+        let mergedUnknownSections = mergeUnknownSections(
+            accepted: effectiveAccepted?.unknownSections,
+            local: local.unknownSections,
+            server: server.unknownSections
+        )
 
         // Step 2: Deletion vs live-record rules (R4, AE2, U8).
         switch (local.tombstone, server.tombstone) {
         case (.some(let localTombstone), .some(let serverTombstone)):
             let winningTombstone = pickTombstone(localTombstone, serverTombstone)
-            let needsUpload = winningTombstone != serverTombstone
+            let needsUpload = winningTombstone != serverTombstone || mergedUnknownSections != server.unknownSections
             let merged = needsUpload
-                ? ItemRecord(kind: server.kind, id: server.id, version: server.version, incorporatedVersions: combinedIncorporated, tombstone: winningTombstone)
+                ? ItemRecord(kind: server.kind, id: server.id, version: server.version, incorporatedVersions: combinedIncorporated, tombstone: winningTombstone, unknownSections: mergedUnknownSections)
                 : server
             return ItemMergeOutcome(
                 merged: merged,
@@ -515,7 +647,7 @@ public enum ItemSyncMerge {
         case (.some(let localTombstone), .none):
             if let accepted = effectiveAccepted, !accepted.isDeleted,
                server.version == accepted.version && server.content == accepted.content {
-                let merged = ItemRecord(kind: local.kind, id: local.id, version: server.version, incorporatedVersions: combinedIncorporated, tombstone: localTombstone)
+                let merged = ItemRecord(kind: local.kind, id: local.id, version: server.version, incorporatedVersions: combinedIncorporated, tombstone: localTombstone, unknownSections: local.unknownSections)
                 return ItemMergeOutcome(
                     merged: merged,
                     baseline: ItemSyncBaseline(accepted: server, lastLiveContent: server.content, pendingUpload: nil),
@@ -545,7 +677,8 @@ public enum ItemSyncMerge {
                 id: survivingLocal.id,
                 version: server.version,
                 incorporatedVersions: combinedIncorporated,
-                content: survivingLocal.content
+                content: survivingLocal.content,
+                unknownSections: survivingLocal.unknownSections
             )
             return ItemMergeOutcome(
                 merged: merged,
@@ -559,9 +692,9 @@ public enum ItemSyncMerge {
             let childAncestors = effectiveLiveContent?.children ?? effectiveAccepted?.content.children ?? [:]
             let mergedContent = mergeContent(accepted: acceptedContent, childAncestors: childAncestors, local: local.content, server: server.content)
             let nextLiveContent = retainedLiveContent(server: server.content, merged: mergedContent, priorLive: effectiveLiveContent ?? acceptedContent)
-            let needsUpload = mergedContent != server.content
+            let needsUpload = mergedContent != server.content || mergedUnknownSections != server.unknownSections
             let merged = needsUpload
-                ? ItemRecord(kind: server.kind, id: server.id, version: server.version, incorporatedVersions: combinedIncorporated, content: mergedContent)
+                ? ItemRecord(kind: server.kind, id: server.id, version: server.version, incorporatedVersions: combinedIncorporated, content: mergedContent, unknownSections: mergedUnknownSections)
                 : server
             return ItemMergeOutcome(
                 merged: merged,
@@ -589,8 +722,28 @@ public enum ItemSyncMerge {
             },
             children: mergeDictionary(accepted: accepted?.children, local: local.children, server: server.children) { key, a, l, s in
                 mergeChildren(accepted: a, fallbackAncestors: childAncestors[key]?.rows, local: l, server: s)
-            }
+            },
+            unknownSections: mergeUnknownSections(
+                accepted: accepted?.unknownSections,
+                local: local.unknownSections,
+                server: server.unknownSections
+            )
         )
+    }
+
+    private static func mergeUnknownSections(
+        accepted: [String: ItemSyncJSONValue]?,
+        local: [String: ItemSyncJSONValue],
+        server: [String: ItemSyncJSONValue]
+    ) -> [String: ItemSyncJSONValue] {
+        mergeDictionary(accepted: accepted, local: local, server: server) { _, a, l, s in
+            if l == s { return s }
+            if let a {
+                if l == a { return s }
+                if s == a { return l }
+            }
+            return s ?? l
+        }
     }
 
     private static func mergeDictionary<Value>(
@@ -844,7 +997,9 @@ public enum ItemSyncMerge {
     // MARK: - Helpers
 
     private static func recordDiffers(_ lhs: ItemRecord, _ rhs: ItemRecord) -> Bool {
-        lhs.tombstone != rhs.tombstone || (!lhs.isDeleted && lhs.content != rhs.content)
+        lhs.tombstone != rhs.tombstone
+            || lhs.unknownSections != rhs.unknownSections
+            || (!lhs.isDeleted && lhs.content != rhs.content)
     }
 
     /// Retains `server` content plus any prior ancestor child rows that are currently absent on

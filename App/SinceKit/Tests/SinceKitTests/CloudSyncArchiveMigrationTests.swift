@@ -2614,6 +2614,11 @@ actor ArchiveFakeCloudTransport: CloudSyncTransport {
         return .saved(serverRecordArchive: outgoing.serverRecordArchive, stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8))
     }
 
+    func fetchItem(recordName: String) async throws -> CloudSyncIncomingRecord? {
+        try Task.checkCancellation()
+        return nil
+    }
+
     func saveAudio(recordName: String, metadata: CloudSyncAudioMetadata, fileURL: URL) async throws {
         try Task.checkCancellation()
         saveAudioCalls.append(recordName)
