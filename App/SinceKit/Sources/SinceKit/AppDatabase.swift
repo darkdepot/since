@@ -786,7 +786,9 @@ public final class AppDatabase: Sendable {
                 }
                 try texts.erase(id)
             }
+            let deletedSyncNoteIDs = Set(ids.map(\.uuidString) + [note.id.uuidString, canonicalID])
             try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID IN (?, ?) OR noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, canonicalID, note.plaudID])
+            try Self.removePreservedPeopleIndexEntries(forNoteIDs: deletedSyncNoteIDs, in: db)
             try db.execute(sql: "DELETE FROM syncState WHERE key IN (?, ?) OR key IN (SELECT 'exportedSpeakers:' || id FROM notes WHERE plaudID = ?)", arguments: ["exportedSpeakers:\(note.id.uuidString)", "exportedSpeakers:\(canonicalID)", note.plaudID])
             try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.plaudID])
             try db.execute(sql: "DELETE FROM noteTitles WHERE id = ? OR id IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, note.plaudID])

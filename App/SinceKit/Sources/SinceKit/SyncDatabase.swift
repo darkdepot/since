@@ -1014,9 +1014,49 @@ extension AppDatabase {
                 }
                 return true
             }
-            let hasConcurrentEdit = (current?.dirtySeq ?? startingDirtySeq) > startingDirtySeq
+            var hasConcurrentEdit = (current?.dirtySeq ?? startingDirtySeq) > startingDirtySeq
+            var effectiveLastAccepted = record.lastAccepted
+            if var accepted = effectiveLastAccepted,
+               var preserved = accepted.preservedPeopleNames,
+               !preserved.isEmpty {
+                var names = accepted.peopleNames ?? [:]
+                var adjusted = false
+                for (personID, pair) in preserved {
+                    let liveName = try String.fetchOne(
+                        db,
+                        sql: "SELECT name FROM people WHERE id = ?",
+                        arguments: [personID]
+                    )
+                    let currentPair = current?.lastAccepted?.preservedPeopleNames?[personID]
+                    if let liveName, let currentPair, liveName == currentPair.local {
+                        if liveName == pair.incoming {
+                            preserved.removeValue(forKey: personID)
+                            names[personID] = pair.incoming
+                            adjusted = true
+                        } else if currentPair.local != pair.local {
+                            preserved[personID] = SyncLastAccepted.PreservedPersonName(
+                                local: currentPair.local,
+                                incoming: pair.incoming
+                            )
+                            adjusted = true
+                        }
+                    } else {
+                        preserved.removeValue(forKey: personID)
+                        names[personID] = pair.incoming
+                        adjusted = true
+                        if let liveName, liveName != pair.incoming {
+                            hasConcurrentEdit = true
+                        }
+                    }
+                }
+                if adjusted {
+                    accepted.preservedPeopleNames = preserved.isEmpty ? nil : preserved
+                    accepted.peopleNames = names
+                    effectiveLastAccepted = accepted
+                }
+            }
             let stage: SyncMeetingStage = (hasConcurrentEdit && record.stage != .needsUpdate) ? .pending : record.stage
-            let dirtySeq = current?.dirtySeq ?? startingDirtySeq
+            let dirtySeq = hasConcurrentEdit ? max(current?.dirtySeq ?? startingDirtySeq, startingDirtySeq + 1) : (current?.dirtySeq ?? startingDirtySeq)
             let dirtyAt: String? = hasConcurrentEdit ? (current?.dirtyAt ?? timestamp) : nil
             let nextRecord = SyncMeetingRecord(
                 noteID: record.noteID,
@@ -1031,7 +1071,7 @@ extension AppDatabase {
                 minReader: record.minReader,
                 stage: stage,
                 deletedAt: record.deletedAt,
-                lastAccepted: record.lastAccepted,
+                lastAccepted: effectiveLastAccepted,
                 sortTime: record.sortTime,
                 updatedAt: timestamp,
                 audioRefs: record.audioRefs,
@@ -1297,14 +1337,41 @@ extension AppDatabase {
         }
     }
 
+    static func removePreservedPeopleIndexEntries(
+        forNoteIDs noteIDs: some Collection<String>,
+        in db: Database
+    ) throws {
+        guard !noteIDs.isEmpty else { return }
+        guard let raw = try Data.fetchOne(
+            db,
+            sql: "SELECT value FROM syncState WHERE key = ?",
+            arguments: [preservedPeopleNotesIndexKey]
+        ), raw != emptyJSONObjectData else {
+            return
+        }
+        guard var index = try? JSONDecoder().decode([String: [String]].self, from: raw) else {
+            return
+        }
+        var changed = false
+        for noteID in noteIDs {
+            if index.removeValue(forKey: noteID) != nil {
+                changed = true
+            }
+        }
+        if changed {
+            try savePreservedPeopleIndex(index, in: db)
+        }
+    }
+
     /// Maintains `preservedPeopleNames` across all received meetings in a single batched pass
-    /// whenever `people.name` changes (in the same SQLite transaction):
+    /// whenever `people.name` changes (in the same SQLite transaction), applying changes for the
+    /// same person ID in chronological order:
     /// - `.manual`: forget the pair and promote `incoming` into `peopleNames` so any divergence from
     ///   `incoming` is uploaded as a genuine local edit, while matching `incoming` is treated as accepted.
     /// - `.external(newName)`: if `newName == incoming`, forget the pair and accept `incoming`;
     ///   otherwise update `local` to `newName` while keeping the pair untouched.
     static func reconcilePreservedPeopleNames(
-        _ changes: [String: PersonNameChangeSource],
+        _ changes: [(personID: String, source: PersonNameChangeSource)],
         excludingNoteID: String? = nil,
         in db: Database
     ) throws {
@@ -1320,10 +1387,11 @@ extension AppDatabase {
         var index = try loadPreservedPeopleIndex(in: db)
         guard !index.isEmpty else { return }
 
+        let changedPersonIDs = Set(changes.map(\.personID))
         var affectedNoteIDs: [String] = []
         for (noteID, personIDs) in index {
             if let excludingNoteID, noteID == excludingNoteID { continue }
-            if personIDs.contains(where: { changes[$0] != nil }) {
+            if personIDs.contains(where: { changedPersonIDs.contains($0) }) {
                 affectedNoteIDs.append(noteID)
             }
         }
@@ -1725,7 +1793,8 @@ extension AppDatabase {
                 record.dirtyAt,
                 record.archive ? 1 : 0
             ])
-        let preservedKeys: [String] = record.origin == .received
+        let isLiveReceived = record.origin == .received && (record.deletedAt == nil || record.deletedAt?.isEmpty == true)
+        let preservedKeys: [String] = isLiveReceived
             ? (record.lastAccepted?.preservedPeopleNames.map { Array($0.keys).sorted() } ?? [])
             : []
         try Self.updatePreservedPeopleIndex(noteID: record.noteID.uuidString, personIDs: preservedKeys, in: db)

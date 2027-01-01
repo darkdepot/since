@@ -118,6 +118,9 @@ extension AppDatabase {
                 if let id = UUID(uuidString: raw) { try texts.erase(id) }
             }
         }
+        let removedSyncNoteIDs = try String.fetchAll(db, sql: """
+            SELECT noteID FROM syncMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)')
+            """)
         try db.execute(sql: """
             DELETE FROM syncMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)');
             DELETE FROM noteMeetings WHERE noteID NOT IN (SELECT id FROM notes WHERE plaudID GLOB '\(localGlob)');
@@ -126,6 +129,7 @@ extension AppDatabase {
             DELETE FROM notes WHERE plaudID NOT GLOB '\(localGlob)';
             DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';
             """)
+        try Self.removePreservedPeopleIndexEntries(forNoteIDs: removedSyncNoteIDs, in: db)
     }
 
     func deletedRecordingIDs() async throws -> Set<UUID> {
@@ -181,8 +185,10 @@ extension AppDatabase {
         try db.execute(sql: "DELETE FROM recordingContinuations WHERE recordingID=? AND completed=0", arguments: [raw])
         try db.execute(sql: "DELETE FROM recordingIntents WHERE recordingID=?", arguments: [raw])
         if let id = UUID(uuidString: raw) {
+            let noteKey = RecordingNote.id(id).uuidString
             try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID=? AND origin='own' AND revision=0",
-                           arguments: [RecordingNote.id(id).uuidString])
+                           arguments: [noteKey])
+            try Self.removePreservedPeopleIndexEntries(forNoteIDs: [noteKey], in: db)
         }
     }
 
