@@ -10,9 +10,11 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
 @MainActor final class ObservationCostTests: XCTestCase {
     private let now = calendarDate("2026-11-22T09:00:00Z")
 
-    private func waitUntil(_ condition: @autoclosure () -> Bool, file: StaticString = #filePath, line: UInt = #line) async {
-        for _ in 0..<300 where !condition() { try? await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertTrue(condition(), "Timed out", file: file, line: line)
+    private func waitUntil(_ description: String, _ condition: @escaping @MainActor () -> Bool,
+                           file: StaticString = #filePath, line: UInt = #line) async {
+        let ready = observedExpectation(description, until: condition)
+        await fulfillment(of: [ready], timeout: 30)
+        XCTAssertTrue(condition(), "Timed out waiting for \(description)", file: file, line: line)
     }
 
     private func meeting(_ id: UUID, _ title: String, at start: Date) -> CalendarMeeting {
@@ -125,7 +127,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         let card = MeetingCard(recording: nil, meeting: meeting(ids.note, "From the window", at: now))
         let store = DatabasePromisesStore(database: db, card: { id in cardReads += 1; return id == ids.note ? card : nil }, now: { self.now })
         let model = PromisesModel(store: store, ownerName: "Owner", timeZone: .gmt, now: { self.now })
-        await waitUntil(store.promise(id: ids.promise) != nil)
+        await waitUntil("initial promise load") { model.store.promise(id: ids.promise) != nil }
         let promise = try XCTUnwrap(store.promise(id: ids.promise))
         XCTAssertEqual(model.meeting(promise)?.title, "From the window")
         XCTAssertGreaterThan(cardReads, 0)
@@ -139,7 +141,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
 
         // An agent write elsewhere drops the cached history.
         _ = try db.setPromiseStatus(ids.promise, .todo, by: .agent("Dot"))
-        await waitUntil(store.promise(id: ids.promise)?.status == .todo)
+        await waitUntil("agent status update") { model.store.promise(id: ids.promise)?.status == .todo }
         XCTAssertEqual(store.events(promiseID: ids.promise).last?.agentName, "Dot")
     }
 
@@ -168,14 +170,31 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         let model = PromisesModel(store: store, ownerName: "Owner", timeZone: .gmt, now: { self.now })
         XCTAssertFalse(store.isLoaded)
         XCTAssertFalse(model.isEmpty, "a loading list shows no empty state")
-        await waitUntil(store.isLoaded)
+        await waitUntil("file database initial load") { (model.store as? DatabasePromisesStore)?.isLoaded == true }
         XCTAssertEqual(store.promise(id: promise.id)?.title, "Ship")
         XCTAssertFalse(model.isEmpty)
 
         // A status change returns without the store's fetch running inside the write.
+        let observationDelivered = expectation(description: "off-main observation delivers status change")
+        var deliveredOnce = false
+        var deliveryError: String?
+        let previousOnChange = store.onChange
+        store.onChange = {
+            previousOnChange?()
+            if !deliveredOnce {
+                deliveredOnce = true
+                deliveryError = store.observationError
+                observationDelivered.fulfill()
+            }
+        }
+        defer { store.onChange = previousOnChange }
         model.setStatus(.done, for: promise.id)
         XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
-        await waitUntil(store.promise(id: promise.id)?.status == .done)
+        XCTAssertFalse(deliveredOnce, "store fetch must not deliver synchronously inside the owner write")
+        await fulfillment(of: [observationDelivered], timeout: 30)
+        XCTAssertNil(deliveryError, "observation delivered an error instead of the updated snapshot")
+        XCTAssertNil(store.observationError, "observation must stay healthy after status delivery")
+        XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
     }
 
     /// The Inbox filters and sorts once per change, not on every read.

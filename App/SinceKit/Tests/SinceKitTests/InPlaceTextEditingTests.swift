@@ -12,6 +12,7 @@ import XCTest
         windows.forEach { $0.contentView = nil; $0.orderOut(nil); $0.close() }
         windows.removeAll()
         DSEditClickPoint.clear()
+        DSEditClickPoint.now = { ProcessInfo.processInfo.systemUptime }
         super.tearDown()
     }
 
@@ -40,10 +41,62 @@ import XCTest
         return (window, host)
     }
 
-    private func settle(_ host: NSView, cycles: Int = 8) async {
-        for _ in 0..<cycles {
+    private func waitUntil(_ host: NSView, _ event: String, maxPolls: Int = 3_000,
+                           file: StaticString = #filePath, line: UInt = #line,
+                           until ready: () -> Bool) async {
+        for _ in 0..<maxPolls {
             host.layoutSubtreeIfNeeded()
-            try? await Task.sleep(for: .milliseconds(10))
+            if ready() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(ready(), "Timed out waiting for \(event)", file: file, line: line)
+    }
+
+    private func waitForCondition(_ event: String, maxPolls: Int = 3_000,
+                                  file: StaticString = #filePath, line: UInt = #line,
+                                  until ready: () -> Bool) async {
+        for _ in 0..<maxPolls {
+            if ready() { return }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        XCTAssertTrue(ready(), "Timed out waiting for \(event)", file: file, line: line)
+    }
+
+    private func waitForFocusedEditor(in window: NSWindow, host: NSView,
+                                      not previous: DSInPlaceTextView.TextView? = nil,
+                                      _ event: String = "focused in-place editor",
+                                      file: StaticString = #filePath, line: UInt = #line) async throws -> DSInPlaceTextView.TextView {
+        await waitUntil(host, event, file: file, line: line) {
+            guard let editor = self.activeTextView(in: host), editor !== previous else { return false }
+            return window.firstResponder === editor
+        }
+        return try XCTUnwrap(activeTextView(in: host), "Native text editor must be mounted", file: file, line: line)
+    }
+
+    private func waitForStableFrame(_ host: NSView, _ event: String,
+                                    read: () -> CGRect,
+                                    matching: (CGRect) -> Bool = { $0.width > 0 && $0.height > 0 },
+                                    file: StaticString = #filePath, line: UInt = #line) async {
+        var previous: CGRect?
+        var stablePasses = 0
+        await waitUntil(host, event, file: file, line: line) {
+            let current = read()
+            guard matching(current) else { previous = nil; stablePasses = 0; return false }
+            if current == previous {
+                stablePasses += 1
+                return stablePasses >= 2
+            }
+            previous = current
+            stablePasses = 0
+            return false
+        }
+    }
+
+    private func flushMainQueue(_ host: NSView? = nil) async {
+        for _ in 0..<2 {
+            await withCheckedContinuation { continuation in DispatchQueue.main.async { continuation.resume() } }
+            host?.layoutSubtreeIfNeeded()
         }
     }
 
@@ -118,6 +171,8 @@ import XCTest
     // MARK: Test 1 — Click on first and second line of a two-line title places caret at clicked point even after pointer moves
 
     func testClickInFirstAndSecondLineOfTwoLineTitlePlacesCaretEvenIfPointerMoves() async throws {
+        var clickClock: TimeInterval = 1_000
+        DSEditClickPoint.now = { clickClock }
         let twoLineTitle = "Планирование квартального релиза команды и обсуждение архитектуры"
         let db = try AppDatabase(url: nil)
         let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t1", name: twoLineTitle, start: now, duration: 60), transcript: "Body"))
@@ -137,7 +192,9 @@ import XCTest
                 }
                 .environment(\.dsMeasureToolbarGlyphs, true)
             let (window, host) = mount(view, width: 520, height: 340)
-            await settle(host)
+            await waitForStableFrame(host, "two-line title layout", read: { titleFrame }) {
+                $0.width > 0 && $0.height > DSType.docTitle.lineHeight * 1.5
+            }
             XCTAssertGreaterThan(titleFrame.height, DSType.docTitle.lineHeight * 1.5, "Title must wrap to at least 2 lines")
 
             let localY = titleFrame.minY + (CGFloat(lineIndex) + 0.5) * DSType.docTitle.lineHeight
@@ -149,10 +206,9 @@ import XCTest
                 timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
                 eventNumber: 3, clickCount: 0, pressure: 0))
             NSApp.sendEvent(movedAway)
-            await settle(host)
+            let editor = try await waitForFocusedEditor(in: window, host: host, "title rename editor to focus")
 
             XCTAssertEqual(model.renamingNoteID, note.id, "Click must enter rename mode")
-            let editor = try XCTUnwrap(activeTextView(in: host), "Native text editor must be mounted")
             let layout = try XCTUnwrap(editor.layoutManager), container = try XCTUnwrap(editor.textContainer)
             layout.ensureLayout(for: container)
             let expectedIndex = editor.characterIndexForInsertion(at: editor.convert(windowPoint, from: nil))
@@ -169,7 +225,60 @@ import XCTest
                 XCTAssertLessThan(caret, (editor.string as NSString).length)
             }
             model.cancelTitleEditing()
-            await settle(host)
+            await waitUntil(host, "title rename editor to close") {
+                model.renamingNoteID == nil && self.activeTextView(in: host) == nil
+            }
+            clickClock += 1
+        }
+    }
+
+    func testExpiredClickPointIsDiscardedAndPlacesCaretAtEnd() async throws {
+        var clickClock: TimeInterval = 2_000
+        DSEditClickPoint.now = { clickClock }
+        let db = try AppDatabase(url: nil)
+        let note = try XCTUnwrap(db.save(recording: PlaudRecording(id: "t1-expired", name: "Планирование квартального релиза", start: now, duration: 60), transcript: "Body"))
+        let model = makeModel(db)
+        model.selectedID = note.id
+
+        var titleFrame = CGRect.zero
+        let view = NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote))
+            .frame(width: 460, alignment: .topLeading)
+            .padding(20)
+            .overlayPreferenceValue(DSShellBounds.self) { anchors in
+                GeometryReader { proxy in
+                    let _ = { if let anchor = anchors["note-title"] { titleFrame = proxy[anchor] } }()
+                    Color.clear
+                }
+            }
+            .environment(\.dsMeasureToolbarGlyphs, true)
+        let (window, host) = mount(view, width: 520, height: 340)
+        await waitForStableFrame(host, "title frame measurement", read: { titleFrame })
+
+        // 1. Stale active click (>= 0.25 s before promoteActiveClick) is discarded.
+        let clickPoint = NSPoint(x: titleFrame.minX + 40, y: host.bounds.height - (titleFrame.minY + 12))
+        let down = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: clickPoint, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 10, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(down)
+        clickClock += 0.25
+        DSEditClickPoint.promoteActiveClick()
+        XCTAssertNil(DSEditClickPoint.consume(for: window), "Click older than 0.25 s must not be promoted")
+
+        // 2. Promoted click older than 0.5 s before consume is discarded, so caret lands at the end.
+        let freshDown = try XCTUnwrap(NSEvent.mouseEvent(with: .leftMouseDown, location: clickPoint, modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 11, clickCount: 1, pressure: 1))
+        NSApp.sendEvent(freshDown)
+        clickClock += 0.1
+        DSEditClickPoint.promoteActiveClick()
+        clickClock += 0.4
+        model.beginRenaming()
+        let editor = try await waitForFocusedEditor(in: window, host: host, "expired click rename editor to focus")
+        XCTAssertEqual(editor.selectedRange().location, (editor.string as NSString).length,
+                       "Click older than 0.5 s must be discarded so caret falls back to the end")
+        model.cancelTitleEditing()
+        await waitUntil(host, "expired click rename editor to close") {
+            model.renamingNoteID == nil && self.activeTextView(in: host) == nil
         }
     }
 
@@ -203,15 +312,13 @@ import XCTest
         window.orderFront(nil)
         host.frame = NSRect(x: 0, y: 0, width: 520, height: 340)
         windows.append(window)
-        await settle(host)
+        await waitForStableFrame(host, "title frame measurement", read: { titleFrame })
 
         // Park the pointer directly over the first few characters of the title.
         window.fakeMouseInWindow = NSPoint(x: titleFrame.minX + 40, y: host.bounds.height - (titleFrame.minY + 12))
         // Start editing via keyboard shortcut / menu path (no click on the trigger).
         model.beginRenaming()
-        await settle(host)
-
-        let editor = try XCTUnwrap(activeTextView(in: host))
+        let editor = try await waitForFocusedEditor(in: window, host: host, "keyboard rename editor to focus")
         XCTAssertTrue(window.firstResponder === editor)
         XCTAssertEqual(editor.selectedRange().location, (editor.string as NSString).length,
                        "Keyboard/menu start must place caret at the end even when the pointer sits over the text")
@@ -234,7 +341,13 @@ import XCTest
                     }
                 }.environment(\.dsMeasureToolbarGlyphs, true)
             let (_, restHost) = mount(restingHeader, width: 480, height: 340, scheme: scheme, retina: true)
-            await settle(restHost)
+            await waitForStableFrame(restHost, "resting title frame", read: { restFrames["note-title"] ?? .zero }) {
+                $0.width > 0 && $0.height > DSType.docTitle.lineHeight * 1.5
+            }
+            await waitForStableFrame(restHost, "resting description frame", read: { restFrames["note-description"] ?? .zero }) {
+                $0.width > 0 && $0.height > DSType.body.lineHeight * 1.5
+            }
+            restHost.displayIfNeeded()
             let restTitleFrame = try XCTUnwrap(restFrames["note-title"])
             let restDescFrame = try XCTUnwrap(restFrames["note-description"])
             XCTAssertGreaterThan(restTitleFrame.height, DSType.docTitle.lineHeight * 1.5, "Title must be 2+ lines")
@@ -253,8 +366,10 @@ import XCTest
                         Color.clear
                     }
                 }.environment(\.dsMeasureToolbarGlyphs, true)
-            let (_, editTitleHost) = mount(titleHeader, width: 480, height: 340, scheme: scheme, retina: true)
-            await settle(editTitleHost)
+            let (editTitleWindow, editTitleHost) = mount(titleHeader, width: 480, height: 340, scheme: scheme, retina: true)
+            _ = try await waitForFocusedEditor(in: editTitleWindow, host: editTitleHost, "editing title editor to focus")
+            await waitForStableFrame(editTitleHost, "editing title frame", read: { editTitleFrames["note-title"] ?? .zero })
+            editTitleHost.displayIfNeeded()
             let editTitleFrame = try XCTUnwrap(editTitleFrames["note-title"])
             XCTAssertEqual(editTitleFrame.height, restTitleFrame.height, accuracy: 1, "Title height: \(scheme)")
             let editTitleInk = try inkAndColor(in: editTitleHost, crop: editTitleFrame, scheme: scheme)
@@ -277,8 +392,10 @@ import XCTest
                         Color.clear
                     }
                 }.environment(\.dsMeasureToolbarGlyphs, true)
-            let (_, editDescHost) = mount(descHeader, width: 480, height: 340, scheme: scheme, retina: true)
-            await settle(editDescHost)
+            let (editDescWindow, editDescHost) = mount(descHeader, width: 480, height: 340, scheme: scheme, retina: true)
+            _ = try await waitForFocusedEditor(in: editDescWindow, host: editDescHost, "editing description editor to focus")
+            await waitForStableFrame(editDescHost, "editing description frame", read: { editDescFrames["note-description"] ?? .zero })
+            editDescHost.displayIfNeeded()
             let editDescFrame = try XCTUnwrap(editDescFrames["note-description"])
             XCTAssertEqual(editDescFrame.height, restDescFrame.height, accuracy: 1, "Description height: \(scheme)")
             let editDescInk = try inkAndColor(in: editDescHost, crop: editDescFrame, scheme: scheme)
@@ -307,17 +424,21 @@ import XCTest
             let (window, host) = mount(NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote)), width: 700, height: 320)
             let before = try sequence(db)
             model.beginRenaming()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "note title editor to focus")
             editor.insertText("Changed title", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             if afterFailure {
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-                await settle(host)
+                await waitUntil(host, "note title save refusal") {
+                    model.renameError != nil && window.firstResponder === editor
+                }
                 XCTAssertNotNil(model.renameError)
                 XCTAssertEqual(model.renamingNoteID, note.id)
             }
             try sendEsc(in: window, editor: editor)
-            await settle(host)
+            await waitUntil(host, "note title Esc cancel") {
+                model.renamingNoteID == nil && self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
             XCTAssertNil(model.renamingNoteID, "Esc must end note title editing")
             XCTAssertNil(model.renameError)
             XCTAssertEqual(try sequence(db), before, "Esc on note title must not write to DB")
@@ -337,17 +458,21 @@ import XCTest
             let (window, host) = mount(NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote)), width: 700, height: 320)
             let before = try sequence(db)
             model.beginDescriptionEditing()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "note description editor to focus")
             editor.insertText("Changed desc", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             if afterFailure {
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-                await settle(host)
+                await waitUntil(host, "note description save refusal") {
+                    model.descriptionError != nil && window.firstResponder === editor
+                }
                 XCTAssertNotNil(model.descriptionError)
                 XCTAssertEqual(model.editingDescriptionID, note.id)
             }
             try sendEsc(in: window, editor: editor)
-            await settle(host)
+            await waitUntil(host, "note description Esc cancel") {
+                model.editingDescriptionID == nil && self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
             XCTAssertNil(model.editingDescriptionID, "Esc must end note description editing")
             XCTAssertNil(model.descriptionError)
             XCTAssertEqual(try sequence(db), before, "Esc on note description must not write to DB")
@@ -366,19 +491,23 @@ import XCTest
             model.selectedID = note.id
             model.openDocument(document.id)
             let (window, host) = mount(DocumentScreen(model: model, id: document.id), width: 700, height: 320)
-            await settle(host)
+            await flushMainQueue(host)
             model.beginDocumentRenaming()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "document title editor to focus")
             editor.insertText("Changed doc", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             if afterFailure {
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-                await settle(host)
+                await waitUntil(host, "document title save refusal") {
+                    model.documentError != nil && window.firstResponder === editor
+                }
                 XCTAssertNotNil(model.documentError)
                 XCTAssertEqual(model.renamingDocumentID, document.id)
             }
             try sendEsc(in: window, editor: editor)
-            await settle(host)
+            await waitUntil(host, "document title Esc cancel") {
+                model.renamingDocumentID == nil && self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
             XCTAssertNil(model.renamingDocumentID, "Esc must end document title editing")
             XCTAssertNil(model.documentError)
             XCTAssertEqual(try db.document(document.id)?.title, "Initial doc", "Esc on document title must not write to DB")
@@ -403,8 +532,7 @@ import XCTest
                     cancel: { cancels += 1 }
                 ).frame(width: 400).padding(20)
                 let (window, host) = mount(editorView, width: 460, height: 160)
-                await settle(host)
-                let editor = try XCTUnwrap(activeTextView(in: host))
+                let editor = try await waitForFocusedEditor(in: window, host: host, "in-place editor to focus")
                 XCTAssertTrue(window.firstResponder === editor)
 
                 let tabEvent = try XCTUnwrap(NSEvent.keyEvent(
@@ -414,7 +542,7 @@ import XCTest
                     charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48
                 ))
                 NSApp.sendEvent(tabEvent)
-                await settle(host)
+                await waitUntil(host, "Tab commit callback") { commits == 1 }
 
                 XCTAssertEqual(commits, 1, "Tab(shift=\(shift), multiline=\(multiline)) must commit")
                 XCTAssertEqual(cancels, 0)
@@ -436,11 +564,12 @@ import XCTest
             model.selectedID = note.id
             let (window, host) = mount(NoteScreen(model: model, note: try XCTUnwrap(model.selectedNote)), width: 700, height: 320)
             model.beginRenaming()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "note title editor to focus")
             editor.insertText("First try", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "refused note title error") {
+                model.renameError != nil && window.firstResponder === editor
+            }
 
             XCTAssertNotNil(model.renameError)
             XCTAssertEqual(model.renamingNoteID, note.id)
@@ -450,7 +579,9 @@ import XCTest
             try await db.writer.write { try $0.execute(sql: "DROP TRIGGER refuse_t6") }
             editor.insertText("Fixed title", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "fixed note title save") {
+                model.renamingNoteID == nil && self.activeTextView(in: host) == nil
+            }
 
             XCTAssertNil(model.renameError)
             XCTAssertNil(model.renamingNoteID)
@@ -465,7 +596,7 @@ import XCTest
             _ = existing
             let people = PeopleModel(store: DatabasePeopleStore(database: db), timeZone: .gmt, now: { self.now })
             let companies = CompaniesModel(store: DatabaseCompaniesStore(database: db), people: people, timeZone: .gmt, now: { self.now })
-            for _ in 0..<100 where companies.company(target.id) == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            await waitForCondition("target company to load") { companies.company(target.id) != nil }
 
             struct Wrapper: View {
                 @Bindable var companies: CompaniesModel
@@ -488,13 +619,14 @@ import XCTest
                     }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
-            await settle(host)
+            await waitForStableFrame(host, "company name frame", read: { nameFrame })
             try sendClick(in: window, at: NSPoint(x: nameFrame.midX, y: host.bounds.height - nameFrame.midY))
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "company name editor to focus")
             editor.insertText("Taken Co", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "duplicate company refusal") {
+                companies.editError != nil && window.firstResponder === editor
+            }
 
             XCTAssertNotNil(companies.editError, "Duplicate company name must be refused")
             XCTAssertTrue(activeTextView(in: host) === editor, "Company field must stay open on refusal")
@@ -502,7 +634,9 @@ import XCTest
 
             editor.insertText("Unique Co", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "unique company save") {
+                companies.editError == nil && self.activeTextView(in: host) == nil
+            }
 
             XCTAssertNil(companies.editError)
             XCTAssertNil(activeTextView(in: host))
@@ -515,7 +649,7 @@ import XCTest
             let space = try db.createSpace(name: "Core", description: "Old desc")
             let people = PeopleModel(store: DatabasePeopleStore(database: db), timeZone: .gmt, now: { self.now })
             let spaces = SpacesModel(store: DatabaseSpacesStore(database: db), people: people, timeZone: .gmt, now: { self.now })
-            for _ in 0..<100 where spaces.space(space.id) == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            await waitForCondition("space to load") { spaces.space(space.id) != nil }
 
             struct SpaceHost: View {
                 @Bindable var spaces: SpacesModel
@@ -535,24 +669,27 @@ import XCTest
                     }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
-            await settle(host)
+            await waitForStableFrame(host, "space description frame", read: { descFrame })
             try sendClick(in: window, at: NSPoint(x: descFrame.midX, y: host.bounds.height - descFrame.midY))
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "space description editor to focus")
             editor.insertText("Owner desc", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             // Agent writes a newer version before the owner presses Return.
             _ = try db.updateSpace(space.id, SpaceChanges(description: "Agent desc"))
-            for _ in 0..<100 where spaces.space(space.id)?.description != "Agent desc" { try? await Task.sleep(for: .milliseconds(5)) }
+            await waitForCondition("agent space description update") { spaces.space(space.id)?.description == "Agent desc" }
 
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "space description conflict error") {
+                spaces.error(for: .space(space.id)) != nil && window.firstResponder === editor
+            }
             XCTAssertNotNil(spaces.error(for: .space(space.id)), "First Return must report agent conflict")
             XCTAssertTrue(activeTextView(in: host) === editor, "Field must stay open on conflict")
             XCTAssertEqual(try db.space(space.id)?.description, "Agent desc")
 
             // Second Return without changing text confirms overwriting the agent's newer version.
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "space description overwrite save") {
+                spaces.error(for: .space(space.id)) == nil && self.activeTextView(in: host) == nil
+            }
             XCTAssertNil(spaces.error(for: .space(space.id)))
             XCTAssertNil(activeTextView(in: host))
             XCTAssertEqual(try db.space(space.id)?.description, "Owner desc")
@@ -568,20 +705,24 @@ import XCTest
             model.selectedID = note.id
             model.openDocument(document.id)
             let (window, host) = mount(DocumentScreen(model: model, id: document.id), width: 700, height: 320)
-            await settle(host)
+            await flushMainQueue(host)
             model.beginDocumentRenaming()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "document title editor to focus")
             editor.insertText("Refused doc", replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
             window.makeFirstResponder(nil)
-            await settle(host)
+            await waitUntil(host, "refused document title error on blur") {
+                model.documentError != nil
+            }
             XCTAssertNotNil(model.documentError)
             XCTAssertEqual(model.renamingDocumentID, document.id)
 
             // Database recovers, then owner navigates back via breadcrumb without retrying the refused title.
             try await db.writer.write { try $0.execute(sql: "DROP TRIGGER refuse_doc_close") }
             model.closeDocument()
-            await settle(host)
+            await waitUntil(host, "document title editor to unmount on close") {
+                self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
             XCTAssertEqual(try db.document(document.id)?.title, "Original doc", "Closing document must not retry an already-refused title")
         }
     }
@@ -605,28 +746,28 @@ import XCTest
             }
             let (window, host) = mount(NoteHost(model: model), width: 700, height: 340)
             model.beginRenaming()
-            await settle(host)
-            let titleEditor = try XCTUnwrap(activeTextView(in: host))
+            let titleEditor = try await waitForFocusedEditor(in: window, host: host, "note A title editor to focus")
             titleEditor.insertText("Renamed A", replacementRange: NSRange(location: 0, length: (titleEditor.string as NSString).length))
             // Trigger delayed blur completion AND immediately start editing description before async runs!
             window.makeFirstResponder(nil)
             model.beginDescriptionEditing()
-            await settle(host)
+            let descEditor = try await waitForFocusedEditor(in: window, host: host, not: titleEditor, "note A description editor to focus")
 
             XCTAssertEqual(model.editingDescriptionID, a.id, "Late title completion must not close description editor")
-            let descEditor = try XCTUnwrap(activeTextView(in: host))
             descEditor.insertText("Description A", replacementRange: NSRange(location: 0, length: (descEditor.string as NSString).length))
             // Trigger delayed blur completion AND immediately switch to Note B and begin renaming B!
             window.makeFirstResponder(nil)
             model.selectedID = b.id
             model.beginRenaming()
-            await settle(host)
+            let titleBEditor = try await waitForFocusedEditor(in: window, host: host, not: descEditor, "note B title editor to focus")
 
             XCTAssertEqual(model.renamingNoteID, b.id, "Late Note A completion must not close Note B editor")
-            let titleBEditor = try XCTUnwrap(activeTextView(in: host))
             titleBEditor.insertText("Renamed B", replacementRange: NSRange(location: 0, length: (titleBEditor.string as NSString).length))
             titleBEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-            await settle(host)
+            await waitUntil(host, "note B title save") {
+                model.renamingNoteID == nil && self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
 
             let cardA = try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(a.id.uuidString)
             let cardB = try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(b.id.uuidString)
@@ -642,8 +783,8 @@ import XCTest
             let pa = try db.savePerson(email: "alice@example.test", PersonChanges(name: "Alice")).person
             let pb = try db.savePerson(email: "bob@example.test", PersonChanges(name: "Bob")).person
             let people = PeopleModel(store: DatabasePeopleStore(database: db), timeZone: .gmt, now: { self.now })
-            for _ in 0..<100 where people.store.person(id: pa.id) == nil || people.store.person(id: pb.id) == nil {
-                try? await Task.sleep(for: .milliseconds(5))
+            await waitForCondition("people A and B to load") {
+                people.store.person(id: pa.id) != nil && people.store.person(id: pb.id) != nil
             }
             people.open(pa.id)
 
@@ -666,21 +807,23 @@ import XCTest
                     }.environment(\.dsMeasureToolbarGlyphs, true),
                 width: 560, height: 340
             )
-            await settle(host)
+            await waitForStableFrame(host, "person name frame", read: { frames["person-name"] ?? .zero })
+            await waitForStableFrame(host, "person about frame", read: { frames["person-about"] ?? .zero })
             let nameFrame = try XCTUnwrap(frames["person-name"])
             let aboutFrame = try XCTUnwrap(frames["person-about"])
             try sendClick(in: window, at: NSPoint(x: nameFrame.midX, y: host.bounds.height - nameFrame.midY))
-            await settle(host)
-            let nameEditor = try XCTUnwrap(activeTextView(in: host))
+            let nameEditor = try await waitForFocusedEditor(in: window, host: host, "person A name editor to focus")
             nameEditor.insertText("Alice Updated", replacementRange: NSRange(location: 0, length: (nameEditor.string as NSString).length))
             // Click directly onto about while name is still open!
             try sendClick(in: window, at: NSPoint(x: aboutFrame.midX, y: host.bounds.height - aboutFrame.midY))
-            await settle(host)
-            let aboutEditor = try XCTUnwrap(activeTextView(in: host))
+            let aboutEditor = try await waitForFocusedEditor(in: window, host: host, not: nameEditor, "person A about editor to focus")
             aboutEditor.insertText("Alice Bio", replacementRange: NSRange(location: 0, length: (aboutEditor.string as NSString).length))
             // Immediately switch to Person B without pressing Return first!
             people.open(pb.id)
-            await settle(host)
+            await waitUntil(host, "person A editor to dismantle on switch") {
+                self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
 
             XCTAssertEqual(try db.person(pa.id)?.name, "Alice Updated")
             XCTAssertEqual(try db.person(pa.id)?.about, "Alice Bio")
@@ -703,15 +846,17 @@ import XCTest
 
         for useReturn in [true, false] {
             model.beginRenaming()
-            await settle(host)
-            let editor = try XCTUnwrap(activeTextView(in: host))
+            let editor = try await waitForFocusedEditor(in: window, host: host, "long title editor to focus")
             XCTAssertEqual(editor.string, original, "Editor must not truncate imported title on entry")
             if useReturn {
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             } else {
                 window.makeFirstResponder(nil)
             }
-            await settle(host)
+            await waitUntil(host, "long title editor to close") {
+                model.renamingNoteID == nil && self.activeTextView(in: host) == nil
+            }
+            await flushMainQueue(host)
             XCTAssertNil(model.renamingNoteID)
             XCTAssertEqual(try sequence(db), before, "Entering and leaving untouched long title must not write")
             XCTAssertEqual(try MeetingCardResolver(snapshot: db.meetingSnapshot()).resolve(note.id.uuidString).title, original)
@@ -719,10 +864,9 @@ import XCTest
 
         // Selecting all 275 chars and pasting 220 chars (> 200) must be rejected and keep the 275-char original.
         model.beginRenaming()
-        await settle(host)
-        let editor = try XCTUnwrap(activeTextView(in: host))
+        let editor = try await waitForFocusedEditor(in: window, host: host, "long title editor to reopen")
         editor.insertText(String(repeating: "x", count: 220), replacementRange: NSRange(location: 0, length: (editor.string as NSString).length))
-        await settle(host)
+        await flushMainQueue(host)
         XCTAssertEqual(editor.string, original, "Pasting >200 chars over an even longer imported title must be rejected")
         XCTAssertEqual(model.titleDraft, original)
         model.cancelTitleEditing()
