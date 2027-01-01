@@ -3711,31 +3711,25 @@ import SinceCore
         await serviceA.syncNow()
         await serviceB.syncNow()
 
-        // Simulate legacy v31 lastAccepted (peopleNames == nil) preserved in syncMeetings.
+        // Simulate legacy v31 lastAccepted (peopleNames == nil + legacy v24 recording hashes) preserved in syncMeetings.
         let syncRowB = try XCTUnwrap(try macB.db.syncMeeting(noteID))
         var acceptedB = try XCTUnwrap(syncRowB.lastAccepted)
+        let snapshotB = try await macB.store.exportSyncRecording(recID)
+        let legacyV24 = try await macB.store.disk.db.read { db in
+            try MeetingDatabase.legacyV24Fingerprints(for: snapshotB, in: db)
+        }
         acceptedB.peopleNames = nil
-        try await macB.db.saveSyncMeeting(SyncMeetingRecord(
-            noteID: syncRowB.noteID,
-            accountHash: syncRowB.accountHash,
-            origin: syncRowB.origin,
-            revision: syncRowB.revision,
-            writer: syncRowB.writer,
-            baseRevision: syncRowB.baseRevision,
-            baseWriter: syncRowB.baseWriter,
-            contentSHA256: syncRowB.contentSHA256,
-            format: syncRowB.format,
-            minReader: syncRowB.minReader,
-            stage: syncRowB.stage,
-            deletedAt: syncRowB.deletedAt,
-            lastAccepted: acceptedB,
-            sortTime: syncRowB.sortTime,
-            updatedAt: syncRowB.updatedAt,
-            audioRefs: syncRowB.audioRefs,
-            archive: syncRowB.archive,
-            dirtySeq: syncRowB.dirtySeq,
-            dirtyAt: syncRowB.dirtyAt
-        ))
+        acceptedB.recordingContentSHA256 = legacyV24.contentSHA256
+        acceptedB.recordingAssignmentsSHA256 = legacyV24.assignmentsSHA256
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let legacyJSON = try XCTUnwrap(String(data: try encoder.encode(acceptedB), encoding: .utf8))
+        try await macB.db.writer.write { db in
+            try db.execute(
+                sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                arguments: [legacyJSON, noteID.uuidString]
+            )
+        }
 
         // Mac B clears Maya (same timestamp) and Sam (voiceNames-only, later timestamp).
         _ = try macB.db.updatePerson(maya.id, PersonChanges(name: ""), at: clock.value)

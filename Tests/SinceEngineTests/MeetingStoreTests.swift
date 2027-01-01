@@ -2025,3 +2025,65 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
     #expect(absentBaseline.voiceNameIDs.isEmpty)
     try await store.close()
 }
+
+@Test func matchesLegacyV24RecordingFingerprintsDistinguishesSchemaUpgradeFromChangedRecording() async throws {
+    let f = Fixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+
+    let writer = try await store.createRecording()
+    _ = try await writer.accept([100, -200, 300], channel: .remote, startUS: 0)
+    _ = try await writer.waitForClose(endUS: 125)
+    let recordingID = writer.id
+
+    let run = try await store.analysisRun(for: recordingID)
+    let mayaID = UUID().uuidString
+    let samID = UUID().uuidString
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            UPDATE runs SET status = 'complete', nextStep = 5 WHERE id = ?;
+            INSERT INTO people(id, meeting, name, externalID) VALUES ('p1', ?, 'Maya Sato', ?);
+            INSERT INTO assignments(id, run, voice, turn, person, transferred, editedAt, writer)
+            VALUES (1, ?, 1, NULL, 'p1', 0, 12345, 'mac-a');
+            INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+            """, arguments: [
+                run.key.runID.uuidString,
+                recordingID.uuidString, mayaID,
+                run.key.runID.uuidString,
+                run.key.runID.uuidString, samID
+            ])
+    }
+
+    let snapshot = try await store.exportSyncRecording(recordingID)
+    let modernFP = try await store.recordingFingerprints(for: snapshot)
+    let legacyFP = try await store.disk.db.read { db in
+        try MeetingDatabase.legacyV24Fingerprints(for: snapshot, in: db)
+    }
+
+    // Modern v26 hashes include meetingTimeline, voiceFingerprints, and assignment edit stamps, so they differ from v24.
+    #expect(modernFP.contentSHA256 != legacyFP.contentSHA256)
+    #expect(modernFP.assignmentsSHA256 != legacyFP.assignmentsSHA256)
+
+    // Matching the same snapshot against its v24 hashes succeeds even if voiceFingerprints are added later.
+    #expect(try await store.matchesLegacyV24RecordingFingerprints(
+        snapshot,
+        contentSHA256: legacyFP.contentSHA256,
+        assignmentsSHA256: legacyFP.assignmentsSHA256
+    ))
+
+    // Changing speaker assignments produces a genuine mismatch so crash-retry detection still fires.
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            INSERT INTO people(id, meeting, name, externalID) VALUES ('p2', ?, 'Owen Lee', ?);
+            INSERT INTO assignments(id, run, voice, turn, person, transferred, editedAt, writer)
+            VALUES (2, ?, 2, NULL, 'p2', 0, 12346, 'mac-a');
+            """, arguments: [recordingID.uuidString, UUID().uuidString, run.key.runID.uuidString])
+    }
+    let changedSnapshot = try await store.exportSyncRecording(recordingID)
+    #expect(!(try await store.matchesLegacyV24RecordingFingerprints(
+        changedSnapshot,
+        contentSHA256: legacyFP.contentSHA256,
+        assignmentsSHA256: legacyFP.assignmentsSHA256
+    )))
+    try await store.close()
+}

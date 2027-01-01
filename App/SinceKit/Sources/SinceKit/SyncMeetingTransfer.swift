@@ -891,9 +891,25 @@ public struct SyncMeetingTransfer: Sendable {
         let step1AlreadyAppliedDifferentIncoming: Bool
         if let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil,
            !recordingChanged, let fp = recordingFingerprints {
-            step1AlreadyAppliedDifferentIncoming =
-                fp.contentSHA256 != accepted.recordingContentSHA256
-                || fp.assignmentsSHA256 != accepted.recordingAssignmentsSHA256
+            let matchesCurrentHashes =
+                fp.contentSHA256 == accepted.recordingContentSHA256
+                && fp.assignmentsSHA256 == accepted.recordingAssignmentsSHA256
+            if matchesCurrentHashes {
+                step1AlreadyAppliedDifferentIncoming = false
+            } else if let recordingTables = content.recording, let store {
+                // Legacy pre-1.1.0 `lastAccepted` rows without `peopleNames` also stored v24 recording
+                // hashes (before `meetingTimeline`, `voiceFingerprints`, and speaker edit-stamp columns).
+                // Distinguish a hash-format upgrade on an unchanged recording from a crash-retry after Step 1.
+                let matchesLegacyHashes = try await store.matchesLegacyV24RecordingFingerprints(
+                    SyncRecordingSnapshot(tables: recordingTables),
+                    personIDRemap: personIDRemap,
+                    contentSHA256: accepted.recordingContentSHA256,
+                    assignmentsSHA256: accepted.recordingAssignmentsSHA256
+                )
+                step1AlreadyAppliedDifferentIncoming = !matchesLegacyHashes
+            } else {
+                step1AlreadyAppliedDifferentIncoming = true
+            }
         } else {
             step1AlreadyAppliedDifferentIncoming = false
         }
