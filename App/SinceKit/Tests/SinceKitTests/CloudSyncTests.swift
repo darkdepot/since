@@ -4943,6 +4943,98 @@ actor FakeCloudServer {
         Set(entriesByKey.values.map(\.record.recordName))
     }
 
+    func itemRecords() -> [CloudSyncIncomingRecord] {
+        entriesByKey.values
+            .filter { $0.record.recordType == CloudSyncSchema.itemRecordType }
+            .sorted { $0.changeNumber < $1.changeNumber }
+            .map(\.record)
+    }
+
+    func itemRecord(named recordName: String) -> CloudSyncIncomingRecord? {
+        entriesByKey["\(CloudSyncZones.contentZoneName):\(CloudSyncSchema.itemRecordType):\(recordName)"]?.record
+    }
+
+    /// CloudKit-accurate optimistic concurrency save for `Item` records (U1, U3):
+    /// rejects inserts or stale change-tags with `.conflict(current)` and enforces the 200 KB inline/asset split.
+    func conditionalPutItem(
+        _ outgoing: CloudSyncOutgoingItem,
+        omitAssetOnConflict: Bool = false
+    ) -> (savedArchive: Data?, conflict: CloudSyncIncomingRecord?) {
+        let key = "\(CloudSyncZones.contentZoneName):\(CloudSyncSchema.itemRecordType):\(outgoing.metadata.recordName)"
+        if let existing = entriesByKey[key]?.record {
+            guard let supplied = outgoing.serverRecordArchive,
+                  supplied == existing.serverRecordArchive else {
+                if omitAssetOnConflict, let existingItem = existing.item, existingItem.hasContentAsset {
+                    let stripped = CloudSyncIncomingRecord(
+                        recordName: existing.recordName,
+                        recordType: existing.recordType,
+                        zoneName: existing.zoneName,
+                        item: CloudSyncIncomingItem(
+                            metadata: existingItem.metadata,
+                            inlinePayload: nil,
+                            assetPayload: nil,
+                            hasContentAsset: true
+                        ),
+                        serverRecordArchive: existing.serverRecordArchive
+                    )
+                    return (nil, stripped)
+                }
+                return (nil, existing)
+            }
+        }
+
+        let newArchive = Data("item-etag:\(outgoing.metadata.recordName):\(nextChange)".utf8)
+        let isInline = outgoing.payloadData.count <= CloudSyncSchema.itemInlinePayloadLimit
+        let storedMeta = SyncItemMetadata(
+            recordName: outgoing.metadata.recordName,
+            format: outgoing.metadata.format,
+            minReader: outgoing.metadata.minReader,
+            revision: outgoing.metadata.revision,
+            writer: outgoing.metadata.writer,
+            baseRevision: outgoing.metadata.baseRevision,
+            baseWriter: outgoing.metadata.baseWriter,
+            deletedAt: outgoing.metadata.deletedAt,
+            kind: outgoing.metadata.kind,
+            contentSHA256: isInline ? nil : CloudSyncSchema.sha256Hex(outgoing.payloadData)
+        )
+        let incomingItem = CloudSyncIncomingItem(
+            metadata: storedMeta,
+            inlinePayload: isInline ? outgoing.payloadData : nil,
+            assetPayload: isInline ? nil : outgoing.payloadData,
+            hasContentAsset: !isInline
+        )
+        let incoming = CloudSyncIncomingRecord(
+            recordName: outgoing.metadata.recordName,
+            recordType: CloudSyncSchema.itemRecordType,
+            zoneName: CloudSyncZones.contentZoneName,
+            item: incomingItem,
+            serverRecordArchive: newArchive
+        )
+        entriesByKey[key] = Entry(changeNumber: nextChange, record: incoming)
+        nextChange += 1
+        return (newArchive, nil)
+    }
+
+    func corruptItemAssetBytes(recordName: String, transform: @Sendable (Data) -> Data) {
+        let key = "\(CloudSyncZones.contentZoneName):\(CloudSyncSchema.itemRecordType):\(recordName)"
+        guard let existing = entriesByKey[key],
+              let item = existing.record.item,
+              let asset = item.assetPayload else { return }
+        let corrupted = CloudSyncIncomingRecord(
+            recordName: existing.record.recordName,
+            recordType: existing.record.recordType,
+            zoneName: existing.record.zoneName,
+            item: CloudSyncIncomingItem(
+                metadata: item.metadata,
+                inlinePayload: nil,
+                assetPayload: transform(asset),
+                hasContentAsset: true
+            ),
+            serverRecordArchive: existing.record.serverRecordArchive
+        )
+        entriesByKey[key] = Entry(changeNumber: existing.changeNumber, record: corrupted)
+    }
+
     func putAudio(recordName: String, metadata: CloudSyncAudioMetadata, data: Data) {
         audioByRecordName[recordName] = StoredAudio(recordName: recordName, metadata: metadata, data: data)
     }
@@ -5003,12 +5095,17 @@ actor FakeCloudTransport: CloudSyncTransport {
     private var corruptNextAudioFetch: (@Sendable (Data) -> Data)?
     private var corruptAllAudioFetches: (@Sendable (Data) -> Data)?
     private var saveMeetingHook: (@Sendable (CloudSyncOutgoingMeeting) async throws -> Void)?
+    private var saveItemHook: (@Sendable (CloudSyncOutgoingItem) async throws -> Void)?
+    private var queuedSaveItemErrors: [CloudSyncTransportError] = []
+    private var loseNextItemSaveResponses = 0
+    private var omitItemAssetOnConflict = false
     private var saveAudioHook: (@Sendable (String) async throws -> Void)?
     private var fetchAudioHook: (@Sendable (String) async throws -> Void)?
 
     private(set) var ensureZoneCalls = 0
     private(set) var fetchCalls: [Bool] = []
     private(set) var saveCalls: [CloudSyncOutgoingMeeting] = []
+    private(set) var saveItemCalls: [CloudSyncOutgoingItem] = []
     private(set) var saveAudioCalls: [String] = []
     private(set) var fetchAudioCalls: [String] = []
     private(set) var deleteAudioCalls: [String] = []
@@ -5088,6 +5185,22 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func setSaveMeetingHook(_ hook: (@Sendable (CloudSyncOutgoingMeeting) async throws -> Void)?) {
         saveMeetingHook = hook
+    }
+
+    func setSaveItemHook(_ hook: (@Sendable (CloudSyncOutgoingItem) async throws -> Void)?) {
+        saveItemHook = hook
+    }
+
+    func queueSaveItemErrors(_ errors: [CloudSyncTransportError]) {
+        queuedSaveItemErrors.append(contentsOf: errors)
+    }
+
+    func loseNextItemSaveResponse(count: Int = 1) {
+        loseNextItemSaveResponses += count
+    }
+
+    func setOmitItemAssetOnConflict(_ omit: Bool) {
+        omitItemAssetOnConflict = omit
     }
 
     func setSaveAudioHook(_ hook: (@Sendable (String) async throws -> Void)?) {
@@ -5185,6 +5298,37 @@ actor FakeCloudTransport: CloudSyncTransport {
         )
         await server.put(incoming)
         return .saved(serverRecordArchive: outgoing.serverRecordArchive, stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8))
+    }
+
+    func saveItem(_ outgoing: CloudSyncOutgoingItem) async throws -> CloudSyncSaveResult {
+        try Task.checkCancellation()
+        saveItemCalls.append(outgoing)
+        if let hook = saveItemHook {
+            try await hook(outgoing)
+        }
+        if !queuedSaveItemErrors.isEmpty {
+            throw queuedSaveItemErrors.removeFirst()
+        }
+        let outcome = await server.conditionalPutItem(outgoing, omitAssetOnConflict: omitItemAssetOnConflict)
+        if let conflict = outcome.conflict {
+            return .conflict(
+                serverRecord: conflict,
+                stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8)
+            )
+        }
+        if loseNextItemSaveResponses > 0 {
+            loseNextItemSaveResponses -= 1
+            throw CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.serverResponseLost.rawValue,
+                category: .networkTransient,
+                retryAfterSeconds: 0.05
+            )
+        }
+        return .saved(
+            serverRecordArchive: outcome.savedArchive,
+            stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8)
+        )
     }
 
     func saveAudio(recordName: String, metadata: CloudSyncAudioMetadata, fileURL: URL) async throws {

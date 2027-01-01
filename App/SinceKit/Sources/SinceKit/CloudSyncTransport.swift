@@ -70,10 +70,73 @@ public struct CloudSyncDownloadedAudio: Equatable, Sendable {
     }
 }
 
-/// Encrypted CloudKit record schema for `Meeting` and `Audio` records (U3, U4, U6).
+/// Format version for `Item` CloudKit records (U1).
+public enum SyncItemFormat {
+    public static let current = 1
+}
+
+/// Encrypted scalar metadata for an `Item` record in the `content` zone (U1, U3).
+public struct SyncItemMetadata: Codable, Equatable, Sendable {
+    public let recordName: String
+    public let format: Int
+    public let minReader: Int
+    public let revision: Int64
+    public let writer: String
+    public let baseRevision: Int64?
+    public let baseWriter: String?
+    public let deletedAt: String?
+    public let kind: String
+    public let contentSHA256: String?
+
+    public init(
+        recordName: String,
+        format: Int = SyncItemFormat.current,
+        minReader: Int = SyncItemFormat.current,
+        revision: Int64,
+        writer: String,
+        baseRevision: Int64? = nil,
+        baseWriter: String? = nil,
+        deletedAt: String? = nil,
+        kind: String,
+        contentSHA256: String? = nil
+    ) {
+        self.recordName = recordName
+        self.format = format
+        self.minReader = minReader
+        self.revision = revision
+        self.writer = writer
+        self.baseRevision = baseRevision
+        self.baseWriter = baseWriter
+        self.deletedAt = deletedAt
+        self.kind = kind
+        self.contentSHA256 = contentSHA256
+    }
+}
+
+/// JSON payload stored inside the fixed-name `Item` record holding the per-account HMAC key (U3).
+public struct SyncItemNamingKeyPayload: Codable, Equatable, Sendable {
+    public let keyBase64: String
+
+    public init(key: Data) {
+        self.keyBase64 = key.base64EncodedString()
+    }
+
+    public var keyData: Data? {
+        guard let data = Data(base64Encoded: keyBase64), data.count == 32 else { return nil }
+        return data
+    }
+}
+
+/// Encrypted CloudKit record schema for `Meeting`, `Audio`, and `Item` records (U1, U3, U4, U6).
 public enum CloudSyncSchema {
     public static let meetingRecordType = "Meeting"
     public static let audioRecordType = "Audio"
+    public static let itemRecordType = "Item"
+    /// Constant record name for the per-account shared HMAC key stored as an `Item` (U3).
+    public static let namingKeyRecordName = "item-key"
+    /// Maximum JSON byte size stored inline in `Item.encryptedValues["payload"]`;
+    /// larger payloads move to `Item["content"]` (`CKAsset`) with `contentSHA256` (U1).
+    public static let itemInlinePayloadLimit = 200 * 1024
 
     public static func meetingRecordID(for noteID: UUID) -> CKRecord.ID {
         CKRecord.ID(recordName: noteID.uuidString, zoneID: CloudSyncZones.contentZoneID)
@@ -81,6 +144,31 @@ public enum CloudSyncSchema {
 
     public static func audioRecordID(for recordName: String) -> CKRecord.ID {
         CKRecord.ID(recordName: recordName, zoneID: CloudSyncZones.audioZoneID)
+    }
+
+    public static func itemRecordID(for recordName: String) -> CKRecord.ID {
+        CKRecord.ID(recordName: recordName, zoneID: CloudSyncZones.contentZoneID)
+    }
+
+    /// Generates a cryptographically random 256-bit shared key for `Item` record names (U3).
+    public static func generateNamingKey() -> Data {
+        SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    }
+
+    /// Computes lowercase hex SHA-256 of in-memory bytes.
+    public static func sha256Hex(_ data: Data) -> String {
+        let hex = Array("0123456789abcdef".utf8)
+        let digest = SHA256.hash(data: data)
+        return String(decoding: digest.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self)
+    }
+
+    /// Computes the opaque HMAC-SHA256 CloudKit record name for `(kind, id)` under `key` (U3).
+    /// Prevents deriving person record names from email addresses or UUIDv5 identifiers without `key`.
+    public static func itemRecordName(kind: String, id: String, key: Data) -> String {
+        let message = Data("v1\0\(kind)\0\(id)".utf8)
+        let mac = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: key))
+        let hex = Array("0123456789abcdef".utf8)
+        return String(decoding: mac.flatMap { [hex[Int($0 >> 4)], hex[Int($0 & 15)]] }, as: UTF8.self)
     }
 
     /// Creates an `Audio` record with all scalar fields in `encryptedValues` and `file` as `CKAsset` (U4).
@@ -430,11 +518,154 @@ public enum CloudSyncSchema {
         ))
     }
 
-    /// Archives a server `CKRecord` (system fields + known and unknown fields, without asset handles)
-    /// so subsequent updates write on top of the server record and preserve unknown future fields (U6).
+    /// Writes all `Item` scalar fields through `encryptedValues` and places the JSON body either
+    /// inline in `encryptedValues["payload"]` (<= 200 KB) or in `content` (`CKAsset`) with
+    /// `encryptedValues["contentSHA256"]` (> 200 KB), always clearing the unused location and
+    /// preserving any unknown fields already present on `record` (U1).
+    public static func apply(
+        item metadata: SyncItemMetadata,
+        payloadData: Data,
+        contentAssetURL: URL?,
+        to record: CKRecord
+    ) throws {
+        record.encryptedValues["format"] = Int64(metadata.format) as NSNumber
+        record.encryptedValues["minReader"] = Int64(metadata.minReader) as NSNumber
+        record.encryptedValues["revision"] = metadata.revision as NSNumber
+        record.encryptedValues["writer"] = metadata.writer as NSString
+        record.encryptedValues["baseRevision"] = metadata.baseRevision.map { $0 as NSNumber }
+        record.encryptedValues["baseWriter"] = metadata.baseWriter.map { $0 as NSString }
+        record.encryptedValues["deletedAt"] = metadata.deletedAt.map { $0 as NSString }
+        record.encryptedValues["kind"] = metadata.kind as NSString
+
+        if payloadData.count <= itemInlinePayloadLimit {
+            record.encryptedValues["payload"] = payloadData as NSData
+            record.encryptedValues["contentSHA256"] = nil
+            record["content"] = nil
+        } else {
+            guard let contentAssetURL else {
+                throw SyncTransferError.ioFailed
+            }
+            record.encryptedValues["payload"] = nil
+            record.encryptedValues["contentSHA256"] = sha256Hex(payloadData) as NSString
+            record["content"] = CKAsset(fileURL: contentAssetURL)
+        }
+    }
+
+    public enum DecodedItem: Equatable, Sendable {
+        case metadata(SyncItemMetadata)
+        case invalid
+    }
+
+    /// Decodes `Item` encrypted metadata without rejecting future `minReader`,
+    /// so the caller can mark "Update Since" and leave unreadable records untouched (U1).
+    public static func decodeItemMetadata(from record: CKRecord) -> DecodedItem {
+        guard record.recordType == itemRecordType,
+              !record.recordID.recordName.isEmpty,
+              let formatNumber = record.encryptedValues["format"] as? NSNumber,
+              let minReaderNumber = record.encryptedValues["minReader"] as? NSNumber else {
+            return .invalid
+        }
+        let format = Int(formatNumber.int64Value)
+        let minReader = Int(minReaderNumber.int64Value)
+        guard format >= 1, minReader >= 1 else { return .invalid }
+
+        let revision = (record.encryptedValues["revision"] as? NSNumber)?.int64Value ?? 0
+        let writer = (record.encryptedValues["writer"] as? String) ?? ""
+        let rawBaseRevision = (record.encryptedValues["baseRevision"] as? NSNumber)?.int64Value
+        let rawBaseWriter = record.encryptedValues["baseWriter"] as? String
+        let baseRevision = (rawBaseRevision != nil && rawBaseRevision! > 0) ? rawBaseRevision : nil
+        let baseWriter = (rawBaseWriter != nil && !rawBaseWriter!.isEmpty) ? rawBaseWriter : nil
+
+        let deletedAt: String?
+        if let text = record.encryptedValues["deletedAt"] as? String, !text.isEmpty {
+            deletedAt = text
+        } else if let date = record.encryptedValues["deletedAt"] as? Date {
+            deletedAt = AppDatabase.timestamp(date)
+        } else {
+            deletedAt = nil
+        }
+
+        let kind = (record.encryptedValues["kind"] as? String) ?? ""
+        let rawSHA = record.encryptedValues["contentSHA256"] as? String
+        let contentSHA256 = (rawSHA != nil && !rawSHA!.isEmpty) ? rawSHA!.lowercased() : nil
+
+        if minReader <= SyncItemFormat.current && (revision < 1 || writer.isEmpty || kind.isEmpty) {
+            return .invalid
+        }
+
+        return .metadata(SyncItemMetadata(
+            recordName: record.recordID.recordName,
+            format: format,
+            minReader: minReader,
+            revision: max(revision, 0),
+            writer: writer,
+            baseRevision: baseRevision,
+            baseWriter: baseWriter,
+            deletedAt: deletedAt,
+            kind: kind,
+            contentSHA256: contentSHA256
+        ))
+    }
+
+    public enum ResolvedItemPayload: Equatable, Sendable {
+        case payload(Data)
+        case requiresUpdate(minReader: Int)
+        case checksumMismatch
+        case invalid
+    }
+
+    /// Validates mutual exclusivity of inline `payload` vs `content` `CKAsset` and verifies
+    /// `contentSHA256` whenever the payload travels in `content` (U1).
+    public static func resolveItemPayload(
+        from incoming: CloudSyncIncomingItem,
+        maxSupportedFormat: Int = SyncItemFormat.current
+    ) -> ResolvedItemPayload {
+        if incoming.metadata.minReader > maxSupportedFormat {
+            return .requiresUpdate(minReader: incoming.metadata.minReader)
+        }
+        guard incoming.metadata.revision >= 1,
+              !incoming.metadata.writer.isEmpty,
+              !incoming.metadata.kind.isEmpty else {
+            return .invalid
+        }
+        let hasInline = incoming.inlinePayload != nil
+        let hasAsset = incoming.hasContentAsset || incoming.assetPayload != nil
+        if hasInline && hasAsset {
+            return .invalid
+        }
+        if let inline = incoming.inlinePayload {
+            if let sha = incoming.metadata.contentSHA256, !sha.isEmpty {
+                return .invalid
+            }
+            return .payload(inline)
+        }
+        if hasAsset {
+            guard let expected = incoming.metadata.contentSHA256?.lowercased(), !expected.isEmpty else {
+                return .checksumMismatch
+            }
+            guard let asset = incoming.assetPayload else {
+                return .checksumMismatch
+            }
+            guard sha256Hex(asset) == expected else {
+                return .checksumMismatch
+            }
+            return .payload(asset)
+        }
+        if let sha = incoming.metadata.contentSHA256, !sha.isEmpty {
+            return .checksumMismatch
+        }
+        return .invalid
+    }
+
+    /// Archives a server `CKRecord` (system fields + known and unknown fields, without asset handles
+    /// or redundant `Item` payload bytes) so subsequent updates write on top of the server record
+    /// and preserve unknown future fields (U1, U6).
     public static func archiveServerRecord(_ record: CKRecord) -> Data? {
         guard let copy = record.copy() as? CKRecord else { return nil }
         copy["content"] = nil
+        if copy.recordType == itemRecordType {
+            copy.encryptedValues["payload"] = nil
+        }
         return try? NSKeyedArchiver.archivedData(withRootObject: copy, requiringSecureCoding: true)
     }
 
@@ -616,12 +847,32 @@ public struct CloudSyncTransportError: Error, Equatable, Sendable {
     }
 }
 
+public struct CloudSyncIncomingItem: Equatable, Sendable {
+    public let metadata: SyncItemMetadata
+    public let inlinePayload: Data?
+    public let assetPayload: Data?
+    public let hasContentAsset: Bool
+
+    public init(
+        metadata: SyncItemMetadata,
+        inlinePayload: Data? = nil,
+        assetPayload: Data? = nil,
+        hasContentAsset: Bool = false
+    ) {
+        self.metadata = metadata
+        self.inlinePayload = inlinePayload
+        self.assetPayload = assetPayload
+        self.hasContentAsset = hasContentAsset || assetPayload != nil
+    }
+}
+
 public struct CloudSyncIncomingRecord: Equatable, Sendable {
     public let recordName: String
     public let recordType: String
     public let zoneName: String
     public let metadata: SyncMeetingMetadata?
     public let compressedContent: Data?
+    public let item: CloudSyncIncomingItem?
     public let serverRecordArchive: Data?
 
     public init(
@@ -630,6 +881,7 @@ public struct CloudSyncIncomingRecord: Equatable, Sendable {
         zoneName: String = CloudSyncZones.contentZoneName,
         metadata: SyncMeetingMetadata? = nil,
         compressedContent: Data? = nil,
+        item: CloudSyncIncomingItem? = nil,
         serverRecordArchive: Data? = nil
     ) {
         self.recordName = recordName
@@ -637,6 +889,7 @@ public struct CloudSyncIncomingRecord: Equatable, Sendable {
         self.zoneName = zoneName
         self.metadata = metadata
         self.compressedContent = compressedContent
+        self.item = item
         self.serverRecordArchive = serverRecordArchive
     }
 }
@@ -657,6 +910,22 @@ public struct CloudSyncOutgoingMeeting: Equatable, Sendable {
     }
 }
 
+public struct CloudSyncOutgoingItem: Equatable, Sendable {
+    public let metadata: SyncItemMetadata
+    public let payloadData: Data
+    public let serverRecordArchive: Data?
+
+    public init(
+        metadata: SyncItemMetadata,
+        payloadData: Data,
+        serverRecordArchive: Data? = nil
+    ) {
+        self.metadata = metadata
+        self.payloadData = payloadData
+        self.serverRecordArchive = serverRecordArchive
+    }
+}
+
 public struct CloudSyncFetchBatch: Equatable, Sendable {
     public let records: [CloudSyncIncomingRecord]
     public let stateSerialization: Data?
@@ -672,17 +941,18 @@ public enum CloudSyncSaveResult: Equatable, Sendable {
     case conflict(serverRecord: CloudSyncIncomingRecord, stateSerialization: Data?)
 }
 
-/// Protocol boundary hiding CloudKit / `CKSyncEngine` + `CKDatabase` for deterministic offline testing (U2, U4, U6, U10, U14).
+/// Protocol boundary hiding CloudKit / `CKSyncEngine` + `CKDatabase` for deterministic offline testing (U1, U2, U4, U6, U10, U14).
 public protocol CloudSyncTransport: Sendable {
     func currentAccount() async throws -> CloudSyncAccountState
     func setAccountEventHandler(_ handler: (@Sendable (CloudSyncAccountEvent) -> Void)?) async
     func ensureZones() async throws
     func fetchChanges(resetState: Bool) async throws -> CloudSyncFetchBatch
-    /// Persists the fetch checkpoint only after every fetched meeting has been durably imported.
+    /// Persists the fetch checkpoint only after every fetched record has been durably imported.
     func commitFetchState(_ stateSerialization: Data?) async
     /// Discards an uncommitted fetch checkpoint and restores the prior engine position so unimported records replay.
     func rollbackFetchState() async
     func saveMeeting(_ outgoing: CloudSyncOutgoingMeeting) async throws -> CloudSyncSaveResult
+    func saveItem(_ outgoing: CloudSyncOutgoingItem) async throws -> CloudSyncSaveResult
     /// Direct `CKDatabase` operations on the `audio` zone (excluded from `CKSyncEngine`, U2, U10).
     func saveAudio(recordName: String, metadata: CloudSyncAudioMetadata, fileURL: URL) async throws
     func fetchAudio(recordName: String) async throws -> CloudSyncDownloadedAudio
@@ -883,7 +1153,6 @@ public actor CloudKitSyncTransport: CloudSyncTransport {
             try await ensureZones()
         }
         try Task.checkCancellation()
-        let syncEngine = engine()
         let recordID = CloudSyncSchema.meetingRecordID(for: outgoing.metadata.noteID)
 
         let baseRecord: CKRecord
@@ -909,10 +1178,54 @@ public actor CloudKitSyncTransport: CloudSyncTransport {
         }
 
         try CloudSyncSchema.apply(metadata: outgoing.metadata, contentAssetURL: tempFileURL, to: baseRecord)
+        return try await saveContentRecord(baseRecord)
+    }
+
+    public func saveItem(_ outgoing: CloudSyncOutgoingItem) async throws -> CloudSyncSaveResult {
         try Task.checkCancellation()
+        if !zonesEnsured {
+            try await ensureZones()
+        }
+        try Task.checkCancellation()
+        let recordID = CloudSyncSchema.itemRecordID(for: outgoing.metadata.recordName)
+
+        let baseRecord: CKRecord
+        if let archive = outgoing.serverRecordArchive,
+           let unarchived = CloudSyncSchema.unarchiveServerRecord(archive),
+           unarchived.recordID == recordID {
+            baseRecord = unarchived
+        } else {
+            baseRecord = CKRecord(recordType: CloudSyncSchema.itemRecordType, recordID: recordID)
+        }
+
+        let tempFileURL: URL?
+        if outgoing.payloadData.count > CloudSyncSchema.itemInlinePayloadLimit {
+            tempFileURL = try CloudSyncSchema.writeTempAssetFile(outgoing.payloadData)
+        } else {
+            tempFileURL = nil
+        }
+        defer {
+            if let tempFileURL {
+                try? FileManager.default.removeItem(at: tempFileURL)
+            }
+        }
+
+        try CloudSyncSchema.apply(
+            item: outgoing.metadata,
+            payloadData: outgoing.payloadData,
+            contentAssetURL: tempFileURL,
+            to: baseRecord
+        )
+        return try await saveContentRecord(baseRecord)
+    }
+
+    private func saveContentRecord(_ record: CKRecord) async throws -> CloudSyncSaveResult {
+        try Task.checkCancellation()
+        let syncEngine = engine()
+        let recordID = record.recordID
 
         activeSaveRecordID = recordID
-        activeSaveRecord = baseRecord
+        activeSaveRecord = record
         lastSaveOutcome = nil
         lastSaveError = nil
         defer {
@@ -1170,31 +1483,61 @@ public actor CloudKitSyncTransport: CloudSyncTransport {
 
     private func makeIncomingRecord(from record: CKRecord) -> CloudSyncIncomingRecord {
         let zoneName = record.recordID.zoneID.zoneName
-        guard record.recordType == CloudSyncSchema.meetingRecordType else {
+        if record.recordType == CloudSyncSchema.meetingRecordType {
+            let decoded: SyncMeetingMetadata?
+            switch CloudSyncSchema.decodeMeetingMetadata(from: record) {
+            case .metadata(let meta): decoded = meta
+            case .invalid: decoded = nil
+            }
+            let content: Data?
+            if let asset = record["content"] as? CKAsset, let fileURL = asset.fileURL {
+                content = CloudSyncSchema.readBoundedAssetData(from: fileURL)
+            } else {
+                content = nil
+            }
             return CloudSyncIncomingRecord(
                 recordName: record.recordID.recordName,
                 recordType: record.recordType,
-                zoneName: zoneName
+                zoneName: zoneName,
+                metadata: decoded,
+                compressedContent: content,
+                serverRecordArchive: CloudSyncSchema.archiveServerRecord(record)
             )
         }
-        let decoded: SyncMeetingMetadata?
-        switch CloudSyncSchema.decodeMeetingMetadata(from: record) {
-        case .metadata(let meta): decoded = meta
-        case .invalid: decoded = nil
-        }
-        let content: Data?
-        if let asset = record["content"] as? CKAsset, let fileURL = asset.fileURL {
-            content = CloudSyncSchema.readBoundedAssetData(from: fileURL)
-        } else {
-            content = nil
+        if record.recordType == CloudSyncSchema.itemRecordType {
+            let incomingItem: CloudSyncIncomingItem?
+            switch CloudSyncSchema.decodeItemMetadata(from: record) {
+            case .metadata(let meta):
+                let inlinePayload = record.encryptedValues["payload"] as? Data
+                let rawAsset = record["content"] as? CKAsset
+                let hasContentAsset = rawAsset != nil
+                let assetPayload: Data?
+                if let fileURL = rawAsset?.fileURL {
+                    assetPayload = CloudSyncSchema.readBoundedAssetData(from: fileURL)
+                } else {
+                    assetPayload = nil
+                }
+                incomingItem = CloudSyncIncomingItem(
+                    metadata: meta,
+                    inlinePayload: inlinePayload,
+                    assetPayload: assetPayload,
+                    hasContentAsset: hasContentAsset
+                )
+            case .invalid:
+                incomingItem = nil
+            }
+            return CloudSyncIncomingRecord(
+                recordName: record.recordID.recordName,
+                recordType: record.recordType,
+                zoneName: zoneName,
+                item: incomingItem,
+                serverRecordArchive: CloudSyncSchema.archiveServerRecord(record)
+            )
         }
         return CloudSyncIncomingRecord(
             recordName: record.recordID.recordName,
             recordType: record.recordType,
-            zoneName: zoneName,
-            metadata: decoded,
-            compressedContent: content,
-            serverRecordArchive: CloudSyncSchema.archiveServerRecord(record)
+            zoneName: zoneName
         )
     }
 }

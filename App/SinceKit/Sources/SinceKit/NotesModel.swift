@@ -152,6 +152,8 @@ private struct CardTextChanges: Sendable {
     @ObservationIgnored private var editorCardIsResolved = false
     @ObservationIgnored private var editorOwner: UUID?
     @ObservationIgnored private var editorDocument: UUID?
+    /// Optional hook notified on owner character edits so cloud item sync can hold back while typing (U7).
+    @ObservationIgnored var onTypingActivity: (() -> Void)?
     @ObservationIgnored private var storageObserver: NSObjectProtocol?
     @ObservationIgnored private var lifecycleObservers: [NSObjectProtocol] = []
     @ObservationIgnored private var revision: UInt64 = 0
@@ -616,6 +618,7 @@ private struct CardTextChanges: Sendable {
                     self.buffer = storage.string
                     self.revision &+= 1
                     if !self.isDirty { self.isDirty = true }
+                    self.onTypingActivity?()
                     self.scheduleAutosave(owner: owner, id: id, document: document)
                 }
             }

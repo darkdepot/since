@@ -3,6 +3,7 @@ import GRDB
 
 /// Syncable item kinds implemented in `syncItems` (U1, U2, U4, U12).
 public enum ItemSyncKind {
+    public static let namingKey = "namingKey"
     public static let person = "person"
     public static let company = "company"
     public static let label = "label"
@@ -86,6 +87,73 @@ extension AppDatabase {
             try setSyncStateValue(Data(accountHash.utf8), forKey: Self.syncItemsAccountKey)
         } else {
             try setSyncStateValue(nil, forKey: Self.syncItemsAccountKey)
+        }
+    }
+
+    /// Binds any unbound (`accountHash == ''`) rows in `syncItems` to `previousAccountHash`
+    /// right before switching to a different iCloud account so pre-switch edits never leak
+    /// into the new account automatically (R8, U13). Never touches local domain tables.
+    public func bindUnboundSyncItems(to previousAccountHash: String) throws {
+        guard !previousAccountHash.isEmpty else { return }
+        try writer.write { db in
+            try db.execute(
+                sql: "UPDATE syncItems SET accountHash = ? WHERE accountHash = ''",
+                arguments: [previousAccountHash]
+            )
+        }
+    }
+
+    /// Resets `syncItems` server baselines and cached `Item` record archives/naming key for
+    /// `accountHash` after an iCloud encrypted data key reset (`CKErrorUserDidResetEncryptedDataKey`),
+    /// re-queueing supported items for upload into the recreated zone without touching local data (U14).
+    public func requeueSyncItemsAfterKeyReset(accountHash: String, now: Date = Date()) throws {
+        guard !accountHash.isEmpty else { return }
+        let stamp = Self.timestamp(now)
+        let supported = ItemSyncKind.supportedKinds.sorted()
+        let placeholders = Array(repeating: "?", count: supported.count).joined(separator: ", ")
+        try writer.write { db in
+            var supportedArgs: [any DatabaseValueConvertible] = [stamp, stamp, accountHash]
+            supportedArgs.append(contentsOf: supported)
+            try db.execute(
+                sql: """
+                    UPDATE syncItems
+                    SET serverRevision = 0,
+                        serverWriter = '',
+                        acceptedSnapshot = NULL,
+                        lastLiveContent = NULL,
+                        pendingUpload = NULL,
+                        dirty = 1,
+                        dirtyAt = ?,
+                        updatedAt = ?
+                    WHERE accountHash = ? AND kind IN (\(placeholders))
+                    """,
+                arguments: StatementArguments(supportedArgs)
+            )
+            var unknownArgs: [any DatabaseValueConvertible] = [stamp, accountHash]
+            unknownArgs.append(contentsOf: supported)
+            try db.execute(
+                sql: """
+                    UPDATE syncItems
+                    SET serverRevision = 0,
+                        serverWriter = '',
+                        acceptedSnapshot = NULL,
+                        lastLiveContent = NULL,
+                        pendingUpload = NULL,
+                        dirty = 0,
+                        dirtyAt = '',
+                        updatedAt = ?
+                    WHERE accountHash = ? AND kind NOT IN (\(placeholders))
+                    """,
+                arguments: StatementArguments(unknownArgs)
+            )
+            try db.execute(
+                sql: "DELETE FROM syncState WHERE key = ? OR key LIKE ? OR key LIKE ?",
+                arguments: [
+                    "sync_item_naming_key:\(accountHash)",
+                    "item_server_record:\(accountHash):%",
+                    "sync_unknown_item:\(accountHash):%"
+                ]
+            )
         }
     }
 
