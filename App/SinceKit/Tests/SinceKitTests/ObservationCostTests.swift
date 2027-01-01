@@ -177,11 +177,13 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         // A status change returns without the store's fetch running inside the write.
         let observationDelivered = expectation(description: "off-main observation delivers status change")
         var deliveredOnce = false
+        var deliveryError: String?
         let previousOnChange = store.onChange
         store.onChange = {
             previousOnChange?()
             if !deliveredOnce {
                 deliveredOnce = true
+                deliveryError = store.observationError
                 observationDelivered.fulfill()
             }
         }
@@ -190,6 +192,8 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
         XCTAssertFalse(deliveredOnce, "store fetch must not deliver synchronously inside the owner write")
         await fulfillment(of: [observationDelivered], timeout: 30)
+        XCTAssertNil(deliveryError, "observation delivered an error instead of the updated snapshot")
+        XCTAssertNil(store.observationError, "observation must stay healthy after status delivery")
         XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
     }
 

@@ -842,38 +842,113 @@ extension RecordingEditTests {
         return info.l2p_devoffset
     }
 
-    private nonisolated static func installAppDatabaseTrace(
+    private struct DatabaseTraceTimeoutError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { self.errorDescription = message }
+    }
+
+    private final class ReaderTraceBarrier: @unchecked Sendable {
+        private let condition = NSCondition()
+        private let target: Int
+        private var acquired = 0
+        private var failed = 0
+        private var finished = 0
+        private var released = false
+
+        init(target: Int) { self.target = target }
+
+        func markAcquiredAndWait() {
+            condition.lock()
+            acquired += 1
+            if acquired + failed >= target { condition.broadcast() }
+            while !released { condition.wait() }
+            condition.unlock()
+        }
+
+        func markFailedBeforeAcquire() {
+            condition.lock()
+            failed += 1
+            if acquired + failed >= target { condition.broadcast() }
+            condition.unlock()
+        }
+
+        func markFinished() {
+            condition.lock()
+            finished += 1
+            if finished >= target { condition.broadcast() }
+            condition.unlock()
+        }
+
+        func waitForAllAcquired(timeout: TimeInterval) -> (completed: Bool, acquired: Int) {
+            let deadline = Date().addingTimeInterval(timeout)
+            condition.lock()
+            defer { condition.unlock() }
+            while acquired + failed < target {
+                if !condition.wait(until: deadline) { break }
+            }
+            return (acquired + failed >= target, acquired)
+        }
+
+        func releaseAll() {
+            condition.lock()
+            released = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func waitForAllFinished(timeout: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            condition.lock()
+            defer { condition.unlock() }
+            while finished < target {
+                if !condition.wait(until: deadline) { break }
+            }
+            return finished >= target
+        }
+    }
+
+    private nonisolated static func setAppDatabaseTrace(
         on writer: any DatabaseWriter,
-        handler: @escaping @Sendable (Database.TraceEvent) -> Void
+        handler: (@Sendable (Database.TraceEvent) -> Void)?,
+        timeout: TimeInterval = 30
     ) throws {
         writer.writeWithoutTransaction { db in db.trace(handler) }
         guard let pool = writer as? DatabasePool else { return }
         let maxReaders = pool.configuration.maximumReaderCount
-        let allAcquired = DispatchGroup()
-        let allFinished = DispatchGroup()
-        let releaseReaders = DispatchSemaphore(value: 0)
+        let barrier = ReaderTraceBarrier(target: maxReaders)
         let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
         let queue = DispatchQueue(label: "test.recording-edit.trace-readers", attributes: .concurrent)
         for _ in 0..<maxReaders {
-            allAcquired.enter()
-            allFinished.enter()
             queue.async {
-                defer { allFinished.leave() }
+                var didAcquire = false
+                defer {
+                    if !didAcquire { barrier.markFailedBeforeAcquire() }
+                    barrier.markFinished()
+                }
                 do {
                     try pool.read { db in
                         db.trace(handler)
-                        allAcquired.leave()
-                        releaseReaders.wait()
+                        didAcquire = true
+                        barrier.markAcquiredAndWait()
                     }
                 } catch {
                     failure.withLock { if $0 == nil { $0 = error } }
-                    allAcquired.leave()
                 }
             }
         }
-        allAcquired.wait()
-        for _ in 0..<maxReaders { releaseReaders.signal() }
-        allFinished.wait()
+        let result = barrier.waitForAllAcquired(timeout: timeout)
+        barrier.releaseAll()
+        let allReleased = barrier.waitForAllFinished(timeout: result.completed ? timeout : 5)
+        if !result.completed {
+            throw DatabaseTraceTimeoutError(
+                "Timed out after \(Int(timeout))s acquiring all \(maxReaders) DatabasePool reader connections for SQL tracing (\(result.acquired)/\(maxReaders) acquired)"
+            )
+        }
+        if !allReleased {
+            throw DatabaseTraceTimeoutError(
+                "Timed out after \(Int(timeout))s releasing \(maxReaders) DatabasePool reader connections after SQL tracing"
+            )
+        }
         if let error = failure.withLock({ $0 }) { throw error }
     }
 
@@ -966,26 +1041,38 @@ extension RecordingEditTests {
         let tracingActive = OSAllocatedUnfairLock(initialState: false)
         let appTopLevelSQL = OSAllocatedUnfairLock(initialState: 0)
         let engineSQL = OSAllocatedUnfairLock(initialState: (partInserts: 0, selects: 0, total: 0))
-        try Self.installAppDatabaseTrace(on: f.db.writer) { event in
+        try Self.setAppDatabaseTrace(on: f.db.writer) { event in
             guard tracingActive.withLock({ $0 }) else { return }
             let sql = event.description.trimmingCharacters(in: .whitespacesAndNewlines)
             // SQLite prefixes internal virtual-table (FTS5) and trigger sub-statements with "-- ".
             guard !sql.hasPrefix("--") else { return }
             appTopLevelSQL.withLock { $0 += 1 }
         }
-        try await disk.db.writeWithoutTransaction { db in
-            db.trace { event in
-                guard tracingActive.withLock({ $0 }) else { return }
-                let upper = event.description.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
-                guard !upper.hasPrefix("--") else { return }
-                engineSQL.withLock { counts in
-                    counts.total += 1
-                    if upper.hasPrefix("SELECT") { counts.selects += 1 }
-                    if upper.hasPrefix("INSERT INTO PARTS") { counts.partInserts += 1 }
-                }
+        defer {
+            tracingActive.withLock { $0 = false }
+            try? Self.setAppDatabaseTrace(on: f.db.writer, handler: nil, timeout: 5)
+        }
+        try Self.setAppDatabaseTrace(on: disk.db) { event in
+            guard tracingActive.withLock({ $0 }) else { return }
+            let upper = event.description.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !upper.hasPrefix("--") else { return }
+            engineSQL.withLock { counts in
+                counts.total += 1
+                if upper.hasPrefix("SELECT") { counts.selects += 1 }
+                if upper.hasPrefix("INSERT INTO PARTS") { counts.partInserts += 1 }
             }
         }
-        let wavReadToken = PartFile.beginWAVReadTracking(under: f.root)
+        defer {
+            tracingActive.withLock { $0 = false }
+            try? Self.setAppDatabaseTrace(on: disk.db, handler: nil, timeout: 5)
+        }
+        var wavReadToken: UUID? = PartFile.beginWAVReadTracking(under: f.root)
+        defer {
+            if let token = wavReadToken {
+                _ = PartFile.endWAVReadTracking(token)
+                wavReadToken = nil
+            }
+        }
         tracingActive.withLock { $0 = true }
 
         holdCleanup.withLock { $0 = true }
@@ -1001,7 +1088,10 @@ extension RecordingEditTests {
             splitResult.withLock { $0 = result }
             splitFinished.fulfill()
         }
-        defer { split.cancel() }
+        defer {
+            split.cancel()
+            releaseCleanup.signal()
+        }
         // Both feed cards must appear once Since commits, without waiting for engine cleanup of 1,706 old WAVs.
         await fulfillment(of: [bothCards], timeout: 60)
         await fulfillment(of: [cleanupEntered], timeout: 60)
@@ -1011,10 +1101,12 @@ extension RecordingEditTests {
         let next = try XCTUnwrap(splitResult.withLock { $0 }, "split recording task did not produce a result").get()
 
         tracingActive.withLock { $0 = false }
-        let wavReads = PartFile.endWAVReadTracking(wavReadToken)
+        let wavReads = wavReadToken.map { token -> Int in
+            wavReadToken = nil
+            return PartFile.endWAVReadTracking(token)
+        } ?? 0
         let appStatements = appTopLevelSQL.withLock { $0 }
         let engineCounts = engineSQL.withLock { $0 }
-        try await disk.db.writeWithoutTransaction { $0.trace(nil) }
 
         XCTAssertLessThan(appStatements, 250, "App split SQL work (writer + readers) must stay O(1) instead of per-turn/per-part queries (\(appStatements) statements)")
         XCTAssertEqual(engineCounts.partInserts, 1_706, "Engine split must insert only the 1,706 right-side parts without rewriting the left side")

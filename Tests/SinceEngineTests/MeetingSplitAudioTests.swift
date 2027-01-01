@@ -128,7 +128,9 @@ extension MeetingSplitAudioTests {
         }
         release.signal()
         _ = try await withTestWatchdog("split to finish after release") { try await split.value }
-        try await store.finishSplit(operation, appCommitted: true)
+        try await withTestWatchdog("final finishSplit after split release") {
+            try await store.finishSplit(operation, appCommitted: true)
+        }
         _ = try await other.waitForClose(endUS: 125)
         #expect(try await store.samples(other.id, channel: .mic, range: Span(0, 125)!) == [11, 12, 13])
         try await store.close()
