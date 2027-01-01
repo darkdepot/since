@@ -33,6 +33,19 @@ final class PromiseItemSyncTests: XCTestCase {
         }
 
         @discardableResult
+        func pushItem(from store: ItemSyncStore, kind: String, id: String) throws -> Int {
+            guard let outgoing = try store.prepareUpload(kind: kind, id: id) else { return 0 }
+            let key = ItemSyncKey(kind: outgoing.kind, id: outgoing.id)
+            let currentRev = records[key]?.version?.revision ?? 0
+            let nextRev = outgoing.version?.revision ?? 0
+            guard nextRev > currentRev else { return 0 }
+            records[key] = outgoing
+            uploadCount += 1
+            try store.confirmUpload(outgoing)
+            return 1
+        }
+
+        @discardableResult
         func pull(into store: ItemSyncStore, reverseOrder: Bool = false) throws -> Int {
             let keys = reverseOrder ? Array(records.keys.sorted().reversed()) : Array(records.keys.sorted())
             var applied = 0
@@ -1285,5 +1298,361 @@ final class PromiseItemSyncTests: XCTestCase {
             XCTAssertEqual(localHidden, secretQuote)
         }
         XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    // MARK: - Deterministic Legacy Event ID Migration Regression Tests
+
+    func testCopiedV34DatabasesMigrateToIdenticalLegacyEventIDsAndConvergeWithoutDuplicates() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("promise-sync-v34-copies-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let baseURL = dir.appendingPathComponent("base.sqlite")
+        let urlA = dir.appendingPathComponent("mac-a.sqlite")
+        let urlB = dir.appendingPathComponent("mac-b.sqlite")
+        let urlC = dir.appendingPathComponent("mac-c.sqlite")
+
+        let t0 = calendarDate("2026-11-01T10:00:00Z")
+        let t1 = calendarDate("2026-11-01T10:05:00Z")
+        let t2 = calendarDate("2026-11-01T10:10:00Z")
+        let t3 = calendarDate("2026-11-01T10:15:00Z")
+        let t4 = calendarDate("2026-11-18T14:00:00Z")
+        let t5 = calendarDate("2026-11-18T14:05:00Z")
+        let t6 = calendarDate("2026-11-18T14:10:00Z")
+        let stamp0 = AppDatabase.timestamp(t0)
+        let stamp1 = AppDatabase.timestamp(t1)
+        let stamp2 = AppDatabase.timestamp(t2)
+        let stamp3 = AppDatabase.timestamp(t3)
+
+        let promiseID = UUID()
+        let customOpenStatusID = UUID().uuidString
+        let cardID = RecordingNote.id(UUID())
+
+        // Build a single v34 database containing 6 legacy events including two identical events
+        // (same promiseID, kind, agent, field, oldValue, newValue, createdAt; distinct local id)
+        // and a closure event so reopen can be verified after migration and sync.
+        do {
+            let queue = try DatabaseQueue(path: baseURL.path)
+            try AppDatabase.migrator.migrate(queue, upTo: "v34-sync-items")
+            try queue.write { db in
+                try db.execute(
+                    sql: "INSERT INTO promiseStatuses(id, name, stage, color, description, position, isDefault) VALUES (?, 'Waiting', 'started', '#5e6ad2', 'Waiting on review', 1, 0)",
+                    arguments: [customOpenStatusID]
+                )
+                try db.execute(sql: """
+                    INSERT INTO promises(
+                        id, title, description, status, direction, personID, personName,
+                        dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker, closedAt, createdAt, updatedAt
+                    ) VALUES (?, 'Deliver architecture memo', 'Initial draft', 'done', 'owe', NULL, 'Nora Lin',
+                              '2026-11-20', 'by Friday', ?, 'Will send the memo', 30, 'Alex Kim', ?, ?, ?)
+                    """, arguments: [promiseID.uuidString, cardID.uuidString, stamp3, stamp0, stamp3])
+                // Event 1: created
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'created', '', '', '', 'todo', ?, 'Will send the memo', 30, 'Alex Kim', '', '', ?)
+                    """, arguments: [promiseID.uuidString, cardID.uuidString, stamp0])
+                // Event 2: status todo -> Waiting
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'status', '', 'status', 'todo', ?, NULL, '', NULL, '', '', '', ?)
+                    """, arguments: [promiseID.uuidString, customOpenStatusID, stamp1])
+                // Events 3 & 4: two identical legacy events on the same promise (must remain 2 distinct events via local id)
+                for _ in 0..<2 {
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'mention', 'Dot', '', '', '', ?, 'Mentioned in standup', 60, 'Nora Lin', '', '', ?)
+                        """, arguments: [promiseID.uuidString, cardID.uuidString, stamp2])
+                }
+                // Event 5: proof
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'proof', '', '', '', '', NULL, '', NULL, '', 'https://docs.example/memo', '', ?)
+                    """, arguments: [promiseID.uuidString, stamp3])
+                // Event 6: status Waiting -> done
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'status', '', 'status', ?, 'done', NULL, '', NULL, '', '', '', ?)
+                    """, arguments: [promiseID.uuidString, customOpenStatusID, stamp3])
+            }
+        }
+
+        // Copy the exact v34 SQLite file to three Macs and migrate each independently to v35.
+        for dst in [urlA, urlB, urlC] {
+            try FileManager.default.copyItem(at: baseURL, to: dst)
+        }
+        let dbA = try AppDatabase(url: urlA, syncClock: { t4 })
+        let dbB = try AppDatabase(url: urlB, syncClock: { t4 })
+        let dbC = try AppDatabase(url: urlC, syncClock: { t4 })
+
+        let eventsA0 = try XCTUnwrap(dbA.promise(promiseID)).events
+        let eventsB0 = try XCTUnwrap(dbB.promise(promiseID)).events
+        let eventsC0 = try XCTUnwrap(dbC.promise(promiseID)).events
+
+        XCTAssertEqual(eventsA0.count, 6)
+        XCTAssertEqual(Set(eventsA0.map(\.eventID)).count, 6, "two identical legacy events must keep two distinct eventIDs via local id")
+        XCTAssertTrue(eventsA0.allSatisfy { UUID(uuidString: $0.eventID) != nil })
+        XCTAssertEqual(eventsA0.map(\.eventID), eventsB0.map(\.eventID), "copied v34 databases must derive identical legacy eventIDs")
+        XCTAssertEqual(eventsA0.map(\.eventID), eventsC0.map(\.eventID), "three copied v34 databases must derive identical legacy eventIDs")
+
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let storeC = ItemSyncStore(database: dbC, writer: "mac-c", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        // 1. Edit on ONE copy (Mac A) and sync two copies (A <-> B): 6 legacy + 1 new = 7 events, no duplicates.
+        _ = try dbA.updatePromise(promiseID, PromiseChanges(dueDate: "2026-12-01"), at: t4)
+        try server.converge([storeA, storeB])
+
+        let eventsA1 = try XCTUnwrap(dbA.promise(promiseID)).events
+        let eventsB1 = try XCTUnwrap(dbB.promise(promiseID)).events
+        XCTAssertEqual(eventsA1.count, 7)
+        XCTAssertEqual(eventsA1.map(\.eventID), eventsB1.map(\.eventID))
+        XCTAssertEqual(Set(eventsA1.map(\.eventID)).count, 7)
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+
+        // 2. Concurrent edits on BOTH copies (A & B) plus third copy C (including reopen on B):
+        //    reopen must restore customOpenStatusID ('Waiting') and converge across all 3 Macs without duplicates.
+        _ = try dbA.updatePromise(promiseID, PromiseChanges(title: "Deliver final architecture memo"), at: t5)
+        let reopenedB = try dbB.reopenPromise(promiseID, at: t5)
+        XCTAssertEqual(reopenedB.status.id, customOpenStatusID)
+        _ = try dbC.updatePromise(promiseID, PromiseChanges(description: "Added rollout section"), at: t6)
+
+        try server.converge([storeA, storeB, storeC])
+
+        let detailA = try XCTUnwrap(dbA.promise(promiseID))
+        let detailB = try XCTUnwrap(dbB.promise(promiseID))
+        let detailC = try XCTUnwrap(dbC.promise(promiseID))
+
+        // 6 legacy + 1 dueDate (A) + 1 title (A) + 1 reopen status (B) + 1 description (C) = 10 events.
+        XCTAssertEqual(detailA.events.count, 10)
+        XCTAssertEqual(detailA.events.map(\.eventID), detailB.events.map(\.eventID))
+        XCTAssertEqual(detailA.events.map(\.eventID), detailC.events.map(\.eventID))
+        XCTAssertEqual(Set(detailA.events.map(\.eventID)).count, 10)
+        XCTAssertEqual(detailA.promise.title, "Deliver final architecture memo")
+        XCTAssertEqual(detailB.promise.title, "Deliver final architecture memo")
+        XCTAssertEqual(detailC.promise.title, "Deliver final architecture memo")
+        XCTAssertEqual(detailA.promise.description, "Added rollout section")
+        XCTAssertEqual(detailB.promise.description, "Added rollout section")
+        XCTAssertEqual(detailC.promise.description, "Added rollout section")
+        XCTAssertEqual(detailA.promise.status.id, customOpenStatusID)
+        XCTAssertEqual(detailB.promise.status.id, customOpenStatusID)
+        XCTAssertEqual(detailC.promise.status.id, customOpenStatusID)
+
+        // New post-v35 events still get random UUIDs (different from legacy deterministic UUIDs) and converge cleanly.
+        let postMigrationIDs = Set(detailA.events.map(\.eventID)).subtracting(eventsA0.map(\.eventID))
+        XCTAssertEqual(postMigrationIDs.count, 4)
+        XCTAssertTrue(postMigrationIDs.allSatisfy { UUID(uuidString: $0) != nil })
+        XCTAssertEqual(try server.converge([storeA, storeB, storeC]), 0)
+    }
+
+    func testCopiedV34DatabasesDivergingBeforeMigrationKeepDistinctNewEventsAndNeverResurrectErasedQuote() throws {
+        for pushOrder in ["A-first", "B-first"] {
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("promise-sync-v34-diverge-\(pushOrder)-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: dir) }
+
+            let baseURL = dir.appendingPathComponent("base.sqlite")
+            let urlA = dir.appendingPathComponent("mac-a.sqlite")
+            let urlB = dir.appendingPathComponent("mac-b.sqlite")
+
+            let t0 = calendarDate("2026-11-01T09:00:00Z")
+            let t1 = calendarDate("2026-11-01T09:05:00Z")
+            let t2 = calendarDate("2026-11-01T09:10:00Z")
+            let t3 = calendarDate("2026-11-02T10:00:00Z")
+            let t4 = calendarDate("2026-11-02T10:05:00Z")
+            let t5 = calendarDate("2026-11-18T15:00:00Z")
+            let stamp0 = AppDatabase.timestamp(t0)
+            let stamp1 = AppDatabase.timestamp(t1)
+            let stamp2 = AppDatabase.timestamp(t2)
+            let stamp3 = AppDatabase.timestamp(t3)
+            let stamp4 = AppDatabase.timestamp(t4)
+
+            let promiseID = UUID()
+            let recordingID = UUID()
+            let card1 = RecordingNote.id(recordingID)
+            let card2 = RecordingNote.id(UUID())
+            let card3 = RecordingNote.id(UUID())
+            let pieceID = UUID()
+            let erasedMentionQuote = "Pre-migration erased mention quote"
+            let mentionLocalID: Int64
+
+            // Build common v34 base with 3 legacy events: created (id 1), mention (id 2), status (id 3).
+            do {
+                let queue = try DatabaseQueue(path: baseURL.path)
+                try AppDatabase.migrator.migrate(queue, upTo: "v34-sync-items")
+                mentionLocalID = try queue.write { db in
+                    try db.execute(sql: """
+                        INSERT INTO promises(
+                            id, title, description, status, direction, personID, personName,
+                            dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker, closedAt, createdAt, updatedAt
+                        ) VALUES (?, 'Review vendor addendum', '', 'todo', 'owe', NULL, 'Sam Patel',
+                                  '', '', ?, 'Initial promise quote', 10, 'Sam Patel', NULL, ?, ?)
+                        """, arguments: [promiseID.uuidString, card1.uuidString, stamp0, stamp2])
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'created', '', '', '', 'todo', ?, 'Initial promise quote', 10, 'Sam Patel', '', 'base-note', ?)
+                        """, arguments: [promiseID.uuidString, card1.uuidString, stamp0])
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'mention', 'Dot', '', '', '', ?, ?, 42, 'Sam Patel', 'https://base.example/ref', 'mention-base', ?)
+                        """, arguments: [promiseID.uuidString, card1.uuidString, erasedMentionQuote, stamp1])
+                    let mID = db.lastInsertedRowID
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'status', '', 'status', 'todo', 'in_progress', NULL, '', NULL, '', '', '', ?)
+                        """, arguments: [promiseID.uuidString, stamp2])
+                    try db.execute(sql: """
+                        INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                        VALUES ('event', ?, ?, 'mic', 42000000, 4, 0, 1)
+                        """, arguments: [String(mID), recordingID.uuidString])
+                    return mID
+                }
+            }
+
+            try FileManager.default.copyItem(at: baseURL, to: urlA)
+            try FileManager.default.copyItem(at: baseURL, to: urlB)
+
+            // Diverge Copy A while still on v34:
+            // - Erase the mention event's quote permanently
+            // - Mutate created event's cardID & note
+            // - Append a new v34 event (takes next AUTOINCREMENT local id = 4)
+            let localNewEventIDA: Int64
+            do {
+                let queueA = try DatabaseQueue(path: urlA.path)
+                localNewEventIDA = try queueA.write { db in
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, note = 'copy-a-note' WHERE promiseID = ? AND kind = 'created'
+                        """, arguments: [card2.uuidString, promiseID.uuidString])
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '', url = 'https://a.example/ref' WHERE id = ?
+                        """, arguments: [mentionLocalID])
+                    try db.execute(sql: """
+                        INSERT INTO recordingCutQuotes(
+                            ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                            quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                        ) VALUES ('event', ?, ?, ?, ?, '', 42000000, '', NULL, 1, '', 'Vendor Sync', 'deleted', NULL, ?)
+                        """, arguments: [String(mentionLocalID), promiseID.uuidString, pieceID.uuidString, recordingID.uuidString, stamp3])
+                    try db.execute(sql: """
+                        UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
+                        WHERE ownerKind = 'event' AND ownerID = ?
+                        """, arguments: [String(mentionLocalID)])
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'field', '', 'dueDate', '', '2026-12-10', NULL, '', NULL, '', '', '', ?)
+                        """, arguments: [promiseID.uuidString, stamp3])
+                    let newID = db.lastInsertedRowID
+                    try db.execute(sql: "UPDATE promises SET dueDate = '2026-12-10', updatedAt = ? WHERE id = ?", arguments: [stamp3, promiseID.uuidString])
+                    return newID
+                }
+            }
+
+            // Diverge Copy B while still on v34:
+            // - Keep mention event's quote intact, shift quoteAt & url
+            // - Mutate created event's cardID & note differently
+            // - Append a DIFFERENT new v34 event occupying the EXACT SAME local id = 4!
+            let localNewEventIDB: Int64
+            do {
+                let queueB = try DatabaseQueue(path: urlB.path)
+                localNewEventIDB = try queueB.write { db in
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, note = 'copy-b-note' WHERE promiseID = ? AND kind = 'created'
+                        """, arguments: [card3.uuidString, promiseID.uuidString])
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET quoteAt = 55, url = 'https://b.example/ref' WHERE id = ?
+                        """, arguments: [mentionLocalID])
+                    try db.execute(sql: """
+                        INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                        VALUES (?, 'field', '', 'dueText', '', 'by next Monday', NULL, '', NULL, '', '', '', ?)
+                        """, arguments: [promiseID.uuidString, stamp4])
+                    let newID = db.lastInsertedRowID
+                    try db.execute(sql: "UPDATE promises SET dueText = 'by next Monday', updatedAt = ? WHERE id = ?", arguments: [stamp4, promiseID.uuidString])
+                    return newID
+                }
+            }
+            XCTAssertEqual(localNewEventIDA, localNewEventIDB, "both v34 copies must have assigned the same local autoincrement id to their divergent new events")
+
+            // Migrate both copies independently to v35.
+            let dbA = try AppDatabase(url: urlA, syncClock: { t5 })
+            let dbB = try AppDatabase(url: urlB, syncClock: { t5 })
+
+            let migratedA = try XCTUnwrap(dbA.promise(promiseID)).events
+            let migratedB = try XCTUnwrap(dbB.promise(promiseID)).events
+            XCTAssertEqual(migratedA.count, 4)
+            XCTAssertEqual(migratedB.count, 4)
+
+            // The 3 shared pre-copy events must share identical eventIDs despite diverged mutable fields.
+            let sharedA = migratedA.filter { $0.id != localNewEventIDA }.map(\.eventID)
+            let sharedB = migratedB.filter { $0.id != localNewEventIDB }.map(\.eventID)
+            XCTAssertEqual(sharedA, sharedB, "mutable field divergence before migration must not change legacy eventIDs (\(pushOrder))")
+
+            // The 2 new v34 events that reused the same local id must have distinct eventIDs.
+            let newEventA = try XCTUnwrap(migratedA.first { $0.id == localNewEventIDA })
+            let newEventB = try XCTUnwrap(migratedB.first { $0.id == localNewEventIDB })
+            XCTAssertNotEqual(newEventA.eventID, newEventB.eventID, "divergent v34 events sharing a local id must get distinct eventIDs (\(pushOrder))")
+
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            let server = MemoryItemServer()
+
+            // Push pre-migration promise from the first Mac (first-sync bootstrap without requiring
+            // post-migration edits), pull into the peer, then converge in both orders.
+            if pushOrder == "A-first" {
+                try server.pushItem(from: storeA, kind: ItemSyncKind.promise, id: promiseID.uuidString)
+                try server.pull(into: storeB)
+                try server.converge([storeA, storeB])
+            } else {
+                try server.pushItem(from: storeB, kind: ItemSyncKind.promise, id: promiseID.uuidString)
+                try server.pull(into: storeA)
+                try server.converge([storeA, storeB])
+            }
+
+            let finalA = try XCTUnwrap(dbA.promise(promiseID))
+            let finalB = try XCTUnwrap(dbB.promise(promiseID))
+
+            // 3 shared legacy events + 2 distinct pre-migration new events = 5 events in identical order.
+            XCTAssertEqual(finalA.events.count, 5, "(\(pushOrder))")
+            XCTAssertEqual(finalB.events.count, 5, "(\(pushOrder))")
+            XCTAssertEqual(finalA.events.map(\.eventID), finalB.events.map(\.eventID), "(\(pushOrder))")
+            XCTAssertTrue(finalA.events.contains { $0.eventID == newEventA.eventID }, "(\(pushOrder))")
+            XCTAssertTrue(finalA.events.contains { $0.eventID == newEventB.eventID }, "(\(pushOrder))")
+
+            // Diverged mutable fields on common events must converge to identical values on both Macs.
+            let createdA = try XCTUnwrap(finalA.events.first { $0.kind == .created })
+            let createdB = try XCTUnwrap(finalB.events.first { $0.kind == .created })
+            XCTAssertEqual(createdA.cardID, createdB.cardID, "(\(pushOrder))")
+            XCTAssertEqual(createdA.note, createdB.note, "(\(pushOrder))")
+
+            let mentionA = try XCTUnwrap(finalA.events.first { $0.kind == .mention })
+            let mentionB = try XCTUnwrap(finalB.events.first { $0.kind == .mention })
+            XCTAssertEqual(mentionA.url, mentionB.url, "(\(pushOrder))")
+            // Permanently erased quote on the mention event must NEVER be resurrected on either Mac!
+            XCTAssertEqual(mentionA.quote, "", "(\(pushOrder))")
+            XCTAssertEqual(mentionB.quote, "", "(\(pushOrder))")
+            XCTAssertNil(mentionA.quoteAt, "(\(pushOrder))")
+            XCTAssertNil(mentionB.quoteAt, "(\(pushOrder))")
+            XCTAssertEqual(mentionA.quoteSpeaker, "", "(\(pushOrder))")
+            XCTAssertEqual(mentionB.quoteSpeaker, "", "(\(pushOrder))")
+            XCTAssertEqual(mentionA.quoteState.rawState, "deleted", "(\(pushOrder))")
+            XCTAssertEqual(mentionB.quoteState.rawState, "deleted", "(\(pushOrder))")
+
+            // Neither Mac's `syncItems` snapshots may retain the permanently erased quote text.
+            for (label, db) in [("A", dbA), ("B", dbB)] {
+                try db.writer.read { raw in
+                    let row = try XCTUnwrap(Row.fetchOne(
+                        raw,
+                        sql: "SELECT acceptedSnapshot, lastLiveContent, pendingUpload FROM syncItems WHERE kind = ? AND id = ?",
+                        arguments: [ItemSyncKind.promise, promiseID.uuidString]
+                    ))
+                    let combined = [
+                        row["acceptedSnapshot"] as String? ?? "",
+                        row["lastLiveContent"] as String? ?? "",
+                        row["pendingUpload"] as String? ?? ""
+                    ].joined(separator: "\n")
+                    XCTAssertFalse(combined.contains(erasedMentionQuote), "erased quote leaked into syncItems on \(label) (\(pushOrder))")
+                }
+            }
+
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0, "(\(pushOrder))")
+        }
     }
 }

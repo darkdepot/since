@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -322,9 +323,51 @@ enum PromiseLimit {
 }
 
 extension AppDatabase {
+    /// Deterministic UUIDv8 derived from the immutable v34 columns of a legacy `promiseEvents` row
+    /// plus its local `id` (so identical events on the same promise stay distinct). Excludes mutable
+    /// columns (`cardID`, `quote`, `quoteAt`, `quoteSpeaker`, `url`, `note`) so two copies of one v34
+    /// database assign matching IDs to shared history even if mutable fields diverged before upgrade,
+    /// while divergent pre-migration events that reused the same local `id` receive distinct IDs.
+    static func legacyPromiseEventID(
+        promiseID: String,
+        localID: Int64,
+        kind: String,
+        agent: String,
+        field: String,
+        oldValue: String,
+        newValue: String,
+        createdAt: String
+    ) -> String {
+        var data = Data()
+        func appendField(_ value: String) {
+            let utf8 = Array(value.utf8)
+            var length = UInt64(utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: utf8)
+        }
+        appendField("since.promiseEvents.v35.legacyID.v1")
+        appendField(promiseID)
+        appendField(String(localID))
+        appendField(kind)
+        appendField(agent)
+        appendField(field)
+        appendField(oldValue)
+        appendField(newValue)
+        appendField(createdAt)
+        var hash = Array(SHA256.hash(data: data).prefix(16))
+        hash[6] = (hash[6] & 0x0f) | 0x80 // RFC 9562 UUIDv8 (SHA-256 derived)
+        hash[8] = (hash[8] & 0x3f) | 0x80 // RFC 4122/9562 variant
+        return UUID(uuid: (
+            hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
+            hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]
+        )).uuidString
+    }
+
     static func registerPromiseEventIDsMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v35-promise-event-ids") { db in
-            // Forward only: gives every promise history event a random cross-Mac UUID (U5).
+            // Forward only: assigns legacy promise history events deterministic cross-Mac UUIDs
+            // derived from immutable v34 row fields so copied databases converge without duplicating
+            // history; newly inserted events continue to receive random UUIDs (U5).
             // Temporarily suspend `lock_promiseEvents_UPDATE` in this transaction so a database
             // upgrading after a crash mid-recording-edit (non-empty `recordingEditLocks`) still opens.
             let hadLockTrigger = try Bool.fetchOne(
@@ -335,10 +378,30 @@ extension AppDatabase {
                 try db.execute(sql: "DROP TRIGGER lock_promiseEvents_UPDATE")
             }
             try db.execute(sql: "ALTER TABLE promiseEvents ADD COLUMN eventID TEXT NOT NULL DEFAULT ''")
-            for rowID in try Int64.fetchAll(db, sql: "SELECT id FROM promiseEvents WHERE eventID = '' ORDER BY id") {
+            let legacyRows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, promiseID, kind, agent, field, oldValue, newValue, createdAt
+                    FROM promiseEvents
+                    WHERE eventID = ''
+                    ORDER BY id
+                    """
+            )
+            for row in legacyRows {
+                let rowID: Int64 = row["id"]
+                let legacyID = Self.legacyPromiseEventID(
+                    promiseID: row["promiseID"],
+                    localID: rowID,
+                    kind: row["kind"],
+                    agent: row["agent"],
+                    field: row["field"],
+                    oldValue: row["oldValue"],
+                    newValue: row["newValue"],
+                    createdAt: row["createdAt"]
+                )
                 try db.execute(
                     sql: "UPDATE promiseEvents SET eventID = ? WHERE id = ?",
-                    arguments: [UUID().uuidString, rowID]
+                    arguments: [legacyID, rowID]
                 )
             }
             try db.execute(sql: "CREATE UNIQUE INDEX promiseEvents_eventID ON promiseEvents(eventID) WHERE eventID <> ''")

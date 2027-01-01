@@ -881,6 +881,8 @@ public struct ItemSyncStore: Sendable {
                 }
                 if Self.enforceCutOrDeletedQuotes(
                     in: &effectiveMerged,
+                    local: local,
+                    server: server,
                     writer: writer,
                     nowMicros: nowMicros
                 ) {
@@ -1677,22 +1679,21 @@ public struct ItemSyncStore: Sendable {
         "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord",
         "cutState", "cutPiece", "cutRecordingID", "cutOriginStartUS", "cutSourceTitle", "cutRestoreUntil", "cutDeletedAt"
     ]
-    private static let promiseEventFallbackNamespace = UUID(uuidString: "E26C2C4E-51F7-4B8F-9B61-A531E18F2A91")!
-
     static func quoteSourceRowKey(ownerKind: String, stableOwnerID: String) -> String {
         "\(ownerKind):\(stableOwnerID)"
     }
 
     private static func fallbackPromiseEventID(promiseID: String, row: Row) -> String {
-        let key = [
-            promiseID,
-            String(row["id"] as Int64),
-            row["kind"] as String,
-            row["createdAt"] as String,
-            row["field"] as String,
-            row["newValue"] as String
-        ].joined(separator: "|")
-        return AppDatabase.uuidV5(namespace: Self.promiseEventFallbackNamespace, name: key).uuidString
+        AppDatabase.legacyPromiseEventID(
+            promiseID: promiseID,
+            localID: row["id"],
+            kind: row["kind"],
+            agent: row["agent"],
+            field: row["field"],
+            oldValue: row["oldValue"],
+            newValue: row["newValue"],
+            createdAt: row["createdAt"]
+        )
     }
 
     private static func buildPromiseRecord(
@@ -1916,7 +1917,7 @@ public struct ItemSyncStore: Sendable {
             content.children["comments"] = ItemChildCollection(strategy: .byID, rows: comments)
         }
 
-        // 3. Owned child collection `events` (append-only, keyed by shared random `eventID`, U5, AC2).
+        // 3. Owned child collection `events` (append-only, keyed by shared `eventID` — random for new events, deterministic for v34 legacy events; U5, AC2).
         let eventRows = try Row.fetchAll(
             db,
             sql: "SELECT * FROM promiseEvents WHERE promiseID = ? ORDER BY id",
@@ -2829,29 +2830,16 @@ public struct ItemSyncStore: Sendable {
         return changed
     }
 
-    /// Ensures any quote whose merged `quoteSources` state is `"cut"` or `"deleted"` clears its
-    /// visible quote fields (even under equal-timestamp ties after scrubbing an unconfirmed upload).
+    /// Ensures permanent quote erasure (`cutState == "deleted"`) always dominates active/cut states
+    /// across pre-migration and post-migration edits, and clears active quote source pointers plus
+    /// visible quote fields whenever a merged quote is `"cut"` or `"deleted"`.
     private static func enforceCutOrDeletedQuotes(
         in record: inout ItemRecord,
+        local: ItemRecord?,
+        server: ItemRecord,
         writer: String,
         nowMicros: Int64
     ) -> Bool {
-        guard let sources = record.content.children["quoteSources"]?.rows else { return false }
-        var clearPromise = false
-        var clearEvents: Set<String> = []
-        for row in sources.values {
-            let cutState = Self.stringValue(row.fields["cutState"]) ?? ""
-            guard cutState == "cut" || cutState == "deleted",
-                  let ownerKind = Self.nonEmptyStringValue(row.fields["ownerKind"]),
-                  let stableOwnerID = Self.nonEmptyStringValue(row.fields["ownerID"]) else { continue }
-            if ownerKind == "promise" && stableOwnerID == record.id {
-                clearPromise = true
-            } else if ownerKind == "event" {
-                clearEvents.insert(stableOwnerID)
-            }
-        }
-        guard clearPromise || !clearEvents.isEmpty else { return false }
-
         func bumpStamp(_ prior: ItemFieldStamp?) -> ItemFieldStamp {
             let prev: Int64
             switch prior {
@@ -2863,6 +2851,89 @@ public struct ItemSyncStore: Sendable {
         }
 
         var changed = false
+
+        // 1. Permanent erasure (`cutState == "deleted"`) is irreversible: if either side recorded
+        //    `deleted` (even pre-migration without `.edited` stamps), promote it over `""` or `"cut"`.
+        let localSources = local?.content.children["quoteSources"]?.rows ?? [:]
+        let serverSources = server.content.children["quoteSources"]?.rows ?? [:]
+        var deletedCandidates: [String: ItemChildRow] = [:]
+        for (rowKey, row) in serverSources where Self.stringValue(row.fields["cutState"]) == "deleted" {
+            deletedCandidates[rowKey] = row
+        }
+        for (rowKey, row) in localSources where Self.stringValue(row.fields["cutState"]) == "deleted" {
+            if deletedCandidates[rowKey] == nil {
+                deletedCandidates[rowKey] = row
+            }
+        }
+        if !deletedCandidates.isEmpty {
+            var sourcesCol = record.content.children["quoteSources"] ?? ItemChildCollection(strategy: .byID, rows: [:])
+            for (rowKey, deletedRow) in deletedCandidates {
+                var mergedRow = sourcesCol.rows[rowKey] ?? deletedRow
+                if Self.stringValue(mergedRow.fields["cutState"]) != "deleted" {
+                    mergedRow.fields["cutState"] = ItemField(
+                        value: .string("deleted"),
+                        stamp: bumpStamp(mergedRow.fields["cutState"]?.stamp)
+                    )
+                    for metaKey in ["ownerKind", "ownerID", "cutPiece", "cutRecordingID", "cutOriginStartUS", "cutSourceTitle", "cutDeletedAt"] {
+                        if let metaField = deletedRow.fields[metaKey], metaField.value.isFilled,
+                           mergedRow.fields[metaKey]?.value != metaField.value {
+                            mergedRow.fields[metaKey] = ItemField(
+                                value: metaField.value,
+                                stamp: bumpStamp(mergedRow.fields[metaKey]?.stamp)
+                            )
+                        }
+                    }
+                    sourcesCol.rows[rowKey] = mergedRow
+                    changed = true
+                }
+            }
+            record.content.children["quoteSources"] = sourcesCol
+        }
+
+        // 2. Enforce cleared active fields on every `"cut"` or `"deleted"` quote source row and
+        //    collect the affected promise / event quote targets.
+        guard var sourcesCol = record.content.children["quoteSources"] else { return changed }
+        var clearPromise = false
+        var clearEvents: Set<String> = []
+        var sourcesModified = false
+        for (rowKey, var row) in sourcesCol.rows {
+            let cutState = Self.stringValue(row.fields["cutState"]) ?? ""
+            guard cutState == "cut" || cutState == "deleted",
+                  let ownerKind = Self.nonEmptyStringValue(row.fields["ownerKind"]),
+                  let stableOwnerID = Self.nonEmptyStringValue(row.fields["ownerID"]) else { continue }
+            var rowModified = false
+            let sourceClears: [(String, ItemSyncValue)] = cutState == "deleted"
+                ? [
+                    ("recordingID", .null),
+                    ("channel", .string("")),
+                    ("startUS", .null),
+                    ("wordCount", .int(0)),
+                    ("ambiguous", .bool(false)),
+                    ("cutRestoreUntil", .null)
+                ]
+                : [("startUS", .null)]
+            for (key, replacement) in sourceClears {
+                if let existing = row.fields[key], existing.value != replacement {
+                    row.fields[key] = ItemField(value: replacement, stamp: bumpStamp(existing.stamp))
+                    rowModified = true
+                }
+            }
+            if rowModified {
+                sourcesCol.rows[rowKey] = row
+                sourcesModified = true
+                changed = true
+            }
+            if ownerKind == "promise" && stableOwnerID == record.id {
+                clearPromise = true
+            } else if ownerKind == "event" {
+                clearEvents.insert(stableOwnerID)
+            }
+        }
+        if sourcesModified {
+            record.content.children["quoteSources"] = sourcesCol
+        }
+        guard clearPromise || !clearEvents.isEmpty else { return changed }
+
         if clearPromise {
             for (key, replacement) in [
                 ("quote", ItemSyncValue.string("")),
