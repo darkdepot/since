@@ -1946,6 +1946,279 @@ import SinceCore
         await service.setEnabled(false)
     }
 
+    // MARK: - Round 2 P1 Regression Tests
+
+    func testKeyRotationSucceedsWhenOwnerEmailsSyncedOnSecondMac() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("owner-emails-rotate-a", clock: clock)
+        let macB = try makeMac("owner-emails-rotate-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        // Sync `ownerEmails` (which has empty `fieldStamps`) plus a person on both Macs under key1.
+        let event = CalendarEvent(
+            calendarItemExternalID: "cal-owner-key-rotate",
+            occurrenceStart: clock.now,
+            calendarID: "cal-1",
+            calendarTitle: "Work",
+            title: "Sync",
+            start: clock.now,
+            end: clock.now.addingTimeInterval(1800),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: [],
+            participants: [],
+            ownerEmails: ["owner.rotate@example.com"]
+        )
+        try await macB.db.writer.write { db in
+            _ = try AppDatabase.reconcilePeople([event], enabledIDs: ["cal-1"], at: clock.now, in: db)
+        }
+        let person = try macA.db.savePerson(
+            email: "peer.rotate@example.com",
+            PersonChanges(name: "Peer Rotate", role: "v1"),
+            at: clock.now
+        ).person
+        await serviceB.localItemsChanged()
+        await serviceB.waitForIdle()
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        XCTAssertEqual(
+            try macB.db.syncItemState(kind: ItemSyncKind.ownerEmails, id: ItemSyncKind.ownerEmailsID)?.serverRevision,
+            1
+        )
+        let rawKey1 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Mac B goes offline; server zone wiped; Mac A recovers with key2.
+        await serviceB.setEnabled(false)
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        clock.advance(by: 5)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "v2-after-reset"), at: clock.now)
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let rawKey2 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+        XCTAssertNotEqual(key1, key2)
+
+        // Mac B reconnects with normal fetch: `requeueSyncItemsAfterKeyReset` must encode empty
+        // `fieldStamps` for `ownerEmails` as `"{}"` (never NULL) and adopt `key2` cleanly!
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        let adoptedKeyB = await serviceB.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        XCTAssertEqual(adoptedKeyB, key2, "ownerEmails row must not break requeueSyncItemsAfterKeyReset or key adoption")
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "v2-after-reset")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testUnknownItemKeyCheckNetworkFailureDoesNotDuplicateRecordUnderOldKeyEvenAfterRestart() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("unknown-item-net-a", clock: clock)
+        let macB = try makeMac("unknown-item-net-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        let person = try macA.db.savePerson(
+            email: "retry.keycheck@example.com",
+            PersonChanges(name: "Retry KeyCheck", role: "v1"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        let rawKey1 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Mac A resets zone and establishes key2 + edits `role`.
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        clock.advance(by: 10)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "v2-mac-a"), at: clock.now)
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let rawKey2 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+        XCTAssertNotEqual(key1, key2)
+
+        // Mac B edits `about` and uploads via `.localChange` (hits `.unknownItem` on stale archive),
+        // while a transient network error interrupts `fetchItem("item-key")`!
+        await transportB.setFetchItemHook { recordName in
+            if recordName == CloudSyncSchema.namingKeyRecordName {
+                throw CloudSyncTransportError(
+                    domain: "ck",
+                    code: CKError.networkFailure.rawValue,
+                    category: .networkTransient,
+                    retryAfterSeconds: 0.02
+                )
+            }
+        }
+        clock.advance(by: 10)
+        try macB.db.updatePerson(person.id, PersonChanges(about: "edit-from-b"), at: clock.now)
+        await serviceB.localItemsChanged()
+        await serviceB.waitForIdle()
+
+        // Server MUST NOT have any duplicate person record under old key1!
+        let oldRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key1)
+        let duplicateUnderOldKey = await server.itemRecord(named: oldRecordName)
+        XCTAssertNil(duplicateUnderOldKey, "Transient error checking item-key must never fall through to inserting under old key1")
+
+        // Simulate full app restart on Mac B, still triggering upload-first `.localChange`, now with network healthy:
+        // stale archive MUST still be intact so Mac B hits `.unknownItem` again, detects key2, merges, and publishes under key2!
+        await serviceB.setEnabled(false)
+        await serviceB.waitForIdle()
+        let reopenedB = try reopenMac(macB)
+        let restartedTransportB = FakeCloudTransport(server: server, clientID: "mac-b-restarted")
+        let restartedServiceB = makeService(db: reopenedB, transport: restartedTransportB, clock: clock)
+        await restartedServiceB.setEnabled(true, trigger: .localChange)
+        await restartedServiceB.waitForIdle()
+
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let serverPeople = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        let expectedNewName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key2)
+        XCTAssertEqual(serverPeople.map(\.recordName), [expectedNewName], "Server must hold only one person record under key2")
+        XCTAssertEqual(try macA.db.person(person.id)?.role, "v2-mac-a")
+        XCTAssertEqual(try macA.db.person(person.id)?.about, "edit-from-b")
+        XCTAssertEqual(try reopenedB.person(person.id)?.role, "v2-mac-a")
+        XCTAssertEqual(try reopenedB.person(person.id)?.about, "edit-from-b")
+
+        await serviceA.setEnabled(false)
+        await restartedServiceB.setEnabled(false)
+    }
+
+    func testAccountSwitchABANeverLeaksBEditsWhenCleanAndPreservesSameFieldUnsentAEdit() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("aba-strict-a", clock: clock)
+        let macC = try makeMac("aba-strict-c", clock: clock)
+
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-strict")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-strict")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+
+        let transportA = FakeCloudTransport(server: serverA, clientID: "mac-a", accountState: .available(accountHash: acctA))
+        let transportC = FakeCloudTransport(server: serverA, clientID: "mac-c", accountState: .available(accountHash: acctA))
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceC = makeService(db: macC.db, transport: transportC, clock: clock)
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceC.setEnabled(true, trigger: .startup)
+        await serviceC.waitForIdle()
+
+        // Create TWO synced people in Account A:
+        // - `cleanPerson`: clean (no unsent edits) when leaving Account A.
+        // - `dirtyPerson`: has an UNSENT edit to `about` when leaving Account A.
+        let photoA = Data(repeating: 0x1A, count: 256)
+        let photoB = Data(repeating: 0x2B, count: 256)
+        let cleanPerson = try macA.db.savePerson(
+            email: "clean.switch@example.com",
+            PersonChanges(name: "Clean Switch", about: "about-in-A"),
+            at: clock.now
+        ).person
+        try macA.db.setPersonPhoto(cleanPerson.id, jpeg: photoA, at: clock.now)
+
+        let dirtyPerson = try macA.db.savePerson(
+            email: "dirty.switch@example.com",
+            PersonChanges(name: "Dirty Switch", about: "orig-A"),
+            at: clock.now
+        ).person
+
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceC.syncNow(trigger: .poll)
+        await serviceC.waitForIdle()
+
+        let rawKeyA = await serviceA.itemNamingKey(forAccountHash: acctA)
+        let keyA = try XCTUnwrap(rawKeyA)
+        let cleanRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: cleanPerson.id.uuidString, key: keyA)
+        let cleanRevBeforeSwitch = await serverA.itemRecord(named: cleanRecordName)?.item?.metadata.revision
+
+        // Make an UNSENT edit to `dirtyPerson.about` in Account A before switching to B.
+        clock.advance(by: 5)
+        try macA.db.updatePerson(dirtyPerson.id, PersonChanges(about: "unsent-A-same-field"), at: clock.now)
+
+        // Switch A -> B.
+        await transportA.setAccountState(.available(accountHash: acctB), server: serverB)
+        await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await serviceA.waitForIdle()
+
+        // Under Account B: edit BOTH `cleanPerson` (about + photo) AND THE EXACT SAME FIELD `dirtyPerson.about` + photo!
+        clock.advance(by: 5)
+        try macA.db.updatePerson(cleanPerson.id, PersonChanges(about: "secret-B-about"), at: clock.now)
+        try macA.db.setPersonPhoto(cleanPerson.id, jpeg: photoB, at: clock.now)
+        try macA.db.updatePerson(dirtyPerson.id, PersonChanges(about: "secret-B-overwrite"), at: clock.now)
+        try macA.db.setPersonPhoto(dirtyPerson.id, jpeg: photoB, at: clock.now)
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        // Switch B -> A WITHOUT editing either person in A!
+        await transportA.setAccountState(.available(accountHash: acctA), server: serverA)
+        await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+        await serviceA.waitForIdle()
+
+        // Sync Peer Mac C from server A.
+        await serviceC.syncNow(trigger: .poll)
+        await serviceC.waitForIdle()
+
+        // 1. Clean person: server A MUST NOT have received Account B's `about` or `photo`,
+        //    and local Mac A preserves Account B's local data untouched while server A is unchanged (R8).
+        let cleanRevAfterReturn = await serverA.itemRecord(named: cleanRecordName)?.item?.metadata.revision
+        XCTAssertEqual(cleanRevAfterReturn, cleanRevBeforeSwitch,
+                       "Returning to Account A without editing must never upload Account B's changes to Account A")
+        XCTAssertEqual(try macC.db.person(cleanPerson.id)?.about, "about-in-A")
+        XCTAssertEqual(try macC.db.personPhoto(cleanPerson.id), photoA)
+        XCTAssertEqual(try macA.db.person(cleanPerson.id)?.about, "secret-B-about")
+        XCTAssertEqual(try macA.db.personPhoto(cleanPerson.id), photoB)
+
+        // 2. Dirty person: Account A's unsent same-field edit `"unsent-A-same-field"` MUST arrive on Peer C,
+        //    and Account B's `"secret-B-overwrite"` / `photoB` MUST NEVER leak into Account A!
+        XCTAssertEqual(try macC.db.person(dirtyPerson.id)?.about, "unsent-A-same-field",
+                       "Unsent Account A edit to a field overwritten in Account B must be preserved and uploaded to Account A")
+        XCTAssertNil(try macC.db.personPhoto(dirtyPerson.id),
+                     "Photo added under Account B must never leak into Account A alongside Account A's unsent edit")
+
+        await serviceA.setEnabled(false)
+        await serviceC.setEnabled(false)
+    }
+
     // MARK: - Meeting Test Helpers
 
     private func makeIncomingMeetingRecord(

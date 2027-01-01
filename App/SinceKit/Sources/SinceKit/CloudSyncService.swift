@@ -5114,7 +5114,8 @@ public actor CloudSyncService {
         guard itemSyncEnabled else { return }
         if let previousHash, !previousHash.isEmpty, previousHash != currentHash {
             try? database.bindUnboundSyncItems(to: previousHash)
-            try? database.switchSyncItemsAccount(from: previousHash, to: currentHash)
+            let writerID = (try? loadOrCreateWriterID()) ?? ""
+            try? database.switchSyncItemsAccount(from: previousHash, to: currentHash, writer: writerID)
         }
         activateItemSyncAccount(currentHash)
     }
@@ -5916,14 +5917,26 @@ public actor CloudSyncService {
                 }
                 // Cached server record vanished (for example, another Mac recreated the zone after
                 // an encrypted data key reset while this Mac only triggered `.localChange`).
-                // Check `item-key` on the server before retrying so we never insert under a stale key.
-                try? database.setSyncStateValue(nil, forKey: Self.itemServerRecordKey(accountHash: accountHash, recordName: recordName))
-                if let serverKeyRecord = try? await transport.fetchItem(recordName: CloudSyncSchema.namingKeyRecordName),
-                   let serverKeyItem = serverKeyRecord.item,
-                   case .payload(let keyPayload) = CloudSyncSchema.resolveItemPayload(from: serverKeyItem, maxSupportedFormat: supportedItemFormat),
-                   let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: keyPayload),
-                   let keyData = decoded.keyData,
-                   loadItemNamingKey(for: accountHash) != keyData {
+                // Verify `item-key` on the server BEFORE clearing `item_server_record` so any
+                // transient fetch error propagates cleanly and never permits a duplicate insert
+                // under the stale key (even after an app restart).
+                let serverKeyRecord = try await transport.fetchItem(recordName: CloudSyncSchema.namingKeyRecordName)
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                    throw CancellationError()
+                }
+                guard let serverKeyRecord,
+                      let serverKeyItem = serverKeyRecord.item,
+                      case .payload(let keyPayload) = CloudSyncSchema.resolveItemPayload(from: serverKeyItem, maxSupportedFormat: supportedItemFormat),
+                      let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: keyPayload),
+                      let keyData = decoded.keyData else {
+                    throw CloudSyncTransportError(
+                        domain: "ck",
+                        code: CKError.serviceUnavailable.rawValue,
+                        category: .networkTransient,
+                        retryAfterSeconds: 5.0
+                    )
+                }
+                if loadItemNamingKey(for: accountHash) != keyData {
                     try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
                     persistItemNamingKey(keyData, for: accountHash)
                     if let archive = serverKeyRecord.serverRecordArchive {
@@ -5944,6 +5957,9 @@ public actor CloudSyncService {
                     )
                     return .keyRotated
                 }
+                // Key is confirmed unchanged; only this record was missing on the server, so clear
+                // its stale archive and retry insert-only under the verified key.
+                try? database.setSyncStateValue(nil, forKey: Self.itemServerRecordKey(accountHash: accountHash, recordName: recordName))
                 if attempt < Self.maxConflictRetries {
                     continue
                 }
