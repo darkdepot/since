@@ -45,11 +45,15 @@ public struct PromiseCommentThread: Equatable, Sendable, Identifiable {
     public let replies: [PromiseComment]
     public var id: UUID { comment.id }
     /// Comments of one promise (stored order) → threads by the top-level comment's time.
+    /// Any reply whose parent comment was concurrently deleted stays visible as its own thread.
     public static func threads(_ comments: [PromiseComment]) -> [PromiseCommentThread] {
         // Same-millisecond writes keep the order they came in (the database's rowid order).
         let ordered = comments.enumerated().sorted { ($0.element.createdAt, $0.offset) < ($1.element.createdAt, $1.offset) }.map(\.element)
-        let replies = Dictionary(grouping: ordered.filter { $0.parentID != nil }, by: { $0.parentID! })
-        return ordered.filter { $0.parentID == nil }.map { PromiseCommentThread(comment: $0, replies: replies[$0.id] ?? []) }
+        let rootIDs = Set(ordered.filter { $0.parentID == nil }.map(\.id))
+        let replies = Dictionary(grouping: ordered.filter { $0.parentID.map(rootIDs.contains) == true }, by: { $0.parentID! })
+        return ordered
+            .filter { $0.parentID == nil || !rootIDs.contains($0.parentID!) }
+            .map { PromiseCommentThread(comment: $0, replies: replies[$0.id] ?? []) }
     }
 }
 
@@ -124,12 +128,14 @@ extension AppDatabase {
     @discardableResult
     public func addPromiseComment(_ promiseID: UUID, body: String, replyTo: UUID? = nil, by actor: PromiseActor = .owner,
                                   at date: Date = Date()) throws -> PromiseComment {
-        try writer.write { db in try Self.addPromiseComment(promiseID, body: body, replyTo: replyTo, by: actor, at: date, in: db) }
+        let trackSync = isItemSyncTrackingEnabled
+        return try writer.write { db in try Self.addPromiseComment(promiseID, body: body, replyTo: replyTo, by: actor, at: date, recordStamps: trackSync, in: db) }
     }
     /// New text for one's own comment; the same text changes nothing.
     @discardableResult
     public func editPromiseComment(_ id: UUID, body: String, by actor: PromiseActor = .owner, at date: Date = Date()) throws -> PromiseComment {
-        try writer.write { db in try Self.editPromiseComment(id, body: body, by: actor, at: date, in: db) }
+        let trackSync = isItemSyncTrackingEnabled
+        return try writer.write { db in try Self.editPromiseComment(id, body: body, by: actor, at: date, recordStamps: trackSync, in: db) }
     }
     /// Owner only (agents never delete): the comment and its replies.
     public func deletePromiseComment(_ id: UUID) throws {
@@ -142,7 +148,7 @@ extension AppDatabase {
     // MARK: Transaction bodies
 
     static func addPromiseComment(_ promiseID: UUID, body raw: String, replyTo: UUID?, by actor: PromiseActor, at date: Date,
-                                  in db: Database) throws -> PromiseComment {
+                                  recordStamps: Bool? = nil, in db: Database) throws -> PromiseComment {
         _ = try requirePromise(promiseID, in: db)
         let body = try PromiseCommentValidate.body(raw)
         if let replyTo {
@@ -162,15 +168,39 @@ extension AppDatabase {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [comment.id.uuidString, promiseID.uuidString, replyTo?.uuidString, comment.author.rawValue,
                              comment.agentName, body, stamp, stamp])
+        if try recordStamps ?? hasSyncItemsTriggers(in: db) {
+            let commentID = comment.id.uuidString
+            var fields = ["author", "body", "createdAt", "updatedAt"]
+            if replyTo != nil { fields.append("parentID") }
+            if !comment.agentName.isEmpty { fields.append("agentName") }
+            try recordSyncItemFieldStamps(
+                kind: ItemSyncKind.promise,
+                id: promiseID.uuidString,
+                fields: fields.map { ItemSyncStore.childStampKey("comments", rowID: commentID, field: $0) },
+                at: date,
+                in: db
+            )
+        }
         return comment
     }
-    static func editPromiseComment(_ id: UUID, body raw: String, by actor: PromiseActor, at date: Date, in db: Database) throws -> PromiseComment {
+    static func editPromiseComment(_ id: UUID, body raw: String, by actor: PromiseActor, at date: Date,
+                                   recordStamps: Bool? = nil, in db: Database) throws -> PromiseComment {
         let current = try requireComment(id, in: db)
         guard current.isOwn(by: actor) else { throw PromiseCommentError.notOwn }
         let body = try PromiseCommentValidate.body(raw)
         guard body != current.body else { return current }
         let stamp = timestamp(date)
         try db.execute(sql: "UPDATE promiseComments SET body = ?, updatedAt = ? WHERE id = ?", arguments: [body, stamp, id.uuidString])
+        if try recordStamps ?? hasSyncItemsTriggers(in: db) {
+            let commentID = id.uuidString
+            try recordSyncItemFieldStamps(
+                kind: ItemSyncKind.promise,
+                id: current.promiseID.uuidString,
+                fields: ["body", "updatedAt"].map { ItemSyncStore.childStampKey("comments", rowID: commentID, field: $0) },
+                at: date,
+                in: db
+            )
+        }
         return try requireComment(id, in: db)
     }
     static func requireComment(_ id: UUID, in db: Database) throws -> PromiseComment {
