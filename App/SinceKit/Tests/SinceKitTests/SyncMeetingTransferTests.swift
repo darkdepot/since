@@ -4014,9 +4014,13 @@ import SinceCore
         let sync1 = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
         XCTAssertEqual(sync1.stage, .synced)
         XCTAssertNil(sync1.lastAccepted?.peopleNames?[claireB.id.uuidString])
+        XCTAssertEqual(
+            sync1.lastAccepted?.preservedPeopleNames?[claireB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Claire Old Calendar", incoming: "Claire Corrected")
+        )
         XCTAssertEqual(sync1.lastAccepted?.peopleNames?[bobA.id.uuidString], "Bob Initial")
 
-        // Rev 2 import (Mac A updates title): stage stays synced and Claire stays omitted from accepted baseline.
+        // Rev 2 import (Mac A updates title): stage stays synced and preserved pair keeps latest incoming name.
         try folderA.db.rename(noteID, to: "Follow-up Revision 2")
         let rev2 = try await transferA.exportPackage(noteID: noteID, writer: "mac-a", revision: 2,
                                                      baseRevision: 1, baseWriter: "mac-a")
@@ -4025,6 +4029,10 @@ import SinceCore
         let sync2 = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
         XCTAssertEqual(sync2.stage, .synced, "Pre-existing calendar person must not mark received meeting pending on rev 2")
         XCTAssertNil(sync2.lastAccepted?.peopleNames?[claireB.id.uuidString])
+        XCTAssertEqual(
+            sync2.lastAccepted?.preservedPeopleNames?[claireB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Claire Old Calendar", incoming: "Claire Corrected")
+        )
 
         // Genuine local edit on accepted person Bob + incoming Rev 3 from Mac A DOES mark pending to upload Bob's rename.
         _ = try folderB.db.updatePerson(bobA.id, PersonChanges(name: "Bob Renamed Locally"), at: t3)

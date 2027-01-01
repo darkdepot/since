@@ -144,6 +144,19 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
         public var gapUS: Int64
     }
 
+    /// Pre-existing local person name preserved during import alongside the latest incoming name
+    /// from the meeting payload, so untouched local names are neither uploaded nor overwritten
+    /// while genuine local renames or clears are detected and uploaded.
+    public struct PreservedPersonName: Codable, Equatable, Sendable {
+        public var local: String
+        public var incoming: String
+
+        public init(local: String, incoming: String) {
+            self.local = local
+            self.incoming = incoming
+        }
+    }
+
     public var note: Note
     public var manualTitle: String?
     public var summary: Summary?
@@ -161,6 +174,9 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// Last accepted display name per canonical local person ID, so renames on the origin Mac
     /// propagate to unmodified people on receiving Macs without overwriting local renames (U13).
     public var peopleNames: [String: String]?
+    /// Pre-existing local person names kept unapplied during import alongside the latest incoming
+    /// name from the meeting payload (nil when none exist or in older rows).
+    public var preservedPeopleNames: [String: PreservedPersonName]? = nil
     /// Highest accepted revision per writer (including ancestor baseWriter watermarks)
     /// so stale files from prior writers cannot roll back newer versions.
     public var seenRevisions: [String: Int64]
