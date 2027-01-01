@@ -192,6 +192,7 @@ extension AppDatabase {
     static let preservedPeopleNotesIndexKey = "sync_preserved_people_notes"
     static let pendingImportPeopleKey = "sync_pending_import_people"
     static let externalPersonNamesKey = "sync_external_person_names"
+    static let pendingManualPeopleKey = "sync_pending_manual_people"
     static let dirtyPeopleMetaKey = "sync_dirty_people_meta"
 
     private struct DirtyPersonQueueEntry: Codable, Equatable, Sendable {
@@ -1092,6 +1093,16 @@ extension AppDatabase {
                 dirtyAt: dirtyAt
             )
             try Self.saveSyncMeeting(nextRecord, in: db)
+            if nextRecord.origin == .received,
+               !hasConcurrentEdit,
+               let acceptedNames = nextRecord.lastAccepted?.peopleNames,
+               !acceptedNames.isEmpty {
+                try Self.clearPendingManualPeople(
+                    acceptedNames.keys,
+                    excludingNoteID: nextRecord.noteID.uuidString,
+                    in: db
+                )
+            }
             let kept = nextRecord.deletedAt == nil ? Set(nextRecord.audioRefs.map(\.recordName)) : []
             for name in recordNames where !name.isEmpty && !kept.contains(name) {
                 try db.execute(sql: """
@@ -1499,18 +1510,84 @@ extension AppDatabase {
         )
     }
 
+    private static func loadPendingManualPeople(in db: Database) throws -> Set<String> {
+        guard let raw = try Data.fetchOne(
+            db,
+            sql: "SELECT value FROM syncState WHERE key = ?",
+            arguments: [pendingManualPeopleKey]
+        ) else {
+            return []
+        }
+        return Set((try? JSONDecoder().decode([String].self, from: raw)) ?? [])
+    }
+
+    private static func savePendingManualPeople(_ ids: Set<String>, in db: Database) throws {
+        if ids.isEmpty {
+            try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [pendingManualPeopleKey])
+            return
+        }
+        let data = try JSONEncoder().encode(ids.sorted())
+        try db.execute(
+            sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+            arguments: [pendingManualPeopleKey, data]
+        )
+    }
+
+    static func clearPendingManualPeople(
+        _ personIDs: some Collection<String>,
+        excludingNoteID: String? = nil,
+        in db: Database
+    ) throws {
+        guard !personIDs.isEmpty else { return }
+        var pending = try loadPendingManualPeople(in: db)
+        guard !pending.isEmpty else { return }
+        let hasPendingReceived: Bool
+        if let excludingNoteID {
+            hasPendingReceived = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings
+                    WHERE origin = 'received' AND stage = 'pending' AND noteID <> ?
+                )
+                """, arguments: [excludingNoteID]) == true
+        } else {
+            hasPendingReceived = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings
+                    WHERE origin = 'received' AND stage = 'pending'
+                )
+                """) == true
+        }
+        guard !hasPendingReceived else { return }
+        let queueState = try loadDirtyPeopleQueueState(in: db)
+        var changed = false
+        for pid in personIDs where pending.contains(pid) {
+            let stillQueuedManual = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM syncDirtyPeople WHERE personID = ?)",
+                arguments: [pid]
+            ) == true && !(queueState.entries[pid]?.ownOnly ?? false)
+            if !stillQueuedManual {
+                pending.remove(pid)
+                changed = true
+            }
+        }
+        if changed {
+            try savePendingManualPeople(pending, in: db)
+        }
+    }
+
     /// Maintains `preservedPeopleNames` across both in-flight pending imports (`sync_pending_import_people`)
     /// and completed received meetings (`syncMeetings`) in a single batched pass whenever `people.name`
     /// changes (in the same SQLite transaction), applying changes for the same person ID in chronological order:
     /// - `.manual(newName)`: forget any pair, promote `incoming` into `peopleNames`, clear external-write
-    ///   marker for `personID`, and on an in-flight import mark `manualEditDetected = true` whenever `newName`
-    ///   differs from the incoming/accepted name.
+    ///   marker for `personID`, record `personID` in `sync_pending_manual_people` while received sync meetings
+    ///   exist so external fills before upload do not re-attach the marker, and on an in-flight import mark
+    ///   `manualEditDetected = true` whenever `newName` differs from the incoming/accepted name.
     /// - `.manualDelete` / `.externalDelete`: forget any pair, promote `incoming` into `peopleNames`, and
-    ///   clear external-write marker.
-    /// - `.external(newName)`: record external-write marker `externalPersonNames[id] = newName`; if `newName == incoming`,
-    ///   forget any pair and accept `incoming`; otherwise update `local` to `newName` while keeping the pair untouched
-    ///   (and on a received in-flight import whose `peopleNames[id]` differs from `newName`, record `{newName, accepted}`
-    ///   without marking `manualEditDetected`).
+    ///   clear external-write / pending-manual markers.
+    /// - `.external(newName)`: record external-write marker `externalPersonNames[id] = newName` ONLY when no
+    ///   unsent manual name edit is pending for `personID`; if `newName == incoming`, forget any pair and
+    ///   accept `incoming`; otherwise update `local` to `newName` while keeping the pair untouched.
     static func reconcilePreservedPeopleNames(
         _ changes: [(personID: String, source: PersonNameChangeSource)],
         excludingNoteID: String? = nil,
@@ -1518,17 +1595,46 @@ extension AppDatabase {
     ) throws {
         guard !changes.isEmpty else { return }
 
-        // 0. Record whether each person's current `people.name` came from a non-manual source (O(1) per batch).
+        // 0. Record whether each person's current `people.name` came from a non-manual source (O(1) per batch),
+        // skipping the external marker while an unsent manual name edit is pending for that person.
         var externalNames = try loadExternalPersonNames(in: db)
         var externalNamesChanged = false
+        var pendingManual = try loadPendingManualPeople(in: db)
+        var pendingManualChanged = false
+        var hasSyncedReceivedCache: Bool?
+        func hasSyncedReceived() throws -> Bool {
+            if let cached = hasSyncedReceivedCache { return cached }
+            let value = try Bool.fetchOne(db, sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings
+                    WHERE origin = 'received' AND revision > 0 AND accountHash <> ''
+                )
+                """) == true
+            hasSyncedReceivedCache = value
+            return value
+        }
         for (personID, source) in changes {
             switch source {
-            case .manual, .manualDelete, .externalDelete:
+            case .manual:
                 if externalNames.removeValue(forKey: personID) != nil {
                     externalNamesChanged = true
                 }
+                if try hasSyncedReceived(), pendingManual.insert(personID).inserted {
+                    pendingManualChanged = true
+                }
+            case .manualDelete, .externalDelete:
+                if externalNames.removeValue(forKey: personID) != nil {
+                    externalNamesChanged = true
+                }
+                if pendingManual.remove(personID) != nil {
+                    pendingManualChanged = true
+                }
             case .external(let newName):
-                if externalNames[personID] != newName {
+                if pendingManual.contains(personID) {
+                    if externalNames.removeValue(forKey: personID) != nil {
+                        externalNamesChanged = true
+                    }
+                } else if externalNames[personID] != newName {
                     externalNames[personID] = newName
                     externalNamesChanged = true
                 }
@@ -1536,6 +1642,9 @@ extension AppDatabase {
         }
         if externalNamesChanged {
             try saveExternalPersonNames(externalNames, in: db)
+        }
+        if pendingManualChanged {
+            try savePendingManualPeople(pendingManual, in: db)
         }
 
         // 1. Reconcile any in-flight pending imports between Step 2 and Step 3 (O(1) fast-skip when empty).
@@ -1832,6 +1941,7 @@ extension AppDatabase {
             if queueState.entries.removeValue(forKey: raw) != nil {
                 try Self.saveDirtyPeopleQueueState(queueState, in: db)
             }
+            try Self.clearPendingManualPeople([raw], excludingNoteID: nil, in: db)
             return true
         }
     }

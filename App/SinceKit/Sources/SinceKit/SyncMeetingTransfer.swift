@@ -1339,6 +1339,16 @@ public struct SyncMeetingTransfer: Sendable {
                 return false
             }
             try AppDatabase.saveSyncMeeting(nextRecord, in: db)
+            if origin == .received,
+               preservedStage == .synced,
+               let names = finalAccepted.peopleNames,
+               !names.isEmpty {
+                try AppDatabase.clearPendingManualPeople(
+                    names.keys,
+                    excludingNoteID: noteID.uuidString,
+                    in: db
+                )
+            }
             try db.execute(sql: "DELETE FROM syncState WHERE key = ?",
                            arguments: [Self.exportedSpeakersKey(for: noteID)])
             return true

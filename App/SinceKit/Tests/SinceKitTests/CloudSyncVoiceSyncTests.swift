@@ -2680,6 +2680,7 @@ import SinceCore
         var meetingDeletionsOnB = 0
         var otherParticipantWithExternalOnB = 0
         var drainQueueEditsOnB = 0
+        var editsMatchingConcurrentExternalOnB = 0
         var editsEnabledRuns = 0
         var editsDisabledRuns = 0
     }
@@ -2850,13 +2851,14 @@ import SinceCore
             let deliverPeopleFirst = rng.bool()
             let doRestartB = (rng.int(in: 0..<4) == 0)
             let aMode = (editsEnabled && editorIsA) ? rng.int(in: 0..<4) : 0
-            let bMode = (editsEnabled && !editorIsA) ? rng.int(in: 0..<4) : 0
+            let bMode = (editsEnabled && !editorIsA) ? rng.int(in: 0..<5) : 0
             let injectMidImportOnB = (aMode == 1)
             let injectAutoMidImportOnB = (aMode == 2)
             let injectAbortBetweenStepsOnB = (aMode == 3)
             let injectOtherWithExternalOnB = (bMode == 1)
             let injectDrainQueueEditOnB = (bMode == 2)
             let injectLostResponseOnB = (bMode == 3)
+            let injectMatchingExternalSaveOnB = (bMode == 4)
 
             if editorIsA { counters.editsOnA += 1 } else { counters.editsOnB += 1 }
             if deliverPeopleFirst { counters.peopleBeforeMeeting += 1 } else { counters.meetingBeforePeople += 1 }
@@ -2883,7 +2885,7 @@ import SinceCore
                 try await refreshTranscript(in: macA, recordingID: rec1)
                 try await refreshTranscript(in: macA, recordingID: rec2)
                 expectedName = try macA.db.person(person.id)?.name ?? ""
-            } else if !injectDrainQueueEditOnB {
+            } else if !injectDrainQueueEditOnB && !injectMatchingExternalSaveOnB {
                 _ = try macB.db.updatePerson(person.id, PersonChanges(name: desiredName), at: stepTime)
                 expectedName = try macB.db.person(person.id)?.name ?? ""
             }
@@ -3251,6 +3253,69 @@ import SinceCore
                     "\(tag) step \(step): Mac A M1 transcript missed concurrent drain rename \(expectedDisplay)"
                 )
                 counters.drainQueueEditsOnB += 1
+            } else if injectMatchingExternalSaveOnB {
+                // User opens editor on B with `openedName`, starts typing `typedName`, then BEFORE Save
+                // an external write (ItemSync or calendar backfill when empty) writes the exact same `typedName`.
+                // Saving with `originalName: openedName` must clear the external marker and upload `typedName`,
+                // surviving a follow-up edit of `other`.
+                let openedName = try macB.db.person(person.id)?.name ?? ""
+                let typedName = desiredName.isEmpty ? "\(person.prefix) Match\(step)" : desiredName
+                expectedName = typedName
+                if openedName.isEmpty {
+                    let calTime = stepTime
+                    try await macB.db.writer.write { db in
+                        _ = try AppDatabase.storeMeetingPeople(
+                            calBackfillID,
+                            [CalendarParticipant(email: person.email, name: typedName)],
+                            at: calTime,
+                            in: db
+                        )
+                    }
+                } else {
+                    let itemKey = ItemSyncKey(kind: ItemSyncKind.person, id: person.id.uuidString)
+                    let nextRev = (itemServer[itemKey]?.version?.revision ?? 0) + 1
+                    let extMicros = Int64(stepTime.timeIntervalSince1970 * 1_000_000) + 500
+                    let extRec = makeSingleRemotePersonRecord(
+                        id: person.id,
+                        email: person.email,
+                        name: typedName,
+                        revision: nextRev,
+                        micros: extMicros,
+                        updatedAt: AppDatabase.timestamp(stepTime)
+                    )
+                    itemServer[itemKey] = extRec
+                    _ = try itemStoreB.applyRemoteBatch([extRec])
+                }
+                _ = try macB.db.updatePerson(
+                    person.id,
+                    PersonChanges(name: typedName),
+                    originalName: openedName,
+                    at: stepTime.addingTimeInterval(2)
+                )
+                if doRestartB {
+                    await serviceB.setEnabled(true)
+                    await serviceB.waitForIdle()
+                } else {
+                    await serviceB.syncNow()
+                    await serviceB.waitForIdle()
+                }
+                await serviceA.syncNow()
+                await serviceA.waitForIdle()
+                // Follow-up edit of `other` must keep `typedName` on both Macs.
+                let otherFollow = "\(other.prefix) AfterMatch\(step)"
+                _ = try macB.db.updatePerson(other.id, PersonChanges(name: otherFollow), at: stepTime.addingTimeInterval(4))
+                await serviceB.syncNow()
+                await serviceB.waitForIdle()
+                await serviceA.syncNow()
+                await serviceA.waitForIdle()
+                try syncItemStores(itemStoreA, itemStoreB, server: &itemServer)
+                await serviceB.syncNow()
+                await serviceB.waitForIdle()
+                await serviceA.syncNow()
+                await serviceA.waitForIdle()
+                XCTAssertEqual(try macA.db.person(other.id)?.name, otherFollow,
+                               "\(tag) step \(step): other participant follow-up failed")
+                counters.editsMatchingConcurrentExternalOnB += 1
             } else if injectLostResponseOnB {
                 let oneShot = OneShotLostResponse()
                 let capturedServer = server
@@ -3413,6 +3478,7 @@ import SinceCore
         XCTAssertGreaterThan(counters.meetingDeletionsOnB, 0)
         XCTAssertGreaterThan(counters.otherParticipantWithExternalOnB, 0)
         XCTAssertGreaterThan(counters.drainQueueEditsOnB, 0)
+        XCTAssertGreaterThan(counters.editsMatchingConcurrentExternalOnB, 0)
     }
 
     func testCardUpdatedByAnotherMeetingConvergesPreservedPairWithoutExtraUpload() async throws {
@@ -5836,6 +5902,531 @@ import SinceCore
         await serviceA.waitForIdle()
         XCTAssertEqual(try macA.db.person(p1ID)?.name, "Claire Manual")
         XCTAssertEqual(try macB.db.person(p1ID)?.name, "Claire Manual")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testManualNameSaveMatchingConcurrentItemSyncAndCalendarClearsMarkerAndUploads() async throws {
+        let accountHash = FakeCloudTransport.defaultAccountHash
+        let t0 = Date(timeIntervalSince1970: 1_797_724_800)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t2.addingTimeInterval(60)
+        let stamp0 = AppDatabase.timestamp(t0)
+
+        // Subcase A: Card opened on B with "Final", user types "New", late ItemSync writes "New"
+        // before Save. Saving with `originalName: "Final"` must clear the external marker and upload "New",
+        // and a follow-up edit of a second participant must keep "New" on both Macs.
+        do {
+            let macA = try await makeItemSyncMac("match-item-a")
+            let macB = try await makeItemSyncMac("match-item-b")
+            defer { Task { try? await macA.close(); try? await macB.close() } }
+
+            let server = FakeCloudServer()
+            let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+            let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+            let serviceA = CloudSyncService(
+                database: macA.db,
+                recordingStore: { macA.store },
+                transportFactory: { transportA },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true
+            )
+            let serviceB = CloudSyncService(
+                database: macB.db,
+                recordingStore: { macB.store },
+                transportFactory: { transportB },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true,
+                availableDiskBytes: { _ in 0 }
+            )
+
+            let p1Email = "claire.match.item@example.com"
+            let p1ID = AppDatabase.personID(for: p1Email)
+            let p2Email = "julian.match.item@example.com"
+            let p2ID = AppDatabase.personID(for: p2Email)
+
+            try await macA.db.writer.write { db in
+                try db.execute(sql: """
+                    INSERT INTO people(id, email, name, createdAt, updatedAt)
+                    VALUES (?, ?, 'Final', ?, ?), (?, ?, 'Julian Base', ?, ?)
+                    """, arguments: [p1ID.uuidString, p1Email, stamp0, stamp0, p2ID.uuidString, p2Email, stamp0, stamp0])
+            }
+            let (recID, noteID, key) = try await recordAndProcess(
+                in: macA,
+                lines: [
+                    .init(voice: nil, startSec: 0, endSec: 2, text: "Start"),
+                    .init(voice: 1, startSec: 3, endSec: 6, text: "Claire line", levelIndex: 0),
+                    .init(voice: 2, startSec: 8, endSec: 11, text: "Julian line", levelIndex: 1),
+                ]
+            )
+            try await macA.store.assign(.new("Final"), to: .group(1), in: key, externalID: p1ID.uuidString, editedAt: 100, writer: "mac-a")
+            try await macA.store.assign(.new("Julian Base"), to: .group(2), in: key, externalID: p2ID.uuidString, editedAt: 101, writer: "mac-a")
+            try await refreshTranscript(in: macA, recordingID: recID)
+
+            await serviceA.setEnabled(true)
+            await serviceA.waitForIdle()
+            await serviceB.setEnabled(true)
+            await serviceB.waitForIdle()
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "Final")
+
+            let itemStoreB = ItemSyncStore(database: macB.db, writer: "mac-b", accountHash: accountHash, enabled: true)
+            _ = try itemStoreB.applyRemoteBatch([makeSingleRemotePersonRecord(
+                id: p1ID,
+                email: p1Email,
+                name: "New",
+                revision: 1,
+                micros: Int64(t1.timeIntervalSince1970 * 1_000_000),
+                updatedAt: AppDatabase.timestamp(t1)
+            )])
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "New")
+
+            let peopleB = PeopleModel(store: DatabasePeopleStore(database: macB.db))
+            XCTAssertTrue(peopleB.setName("New", for: p1ID, originalName: "Final"))
+
+            await serviceB.syncNow()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+
+            _ = try macB.db.updatePerson(p2ID, PersonChanges(name: "Julian"), at: t2)
+            await serviceB.syncNow()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+
+            XCTAssertEqual(try macA.db.person(p1ID)?.name, "New", "ItemSync match: Mac A must receive manual New, not keep Final")
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "New", "ItemSync match: Mac B must keep New")
+            XCTAssertEqual(try macA.db.person(p2ID)?.name, "Julian")
+            XCTAssertEqual(try macB.db.person(p2ID)?.name, "Julian")
+            XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**New**"))
+            XCTAssertTrue((try macB.db.note(noteID)?.transcript ?? "").contains("**New**"))
+
+            await serviceA.setEnabled(false)
+            await serviceB.setEnabled(false)
+        }
+
+        // Subcase B: Card opened on B with "", user types "Calendar", calendar backfill writes "Calendar"
+        // before Save. Saving with `originalName: ""` must clear the external marker and upload "Calendar".
+        do {
+            let macA = try await makeItemSyncMac("match-cal-a")
+            let macB = try await makeItemSyncMac("match-cal-b")
+            defer { Task { try? await macA.close(); try? await macB.close() } }
+
+            let server = FakeCloudServer()
+            let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+            let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+            let serviceA = CloudSyncService(
+                database: macA.db,
+                recordingStore: { macA.store },
+                transportFactory: { transportA },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true
+            )
+            let serviceB = CloudSyncService(
+                database: macB.db,
+                recordingStore: { macB.store },
+                transportFactory: { transportB },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true,
+                availableDiskBytes: { _ in 0 }
+            )
+
+            let p1Email = "claire.match.cal@example.com"
+            let p1ID = AppDatabase.personID(for: p1Email)
+            let p2Email = "julian.match.cal@example.com"
+            let p2ID = AppDatabase.personID(for: p2Email)
+
+            try await macA.db.writer.write { db in
+                try db.execute(sql: """
+                    INSERT INTO people(id, email, name, createdAt, updatedAt)
+                    VALUES (?, ?, '', ?, ?), (?, ?, 'Julian Base', ?, ?)
+                    """, arguments: [p1ID.uuidString, p1Email, stamp0, stamp0, p2ID.uuidString, p2Email, stamp0, stamp0])
+            }
+            let (recID, noteID, key) = try await recordAndProcess(
+                in: macA,
+                lines: [
+                    .init(voice: nil, startSec: 0, endSec: 2, text: "Start"),
+                    .init(voice: 1, startSec: 3, endSec: 6, text: "Claire line", levelIndex: 0),
+                    .init(voice: 2, startSec: 8, endSec: 11, text: "Julian line", levelIndex: 1),
+                ]
+            )
+            try await macA.store.assign(.new(p1Email), to: .group(1), in: key, externalID: p1ID.uuidString, editedAt: 100, writer: "mac-a")
+            try await macA.store.assign(.new("Julian Base"), to: .group(2), in: key, externalID: p2ID.uuidString, editedAt: 101, writer: "mac-a")
+            try await refreshTranscript(in: macA, recordingID: recID)
+
+            await serviceA.setEnabled(true)
+            await serviceA.waitForIdle()
+            await serviceB.setEnabled(true)
+            await serviceB.waitForIdle()
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "")
+
+            let calID = UUID()
+            let calStamp = AppDatabase.timestamp(t1)
+            try await macB.db.writer.write { db in
+                try db.execute(sql: """
+                    INSERT INTO meetings(id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees)
+                    VALUES (?, ?, ?, 'cal', 'Work', 'Cal Match', ?, ?, '')
+                    """, arguments: [calID.uuidString, calID.uuidString, calStamp, calStamp, calStamp])
+                _ = try AppDatabase.storeMeetingPeople(
+                    calID,
+                    [CalendarParticipant(email: p1Email, name: "Calendar")],
+                    at: t1,
+                    in: db
+                )
+            }
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "Calendar")
+
+            let peopleB = PeopleModel(store: DatabasePeopleStore(database: macB.db))
+            XCTAssertTrue(peopleB.setName("Calendar", for: p1ID, originalName: ""))
+
+            await serviceB.syncNow()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+
+            _ = try macB.db.updatePerson(p2ID, PersonChanges(name: "Julian"), at: t3)
+            await serviceB.syncNow()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+
+            XCTAssertEqual(try macA.db.person(p1ID)?.name, "Calendar", "Calendar match: Mac A must receive manual Calendar")
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "Calendar", "Calendar match: Mac B must keep Calendar")
+            XCTAssertEqual(try macA.db.person(p2ID)?.name, "Julian")
+            XCTAssertEqual(try macB.db.person(p2ID)?.name, "Julian")
+            XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**Calendar**"))
+            XCTAssertTrue((try macB.db.note(noteID)?.transcript ?? "").contains("**Calendar**"))
+
+            await serviceA.setEnabled(false)
+            await serviceB.setEnabled(false)
+        }
+
+        // Subcase C: Explicit agent/API `savePerson` with `name` (no `originalName`) matching external value
+        // also counts as manual, clears marker, and uploads.
+        do {
+            let macA = try await makeItemSyncMac("match-agent-a")
+            let macB = try await makeItemSyncMac("match-agent-b")
+            defer { Task { try? await macA.close(); try? await macB.close() } }
+
+            let server = FakeCloudServer()
+            let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+            let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+            let serviceA = CloudSyncService(
+                database: macA.db,
+                recordingStore: { macA.store },
+                transportFactory: { transportA },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true
+            )
+            let serviceB = CloudSyncService(
+                database: macB.db,
+                recordingStore: { macB.store },
+                transportFactory: { transportB },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0,
+                receivedMeetingEditsEnabled: true,
+                availableDiskBytes: { _ in 0 }
+            )
+
+            let p1Email = "claire.match.agent@example.com"
+            let (noteID, _, p1ID) = try await seedOneSpeakerRecording(
+                on: macA, email: p1Email, name: "Final", at: t0
+            )
+            await serviceA.setEnabled(true)
+            await serviceA.waitForIdle()
+            await serviceB.setEnabled(true)
+            await serviceB.waitForIdle()
+
+            let itemStoreB = ItemSyncStore(database: macB.db, writer: "mac-b", accountHash: accountHash, enabled: true)
+            _ = try itemStoreB.applyRemoteBatch([makeSingleRemotePersonRecord(
+                id: p1ID,
+                email: p1Email,
+                name: "New",
+                revision: 1,
+                micros: Int64(t1.timeIntervalSince1970 * 1_000_000),
+                updatedAt: AppDatabase.timestamp(t1)
+            )])
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "New")
+
+            _ = try macB.db.savePerson(email: p1Email, PersonChanges(name: "New"), at: t2)
+            await serviceB.syncNow()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+
+            XCTAssertEqual(try macA.db.person(p1ID)?.name, "New", "Explicit agent save of matching name must upload to A")
+            XCTAssertEqual(try macB.db.person(p1ID)?.name, "New")
+            XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**New**"))
+
+            await serviceA.setEnabled(false)
+            await serviceB.setEnabled(false)
+        }
+    }
+
+    func testSavingOtherFieldOrUnchangedNamePreservesExternalMarker() async throws {
+        let accountHash = FakeCloudTransport.defaultAccountHash
+        let t0 = Date(timeIntervalSince1970: 1_797_724_800)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t2.addingTimeInterval(60)
+        let stamp0 = AppDatabase.timestamp(t0)
+
+        let macA = try await makeItemSyncMac("preserve-marker-a")
+        let macB = try await makeItemSyncMac("preserve-marker-b")
+        defer { Task { try? await macA.close(); try? await macB.close() } }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true
+        )
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { macB.store },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+
+        let p1Email = "claire.keepmarker@example.com"
+        let p1ID = AppDatabase.personID(for: p1Email)
+        let p2Email = "julian.keepmarker@example.com"
+        let p2ID = AppDatabase.personID(for: p2Email)
+
+        try await macA.db.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO people(id, email, name, createdAt, updatedAt)
+                VALUES (?, ?, 'Final', ?, ?), (?, ?, 'Julian Base', ?, ?)
+                """, arguments: [p1ID.uuidString, p1Email, stamp0, stamp0, p2ID.uuidString, p2Email, stamp0, stamp0])
+        }
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: macA,
+            lines: [
+                .init(voice: nil, startSec: 0, endSec: 2, text: "Start"),
+                .init(voice: 1, startSec: 3, endSec: 6, text: "Claire line", levelIndex: 0),
+                .init(voice: 2, startSec: 8, endSec: 11, text: "Julian line", levelIndex: 1),
+            ]
+        )
+        try await macA.store.assign(.new("Final"), to: .group(1), in: key, externalID: p1ID.uuidString, editedAt: 100, writer: "mac-a")
+        try await macA.store.assign(.new("Julian Base"), to: .group(2), in: key, externalID: p2ID.uuidString, editedAt: 101, writer: "mac-a")
+        try await refreshTranscript(in: macA, recordingID: recID)
+
+        await serviceA.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+
+        let itemStoreB = ItemSyncStore(database: macB.db, writer: "mac-b", accountHash: accountHash, enabled: true)
+        _ = try itemStoreB.applyRemoteBatch([makeSingleRemotePersonRecord(
+            id: p1ID,
+            email: p1Email,
+            name: "New",
+            revision: 1,
+            micros: Int64(t1.timeIntervalSince1970 * 1_000_000),
+            updatedAt: AppDatabase.timestamp(t1)
+        )])
+        XCTAssertEqual(try macB.db.person(p1ID)?.name, "New")
+
+        // Save other fields without touching name, and save name equal to `originalName`:
+        // none of these is a manual name edit and none may clear the external marker.
+        _ = try macB.db.updatePerson(p1ID, PersonChanges(role: "Staff Engineer"), at: t2)
+        _ = try macB.db.savePerson(email: p1Email, PersonChanges(about: "Updated bio"), at: t2)
+        let peopleB = PeopleModel(store: DatabasePeopleStore(database: macB.db))
+        XCTAssertTrue(peopleB.setName("New", for: p1ID, originalName: "New"))
+
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        let savesBeforeP2 = await transportB.saveCalls.count
+        XCTAssertEqual(savesBeforeP2, 0, "Saving non-name fields or unchanged name must produce 0 uploads")
+
+        _ = try macB.db.updatePerson(p2ID, PersonChanges(name: "Julian"), at: t3)
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+
+        XCTAssertEqual(try macA.db.person(p1ID)?.name, "Final", "External marker must survive non-name saves")
+        XCTAssertEqual(try macB.db.person(p1ID)?.name, "New")
+        XCTAssertEqual(try macA.db.person(p2ID)?.name, "Julian")
+        XCTAssertEqual(try macB.db.person(p2ID)?.name, "Julian")
+        XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**Final**"))
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testManualClearFollowedByCalendarBeforeUploadSyncsCalendarToBothMacs() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_797_724_800)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t2.addingTimeInterval(60)
+
+        let macA = try await makeItemSyncMac("clear-cal-a")
+        let macB = try await makeItemSyncMac("clear-cal-b")
+        defer { Task { try? await macA.close(); try? await macB.close() } }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true
+        )
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { macB.store },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+
+        let email = "claire.clearcal@example.com"
+        let (noteID, _, personID) = try await seedOneSpeakerRecording(
+            on: macA, email: email, name: "Final", at: t0
+        )
+        await serviceA.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+        XCTAssertEqual(try macB.db.person(personID)?.name, "Final")
+
+        // User manually clears "Final" -> "".
+        _ = try macB.db.updatePerson(personID, PersonChanges(name: ""), at: t1)
+        XCTAssertEqual(try macB.db.person(personID)?.name, "")
+
+        // Before upload, calendar fills empty card with "Calendar".
+        let calID = UUID()
+        let calStamp = AppDatabase.timestamp(t2)
+        try await macB.db.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO meetings(id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees)
+                VALUES (?, ?, ?, 'cal', 'Work', 'Cal After Clear', ?, ?, '')
+                """, arguments: [calID.uuidString, calID.uuidString, calStamp, calStamp, calStamp])
+            _ = try AppDatabase.storeMeetingPeople(
+                calID,
+                [CalendarParticipant(email: email, name: "Calendar")],
+                at: t2,
+                in: db
+            )
+        }
+        XCTAssertEqual(try macB.db.person(personID)?.name, "Calendar")
+
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+
+        XCTAssertEqual(try macA.db.person(personID)?.name, "Calendar", "Mac A must receive Calendar, not stay Final")
+        XCTAssertEqual(try macB.db.person(personID)?.name, "Calendar", "Mac B must keep Calendar")
+        XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**Calendar**"))
+        XCTAssertTrue((try macB.db.note(noteID)?.transcript ?? "").contains("**Calendar**"))
+
+        // Once the manual clear HAS been uploaded, a later calendar fill DOES set the external marker again.
+        _ = try macB.db.updatePerson(personID, PersonChanges(name: ""), at: t3)
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+        XCTAssertEqual(try macA.db.person(personID)?.name, "")
+        XCTAssertEqual(try macB.db.person(personID)?.name, "")
+
+        try await macB.db.writer.write { db in
+            _ = try AppDatabase.storeMeetingPeople(
+                calID,
+                [CalendarParticipant(email: email, name: "Calendar Later")],
+                at: t3.addingTimeInterval(30),
+                in: db
+            )
+        }
+        let extAfter = try await macB.db.writer.read { try AppDatabase.loadExternalPersonNames(in: $0) }
+        XCTAssertEqual(extAfter[personID.uuidString], "Calendar Later", "Calendar fill after upload completes must set external marker")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testDrainDirtyPeopleBoundsPassesAndDrainsRemainderInFollowUpPass() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_797_724_800)
+        let t1 = t0.addingTimeInterval(60)
+        let macA = try await makeItemSyncMac("drain-cap-a")
+        let macB = try await makeItemSyncMac("drain-cap-b")
+        defer { Task { try? await macA.close(); try? await macB.close() } }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true
+        )
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { macB.store },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+
+        let email = "claire.draincap@example.com"
+        let (noteID, _, personID) = try await seedOneSpeakerRecording(
+            on: macA, email: email, name: "Claire Start", at: t0
+        )
+        await serviceA.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+
+        // Inject 10 consecutive concurrent renames (exceeding the 8-pass cap inside one `drainDirtyPeople` call).
+        // The remainder stays queued and is drained automatically by the follow-up sync pass.
+        _ = try macB.db.updatePerson(personID, PersonChanges(name: "Claire Burst 0"), at: t1)
+        let calls = IntCounterBox()
+        let dbB = macB.db
+        await serviceB.setDrainDirtyPersonLookupHook { pid in
+            guard pid == personID else { return }
+            let n = await calls.next()
+            if n <= 10 {
+                _ = try? dbB.updatePerson(personID, PersonChanges(name: "Claire Burst \(n)"), at: t1.addingTimeInterval(Double(n)))
+            }
+        }
+
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceB.setDrainDirtyPersonLookupHook(nil)
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+
+        let remainingDirty = try await macB.db.pendingDirtyPeople()
+        XCTAssertTrue(remainingDirty.isEmpty, "Follow-up pass must drain remaining dirty people")
+        XCTAssertEqual(try macA.db.person(personID)?.name, "Claire Burst 10")
+        XCTAssertEqual(try macB.db.person(personID)?.name, "Claire Burst 10")
+        XCTAssertTrue((try macA.db.note(noteID)?.transcript ?? "").contains("**Claire Burst 10**"))
 
         await serviceA.setEnabled(false)
         await serviceB.setEnabled(false)

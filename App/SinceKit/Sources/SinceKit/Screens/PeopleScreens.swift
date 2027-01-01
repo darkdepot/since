@@ -194,7 +194,7 @@ struct PersonColumn: View {
     }
     @discardableResult private func save(_ field: PersonEditField, ownerID: UUID, text: String) -> Bool {
         switch field {
-        case .name: return text == edit.base || people.setName(text, for: ownerID)
+        case .name: return text == edit.base || people.setName(text, for: ownerID, originalName: edit.base)
         case .about: return text == edit.base || people.setAbout(text, for: ownerID)
         case .role: return true
         }

@@ -105,7 +105,7 @@ public struct PersonMeeting: Identifiable, Equatable, Sendable {
 
 /// One change to a card. Email is not editable.
 public enum PersonEdit: Equatable, Sendable {
-    case name(String?), label(UUID?), role(String?), company(PersonCompanyChange), about(String?), photo(Data?)
+    case name(String?, original: String? = nil), label(UUID?), role(String?), company(PersonCompanyChange), about(String?), photo(Data?)
 }
 
 /// Storage boundary for the People screens.
@@ -203,7 +203,7 @@ enum PeopleLookup {
     public func apply(_ edit: PersonEdit, to personID: UUID) throws {
         guard var person = people[personID] else { throw PeopleStoreError.personNotFound }
         switch edit {
-        case .name(let value): person.name = Person.clean(value)
+        case .name(let value, _): person.name = Person.clean(value)
         case .label(let value): person.labelID = value
         case .role(let value): person.role = Person.clean(value)
         case .company(.none): person.companyID = nil
@@ -413,7 +413,9 @@ public enum PersonPageTab: String, CaseIterable, Sendable { case meetings = "Mee
     }
 
     /// Text edits return false when refused: the page keeps the draft open and says why.
-    @discardableResult public func setName(_ value: String, for id: UUID) -> Bool { apply(.name(value), id) }
+    @discardableResult public func setName(_ value: String, for id: UUID, originalName: String? = nil) -> Bool {
+        apply(.name(value, original: originalName), id)
+    }
     public func setLabel(_ value: UUID?, for id: UUID) {
         let previous = store.person(id: id)?.labelID
         guard apply(.label(value), id), previous != value else { return }

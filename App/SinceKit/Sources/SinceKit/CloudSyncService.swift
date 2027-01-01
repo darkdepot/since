@@ -1781,10 +1781,14 @@ public actor CloudSyncService {
 
     // MARK: - Dirty People Resolution & Upload
 
+    private static let maxDirtyPeopleDrainPasses = 8
+
     private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
+        var passes = 0
         while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
             guard let dirtyPeople = try? await database.pendingDirtyPeopleWithScope(), !dirtyPeople.isEmpty else { return }
             guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
+            passes += 1
             var anyVersionChanged = false
             var anyRemoved = false
 
@@ -1851,6 +1855,12 @@ public actor CloudSyncService {
             }
 
             if !anyVersionChanged && !(dirtyPeople.count == 100 && anyRemoved) {
+                break
+            }
+            if passes >= Self.maxDirtyPeopleDrainPasses {
+                if pendingPassTrigger == nil {
+                    pendingPassTrigger = .localChange
+                }
                 break
             }
         }
