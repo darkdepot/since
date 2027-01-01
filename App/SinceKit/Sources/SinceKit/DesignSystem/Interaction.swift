@@ -202,6 +202,7 @@ private struct DSModalKeys: ViewModifier {
     private static var installed = false
     private static var activeMouseClick: Entry?
     private static var pending: Entry?
+    static var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
 
     static func ensureInstalled() {
         guard !installed else { return }
@@ -212,7 +213,7 @@ private struct DSModalKeys: ViewModifier {
                 if let window = event.window {
                     activeMouseClick = Entry(windowNumber: window.windowNumber,
                                              locationInWindow: event.locationInWindow,
-                                             timestamp: ProcessInfo.processInfo.systemUptime)
+                                             timestamp: now())
                 }
             case .keyDown:
                 activeMouseClick = nil
@@ -223,8 +224,9 @@ private struct DSModalKeys: ViewModifier {
         }
     }
 
-    static func promoteActiveClick(now: TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        if let click = activeMouseClick, now - click.timestamp < 0.25 {
+    static func promoteActiveClick(now: TimeInterval? = nil) {
+        let current = now ?? Self.now()
+        if let click = activeMouseClick, current - click.timestamp < 0.25 {
             pending = click
         } else {
             pending = nil
@@ -238,10 +240,11 @@ private struct DSModalKeys: ViewModifier {
     }
 
     static func consume(for window: NSWindow,
-                        now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> NSPoint? {
+                        now: TimeInterval? = nil) -> NSPoint? {
         guard let entry = pending else { return nil }
         pending = nil
-        guard entry.windowNumber == window.windowNumber, now - entry.timestamp < 0.5 else { return nil }
+        let current = now ?? Self.now()
+        guard entry.windowNumber == window.windowNumber, current - entry.timestamp < 0.5 else { return nil }
         return entry.locationInWindow
     }
 }

@@ -1819,22 +1819,31 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
 
 /// Leaves both recordings `recording` with one registered part per track, as after a power loss.
 private func interruptTwoRecordings(_ f: Fixture) async throws -> (intact: UUID, damaged: UUID) {
-    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
-    let intact = try await store.createRecording()
-    let damaged = try await store.createRecording()
-    for (writer, sample) in [(intact, Int16(10)), (damaged, 40)] {
-        for ch in [Channel.mic, .remote] {
-            _ = try await writer.accept([sample, sample + 1, sample + 2], channel: ch, startUS: 0)
-            #expect(try await writer.waitForCheckpoint(ch) == 125)
+    weak var leakedDisk: MeetingDatabase?
+    let ids: (intact: UUID, damaged: UUID)
+    do {
+        let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+        leakedDisk = store.disk
+        let intact = try await store.createRecording()
+        let damaged = try await store.createRecording()
+        for (writer, sample) in [(intact, Int16(10)), (damaged, 40)] {
+            for ch in [Channel.mic, .remote] {
+                _ = try await writer.accept([sample, sample + 1, sample + 2], channel: ch, startUS: 0)
+                #expect(try await writer.waitForCheckpoint(ch) == 125)
+            }
         }
-    }
-    try await waitForTestEvent("both interrupted recordings to register their parts") {
-        for id in [intact.id, damaged.id] {
-            if try await store.recording(id).tracks.contains(where: { $0.parts.isEmpty }) { return false }
+        try await waitForTestEvent("both interrupted recordings to register their parts") {
+            for id in [intact.id, damaged.id] {
+                if try await store.recording(id).tracks.contains(where: { $0.parts.isEmpty }) { return false }
+            }
+            return true
         }
-        return true
+        ids = (intact.id, damaged.id)
     }
-    return (intact.id, damaged.id)
+    try await waitForTestEvent("interrupted store to release its database") {
+        leakedDisk == nil
+    }
+    return ids
 }
 
 private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
@@ -1920,14 +1929,16 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
         }
         try queue.close()
     }
-    await #expect(throws: MeetingAudioError.unavailable) { try await MeetingStore.open(in: f.dir) }
+    await #expect(throws: MeetingAudioError.unavailable) {
+        try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    }
 
     do {
         let queue = try DatabaseQueue(path: path)
         try await queue.write { try $0.execute(sql: "DROP TRIGGER abort_recovery") }
         try queue.close()
     }
-    let reopened = try await MeetingStore.open(in: f.dir)
+    let reopened = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
     #expect(Set(reopened.takeRecoveredRecordings().map(\.id)) == [intact, damaged])
     try await reopened.close()
 }
