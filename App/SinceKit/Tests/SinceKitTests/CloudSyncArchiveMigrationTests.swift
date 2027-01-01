@@ -2294,6 +2294,115 @@ import SinceCore
 
         await service2.setEnabled(false)
     }
+
+    func testUnchangedSyncedMeetingsNeverDownloadOrUploadAndStillDetectLocalPartsEdit() async throws {
+        let mac = try await makeMac("unchanged-mixed")
+        defer { Task { try? await mac.close() } }
+
+        let server = ArchiveFakeCloudServer()
+        let transport = ArchiveFakeCloudTransport(server: server, clientID: "mac-a")
+
+        var archiveIDs: [(rec: UUID, note: UUID)] = []
+        var ownIDs: [(rec: UUID, note: UUID)] = []
+        let baseDate = Date(timeIntervalSince1970: 1_798_500_000)
+        for i in 0..<4 {
+            let (rec, note, _) = try await recordAndProcessTone(
+                in: mac,
+                title: "Archived Call \(i)",
+                startedAt: baseDate.addingTimeInterval(Double(i * 120)),
+                durationSeconds: 2,
+                syncEligible: false
+            )
+            archiveIDs.append((rec, note))
+        }
+        for i in 0..<4 {
+            let (rec, note, _) = try await recordAndProcessTone(
+                in: mac,
+                title: "Own Call \(i)",
+                startedAt: baseDate.addingTimeInterval(Double((i + 10) * 120)),
+                durationSeconds: 2,
+                syncEligible: true
+            )
+            ownIDs.append((rec, note))
+        }
+
+        let service = CloudSyncService(
+            database: mac.db,
+            recordingStore: { mac.store },
+            transportFactory: { transport },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0
+        )
+        await service.setEnabled(true)
+        await service.waitForIdle()
+
+        for entry in archiveIDs {
+            XCTAssertEqual(try mac.db.syncMeeting(entry.note)?.stage, .synced)
+            XCTAssertTrue(m4aFiles(in: mac, for: entry.rec).isEmpty)
+        }
+        for entry in ownIDs {
+            XCTAssertEqual(try mac.db.syncMeeting(entry.note)?.stage, .synced)
+            XCTAssertEqual(m4aFiles(in: mac, for: entry.rec).count, 2)
+        }
+
+        // Simulate a WAV-less packed-only archive meeting (e.g. downloaded on demand after WAV removal)
+        // alongside regular WAV-backed archive meetings: startup sweep must preserve its `.m4a`.
+        let packedOnlyArch = archiveIDs[0]
+        for ch in [Channel.mic, .remote] {
+            try FileManager.default.removeItem(at: mac.store.storageRoot.appending(path: "Meetings/\(packedOnlyArch.rec.uuidString)/\(ch.rawValue)"))
+        }
+        try await service.downloadAudioOnDemand(recordingID: packedOnlyArch.rec, channel: .mic)
+        try await service.downloadAudioOnDemand(recordingID: packedOnlyArch.rec, channel: .remote)
+        XCTAssertEqual(m4aFiles(in: mac, for: packedOnlyArch.rec).count, 2)
+        await service.setEnabled(false)
+
+        // Fresh launch + repeated unchanged passes must upload/download ZERO audio and preserve packed-only archive.
+        let transport2 = ArchiveFakeCloudTransport(server: server, clientID: "mac-a-2")
+        await transport2.seedCursorToLatest()
+        let service2 = CloudSyncService(
+            database: mac.db,
+            recordingStore: { mac.store },
+            transportFactory: { transport2 },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0
+        )
+        await service2.setEnabled(true, trigger: .startup)
+        for entry in archiveIDs + ownIDs {
+            await service2.recordingBecameReady(noteID: entry.note)
+        }
+        await service2.waitForIdle()
+        for _ in 0..<3 {
+            await service2.syncNow()
+            await service2.waitForIdle()
+        }
+
+        let saves = await transport2.saveCalls.count
+        let audioSaves = await transport2.saveAudioCalls.count
+        let audioFetches = await transport2.fetchAudioCalls.count
+        XCTAssertEqual(saves, 0)
+        XCTAssertEqual(audioSaves, 0)
+        XCTAssertEqual(audioFetches, 0)
+        XCTAssertEqual(m4aFiles(in: mac, for: packedOnlyArch.rec).count, 2,
+                       "Startup sweep must not evict .m4a when archive original WAVs are absent")
+        for entry in archiveIDs.dropFirst() {
+            XCTAssertTrue(m4aFiles(in: mac, for: entry.rec).isEmpty)
+        }
+
+        // Fast path must still detect a genuine local audio timeline edit on a synced own meeting.
+        let target = ownIDs[0]
+        let pendingTrim = try await mac.store.trimRecording(target.rec, .after, at: 1 * sec, operation: UUID())
+        try await mac.store.finishSplit(pendingTrim.operation, appCommitted: true)
+        await service2.syncNow()
+        await service2.waitForIdle()
+
+        let savesAfterTrim = await transport2.saveCalls.count
+        let audioSavesAfterTrim = await transport2.saveAudioCalls.count
+        XCTAssertGreaterThan(savesAfterTrim, 0, "Trimming a synced meeting must still be detected and uploaded")
+        XCTAssertGreaterThan(audioSavesAfterTrim, 0, "Trimming a synced meeting must upload updated audio")
+        XCTAssertEqual(try mac.db.syncMeeting(target.note)?.stage, .synced)
+
+        await service2.setEnabled(false)
+    }
 }
 
 // MARK: - Test Support (Conflict-Enforcing Fake CloudKit Server & Transport)

@@ -554,6 +554,121 @@ extension AppDatabase {
         }
     }
 
+    /// Lightweight row for `requeueModifiedOwnAudioMeetings`: joins `parts_digest` in one query
+    /// and skips decoding the large `lastAccepted` and `audioRefs` JSON blobs on unchanged passes.
+    public struct SyncedOwnAudioDigestEntry: Equatable, Sendable {
+        public let noteID: UUID
+        public let recordingID: UUID
+        public let revision: Int64
+        public let writer: String
+        public let archive: Bool
+        public let storedPartsDigest: String?
+    }
+
+    /// Lightweight row for `performAudioDownloads`: includes `recordingID` directly and skips
+    /// decoding `lastAccepted` JSON when scanning already-downloaded pages.
+    public struct SyncMeetingAudioDownloadEntry: Equatable, Sendable {
+        public let noteID: UUID
+        public let recordingID: UUID
+        public let accountHash: String
+        public let origin: SyncMeetingOrigin
+        public let writer: String
+        public let archive: Bool
+        public let sortTime: String
+        public let audioRefs: [SyncAudioRef]
+    }
+
+    /// Synced audio meetings for `accountHash` with their stored `parts_digest` values fetched
+    /// in a single SQLite read (zero JSON decoding).
+    public func syncedOwnAudioDigestEntries(
+        accountHash: String,
+        includeReceived: Bool = false
+    ) async throws -> [SyncedOwnAudioDigestEntry] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        let originFilter = includeReceived
+            ? "(s.origin = 'own' OR (s.origin = 'received' AND s.revision > 0))"
+            : "s.origin = 'own'"
+        return try await writer.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT s.noteID, n.plaudID AS notePlaudID, s.revision, s.writer, s.archive,
+                       st.value AS partsDigest
+                FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                LEFT JOIN syncState st ON st.key = 'parts_digest:' || s.noteID
+                WHERE \(originFilter)
+                  AND s.accountHash = ?
+                  AND s.stage = 'synced'
+                  AND s.deletedAt IS NULL
+                  AND n.transcriptStatus = 'ready'
+                  AND n.plaudID GLOB '\(RecordingNote.globPattern)'
+                  AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                  AND n.id NOT IN (SELECT cardID FROM recordingEditLocks)
+                """, arguments: [accountHash])
+            return rows.compactMap { row in
+                guard let rawNoteID: String = row["noteID"],
+                      let noteID = UUID(uuidString: rawNoteID),
+                      let plaudID: String = row["notePlaudID"],
+                      let recordingID = RecordingNote.recordingID(plaudID) else { return nil }
+                let digestData: Data? = row["partsDigest"]
+                let digest = digestData.flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 }
+                let archiveFlag: Int = row["archive"] ?? 0
+                return SyncedOwnAudioDigestEntry(
+                    noteID: noteID,
+                    recordingID: recordingID,
+                    revision: row["revision"],
+                    writer: row["writer"],
+                    archive: archiveFlag != 0,
+                    storedPartsDigest: digest
+                )
+            }
+        }
+    }
+
+    /// Recording IDs of synced own archive meetings (`origin = 'own'`, `archive = 1`, `stage = 'synced'`).
+    public func syncedOwnArchiveRecordingIDs() async throws -> [UUID] {
+        try await writer.read { db in
+            let plaudIDs = try String.fetchAll(db, sql: """
+                SELECT n.plaudID FROM syncMeetings s
+                JOIN notes n ON n.id = s.noteID
+                WHERE s.origin = 'own'
+                  AND s.archive = 1
+                  AND s.stage = 'synced'
+                  AND n.plaudID GLOB '\(RecordingNote.globPattern)'
+                """)
+            return plaudIDs.compactMap(RecordingNote.recordingID)
+        }
+    }
+
+    /// Single-transaction read for `recordingBecameReady`: fetches `syncMeetings`, `notes.plaudID`,
+    /// `parts_digest`, and `recording_digest` together.
+    public func syncMeetingWithReadyDigests(
+        _ noteID: UUID
+    ) throws -> (record: SyncMeetingRecord, recordingID: UUID?, partsDigest: String?, recordingDigest: String?)? {
+        try writer.read { db in
+            let key = noteID.uuidString
+            guard let row = try Row.fetchOne(db, sql: """
+                SELECT s.*, n.plaudID AS notePlaudID,
+                       pd.value AS partsDigest,
+                       rd.value AS recordingDigest
+                FROM syncMeetings s
+                LEFT JOIN notes n ON n.id = s.noteID
+                LEFT JOIN syncState pd ON pd.key = ?
+                LEFT JOIN syncState rd ON rd.key = ?
+                WHERE s.noteID = ?
+                """, arguments: ["parts_digest:\(key)", "recording_digest:\(key)", key]),
+                  let record = Self.decodeSyncMeeting(row) else {
+                return nil
+            }
+            let plaudID: String? = row["notePlaudID"]
+            let recordingID = plaudID.flatMap(RecordingNote.recordingID)
+            let partsData: Data? = row["partsDigest"]
+            let partsDigest = partsData.flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 }
+            let recData: Data? = row["recordingDigest"]
+            let recDigest = recData.flatMap { String(data: $0, encoding: .utf8) }.flatMap { $0.isEmpty ? nil : $0 }
+            return (record, recordingID, partsDigest, recDigest)
+        }
+    }
+
     /// Synced audio meetings for `accountHash` (used for metadata-only detection of `parts` edits, U6, U9).
     public func syncedOwnAudioSyncMeetings(
         accountHash: String,
@@ -667,6 +782,75 @@ extension AppDatabase {
                 ORDER BY s.sortTime DESC, s.noteID ASC
                 LIMIT ?
                 """, arguments: [accountHash, limit]).compactMap(Self.decodeSyncMeeting)
+        }
+    }
+
+    /// Lightweight page query for `performAudioDownloads`: avoids decoding `lastAccepted` JSON and
+    /// includes `recordingID` directly.
+    public func receivedSyncMeetingsWithAudioPage(
+        accountHash: String,
+        after cursor: (sortTime: String, noteID: UUID)? = nil,
+        limit: Int = 100,
+        includeOwnRemoteAudio: Bool = ItemSync.enabled
+    ) async throws -> [SyncMeetingAudioDownloadEntry] {
+        guard !accountHash.isEmpty, accountHash != Self.pendingSyncAccountHash else { return [] }
+        let originFilter = includeOwnRemoteAudio
+            ? "(s.origin = 'received' OR s.origin = 'own') AND s.stage = 'synced' AND s.dirtyAt IS NULL AND s.deletedAt IS NULL"
+            : "s.origin = 'received' AND s.stage = 'synced' AND s.dirtyAt IS NULL AND s.deletedAt IS NULL"
+        return try await writer.read { db in
+            let rows: [Row]
+            if let cursor {
+                rows = try Row.fetchAll(db, sql: """
+                    SELECT s.noteID, s.accountHash, s.origin, s.writer, s.archive, s.sortTime, s.audioRefs,
+                           n.plaudID AS notePlaudID
+                    FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE \(originFilter)
+                      AND s.accountHash = ?
+                      AND s.audioRefs <> '[]'
+                      AND n.plaudID GLOB '\(RecordingNote.globPattern)'
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                      AND (s.sortTime < ? OR (s.sortTime = ? AND s.noteID > ?))
+                    ORDER BY s.sortTime DESC, s.noteID ASC
+                    LIMIT ?
+                    """, arguments: [accountHash, cursor.sortTime, cursor.sortTime, cursor.noteID.uuidString, limit])
+            } else {
+                rows = try Row.fetchAll(db, sql: """
+                    SELECT s.noteID, s.accountHash, s.origin, s.writer, s.archive, s.sortTime, s.audioRefs,
+                           n.plaudID AS notePlaudID
+                    FROM syncMeetings s
+                    JOIN notes n ON n.id = s.noteID
+                    WHERE \(originFilter)
+                      AND s.accountHash = ?
+                      AND s.audioRefs <> '[]'
+                      AND n.plaudID GLOB '\(RecordingNote.globPattern)'
+                      AND n.plaudID NOT IN (SELECT plaudID FROM deletedPlaudIDs)
+                    ORDER BY s.sortTime DESC, s.noteID ASC
+                    LIMIT ?
+                    """, arguments: [accountHash, limit])
+            }
+            return rows.compactMap { row in
+                guard let rawNoteID: String = row["noteID"],
+                      let noteID = UUID(uuidString: rawNoteID),
+                      let plaudID: String = row["notePlaudID"],
+                      let recordingID = RecordingNote.recordingID(plaudID),
+                      let origin = SyncMeetingOrigin(rawValue: row["origin"]) else { return nil }
+                let audioText: String? = row["audioRefs"]
+                let audioRefs = audioText.flatMap { text in
+                    try? JSONDecoder().decode([SyncAudioRef].self, from: Data(text.utf8))
+                } ?? []
+                let archiveFlag: Int = row["archive"] ?? 0
+                return SyncMeetingAudioDownloadEntry(
+                    noteID: noteID,
+                    recordingID: recordingID,
+                    accountHash: row["accountHash"],
+                    origin: origin,
+                    writer: row["writer"],
+                    archive: archiveFlag != 0,
+                    sortTime: row["sortTime"],
+                    audioRefs: audioRefs
+                )
+            }
         }
     }
 
