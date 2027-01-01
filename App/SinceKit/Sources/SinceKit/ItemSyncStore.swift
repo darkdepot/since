@@ -2254,7 +2254,7 @@ public struct ItemSyncStore: Sendable {
                spaceID: spaceID
            ) {
             try Self.eraseEmptyOwnerPersonRow(id: record.id, in: db)
-            personNameChanges.append((record.id, .manual))
+            personNameChanges.append((record.id, .externalDelete))
             return true
         }
 
@@ -2551,7 +2551,7 @@ public struct ItemSyncStore: Sendable {
                 spaceID: spaceID
             ) {
                 try Self.eraseEmptyOwnerPersonRow(id: personID, in: db)
-                personNameChanges.append((personID, .manual))
+                personNameChanges.append((personID, .externalDelete))
             }
         }
     }

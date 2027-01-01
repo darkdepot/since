@@ -1778,7 +1778,7 @@ public actor CloudSyncService {
 
     private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
         guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
-        guard let dirtyPeople = try? await database.pendingDirtyPeople(), !dirtyPeople.isEmpty else { return }
+        guard let dirtyPeople = try? await database.pendingDirtyPeopleWithScope(), !dirtyPeople.isEmpty else { return }
         guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
 
         for entry in dirtyPeople {
@@ -1790,11 +1790,12 @@ public actor CloudSyncService {
                 continue
             }
             let localWriter = try? loadOrCreateWriterID()
+            let allowReceivedForEntry = receivedMeetingEditsEnabled && !entry.ownOnly
             for recordingID in recordings {
                 guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
                 let noteID = RecordingNote.id(recordingID)
                 guard let sync = try? database.syncMeeting(noteID),
-                      (sync.origin == .own || (receivedMeetingEditsEnabled && sync.origin == .received && sync.revision > 0)),
+                      (sync.origin == .own || (allowReceivedForEntry && sync.origin == .received && sync.revision > 0)),
                       !sync.accountHash.isEmpty,
                       sync.stage != .needsUpdate,
                       !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
@@ -1819,7 +1820,7 @@ public actor CloudSyncService {
                     noteID,
                     dirtyAt: entry.dirtyAt,
                     now: now(),
-                    includeReceived: receivedMeetingEditsEnabled
+                    includeReceived: allowReceivedForEntry
                 )
             }
             try? await database.removeDirtyPerson(entry.personID)

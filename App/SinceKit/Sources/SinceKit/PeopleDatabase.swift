@@ -286,10 +286,11 @@ extension AppDatabase {
                 }
             }
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            let savedPerson = try Self.person(id, in: db)!
             if nameChanged || created {
-                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual)], in: db)
+                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: savedPerson.name))], in: db)
             }
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
             if created { try Self.linkCompanies(in: db, at: date) }
             return ((try Self.person(id, in: db)!, created), dirty)
         }
@@ -305,9 +306,10 @@ extension AppDatabase {
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             if nameChanged {
-                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual)], in: db)
+                let updatedName = try Self.person(id, in: db)!.name
+                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: updatedName))], in: db)
             }
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
             try Self.linkCompanies(in: db, at: date)
             return (try Self.person(id, in: db)!, dirty)
         }
@@ -324,7 +326,7 @@ extension AppDatabase {
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
-            let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
+            let dirty = try Self.erasePerson(id, at: syncClock(), isManual: true, in: db)
             try Self.linkCompanies(in: db)
             return dirty
         }
@@ -399,7 +401,7 @@ extension AppDatabase {
                 arguments: [id.uuidString]
             ) ?? false
             guard isEmptyOwnerPerson(person, hasExplicitSpace: hasExplicitSpace) else { continue }
-            if try erasePerson(id, at: date, in: db) { syncDirty = true }
+            if try erasePerson(id, at: date, isManual: false, in: db) { syncDirty = true }
         }
         var calendarNameChanges: [(personID: String, source: PersonNameChangeSource)] = []
         for event in events where enabledIDs.contains(event.calendarID) && event.isMeeting {
@@ -432,7 +434,7 @@ extension AppDatabase {
             try db.execute(sql: "UPDATE people SET name = ? WHERE id = ? AND name = ''", arguments: [participant.name, id])
             if db.changesCount > 0 {
                 nameChanges.append((id, .external(newName: participant.name)))
-                return try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, in: db)
+                return try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, includeReceived: false, in: db)
             }
         }
         return false
@@ -451,9 +453,9 @@ extension AppDatabase {
         Set(try String.fetchAll(db, sql: "SELECT email FROM ownerEmails"))
     }
     @discardableResult
-    private static func erasePerson(_ id: UUID, at date: Date = Date(), in db: Database) throws -> Bool {
-        try reconcilePreservedPeopleNames([(id.uuidString, .manual)], in: db)
-        let syncDirty = try markOwnSyncMeetingsDirty(forPerson: id, at: date, in: db)
+    private static func erasePerson(_ id: UUID, at date: Date = Date(), isManual: Bool, in db: Database) throws -> Bool {
+        try reconcilePreservedPeopleNames([(id.uuidString, isManual ? .manualDelete : .externalDelete)], in: db)
+        let syncDirty = try markOwnSyncMeetingsDirty(forPerson: id, at: date, includeReceived: isManual, in: db)
         try setMarker(forgetPrefix + id.uuidString, in: db)
         try db.execute(sql: "DELETE FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString])
         try db.execute(sql: "DELETE FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
