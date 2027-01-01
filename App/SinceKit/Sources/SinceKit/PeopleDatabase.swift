@@ -287,7 +287,11 @@ extension AppDatabase {
             }
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            if created { try Self.linkCompanies(in: db, at: date) }
+            if created {
+                try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .emails([email]))
+            } else if changes.company != nil {
+                try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            }
             return ((try Self.person(id, in: db)!, created), dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -302,7 +306,7 @@ extension AppDatabase {
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            try Self.linkCompanies(in: db, at: date)
+            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
             return (try Self.person(id, in: db)!, dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -315,11 +319,12 @@ extension AppDatabase {
     /// Only a person without meetings can be deleted (`has_meetings` otherwise).
     public func deletePerson(_ id: UUID) throws {
         let syncDirty = try writer.write { db -> Bool in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
             let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, syncTracking: trackSync, createMissingAutoCompanies: .none)
             return dirty
         }
         if syncDirty { notifySyncDirty() }
@@ -333,15 +338,15 @@ extension AppDatabase {
     /// the read window, or an event without guests, keeps its links.
     @discardableResult
     static func storeMeetingPeople(_ meetingID: UUID, _ participants: [CalendarParticipant], at date: Date = Date(),
-                                   owner known: Set<String>? = nil, in db: Database) throws -> Bool {
+                                   owner known: Set<String>? = nil, syncTracking: Bool? = nil, in db: Database) throws -> Bool {
         let owner = try known ?? ownerEmails(in: db)
         var syncDirty = false
-        var insertedAny = false
+        var insertedEmails: Set<String> = []
         var desired: [String: (declined: Bool, organizer: Bool)] = [:]
         for participant in participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
             let ensured = try ensurePerson(participant, at: date, in: db)
             if ensured.syncDirty { syncDirty = true }
-            if ensured.inserted { insertedAny = true }
+            if ensured.inserted { insertedEmails.insert(participant.email) }
             let key = personID(for: participant.email).uuidString
             let old = desired[key]
             desired[key] = (participant.declined && (old?.declined ?? true), participant.organizer || (old?.organizer ?? false))
@@ -350,8 +355,14 @@ extension AppDatabase {
         // copy EventKit returned without guests) is no list: keep the links.
         guard !desired.isEmpty else { return syncDirty }
         // People this store created get their company automatically.
-        if insertedAny {
-            try linkCompanies(in: db, at: date)
+        if !insertedEmails.isEmpty {
+            let trackSync = try syncTracking ?? hasSyncItemsTriggers(in: db)
+            try linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: trackSync ? .emails(insertedEmails) : .allUnlinked
+            )
         }
         var current: [String: (declined: Bool, organizer: Bool)] = [:]
         let currentStmt = try db.cachedStatement(sql: "SELECT personID, declined, organizer FROM meetingPeople WHERE meetingID = ?")
@@ -379,7 +390,7 @@ extension AppDatabase {
     /// Reconcile: remember the owner's addresses, drop owner rows that carry
     /// nothing, then create people from every event of the window (future too).
     @discardableResult
-    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), in db: Database) throws -> Bool {
+    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), syncTracking: Bool = false, in db: Database) throws -> Bool {
         var syncDirty = false
         var owner = try ownerEmails(in: db)
         let incomingOwners = Set(events.flatMap(\.ownerEmails)).filter(PersonEmail.isValid)
@@ -390,6 +401,7 @@ extension AppDatabase {
                 owner.insert(email)
             }
         }
+        var erasedAny = false
         for email in owner {
             let id = personID(for: email)
             // An automatic company is no content (the owner's second address may first
@@ -402,19 +414,30 @@ extension AppDatabase {
             ) ?? false
             guard isEmptyOwnerPerson(person, hasExplicitSpace: hasExplicitSpace) else { continue }
             if try erasePerson(id, at: date, in: db) { syncDirty = true }
+            erasedAny = true
         }
         var seenEmails: [String: Bool] = [:]
+        var insertedEmails: Set<String> = []
         for event in events where enabledIDs.contains(event.calendarID) && event.isMeeting {
             for participant in event.participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
                 // Skip duplicate checks within the same reconcile pass once we've already seen this email with a name (or without one if this copy also has none).
                 if let hadName = seenEmails[participant.email], hadName || participant.name.isEmpty {
                     continue
                 }
-                if try ensurePerson(participant, at: date, in: db).syncDirty { syncDirty = true }
+                let ensured = try ensurePerson(participant, at: date, in: db)
+                if ensured.syncDirty { syncDirty = true }
+                if ensured.inserted { insertedEmails.insert(participant.email) }
                 seenEmails[participant.email] = (seenEmails[participant.email] ?? false) || !participant.name.isEmpty
             }
         }
-        try linkCompanies(in: db, at: date)
+        if !syncTracking || erasedAny || !insertedEmails.isEmpty {
+            try linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: syncTracking,
+                createMissingAutoCompanies: syncTracking ? (insertedEmails.isEmpty ? .none : .emails(insertedEmails)) : .allUnlinked
+            )
+        }
         return syncDirty
     }
     /// INSERT OR IGNORE; a real calendar name fills only an empty name.

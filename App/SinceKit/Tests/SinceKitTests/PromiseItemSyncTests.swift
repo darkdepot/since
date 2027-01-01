@@ -2293,4 +2293,64 @@ final class PromiseItemSyncTests: XCTestCase {
             XCTAssertEqual(try server.converge([storeA, storeB]), 0)
         }
     }
+
+    func testUnconfirmedStatusUploadDoesNotEraseLaterLocalDefaultChoice() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeA.activateAccount()
+        try storeB.activateAccount()
+        let server = MemoryItemServer()
+
+        let statusX = try dbA.addPromiseStatus(stage: .backlog, name: "Status X", at: t0)
+        let statusY = try dbA.addPromiseStatus(stage: .started, name: "Status Y", at: t0)
+        try server.converge([storeA, storeB])
+
+        // Mac A edits Status X's name at t1 and uploads with lost response (pendingUpload has isDefault=false).
+        _ = try dbA.updatePromiseStatus(statusX.id, name: "Status X Renamed", at: t1)
+        try server.push(from: storeA, loseResponse: true)
+
+        // Before confirmation, Mac A sets Status X as the default at t3 (LATER than Mac B's t2!).
+        try dbA.setDefaultPromiseStatus(statusX.id, at: t3)
+
+        // Mac B sets Status Y as the default at earlier t2 and pushes Y to server.
+        try dbB.setDefaultPromiseStatus(statusY.id, at: t2)
+        try server.push(from: storeB)
+
+        // Mac A pulls Status Y while Status X still has an unconfirmed pendingUpload:
+        // Mac A's later local choice (X @ t3) must NOT be erased by Y @ t2!
+        let recY = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusY.id)])
+        _ = try storeA.applyRemote(recY)
+        let defaultAAfterPull = try dbA.promiseStatuses().filter { !$0.isDeleted && $0.isDefault }
+        XCTAssertEqual(defaultAAfterPull.map(\.id), [statusX.id], "later local default choice must survive while upload is unconfirmed")
+
+        try server.converge([storeA, storeB])
+        let finalDefaultA = try dbA.promiseStatuses().filter { !$0.isDeleted && $0.isDefault }
+        let finalDefaultB = try dbB.promiseStatuses().filter { !$0.isDeleted && $0.isDefault }
+        XCTAssertEqual(finalDefaultA.map(\.id), [statusX.id])
+        XCTAssertEqual(finalDefaultB.map(\.id), [statusX.id])
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    func testEditedFactoryPromiseStatusDoesNotReuploadAfterConfirm() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let db = try makeDB(clock: t0)
+        let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        try store.activateAccount()
+
+        // Edit one field of a factory promise status; untouched factory fields must not trigger a second upload.
+        _ = try db.updatePromiseStatus(PromiseStatus.todo.id, name: "Next Up", at: t1)
+        let firstUpload = try XCTUnwrap(try store.prepareUpload(kind: ItemSyncKind.promiseStatus, id: PromiseStatus.todo.id))
+        try store.confirmUpload(firstUpload)
+
+        XCTAssertTrue(try store.preparePendingUploads().isEmpty, "factory promise status must not re-upload after confirmUpload")
+        XCTAssertNil(try store.prepareUpload(kind: ItemSyncKind.promiseStatus, id: PromiseStatus.todo.id))
+    }
 }

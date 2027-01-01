@@ -182,35 +182,46 @@ extension AppDatabase {
     ///   tracking stays active (disabling sync never drops triggers) and any incomplete or extra
     ///   `syncItems_*` trigger set is recreated cleanly in a single transaction.
     func configureItemSyncTracking(enabled: Bool) throws {
+        // Read sqlite_master triggers and PRAGMA schema_version inside one transaction on the
+        // writer connection so an inactive handle can never cache "tracking off" paired with a
+        // newer schema_version, and without spawning reader connections on DatabasePool.
         let (active, schemaVersion): (Bool, Int64?) = try writer.writeWithoutTransaction { db in
-            // Read PRAGMA schema_version BEFORE inspecting sqlite_master so an interleaved
-            // trigger creation by another process leaves an older version cached and forces a
-            // recheck on the next write.
-            let versionBefore = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
-            let current = try String.fetchAll(
-                db,
-                sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
-            )
-            let shouldTrack = enabled || !current.isEmpty
-            guard shouldTrack else {
-                return (false, versionBefore)
+            var initialActive = false
+            var initialVersion: Int64?
+            var needsRecreate = false
+            try db.inTransaction(.deferred) {
+                let current = try String.fetchAll(
+                    db,
+                    sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
+                )
+                initialVersion = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
+                let shouldTrack = enabled || !current.isEmpty
+                initialActive = shouldTrack
+                needsRecreate = shouldTrack && Set(current) != Self.syncItemsTriggerNames
+                return .commit
             }
-            if Set(current) != Self.syncItemsTriggerNames {
-                try db.inTransaction {
-                    let latest = try String.fetchAll(
-                        db,
-                        sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
-                    )
-                    guard Set(latest) != Self.syncItemsTriggerNames else { return .commit }
+            guard initialActive else {
+                return (false, initialVersion)
+            }
+            guard needsRecreate else {
+                return (true, initialVersion)
+            }
+            var versionAfter: Int64?
+            try db.inTransaction {
+                let latest = try String.fetchAll(
+                    db,
+                    sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
+                )
+                if Set(latest) != Self.syncItemsTriggerNames {
                     for name in latest {
                         let escaped = name.replacingOccurrences(of: "\"", with: "\"\"")
                         try db.execute(sql: "DROP TRIGGER IF EXISTS \"\(escaped)\"")
                     }
                     try Self.createSyncItemsTriggers(in: db)
-                    return .commit
                 }
+                versionAfter = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
+                return .commit
             }
-            let versionAfter = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
             return (true, versionAfter)
         }
         setItemSyncTrackingFlag(active, schemaVersion: schemaVersion)
@@ -1040,6 +1051,19 @@ public struct ItemSyncStore: Sendable {
                 try enforceSingleDefaultPromiseStatus(in: db)
             }
 
+            // Reconcile company domain ownership, non-manual person links, and empty auto companies
+            // deterministically from live + synced company data after `syncItems` reflects `nextState` (AC1, AC6, AC12).
+            if server.kind == ItemSyncKind.company
+                || server.kind == ItemSyncKind.person
+                || server.kind == ItemSyncKind.ownerEmails {
+                try Self.reconcileCompaniesAndPeople(
+                    in: db,
+                    accountHash: accountHash,
+                    createMissingAutoCompanies: .none,
+                    at: database.syncClock()
+                )
+            }
+
             return ItemApplyResult(
                 applied: true,
                 needsUpload: needsUpload,
@@ -1285,7 +1309,20 @@ public struct ItemSyncStore: Sendable {
         set("role", .string(role), fallback: emptyOrOwnerFallback(.string(role)))
         set("about", .string(about), fallback: emptyOrOwnerFallback(.string(about)))
         set("labelID", labelID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: emptyOrOwnerFallback(labelID.map(ItemSyncValue.string) ?? .null))
-        set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: companyManual ? ownerFallback : autoFallback)
+        let syncedCompanyID = baseline?.pendingUpload?.snapshot.content.fields["companyID"]
+            ?? accepted?.content.fields["companyID"]
+        if !companyManual, fieldStamps["companyID"] == nil {
+            if let syncedCompanyID {
+                content.fields["companyID"] = syncedCompanyID
+            } else if accepted != nil {
+                // Keep omitted `companyID` for an accepted non-manual person so derived
+                // domain-based linking never triggers echo uploads (AC2, AC12).
+            } else {
+                set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: autoFallback)
+            }
+        } else {
+            set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: companyManual ? ownerFallback : autoFallback)
+        }
         set("companyManual", .bool(companyManual), fallback: companyManual ? ownerFallback : autoFallback)
         set("photo", photoData.map(ItemSyncValue.blob) ?? .null, fallback: {
             if photoData == nil {
@@ -1323,11 +1360,16 @@ public struct ItemSyncStore: Sendable {
         let createdAt: String = row["createdAt"]
         let updatedAt: String = row["updatedAt"]
 
-        let domains = try String.fetchAll(
-            db,
-            sql: "SELECT domain FROM companyDomains WHERE companyID = ? ORDER BY rowid",
-            arguments: [id]
-        )
+        let domains: [String]
+        if let claimed = try Self.loadClaimedCompanyDomains(for: id, in: db) {
+            domains = claimed
+        } else {
+            domains = try String.fetchAll(
+                db,
+                sql: "SELECT domain FROM companyDomains WHERE companyID = ? ORDER BY rowid",
+                arguments: [id]
+            )
+        }
         let logoRow = try Row.fetchOne(
             db,
             sql: "SELECT image, updatedAt FROM companyLogos WHERE companyID = ?",
@@ -1648,6 +1690,12 @@ public struct ItemSyncStore: Sendable {
                 acceptedRow: acceptedByID,
                 fieldStamps: fieldStamps,
                 writer: writer,
+                isOmittedDefault: { value in
+                    if case .string(let s) = value {
+                        return (try? NormalizedNoteLink.normalize(url, title: title).urlKey) == s
+                    }
+                    return false
+                },
                 fallback: { urlField?.stamp ?? fallback() }
             ) {
                 fields["urlKey"] = urlKeyField
@@ -2010,6 +2058,12 @@ public struct ItemSyncStore: Sendable {
                 acceptedRow: acceptedByID,
                 fieldStamps: fieldStamps,
                 writer: writer,
+                isOmittedDefault: { value in
+                    if case .string(let s) = value {
+                        return (try? NormalizedNoteLink.normalize(url, title: linkTitle).urlKey) == s
+                    }
+                    return false
+                },
                 fallback: { linkURLField?.stamp ?? linkFallback() }
             ) {
                 fields["urlKey"] = linkURLKeyField
@@ -2376,46 +2430,10 @@ public struct ItemSyncStore: Sendable {
         let role = Self.stringValue(fields["role"]) ?? ""
         let about = Self.stringValue(fields["about"]) ?? ""
         let labelID = Self.uuidStringValue(fields["labelID"])
-        var companyID = Self.uuidStringValue(fields["companyID"])
+        let companyID = Self.uuidStringValue(fields["companyID"])
         let companyManual = Self.boolValue(fields["companyManual"]) ?? false
         let photoData = Self.blobValue(fields["photo"])
         let spaceID = Self.uuidStringValue(fields["spaceID"])
-
-        // For an automatically linked person whose auto company lost its domain in a cross-Mac
-        // conflict, re-point to the canonical company that owns the work domain.
-        // Never move a person off a named/manual company (`auto = 0`) whose domain was explicitly removed,
-        // and never re-point away from a company that has simply not arrived yet (AC6).
-        if !companyManual, let domain = CompanyDomain.work(email: email),
-           let canonicalCompany = try String.fetchOne(
-               db,
-               sql: "SELECT companyID FROM companyDomains WHERE domain = ?",
-               arguments: [domain]
-           ),
-           canonicalCompany != companyID {
-            let shouldRepoint: Bool
-            if let companyID {
-                if let companyRow = try Row.fetchOne(
-                    db,
-                    sql: "SELECT auto FROM companies WHERE id = ?",
-                    arguments: [companyID]
-                ) {
-                    let isAuto = (companyRow["auto"] as Int) != 0
-                    let hasDomains = try Bool.fetchOne(
-                        db,
-                        sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE companyID = ?)",
-                        arguments: [companyID]
-                    ) ?? false
-                    shouldRepoint = isAuto && !hasDomains
-                } else {
-                    shouldRepoint = try Self.isKnownDisplacedAutoCompany(id: companyID, in: db)
-                }
-            } else {
-                shouldRepoint = true
-            }
-            if shouldRepoint {
-                companyID = canonicalCompany
-            }
-        }
 
         // Never materialize an empty person card for any of the owner's addresses (U12, AC3).
         let owners = try AppDatabase.ownerEmails(in: db)
@@ -2431,12 +2449,6 @@ public struct ItemSyncStore: Sendable {
             try Self.eraseEmptyOwnerPersonRow(id: record.id, in: db)
             return true
         }
-
-        let previousCompanyID = try String.fetchOne(
-            db,
-            sql: "SELECT companyID FROM people WHERE id = ?",
-            arguments: [record.id]
-        )
 
         let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
@@ -2458,30 +2470,6 @@ public struct ItemSyncStore: Sendable {
             """, arguments: [
                 record.id, email, name, role, companyID, companyManual ? 1 : 0, labelID, about, createdAt, updatedAt
             ])
-
-        // If this person references a company (e.g. manually pinned auto company) that was
-        // previously cleaned up as an unreferenced losing auto company before this person arrived,
-        // re-materialize it from its accepted snapshot so both delivery orders converge identically.
-        if let cid = companyID {
-            let companyExists = try Bool.fetchOne(
-                db,
-                sql: "SELECT EXISTS(SELECT 1 FROM companies WHERE id = ?)",
-                arguments: [cid]
-            ) ?? false
-            if !companyExists,
-               let rawAccepted = try String.fetchOne(
-                   db,
-                   sql: "SELECT acceptedSnapshot FROM syncItems WHERE kind = ? AND id = ?",
-                   arguments: [ItemSyncKind.company, cid]
-               ),
-               let acceptedCompany = try? JSONDecoder().decode(ItemRecord.self, from: Data(rawAccepted.utf8)),
-               !acceptedCompany.isDeleted {
-                try applyCompanyRecord(acceptedCompany, in: db)
-            }
-        }
-        if let prevID = previousCompanyID, prevID != companyID {
-            try Self.cleanupOrphanedAutoCompany(id: prevID, skipClearSyncState: false, in: db)
-        }
 
         if let photoData {
             let photoUpdatedAt = Self.fieldTimestamp(fields["photo"]) ?? updatedAt
@@ -2533,7 +2521,44 @@ public struct ItemSyncStore: Sendable {
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [record.id])
         }
 
-        // Owned child collection `companyDomains`: sorted deterministically by (position, domain).
+        // Store the company's full claimed domain list; `reconcileCompaniesAndPeople` immediately
+        // assigns each domain to its deterministic owner and cleans up `syncState` for winners.
+        let claimedDomains = Self.normalizedCompanyDomains(from: record)
+        try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [record.id])
+        try Self.saveClaimedCompanyDomains(claimedDomains.isEmpty ? nil : claimedDomains, for: record.id, in: db)
+    }
+
+    // MARK: - Unified Company & Person Sync Reconciliation (AC1, AC6, AC12)
+
+    private static let companyDomainsStatePrefix = "sync_company_domains:"
+
+    private static func companyDomainsStateKey(_ companyID: String) -> String {
+        companyDomainsStatePrefix + companyID
+    }
+
+    static func loadClaimedCompanyDomains(for companyID: String, in db: Database) throws -> [String]? {
+        guard let data = try Data.fetchOne(
+            db.cachedStatement(sql: "SELECT value FROM syncState WHERE key = ?"),
+            arguments: [companyDomainsStateKey(companyID)]
+        ) else {
+            return nil
+        }
+        return try? JSONDecoder().decode([String].self, from: data)
+    }
+
+    static func saveClaimedCompanyDomains(_ domains: [String]?, for companyID: String, in db: Database) throws {
+        let key = companyDomainsStateKey(companyID)
+        if let domains, !domains.isEmpty {
+            let data = try JSONEncoder().encode(domains)
+            try db.cachedStatement(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)")
+                .execute(arguments: [key, data])
+        } else {
+            try db.cachedStatement(sql: "DELETE FROM syncState WHERE key = ?")
+                .execute(arguments: [key])
+        }
+    }
+
+    private static func normalizedCompanyDomains(from record: ItemRecord) -> [String] {
         let domainRows: [String: ItemChildRow] = record.content.children["domains"]?.rows ?? [:]
         var domainEntries: [CompanyDomainEntry] = []
         domainEntries.reserveCapacity(domainRows.count)
@@ -2546,135 +2571,365 @@ public struct ItemSyncStore: Sendable {
         domainEntries.sort { (lhs: CompanyDomainEntry, rhs: CompanyDomainEntry) -> Bool in
             lhs.position == rhs.position ? lhs.domain < rhs.domain : lhs.position < rhs.position
         }
-
-        try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [record.id])
-        var inserted: Set<String> = []
-        var ownedDomains: Set<String> = []
-        var displacedAutoCompanies: Set<String> = []
-        var winningOwnerForLostAuto: String?
-        for entry in domainEntries where inserted.insert(entry.domain).inserted {
-            if let existingOwner = try String.fetchOne(
-                db,
-                sql: "SELECT companyID FROM companyDomains WHERE domain = ?",
-                arguments: [entry.domain]
-            ), existingOwner != record.id {
-                let ownerIsAuto = (try Int.fetchOne(
-                    db,
-                    sql: "SELECT auto FROM companies WHERE id = ?",
-                    arguments: [existingOwner]
-                ) ?? 0) != 0
-                let shouldTake = (ownerIsAuto && !auto) || (ownerIsAuto == auto && record.id < existingOwner)
-                if shouldTake {
-                    try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [entry.domain])
-                    try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [entry.domain, record.id])
-                    ownedDomains.insert(entry.domain)
-                    if ownerIsAuto {
-                        try db.execute(
-                            sql: "UPDATE people SET companyID = ? WHERE companyID = ? AND companyManual = 0",
-                            arguments: [record.id, existingOwner]
-                        )
-                        displacedAutoCompanies.insert(existingOwner)
-                    }
-                } else if auto {
-                    winningOwnerForLostAuto = existingOwner
-                }
-            } else {
-                try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [entry.domain, record.id])
-                ownedDomains.insert(entry.domain)
-            }
+        var seen: Set<String> = []
+        var result: [String] = []
+        result.reserveCapacity(domainEntries.count)
+        for entry in domainEntries where seen.insert(entry.domain).inserted {
+            result.append(entry.domain)
         }
-        // If a formerly-auto company became a named/manual company (`auto == false`), restore any
-        // clean non-manual person whose accepted snapshot already points to `record.id` (they may
-        // have been temporarily re-pointed while `record.id` was a displaced auto company).
-        if !auto {
-            let candidateRows = try Row.fetchAll(
-                db,
-                sql: """
-                    SELECT s.id, s.acceptedSnapshot
-                    FROM syncItems s
-                    JOIN people p ON p.id = s.id
-                    WHERE s.kind = ? AND s.dirty = 0 AND s.pendingUpload IS NULL
-                      AND s.acceptedSnapshot IS NOT NULL
-                      AND instr(s.acceptedSnapshot, ?) > 0
-                      AND p.companyManual = 0 AND (p.companyID IS NULL OR p.companyID <> ?)
-                    """,
-                arguments: [ItemSyncKind.person, record.id, record.id]
-            )
-            let decoder = JSONDecoder()
-            for row in candidateRows {
-                guard let raw: String = row["acceptedSnapshot"],
-                      let acceptedPerson = try? decoder.decode(ItemRecord.self, from: Data(raw.utf8)),
-                      Self.uuidStringValue(acceptedPerson.content.fields["companyID"]) == record.id,
-                      (Self.boolValue(acceptedPerson.content.fields["companyManual"]) ?? false) == false else {
-                    continue
-                }
-                try db.execute(
-                    sql: "UPDATE people SET companyID = ? WHERE id = ? AND companyManual = 0",
-                    arguments: [record.id, row["id"] as String]
-                )
-            }
-        }
-        // Link any unlinked non-manual people whose work domain belongs to this company (AC6).
-        if !ownedDomains.isEmpty {
-            let unlinkedPeople = try Row.fetchAll(
-                db,
-                sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0"
-            )
-            for personRow in unlinkedPeople {
-                if let workDomain = CompanyDomain.work(email: personRow["email"]),
-                   ownedDomains.contains(workDomain) {
-                    try db.execute(
-                        sql: "UPDATE people SET companyID = ? WHERE id = ?",
-                        arguments: [record.id, personRow["id"] as String]
-                    )
-                }
-            }
-        }
-        // If this incoming auto company lost its domain(s) to an existing company, re-point
-        // any non-manual people referencing it to the winning owner so no one is stranded on an empty auto company.
-        if auto, let winner = winningOwnerForLostAuto {
-            let remainingDomains = try Int.fetchOne(
-                db,
-                sql: "SELECT count(*) FROM companyDomains WHERE companyID = ?",
-                arguments: [record.id]
-            ) ?? 0
-            if remainingDomains == 0 {
-                try db.execute(
-                    sql: "UPDATE people SET companyID = ? WHERE companyID = ? AND companyManual = 0",
-                    arguments: [winner, record.id]
-                )
-            }
-        }
-        // Remove orphaned domainless unnamed auto companies — including this incoming record itself
-        // if it lost its domain to a winning company (AC1), while preserving synced auto companies
-        // that still own a domain even before their employees arrive (AC6).
-        if auto && name.isEmpty && description.isEmpty && logoData == nil {
-            displacedAutoCompanies.insert(record.id)
-        }
-        for orphanID in displacedAutoCompanies {
-            try Self.cleanupOrphanedAutoCompany(
-                id: orphanID,
-                skipClearSyncState: orphanID == record.id,
-                in: db
-            )
-        }
+        return result
     }
 
-    private static func cleanupOrphanedAutoCompany(
-        id orphanID: String,
-        skipClearSyncState: Bool,
-        in db: Database
+    private static func withSyncItemsApplyGuard(in db: Database, _ body: () throws -> Void) throws {
+        let alreadyApplying = (try Bool.fetchOne(
+            db.cachedStatement(sql: "SELECT EXISTS(SELECT 1 FROM syncState WHERE key = ?)"),
+            arguments: [AppDatabase.syncItemsApplyingKey]
+        )) == true
+        if !alreadyApplying {
+            try db.cachedStatement(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)")
+                .execute(arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+        }
+        defer {
+            if !alreadyApplying {
+                try? db.cachedStatement(sql: "DELETE FROM syncState WHERE key = ?")
+                    .execute(arguments: [AppDatabase.syncItemsApplyingKey])
+            }
+        }
+        try body()
+    }
+
+    /// Single deterministic reconciliation pass for company domain ownership, non-manual person links,
+    /// and empty auto-company cleanup across all live and synced companies (AC1, AC6, AC12).
+    static func reconcileCompaniesAndPeople(
+        in db: Database,
+        accountHash explicitAccount: String?,
+        createMissingAutoCompanies: AppDatabase.AutoCompanyCreationMode,
+        at date: Date
     ) throws {
-        let hasDomains = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE companyID = ?)", arguments: [orphanID]) ?? false
-        let hasPeople = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM people WHERE companyID = ?)", arguments: [orphanID]) ?? false
-        let hasLogo = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM companyLogos WHERE companyID = ?)", arguments: [orphanID]) ?? false
-        if !hasDomains && !hasPeople && !hasLogo {
-            try db.execute(sql: "DELETE FROM companies WHERE id = ? AND auto = 1 AND name = '' AND description = ''", arguments: [orphanID])
-            if db.changesCount > 0 && !skipClearSyncState {
-                try db.execute(
-                    sql: "UPDATE syncItems SET dirty = 0, dirtyAt = '', pendingUpload = NULL, fieldStamps = '{}' WHERE kind = ? AND id = ?",
-                    arguments: [ItemSyncKind.company, orphanID]
+        let activeAccount: String
+        if let explicitAccount {
+            activeAccount = explicitAccount
+        } else if let data = try Data.fetchOne(
+            db.cachedStatement(sql: "SELECT value FROM syncState WHERE key = ?"),
+            arguments: [AppDatabase.syncItemsAccountKey]
+        ) {
+            activeAccount = String(data: data, encoding: .utf8) ?? ""
+        } else {
+            activeAccount = ""
+        }
+
+        struct LiveCompanyInfo {
+            let id: String
+            let name: String
+            let description: String
+            let auto: Bool
+            let hasLogo: Bool
+            var hasOwnContent: Bool { !name.isEmpty || !description.isEmpty || hasLogo }
+        }
+        struct ShadowCompanyInfo {
+            let id: String
+            let record: ItemRecord
+            let auto: Bool
+            let claimedDomains: [String]
+        }
+        struct PersonLinkInfo {
+            let id: String
+            let email: String
+            let companyID: String?
+            let companyManual: Bool
+        }
+
+        // 1. Load live companies, logos, active domains, and any dormant claimed domains.
+        let logoIDs = Set(try String.fetchAll(db.cachedStatement(sql: "SELECT companyID FROM companyLogos")))
+        var liveCompanies: [String: LiveCompanyInfo] = [:]
+        for row in try Row.fetchAll(db.cachedStatement(sql: "SELECT id, name, description, auto FROM companies")) {
+            let id: String = row["id"]
+            liveCompanies[id] = LiveCompanyInfo(
+                id: id,
+                name: row["name"],
+                description: row["description"],
+                auto: (row["auto"] as Int) != 0,
+                hasLogo: logoIDs.contains(id)
+            )
+        }
+
+        var activeDomainsByCompany: [String: [String]] = [:]
+        for row in try Row.fetchAll(db.cachedStatement(sql: "SELECT domain, companyID FROM companyDomains ORDER BY rowid")) {
+            let domain: String = row["domain"]
+            let companyID: String = row["companyID"]
+            activeDomainsByCompany[companyID, default: []].append(domain)
+        }
+
+        let decoder = JSONDecoder()
+        var storedClaimedByCompany: [String: [String]] = [:]
+        for row in try Row.fetchAll(
+            db.cachedStatement(sql: "SELECT key, value FROM syncState WHERE key GLOB 'sync_company_domains:*'")
+        ) {
+            let key: String = row["key"]
+            let companyID = String(key.dropFirst(companyDomainsStatePrefix.count))
+            if let data: Data = row["value"],
+               let domains = try? decoder.decode([String].self, from: data) {
+                storedClaimedByCompany[companyID] = domains
+            } else {
+                storedClaimedByCompany[companyID] = []
+            }
+        }
+
+        var claimedDomainsByCompany: [String: [String]] = [:]
+        for id in liveCompanies.keys {
+            claimedDomainsByCompany[id] = storedClaimedByCompany[id] ?? activeDomainsByCompany[id] ?? []
+        }
+
+        // 2. Load non-materialized active-account synced companies (fast empty result on the common path).
+        var shadowCompanies: [String: ShadowCompanyInfo] = [:]
+        let shadowRows = try Row.fetchAll(
+            db.cachedStatement(sql: """
+                SELECT s.id, s.accountHash, s.acceptedSnapshot, s.pendingUpload
+                FROM syncItems s
+                WHERE s.kind = ?
+                  AND (s.acceptedSnapshot IS NOT NULL OR s.pendingUpload IS NOT NULL)
+                  AND NOT EXISTS (SELECT 1 FROM companies c WHERE c.id = s.id)
+                """),
+            arguments: [ItemSyncKind.company]
+        )
+        for row in shadowRows {
+            let rowAccount: String = row["accountHash"]
+            if !activeAccount.isEmpty && !rowAccount.isEmpty && rowAccount != activeAccount {
+                continue
+            }
+            let record: ItemRecord?
+            if let pendingRaw: String = row["pendingUpload"],
+               let pending = try? decoder.decode(ItemPendingUpload.self, from: Data(pendingRaw.utf8)) {
+                record = pending.snapshot
+            } else if let acceptedRaw: String = row["acceptedSnapshot"],
+                      let accepted = try? decoder.decode(ItemRecord.self, from: Data(acceptedRaw.utf8)) {
+                record = accepted
+            } else {
+                record = nil
+            }
+            guard let record, !record.isDeleted, UUID(uuidString: record.id) != nil else { continue }
+            let auto = Self.boolValue(record.content.fields["auto"]) ?? false
+            let claimed = Self.normalizedCompanyDomains(from: record)
+            shadowCompanies[record.id] = ShadowCompanyInfo(
+                id: record.id,
+                record: record,
+                auto: auto,
+                claimedDomains: claimed
+            )
+        }
+
+        // 3. Determine the single deterministic owner for every claimed domain:
+        //    manual (auto == false) beats auto (auto == true), ties break by smaller company id.
+        struct DomainOwnerCandidate {
+            let companyID: String
+            let auto: Bool
+        }
+        func beats(_ lhs: DomainOwnerCandidate, _ rhs: DomainOwnerCandidate) -> Bool {
+            if lhs.auto != rhs.auto { return !lhs.auto && rhs.auto }
+            return lhs.companyID < rhs.companyID
+        }
+        var domainOwner: [String: DomainOwnerCandidate] = [:]
+        func considerClaim(domain: String, candidate: DomainOwnerCandidate) {
+            if let current = domainOwner[domain] {
+                if beats(candidate, current) { domainOwner[domain] = candidate }
+            } else {
+                domainOwner[domain] = candidate
+            }
+        }
+        for (id, info) in liveCompanies {
+            let candidate = DomainOwnerCandidate(companyID: id, auto: info.auto)
+            for domain in claimedDomainsByCompany[id] ?? [] {
+                considerClaim(domain: domain, candidate: candidate)
+            }
+        }
+        // Only auto shadow companies participate in domain ownership competition (a missing manual
+        // company was explicitly deleted/merged locally, and can only be restored if manually referenced).
+        for (id, shadow) in shadowCompanies where shadow.auto {
+            let candidate = DomainOwnerCandidate(companyID: id, auto: true)
+            for domain in shadow.claimedDomains {
+                considerClaim(domain: domain, candidate: candidate)
+            }
+        }
+
+        // 4. Load people; create brand-new auto companies ONLY for allowed newly-added local people
+        //    whose work domain currently has no live or synced owner (outside apply-guard so sync uploads them).
+        let people: [PersonLinkInfo] = try Row.fetchAll(
+            db.cachedStatement(sql: "SELECT id, email, companyID, companyManual FROM people")
+        ).map { row in
+            PersonLinkInfo(
+                id: row["id"],
+                email: row["email"],
+                companyID: row["companyID"],
+                companyManual: (row["companyManual"] as Int) != 0
+            )
+        }
+
+        var domainsToCreate: [String] = []
+        switch createMissingAutoCompanies {
+        case .none:
+            break
+        case .allUnlinked:
+            var seen: Set<String> = []
+            for person in people where !person.companyManual && person.companyID == nil {
+                guard let domain = CompanyDomain.work(email: person.email),
+                      domainOwner[domain] == nil,
+                      seen.insert(domain).inserted else { continue }
+                domainsToCreate.append(domain)
+            }
+        case .emails(let allowedEmails):
+            if !allowedEmails.isEmpty {
+                var seen: Set<String> = []
+                for person in people where !person.companyManual && allowedEmails.contains(person.email) {
+                    guard let domain = CompanyDomain.work(email: person.email),
+                          domainOwner[domain] == nil,
+                          seen.insert(domain).inserted else { continue }
+                    domainsToCreate.append(domain)
+                }
+            }
+        }
+
+        if !domainsToCreate.isEmpty {
+            let stamp = AppDatabase.timestamp(date)
+            let insertCompanyStmt = try db.cachedStatement(sql: "INSERT INTO companies(id, auto, createdAt, updatedAt) VALUES (?, 1, ?, ?)")
+            let insertDomainStmt = try db.cachedStatement(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)")
+            for domain in domainsToCreate {
+                let newID = UUID().uuidString
+                try insertCompanyStmt.execute(arguments: [newID, stamp, stamp])
+                try insertDomainStmt.execute(arguments: [domain, newID])
+                liveCompanies[newID] = LiveCompanyInfo(id: newID, name: "", description: "", auto: true, hasLogo: false)
+                activeDomainsByCompany[newID] = [domain]
+                claimedDomainsByCompany[newID] = [domain]
+                domainOwner[domain] = DomainOwnerCandidate(companyID: newID, auto: true)
+            }
+        }
+
+        // 5. Compute target companyID for every person (manual links untouched; non-manual strictly
+        //    follows work-domain owner) and collect all referenced companies.
+        var targetCompanyByPerson: [String: String?] = [:]
+        var referencedCompanyIDs: Set<String> = []
+        for person in people {
+            let target: String?
+            if person.companyManual {
+                target = person.companyID
+            } else if let domain = CompanyDomain.work(email: person.email) {
+                target = domainOwner[domain]?.companyID
+            } else {
+                target = nil
+            }
+            targetCompanyByPerson[person.id] = target
+            if let target {
+                referencedCompanyIDs.insert(target)
+            }
+        }
+
+        // 6. Apply all derived state changes inside the sync-apply guard so reconciliation never
+        //    marks unchanged items dirty or triggers echo uploads.
+        try withSyncItemsApplyGuard(in: db) {
+            // 6a. Materialize any needed shadow company (for a newly linked auto person or manual pin).
+            for cid in referencedCompanyIDs.sorted() where liveCompanies[cid] == nil {
+                guard let shadow = shadowCompanies[cid] else { continue }
+                let fields = shadow.record.content.fields
+                let name = Self.stringValue(fields["name"]) ?? ""
+                let description = Self.stringValue(fields["description"]) ?? ""
+                let auto = Self.boolValue(fields["auto"]) ?? false
+                let logoData = Self.blobValue(fields["logo"])
+                let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? AppDatabase.timestamp(date)
+                let updatedAt = Self.resolvedUpdatedAt(from: shadow.record.content, fallback: createdAt)
+                try db.execute(sql: """
+                    INSERT INTO companies(id, name, description, auto, createdAt, updatedAt)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(id) DO UPDATE SET
+                        name = excluded.name,
+                        description = excluded.description,
+                        auto = excluded.auto,
+                        createdAt = excluded.createdAt,
+                        updatedAt = excluded.updatedAt
+                    """, arguments: [cid, name, description, auto ? 1 : 0, createdAt, updatedAt])
+                if let logoData {
+                    let logoUpdatedAt = Self.fieldTimestamp(fields["logo"]) ?? updatedAt
+                    try db.execute(sql: """
+                        INSERT INTO companyLogos(companyID, image, updatedAt) VALUES (?, ?, ?)
+                        ON CONFLICT(companyID) DO UPDATE SET image = excluded.image, updatedAt = excluded.updatedAt
+                        """, arguments: [cid, logoData, logoUpdatedAt])
+                }
+                liveCompanies[cid] = LiveCompanyInfo(
+                    id: cid,
+                    name: name,
+                    description: description,
+                    auto: auto,
+                    hasLogo: logoData != nil
                 )
+                claimedDomainsByCompany[cid] = shadow.claimedDomains
+            }
+
+            // 6b. Remove every empty automatic company without people and without own content (AC1).
+            var orphanIDs: [String] = []
+            for (cid, info) in liveCompanies where info.auto && !info.hasOwnContent && !referencedCompanyIDs.contains(cid) {
+                orphanIDs.append(cid)
+            }
+            if !orphanIDs.isEmpty {
+                let deleteDomainsStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE companyID = ?")
+                let deleteLogosStmt = try db.cachedStatement(sql: "DELETE FROM companyLogos WHERE companyID = ?")
+                let deleteCompanyStmt = try db.cachedStatement(sql: "DELETE FROM companies WHERE id = ?")
+                let clearUnsyncedStmt = try db.cachedStatement(sql: """
+                    UPDATE syncItems SET dirty = 0, dirtyAt = '', fieldStamps = '{}'
+                    WHERE kind = ? AND id = ? AND acceptedSnapshot IS NULL AND pendingUpload IS NULL
+                    """)
+                for orphanID in orphanIDs {
+                    try deleteDomainsStmt.execute(arguments: [orphanID])
+                    try deleteLogosStmt.execute(arguments: [orphanID])
+                    try deleteCompanyStmt.execute(arguments: [orphanID])
+                    if storedClaimedByCompany[orphanID] != nil {
+                        try Self.saveClaimedCompanyDomains(nil, for: orphanID, in: db)
+                        storedClaimedByCompany.removeValue(forKey: orphanID)
+                    }
+                    try clearUnsyncedStmt.execute(arguments: [ItemSyncKind.company, orphanID])
+                    liveCompanies.removeValue(forKey: orphanID)
+                    activeDomainsByCompany.removeValue(forKey: orphanID)
+                    claimedDomainsByCompany.removeValue(forKey: orphanID)
+                }
+            }
+
+            // 6c. Synchronize `companyDomains` and dormant claimed-domain overrides for surviving companies.
+            var desiredActiveByCompany: [String: [String]] = [:]
+            var companiesNeedingDomainRewrite: [String] = []
+            for cid in liveCompanies.keys.sorted() {
+                let claimed = claimedDomainsByCompany[cid] ?? []
+                let desiredActive = claimed.filter { domainOwner[$0]?.companyID == cid }
+                desiredActiveByCompany[cid] = desiredActive
+                if (activeDomainsByCompany[cid] ?? []) != desiredActive {
+                    companiesNeedingDomainRewrite.append(cid)
+                }
+                let desiredStored: [String]? = (desiredActive != claimed) ? claimed : nil
+                if storedClaimedByCompany[cid] != desiredStored {
+                    try Self.saveClaimedCompanyDomains(desiredStored, for: cid, in: db)
+                }
+            }
+            for staleKeyID in storedClaimedByCompany.keys where liveCompanies[staleKeyID] == nil {
+                try Self.saveClaimedCompanyDomains(nil, for: staleKeyID, in: db)
+            }
+            if !companiesNeedingDomainRewrite.isEmpty {
+                let deleteCompanyDomainsStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE companyID = ?")
+                let deleteSpecificDomainStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE domain = ?")
+                let insertCompanyDomainStmt = try db.cachedStatement(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)")
+                for cid in companiesNeedingDomainRewrite {
+                    try deleteCompanyDomainsStmt.execute(arguments: [cid])
+                }
+                for cid in companiesNeedingDomainRewrite {
+                    for domain in desiredActiveByCompany[cid] ?? [] {
+                        try deleteSpecificDomainStmt.execute(arguments: [domain])
+                        try insertCompanyDomainStmt.execute(arguments: [domain, cid])
+                    }
+                }
+            }
+
+            // 6d. Update non-manual people whose linked company differs from their work-domain owner.
+            let updatePersonStmt = try db.cachedStatement(sql: "UPDATE people SET companyID = ? WHERE id = ?")
+            for person in people where !person.companyManual {
+                let target = targetCompanyByPerson[person.id] ?? nil
+                if person.companyID != target {
+                    try updatePersonStmt.execute(arguments: [target, person.id])
+                }
             }
         }
     }
@@ -2755,10 +3010,10 @@ public struct ItemSyncStore: Sendable {
         resources.reserveCapacity(resourceRows.count)
         for child in resourceRows.values {
             guard UUID(uuidString: child.id) != nil,
-                  let url = Self.nonEmptyStringValue(child.fields["url"]),
-                  let storedKey = Self.nonEmptyStringValue(child.fields["urlKey"]) else { continue }
+                  let url = Self.nonEmptyStringValue(child.fields["url"]) else { continue }
             let title = Self.stringValue(child.fields["title"]) ?? ""
-            let urlKey = (try? NormalizedNoteLink.normalize(url, title: title).urlKey) ?? storedKey
+            let storedKey = Self.nonEmptyStringValue(child.fields["urlKey"])
+            guard let urlKey = (try? NormalizedNoteLink.normalize(url, title: title).urlKey) ?? storedKey else { continue }
             let pos = Int(Self.intValue(child.fields["position"]) ?? 0)
             resources.append(SpaceResourceEntry(id: child.id, url: url, urlKey: urlKey, title: title, position: pos))
         }
@@ -2905,10 +3160,10 @@ public struct ItemSyncStore: Sendable {
         links.reserveCapacity(linkRows.count)
         for child in linkRows.values {
             guard UUID(uuidString: child.id) != nil,
-                  let url = Self.nonEmptyStringValue(child.fields["url"]),
-                  let storedKey = Self.nonEmptyStringValue(child.fields["urlKey"]) else { continue }
+                  let url = Self.nonEmptyStringValue(child.fields["url"]) else { continue }
             let linkTitle = Self.stringValue(child.fields["title"]) ?? ""
-            let urlKey = (try? NormalizedNoteLink.normalize(url, title: linkTitle).urlKey) ?? storedKey
+            let storedKey = Self.nonEmptyStringValue(child.fields["urlKey"])
+            guard let urlKey = (try? NormalizedNoteLink.normalize(url, title: linkTitle).urlKey) ?? storedKey else { continue }
             let linkCreatedAt = Self.nonEmptyStringValue(child.fields["createdAt"]) ?? createdAt
             links.append(PromiseLinkEntry(id: child.id, url: url, urlKey: urlKey, title: linkTitle, createdAt: linkCreatedAt))
         }
@@ -3210,38 +3465,37 @@ public struct ItemSyncStore: Sendable {
         for candidate in liveOpen {
             let syncState = try Self.fetchState(kind: ItemSyncKind.promiseStatus, id: candidate.id, in: db)
             if let syncState { statesByID[candidate.id] = syncState }
-            if let localStamp = syncState?.fieldStamps["isDefault"], syncState?.baseline?.pendingUpload == nil {
-                if candidate.isDefault {
-                    genuineCandidates.append(RankedDefault(
-                        id: candidate.id,
-                        field: ItemField(value: .bool(true), stamp: Self.bindWriter(localStamp, writer: writer))
-                    ))
+            let pendingField = syncState?.baseline?.pendingUpload?.snapshot.content.fields["isDefault"]
+            let effectiveField: ItemField?
+            if let localStamp = syncState?.fieldStamps["isDefault"] {
+                let localField = ItemField(
+                    value: .bool(candidate.isDefault),
+                    stamp: Self.bindWriter(localStamp, writer: writer)
+                )
+                if let pendingField, Self.stampStrictlyPrecedes(localField.stamp, pendingField.stamp) {
+                    effectiveField = pendingField
+                } else {
+                    effectiveField = localField
                 }
-            } else if let pendingField = syncState?.baseline?.pendingUpload?.snapshot.content.fields["isDefault"] {
-                if pendingField.value == .bool(true) {
-                    genuineCandidates.append(RankedDefault(
-                        id: candidate.id,
-                        field: pendingField
-                    ))
-                }
+            } else if let pendingField {
+                effectiveField = pendingField
             } else if let accepted = syncState?.baseline?.accepted {
-                if let acceptedField = accepted.content.fields["isDefault"], acceptedField.value == .bool(true) {
-                    genuineCandidates.append(RankedDefault(
-                        id: candidate.id,
-                        field: acceptedField
-                    ))
-                }
+                effectiveField = accepted.content.fields["isDefault"]
             } else if candidate.isDefault {
                 let isFactoryDefault = Self.factoryPromiseStatusesByID[candidate.id]?.isDefault == true
-                let stamp: ItemFieldStamp = .preSync(
-                    source: isFactoryDefault ? .automaticOrFactory : .owner,
-                    updatedAt: nil,
-                    writer: ""
+                effectiveField = ItemField(
+                    value: .bool(true),
+                    stamp: .preSync(
+                        source: isFactoryDefault ? .automaticOrFactory : .owner,
+                        updatedAt: nil,
+                        writer: ""
+                    )
                 )
-                genuineCandidates.append(RankedDefault(
-                    id: candidate.id,
-                    field: ItemField(value: .bool(true), stamp: stamp)
-                ))
+            } else {
+                effectiveField = nil
+            }
+            if let effectiveField, effectiveField.value == .bool(true) {
+                genuineCandidates.append(RankedDefault(id: candidate.id, field: effectiveField))
             }
         }
 
@@ -3264,7 +3518,6 @@ public struct ItemSyncStore: Sendable {
             } else if candidate.id != winnerID && candidate.isDefault {
                 try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 0 WHERE id = ?", arguments: [candidate.id])
                 if var demotedState = statesByID[candidate.id],
-                   demotedState.baseline?.pendingUpload == nil,
                    demotedState.fieldStamps["isDefault"] != nil {
                     demotedState.fieldStamps.removeValue(forKey: "isDefault")
                     try Self.saveState(demotedState, in: db)
@@ -3273,16 +3526,25 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
-    private static func isKnownDisplacedAutoCompany(id: String, in db: Database) throws -> Bool {
-        guard let raw = try String.fetchOne(
-            db,
-            sql: "SELECT acceptedSnapshot FROM syncItems WHERE kind = ? AND id = ?",
-            arguments: [ItemSyncKind.company, id]
-        ),
-        let record = try? JSONDecoder().decode(ItemRecord.self, from: Data(raw.utf8)) else {
+    private static func stampStrictlyPrecedes(_ lhs: ItemFieldStamp, _ rhs: ItemFieldStamp) -> Bool {
+        switch (lhs, rhs) {
+        case (.preSync, .edited):
+            return true
+        case (.edited, .preSync):
             return false
+        case (.edited(let lTime, let lWriter), .edited(let rTime, let rWriter)):
+            if lTime != rTime { return lTime < rTime }
+            return lWriter.utf8.lexicographicallyPrecedes(rWriter.utf8)
+        case (.preSync(let lSource, let lTime, let lWriter), .preSync(let rSource, let rTime, let rWriter)):
+            if lSource != rSource { return lSource < rSource }
+            switch (lTime, rTime) {
+            case (.none, .some): return true
+            case (.some, .none): return false
+            case (.some(let lt), .some(let rt)) where lt != rt: return lt < rt
+            default: break
+            }
+            return lWriter.utf8.lexicographicallyPrecedes(rWriter.utf8)
         }
-        return Self.boolValue(record.content.fields["auto"]) == true
     }
 
     private static func canStorePromiseCommentLocally(_ row: ItemChildRow) -> Bool {

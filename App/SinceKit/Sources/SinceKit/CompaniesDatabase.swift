@@ -383,7 +383,7 @@ extension AppDatabase {
             if trackSync {
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
             return try Self.company(id, in: db)!
         }
     }
@@ -400,27 +400,36 @@ extension AppDatabase {
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
             }
-            for domain in add where !old.domains.contains(domain) { try Self.ensureFree(domain, for: id, in: db) }
+            let storedClaimedDomains = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: id.uuidString, in: db) : nil
+            let existingClaimed = storedClaimedDomains ?? old.domains
+            for domain in add where !existingClaimed.contains(domain) { try Self.ensureFree(domain, for: id, in: db) }
             let domains = old.domains.filter { !remove.contains($0) } + add.filter { !old.domains.contains($0) && !remove.contains($0) }
+            let nextClaimed = existingClaimed.filter { !remove.contains($0) } + add.filter { !existingClaimed.contains($0) && !remove.contains($0) }
             guard !(name ?? old.name).isEmpty || !domains.isEmpty else {
                 throw CompanyError.invalid("A company without domains needs a name.")
             }
-            guard domains.count <= CompanyFieldLimit.domains else { throw CompanyError.invalid("A company has at most \(CompanyFieldLimit.domains) domains.") }
+            guard max(domains.count, nextClaimed.count) <= CompanyFieldLimit.domains else { throw CompanyError.invalid("A company has at most \(CompanyFieldLimit.domains) domains.") }
             var touched = false
             var stampedFields: [String] = []
             var removedStampPrefixes: [String] = []
-            for domain in remove where old.domains.contains(domain) {
-                try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [domain]); touched = true
+            for domain in remove where existingClaimed.contains(domain) {
+                if old.domains.contains(domain) {
+                    try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [domain])
+                }
+                touched = true
                 if trackSync {
                     removedStampPrefixes.append(ItemSyncStore.childStampPrefix("domains", rowID: domain))
                 }
             }
-            for domain in add where !old.domains.contains(domain) && !remove.contains(domain) {
+            for domain in add where !existingClaimed.contains(domain) && !remove.contains(domain) {
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id.uuidString]); touched = true
                 if trackSync {
                     stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "domain"))
                     stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
                 }
+            }
+            if trackSync && storedClaimedDomains != nil && nextClaimed != existingClaimed {
+                try ItemSyncStore.saveClaimedCompanyDomains(nextClaimed.isEmpty ? nil : nextClaimed, for: id.uuidString, in: db)
             }
             if let logo = changes.logo, try Self.writeLogo(logo, for: id, stamp: Self.timestamp(date), in: db) {
                 touched = true
@@ -440,7 +449,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
             return try Self.company(id, in: db)!
         }
     }
@@ -453,7 +462,10 @@ extension AppDatabase {
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
             let movedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ?", arguments: [from.uuidString]) : []
-            let movedDomains = trackSync ? source.domains : []
+            let targetStoredClaimed = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: into.uuidString, in: db) : nil
+            let sourceStoredClaimed = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: from.uuidString, in: db) : nil
+            let targetClaimed = targetStoredClaimed ?? target.domains
+            let movedDomains = trackSync ? (sourceStoredClaimed ?? source.domains) : []
             try db.execute(sql: "UPDATE companyDomains SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE companies SET name = ?, description = ?, auto = 0, updatedAt = ? WHERE id = ?",
@@ -465,6 +477,11 @@ extension AppDatabase {
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [from.uuidString])
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [from.uuidString])
             if trackSync {
+                try ItemSyncStore.saveClaimedCompanyDomains(nil, for: from.uuidString, in: db)
+                if targetStoredClaimed != nil || sourceStoredClaimed != nil {
+                    let combined = targetClaimed + movedDomains.filter { !targetClaimed.contains($0) }
+                    try ItemSyncStore.saveClaimedCompanyDomains(combined.isEmpty ? nil : combined, for: into.uuidString, in: db)
+                }
                 var targetStamps = ["auto"]
                 if target.name.isEmpty && !source.name.isEmpty { targetStamps.append("name") }
                 if target.description.isEmpty && !source.description.isEmpty { targetStamps.append("description") }
@@ -478,7 +495,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
             return try Self.company(into, in: db)!
         }
     }
@@ -491,6 +508,7 @@ extension AppDatabase {
             try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [id.uuidString])
+            try ItemSyncStore.saveClaimedCompanyDomains(nil, for: id.uuidString, in: db)
         }
     }
     /// Sets or removes the company's own image; true when a row changed.
@@ -567,11 +585,33 @@ extension AppDatabase {
 
     // MARK: Linking
 
+    /// Controls which unlinked non-manual people may create a new automatic company
+    /// when no existing company owns their work domain.
+    enum AutoCompanyCreationMode {
+        case none
+        case allUnlinked
+        case emails(Set<String>)
+    }
+
     /// Links every person without a company and without a manual choice to the
     /// company of their work domain, creating an unnamed company when none has it.
     /// Automatic companies left without people are removed. Called wherever a
     /// person or a domain appears; never touches a manual link or removal.
-    static func linkCompanies(in db: Database, at date: Date = Date()) throws {
+    static func linkCompanies(
+        in db: Database,
+        at date: Date = Date(),
+        syncTracking: Bool = false,
+        createMissingAutoCompanies: AutoCompanyCreationMode = .allUnlinked
+    ) throws {
+        if syncTracking {
+            try ItemSyncStore.reconcileCompaniesAndPeople(
+                in: db,
+                accountHash: nil,
+                createMissingAutoCompanies: createMissingAutoCompanies,
+                at: date
+            )
+            return
+        }
         let unlinkedStmt = try db.cachedStatement(sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
         let unlinkedRows = try Row.fetchAll(unlinkedStmt)
         if !unlinkedRows.isEmpty {
@@ -594,16 +634,11 @@ extension AppDatabase {
                 try updatePersonStmt.execute(arguments: [company, row["id"] as String])
             }
         }
-        // Keep synced auto companies that still own a domain even if their employees have not arrived yet (AC6).
-        // Query orphan IDs first so the common empty case skips DELETE statements and their sync triggers.
+        // Query orphan IDs first so the common empty case skips DELETE statements.
         let orphanStmt = try db.cachedStatement(sql: """
             SELECT c.id FROM companies c
             WHERE c.auto = 1
               AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)
-              AND (
-                  NOT EXISTS (SELECT 1 FROM companyDomains d WHERE d.companyID = c.id)
-                  OR NOT EXISTS (SELECT 1 FROM syncItems s WHERE s.kind = 'company' AND s.id = c.id AND s.acceptedSnapshot IS NOT NULL)
-              )
             """)
         let orphanIDs = try String.fetchAll(orphanStmt)
         guard !orphanIDs.isEmpty else { return }
