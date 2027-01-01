@@ -729,4 +729,359 @@ final class PromiseItemSyncTests: XCTestCase {
         XCTAssertEqual(uploadAcct2.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
         XCTAssertEqual(uploadAcct2.content.fields["dueText"]?.value, .string("end of year"))
     }
+
+    // MARK: - Review Round 1 Regression Tests
+
+    func testMigrationFromV34SucceedsWithActiveRecordingEditLock() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("promise-v35-lock-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("since.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let stamp0 = AppDatabase.timestamp(t0)
+        let recordingID = UUID()
+        let cardID = RecordingNote.id(recordingID)
+        let promiseID = UUID()
+        let lockOpID = UUID()
+
+        // Create a v34 DB with an active recording edit lock on `cardID` (simulating a crash mid-edit)
+        // and a promise event referencing that locked card.
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            try AppDatabase.migrator.migrate(queue, upTo: "v34-sync-items")
+            try queue.write { db in
+                try db.execute(sql: """
+                    INSERT INTO promises(
+                        id, title, description, status, direction, personID, personName,
+                        dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker, closedAt, createdAt, updatedAt
+                    ) VALUES (?, 'Locked card promise', '', 'todo', 'owe', NULL, 'Maya Sato',
+                              '', '', ?, '', NULL, '', NULL, ?, ?)
+                    """, arguments: [promiseID.uuidString, cardID.uuidString, stamp0, stamp0])
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'created', '', '', '', 'todo', ?, '', NULL, '', '', '', ?)
+                    """, arguments: [promiseID.uuidString, cardID.uuidString, stamp0])
+                try db.execute(
+                    sql: "INSERT INTO recordingEditLocks(cardID, operation, startUS) VALUES (?, ?, 0)",
+                    arguments: [cardID.uuidString, lockOpID.uuidString]
+                )
+            }
+        }
+
+        // Opening on v35 must succeed despite the active recording edit lock, backfill `eventID`,
+        // and leave `lock_promiseEvents_UPDATE` intact afterwards.
+        let migratedDB = try AppDatabase(url: url, syncClock: { t0 })
+        let events = try XCTUnwrap(migratedDB.promise(promiseID)?.events)
+        XCTAssertEqual(events.count, 1)
+        XCTAssertNotNil(UUID(uuidString: events[0].eventID))
+
+        try migratedDB.writer.write { db in
+            let hasLock = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'lock_promiseEvents_UPDATE')"
+            ) ?? false
+            XCTAssertTrue(hasLock, "lock_promiseEvents_UPDATE trigger must be restored after migration")
+            XCTAssertThrowsError(
+                try db.execute(sql: "UPDATE promiseEvents SET note = 'blocked' WHERE promiseID = ?", arguments: [promiseID.uuidString]),
+                "lock_promiseEvents_UPDATE must continue blocking edits while recordingEditLocks holds the card"
+            )
+        }
+    }
+
+    func testEraseCutQuotesScrubsErasedQuoteTextFromSyncItemsSnapshotsAndPendingUpload() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let secretPromiseQuote = "Confidential roadmap figure forty-two"
+        let secretMentionQuote = "Private follow-up mention ninety-nine"
+
+        let recordingID = UUID()
+        let cardID = RecordingNote.id(recordingID)
+        let pieceID = UUID()
+
+        let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        try seedMeetingCard(in: db, id: cardID, title: "Quarterly Review", at: t0)
+        let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        try store.activateAccount()
+
+        let promise = try db.createPromise(
+            PromiseDraft(
+                title: "Share summary",
+                status: .todo,
+                direction: .owe,
+                personName: "Owen Park",
+                cardID: cardID,
+                quote: secretPromiseQuote,
+                quoteAt: 10
+            ),
+            at: t0
+        ).promise
+        _ = try db.mentionPromise(promise.id, cardID: cardID, quote: secretMentionQuote, at: 20, at: t0)
+
+        let mentionEvent = try XCTUnwrap(db.promise(promise.id)?.events.first { $0.kind == .mention })
+
+        // Attach quote sources for both the promise and mention event.
+        try db.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                VALUES ('promise', ?, ?, 'mic', 10000000, 5, 0, 1)
+                """, arguments: [promise.id.uuidString, recordingID.uuidString])
+            try raw.execute(sql: """
+                INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                VALUES ('event', ?, ?, 'mic', 20000000, 4, 0, 1)
+                """, arguments: [String(mentionEvent.id), recordingID.uuidString])
+        }
+
+        // 1. Confirm rev 1 (populates `acceptedSnapshot` and `lastLiveContent` with both quotes),
+        //    then edit title and call `prepareUpload` WITHOUT confirming (populates `pendingUpload` with both quotes).
+        let rev1 = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        try store.confirmUpload(rev1)
+        _ = try db.updatePromise(promise.id, PromiseChanges(title: "Share updated summary"), at: t1)
+        let pendingBeforeCut = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        XCTAssertEqual(pendingBeforeCut.content.fields["quote"]?.value, .string(secretPromiseQuote))
+
+        // 2. Cut both quotes into `pieceID` and then permanently erase the piece.
+        try db.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO recordingCutQuotes(
+                    ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                    quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                ) VALUES ('promise', ?, ?, ?, ?, 'mic', 10000000, ?, 10, 1, '', 'Quarterly Review', 'cut', ?, NULL)
+                """, arguments: [promise.id.uuidString, promise.id.uuidString, pieceID.uuidString, recordingID.uuidString, secretPromiseQuote, t2.timeIntervalSince1970])
+            try raw.execute(sql: """
+                INSERT INTO recordingCutQuotes(
+                    ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                    quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                ) VALUES ('event', ?, ?, ?, ?, 'mic', 20000000, ?, 20, 1, '', 'Quarterly Review', 'cut', ?, NULL)
+                """, arguments: [String(mentionEvent.id), promise.id.uuidString, pieceID.uuidString, recordingID.uuidString, secretMentionQuote, t2.timeIntervalSince1970])
+            try raw.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?", arguments: [promise.id.uuidString])
+            try raw.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE promiseID = ?", arguments: [promise.id.uuidString])
+            try AppDatabase.eraseCutQuotes(recordingID.uuidString, piece: pieceID.uuidString, at: t2, in: raw)
+        }
+
+        // 3. Assert ZERO erased quote text remains in `syncItems` (`acceptedSnapshot`, `lastLiveContent`, `pendingUpload`).
+        try db.writer.read { raw in
+            let row = try XCTUnwrap(Row.fetchOne(
+                raw,
+                sql: "SELECT acceptedSnapshot, lastLiveContent, pendingUpload FROM syncItems WHERE kind = ? AND id = ?",
+                arguments: [ItemSyncKind.promise, promise.id.uuidString]
+            ))
+            let combined = [
+                row["acceptedSnapshot"] as String? ?? "",
+                row["lastLiveContent"] as String? ?? "",
+                row["pendingUpload"] as String? ?? ""
+            ].joined(separator: "\n")
+            XCTAssertFalse(combined.contains(secretPromiseQuote), "erased promise quote must be scrubbed from syncItems")
+            XCTAssertFalse(combined.contains(secretMentionQuote), "erased mention quote must be scrubbed from syncItems")
+        }
+
+        // 4. Subsequent `prepareUpload` must produce a clean record with empty quotes and deleted cut state.
+        let cleanUpload = try XCTUnwrap(store.prepareUpload(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        XCTAssertEqual(cleanUpload.content.fields["quote"]?.value, .string(""))
+        let encoded = try AppDatabase.encodeSyncJSON(cleanUpload)
+        XCTAssertFalse(encoded.contains(secretPromiseQuote))
+        XCTAssertFalse(encoded.contains(secretMentionQuote))
+    }
+
+    func testConcurrentParentCommentDeleteAndReplyPromotesReplyWithoutOrphaning() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+
+        for aUploadsFirst in [true, false] {
+            for loseFirstResponse in [false, true] {
+                let dbA = try makeDB(clock: t0)
+                let dbB = try makeDB(clock: t0)
+                let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+                let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+                let server = MemoryItemServer()
+
+                let promise = try dbA.createPromise(
+                    PromiseDraft(title: "Discuss launch plan", status: .todo, direction: .owe, personName: "Liam Brooks"),
+                    at: t0
+                ).promise
+                let parent = try dbA.addPromiseComment(promise.id, body: "Original question", at: t0)
+                try server.converge([storeA, storeB])
+
+                // Offline: Mac A deletes the parent comment; Mac B adds a reply to it.
+                try dbA.deletePromiseComment(parent.id)
+                let reply = try dbB.addPromiseComment(promise.id, body: "Important follow-up answer", replyTo: parent.id, at: t1)
+
+                let first = aUploadsFirst ? storeA : storeB
+                let second = aUploadsFirst ? storeB : storeA
+                try server.push(from: first, loseResponse: loseFirstResponse)
+                try server.pull(into: second)
+                try server.converge([storeA, storeB])
+
+                let commentsA = try dbA.promiseComments(promise.id)
+                let commentsB = try dbB.promiseComments(promise.id)
+                XCTAssertEqual(commentsA, commentsB, "aFirst=\(aUploadsFirst) lost=\(loseFirstResponse)")
+                XCTAssertEqual(commentsA.map(\.id), [reply.id])
+                XCTAssertNil(commentsA.first?.parentID, "orphaned reply must be promoted to top-level")
+
+                let threadsA = PromiseCommentThread.threads(commentsA)
+                let threadsB = PromiseCommentThread.threads(commentsB)
+                XCTAssertEqual(threadsA.map(\.comment.body), ["Important follow-up answer"])
+                XCTAssertEqual(threadsB.map(\.comment.body), ["Important follow-up answer"])
+
+                // Promoted reply can accept new replies cleanly.
+                let nested = try dbA.addPromiseComment(promise.id, body: "Thanks!", replyTo: reply.id, at: t2)
+                try server.converge([storeA, storeB])
+                XCTAssertEqual(PromiseCommentThread.threads(try dbB.promiseComments(promise.id)).first?.replies.map(\.id), [nested.id])
+                XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+            }
+        }
+    }
+
+    func testMigratedPromiseTransfersHistoricalCustomStatusSoReopenMatches() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("promise-hist-status-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("since.sqlite")
+
+        let t0 = calendarDate("2026-11-10T10:00:00Z")
+        let t1 = calendarDate("2026-11-10T11:00:00Z")
+        let t2 = calendarDate("2026-11-18T14:00:00Z")
+        let t3 = calendarDate("2026-11-18T15:00:00Z")
+        let stamp0 = AppDatabase.timestamp(t0)
+        let stamp1 = AppDatabase.timestamp(t1)
+
+        let waitingID = UUID().uuidString
+        let promiseID = UUID()
+
+        // Pre-migration v34 DB: promise was created in custom `Waiting`, then moved to `Done`.
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            try AppDatabase.migrator.migrate(queue, upTo: "v34-sync-items")
+            try queue.write { db in
+                try db.execute(
+                    sql: "INSERT INTO promiseStatuses(id, name, stage, color, description, position, isDefault) VALUES (?, 'Waiting', 'started', '#5e6ad2', '', 1, 0)",
+                    arguments: [waitingID]
+                )
+                try db.execute(sql: """
+                    INSERT INTO promises(
+                        id, title, description, status, direction, personID, personName,
+                        dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker, closedAt, createdAt, updatedAt
+                    ) VALUES (?, 'Deliver spec', '', 'done', 'owe', NULL, 'Maya Sato',
+                              '', '', NULL, '', NULL, '', ?, ?, ?)
+                    """, arguments: [promiseID.uuidString, stamp1, stamp0, stamp1])
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'created', '', '', '', ?, NULL, '', NULL, '', '', '', ?)
+                    """, arguments: [promiseID.uuidString, waitingID, stamp0])
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+                    VALUES (?, 'status', '', 'status', ?, 'done', NULL, '', NULL, '', '', '', ?)
+                    """, arguments: [promiseID.uuidString, waitingID, stamp1])
+            }
+        }
+
+        let migratedDB = try AppDatabase(url: url, syncClock: { t2 })
+        let peerDB = try makeDB(clock: t2)
+        let storeMigrated = ItemSyncStore(database: migratedDB, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storePeer = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        // Edit an unrelated field (`dueDate`) on the migrated DB and sync to peerDB.
+        _ = try migratedDB.updatePromise(promiseID, PromiseChanges(dueDate: "2026-12-01"), at: t2)
+        try server.converge([storeMigrated, storePeer])
+
+        // Historical custom status `Waiting` must arrive on peerDB, and Reopen must restore `Waiting` (not Todo).
+        let peerWaiting = try XCTUnwrap(peerDB.promiseStatuses().first { $0.id == waitingID })
+        XCTAssertEqual(peerWaiting.name, "Waiting")
+        let reopened = try peerDB.reopenPromise(promiseID, at: t3)
+        XCTAssertEqual(reopened.status.id, waitingID)
+        XCTAssertEqual(reopened.status.name, "Waiting")
+    }
+
+    func testCutQuoteStateSyncsWithoutLeakingTextAndDoesNotBlockPeerRecordingEdit() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let hiddenCutQuote = "Trimmed secret snippet never exported"
+
+        let recordingID = UUID()
+        let cardID = RecordingNote.id(recordingID)
+        let pieceID = UUID()
+
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        try seedMeetingCard(in: dbA, id: cardID, title: "Design Sync", at: t0)
+        try seedMeetingCard(in: dbB, id: cardID, title: "Design Sync", at: t0)
+
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let promise = try dbA.createPromise(
+            PromiseDraft(title: "Update icons", status: .todo, direction: .owe, personName: "Maya Sato", cardID: cardID),
+            at: t0
+        ).promise
+
+        // Simulate a cut quote on Mac A (`promises.quote == ""`, `recordingCutQuotes` holds hidden text with `state = 'cut'`).
+        let restoreUntil = t1.addingTimeInterval(30 * 86_400)
+        try dbA.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                VALUES ('promise', ?, ?, 'mic', NULL, 5, 0, 1)
+                """, arguments: [promise.id.uuidString, recordingID.uuidString])
+            try raw.execute(sql: """
+                INSERT INTO recordingCutQuotes(
+                    ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                    quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                ) VALUES ('promise', ?, ?, ?, ?, 'mic', 5000000, ?, 5, 1, 'Nora Lin', 'Design Sync', 'cut', ?, NULL)
+                """, arguments: [promise.id.uuidString, promise.id.uuidString, pieceID.uuidString, recordingID.uuidString, hiddenCutQuote, restoreUntil.timeIntervalSince1970])
+        }
+
+        try server.converge([storeA, storeB])
+
+        // 1. Wire record and Mac B must carry `.cut` state without leaking hidden cut text.
+        let wireRecord = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.promise, id: promise.id.uuidString)])
+        let wireJSON = try AppDatabase.encodeSyncJSON(wireRecord)
+        XCTAssertFalse(wireJSON.contains(hiddenCutQuote), "hidden cut quote text must never be exported")
+
+        let peerDetail = try XCTUnwrap(dbB.promise(promise.id))
+        XCTAssertEqual(peerDetail.promise.quote, "")
+        XCTAssertEqual(peerDetail.promise.quoteState.rawState, "cut")
+        XCTAssertEqual(peerDetail.promise.quoteState.sourceMeetingTitle, "Design Sync")
+        XCTAssertEqual(peerDetail.promise.quoteState.pieceID, pieceID)
+
+        try dbB.writer.read { raw in
+            let startUS = try Int64.fetchOne(
+                raw,
+                sql: "SELECT startUS FROM promiseQuoteSources WHERE ownerKind = 'promise' AND ownerID = ?",
+                arguments: [promise.id.uuidString]
+            )
+            XCTAssertNil(startUS, "cut quote source on peer must not have an active startUS")
+            let peerCutText = try String.fetchOne(
+                raw,
+                sql: "SELECT quote FROM recordingCutQuotes WHERE ownerKind = 'promise' AND ownerID = ?",
+                arguments: [promise.id.uuidString]
+            )
+            XCTAssertEqual(peerCutText, "")
+        }
+
+        // 2. Unrelated peer edit (`dueDate`) preserves Mac A's local hidden cut text for future restore.
+        _ = try dbB.updatePromise(promise.id, PromiseChanges(dueDate: "2026-12-12"), at: t1)
+        try server.converge([storeA, storeB])
+        try dbA.writer.read { raw in
+            let localCutText = try String.fetchOne(
+                raw,
+                sql: "SELECT quote FROM recordingCutQuotes WHERE ownerKind = 'promise' AND ownerID = ?",
+                arguments: [promise.id.uuidString]
+            )
+            XCTAssertEqual(localCutText, hiddenCutQuote, "origin Mac keeps local hidden cut text until restore or erasure")
+        }
+
+        // 3. Erasing the piece on Mac A propagates `.deleted` state to Mac B with zero echo uploads.
+        try dbA.writer.write { raw in
+            try AppDatabase.eraseCutQuotes(recordingID.uuidString, piece: pieceID.uuidString, at: t2, in: raw)
+        }
+        try server.converge([storeA, storeB])
+        let deletedPeer = try XCTUnwrap(dbB.promise(promise.id))
+        XCTAssertEqual(deletedPeer.promise.quoteState.rawState, "deleted")
+        XCTAssertEqual(deletedPeer.promise.quoteState.sourceMeetingTitle, "Design Sync")
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
 }

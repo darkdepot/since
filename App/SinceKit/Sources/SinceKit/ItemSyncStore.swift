@@ -504,21 +504,40 @@ public struct ItemSyncStore: Sendable {
             var keys = Set(rows.map { ItemSyncKey(kind: $0["kind"], id: $0["id"]) })
 
             // Ensure a migrated or edited promise brings its never-synced custom/edited status
-            // and referenced person along so receiving Macs resolve every reference.
+            // (both current and historical statuses referenced in `promiseEvents`) and referenced
+            // person along so receiving Macs resolve history labels and Reopen identically.
             let promiseIDs = keys.filter { $0.kind == ItemSyncKind.promise }.map(\.id)
             for promiseID in promiseIDs {
+                var referencedStatuses = Set<String>()
                 if let row = try Row.fetchOne(
                     db,
                     sql: "SELECT status, personID FROM promises WHERE id = ?",
                     arguments: [promiseID]
                 ) {
                     let statusID: String = row["status"]
-                    if try Self.needsPromiseStatusDependencyUpload(id: statusID, accountHash: accountHash, in: db) {
-                        keys.insert(ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusID))
-                    }
+                    referencedStatuses.insert(statusID)
                     if let personID: String = row["personID"],
                        try Self.needsDependencyUpload(kind: ItemSyncKind.person, id: personID, table: "people", accountHash: accountHash, in: db) {
                         keys.insert(ItemSyncKey(kind: ItemSyncKind.person, id: personID))
+                    }
+                }
+                let historyStatuses = try String.fetchAll(
+                    db,
+                    sql: """
+                        SELECT DISTINCT statusID FROM (
+                            SELECT newValue AS statusID FROM promiseEvents
+                            WHERE promiseID = ? AND kind IN ('created', 'status') AND newValue <> ''
+                            UNION
+                            SELECT oldValue AS statusID FROM promiseEvents
+                            WHERE promiseID = ? AND kind = 'status' AND oldValue <> ''
+                        )
+                        """,
+                    arguments: [promiseID, promiseID]
+                )
+                referencedStatuses.formUnion(historyStatuses)
+                for statusID in referencedStatuses {
+                    if try Self.needsPromiseStatusDependencyUpload(id: statusID, accountHash: accountHash, in: db) {
+                        keys.insert(ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusID))
                     }
                 }
             }
@@ -848,6 +867,16 @@ public struct ItemSyncStore: Sendable {
 
             var needsUpload = outcome.needsUpload
             var effectiveMerged = outcome.merged
+
+            if !effectiveMerged.isDeleted, effectiveMerged.kind == ItemSyncKind.promise {
+                if Self.promoteOrphanedCommentReplies(
+                    in: &effectiveMerged,
+                    writer: writer,
+                    nowMicros: AppDatabase.syncMicroseconds(database.syncClock())
+                ) {
+                    needsUpload = effectiveMerged.content != server.content
+                }
+            }
 
             if !effectiveMerged.isDeleted {
                 let suppressedOwnerPerson = try applyMergedRecord(effectiveMerged, in: db)
@@ -1603,7 +1632,8 @@ public struct ItemSyncStore: Sendable {
         "quote", "quoteAt", "quoteSpeaker", "url", "note", "createdAt"
     ]
     private static let promiseQuoteSourceKnownFields: Set<String> = [
-        "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord"
+        "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord",
+        "cutState", "cutPiece", "cutRecordingID", "cutOriginStartUS", "cutSourceTitle", "cutRestoreUntil", "cutDeletedAt"
     ]
     private static let promiseEventFallbackNamespace = UUID(uuidString: "E26C2C4E-51F7-4B8F-9B61-A531E18F2A91")!
 
@@ -1924,17 +1954,34 @@ public struct ItemSyncStore: Sendable {
         }
 
         // 4. Owned child collection `quoteSources` (for this promise and its events, keyed by stable ID).
+        //    Carries text-free cut/deleted state (`cutState`, `cutPiece`, `cutOriginStartUS`, `cutSourceTitle`,
+        //    `cutRestoreUntil`, `cutDeletedAt`) without ever exporting hidden cut quote text.
         let acceptedQuoteSources = accepted?.content.children["quoteSources"]?.rows ?? [:]
         var quoteSources: [String: ItemChildRow] = [:]
 
-        func appendQuoteSourceRow(_ sourceRow: Row, ownerKind: String, stableOwnerID: String) {
+        func appendQuoteSourceRow(
+            _ sourceRow: Row?,
+            cutRow: Row?,
+            ownerKind: String,
+            stableOwnerID: String
+        ) {
             let rowKey = Self.quoteSourceRowKey(ownerKind: ownerKind, stableOwnerID: stableOwnerID)
-            let recordingID: String? = sourceRow["recordingID"]
-            let channel: String = sourceRow["channel"]
-            let startUS: Int64? = sourceRow["startUS"]
-            let wordCount: Int = sourceRow["wordCount"]
-            let ambiguous: Bool = sourceRow["ambiguous"]
-            let atWord: Bool = sourceRow["atWord"]
+            let cutState: String = cutRow?["state"] ?? ""
+            let isCutOrDeleted = !cutState.isEmpty
+            let recordingID: String? = sourceRow?["recordingID"]
+            let channel: String = sourceRow?["channel"] ?? (cutRow?["channel"] ?? "")
+            // Never export an active `startUS` when the quote is currently cut or permanently erased.
+            let startUS: Int64? = isCutOrDeleted ? nil : (sourceRow?["startUS"] as Int64?)
+            let wordCount: Int = sourceRow?["wordCount"] ?? 0
+            let ambiguous: Bool = sourceRow?["ambiguous"] ?? false
+            let atWord: Bool = sourceRow?["atWord"] ?? (cutRow?["atWord"] ?? false)
+
+            let cutPiece: String = cutRow?["piece"] ?? ""
+            let cutRecordingID: String = cutRow?["recordingID"] ?? ""
+            let cutOriginStartUS: Int64? = cutRow?["originStartUS"]
+            let cutSourceTitle: String = cutRow?["sourceTitle"] ?? ""
+            let cutRestoreUntil: Double? = cutState == "cut" ? (cutRow?["restoreUntil"] as Double?) : nil
+            let cutDeletedAt: String? = cutState == "deleted" ? (cutRow?["deletedAt"] as String?) : nil
 
             let acceptedRow = acceptedQuoteSources[rowKey]
             var fields = (acceptedRow?.fields ?? [:]).filter { !Self.promiseQuoteSourceKnownFields.contains($0.key) }
@@ -1951,14 +1998,22 @@ public struct ItemSyncStore: Sendable {
                 ("startUS", startUS.map(ItemSyncValue.int) ?? .null),
                 ("wordCount", .int(Int64(wordCount))),
                 ("ambiguous", .bool(ambiguous)),
-                ("atWord", .bool(atWord))
+                ("atWord", .bool(atWord)),
+                ("cutState", .string(cutState)),
+                ("cutPiece", .string(cutPiece)),
+                ("cutRecordingID", .string(cutRecordingID)),
+                ("cutOriginStartUS", cutOriginStartUS.map(ItemSyncValue.int) ?? .null),
+                ("cutSourceTitle", .string(cutSourceTitle)),
+                ("cutRestoreUntil", cutRestoreUntil.map(ItemSyncValue.double) ?? .null),
+                ("cutDeletedAt", cutDeletedAt.map(ItemSyncValue.string) ?? .null)
             ]
             for (fieldName, value) in pairs {
-                if let resolved = resolvedOptionalChildField(
+                if let resolved = resolvedOptionalField(
                     stampKey: Self.childStampKey("quoteSources", rowID: rowKey, field: fieldName),
                     fieldName: fieldName,
                     value: value,
-                    acceptedRow: acceptedRow,
+                    acceptedFields: acceptedRow?.fields,
+                    hasAcceptedContainer: acceptedRow != nil,
                     fieldStamps: fieldStamps,
                     writer: writer,
                     fallback: fallback
@@ -1969,12 +2024,18 @@ public struct ItemSyncStore: Sendable {
             quoteSources[rowKey] = ItemChildRow(id: rowKey, fields: fields, texts: texts)
         }
 
-        if let promiseSourceRow = try Row.fetchOne(
+        let promiseSourceRow = try Row.fetchOne(
             db,
             sql: "SELECT * FROM promiseQuoteSources WHERE ownerKind = 'promise' AND ownerID = ?",
             arguments: [id]
-        ) {
-            appendQuoteSourceRow(promiseSourceRow, ownerKind: "promise", stableOwnerID: id)
+        )
+        let promiseCutRow = try Row.fetchOne(
+            db,
+            sql: "SELECT * FROM recordingCutQuotes WHERE ownerKind = 'promise' AND ownerID = ?",
+            arguments: [id]
+        )
+        if promiseSourceRow != nil || promiseCutRow != nil {
+            appendQuoteSourceRow(promiseSourceRow, cutRow: promiseCutRow, ownerKind: "promise", stableOwnerID: id)
         }
         let eventSourceRows = try Row.fetchAll(
             db,
@@ -1987,10 +2048,27 @@ public struct ItemSyncStore: Sendable {
                 """,
             arguments: [id]
         )
-        for sourceRow in eventSourceRows {
-            let localOwnerID: String = sourceRow["ownerID"]
-            guard let localID = Int64(localOwnerID), let syncID = localEventIDToSyncID[localID] else { continue }
-            appendQuoteSourceRow(sourceRow, ownerKind: "event", stableOwnerID: syncID)
+        let eventCutRows = try Row.fetchAll(
+            db,
+            sql: "SELECT * FROM recordingCutQuotes WHERE ownerKind = 'event' AND promiseID = ?",
+            arguments: [id]
+        )
+        var eventSourcesByLocalID: [Int64: Row] = [:]
+        for row in eventSourceRows {
+            if let localID = Int64(row["ownerID"] as String) { eventSourcesByLocalID[localID] = row }
+        }
+        var eventCutsByLocalID: [Int64: Row] = [:]
+        for row in eventCutRows {
+            if let localID = Int64(row["ownerID"] as String) { eventCutsByLocalID[localID] = row }
+        }
+        for localID in Set(eventSourcesByLocalID.keys).union(eventCutsByLocalID.keys).sorted() {
+            guard let syncID = localEventIDToSyncID[localID] else { continue }
+            appendQuoteSourceRow(
+                eventSourcesByLocalID[localID],
+                cutRow: eventCutsByLocalID[localID],
+                ownerKind: "event",
+                stableOwnerID: syncID
+            )
         }
         if !quoteSources.isEmpty {
             content.children["quoteSources"] = ItemChildCollection(strategy: .byID, rows: quoteSources)
@@ -2594,12 +2672,29 @@ public struct ItemSyncStore: Sendable {
             }
         }
 
-        // 4. Owned child collection `promiseQuoteSources`, mapping event sync IDs back to local event row IDs.
+        // 4. Owned child collection `promiseQuoteSources` and text-free cut/deleted state in `recordingCutQuotes`.
+        let existingLocalCuts: [String: (piece: String, state: String, quote: String, quoteAt: Int?, quoteSpeaker: String)] = {
+            var map: [String: (piece: String, state: String, quote: String, quoteAt: Int?, quoteSpeaker: String)] = [:]
+            if let rows = try? Row.fetchAll(
+                db,
+                sql: "SELECT ownerKind, ownerID, piece, state, quote, quoteAt, quoteSpeaker FROM recordingCutQuotes WHERE promiseID = ?",
+                arguments: [record.id]
+            ) {
+                for row in rows {
+                    let key = "\(row["ownerKind"] as String):\(row["ownerID"] as String)"
+                    map[key] = (row["piece"], row["state"], row["quote"], row["quoteAt"], row["quoteSpeaker"])
+                }
+            }
+            return map
+        }()
+
         try db.execute(sql: """
             DELETE FROM promiseQuoteSources
             WHERE (ownerKind = 'promise' AND ownerID = ?)
                OR (ownerKind = 'event' AND ownerID IN (SELECT CAST(id AS TEXT) FROM promiseEvents WHERE promiseID = ?))
             """, arguments: [record.id, record.id])
+        try db.execute(sql: "DELETE FROM recordingCutQuotes WHERE promiseID = ?", arguments: [record.id])
+
         let quoteSourceRows: [String: ItemChildRow] = record.content.children["quoteSources"]?.rows ?? [:]
         for key in quoteSourceRows.keys.sorted() {
             guard let child = quoteSourceRows[key],
@@ -2616,9 +2711,11 @@ public struct ItemSyncStore: Sendable {
             default:
                 continue
             }
+            let cutState = Self.stringValue(child.fields["cutState"]) ?? ""
+            let isCutOrDeleted = cutState == "cut" || cutState == "deleted"
             let recordingID = Self.uuidStringValue(child.fields["recordingID"])
             let channel = Self.stringValue(child.fields["channel"]) ?? ""
-            let startUS = Self.intValue(child.fields["startUS"])
+            let startUS = isCutOrDeleted ? nil : Self.intValue(child.fields["startUS"])
             let wordCount = Int(Self.intValue(child.fields["wordCount"]) ?? 0)
             let ambiguous = Self.boolValue(child.fields["ambiguous"]) ?? false
             let atWord = Self.boolValue(child.fields["atWord"]) ?? false
@@ -2630,6 +2727,203 @@ public struct ItemSyncStore: Sendable {
                     ownerKind, localOwnerID, recordingID, channel, startUS, wordCount,
                     ambiguous ? 1 : 0, atWord ? 1 : 0
                 ])
+
+            if isCutOrDeleted {
+                let cutPiece = Self.stringValue(child.fields["cutPiece"]) ?? ""
+                let cutRecordingID = Self.stringValue(child.fields["cutRecordingID"]) ?? (recordingID ?? "")
+                let cutOriginStartUS = Self.intValue(child.fields["cutOriginStartUS"]) ?? 0
+                let cutSourceTitle = Self.stringValue(child.fields["cutSourceTitle"]) ?? ""
+                let cutRestoreUntil = cutState == "cut" ? Self.doubleValue(child.fields["cutRestoreUntil"]) : nil
+                let cutDeletedAt = cutState == "deleted" ? Self.nonEmptyStringValue(child.fields["cutDeletedAt"]) : nil
+                // Preserve local hidden cut text ONLY if this Mac already holds the same still-cut piece;
+                // never resurrect or keep quote text once `cutState == "deleted"`.
+                let localKey = "\(ownerKind):\(localOwnerID)"
+                let preserved = cutState == "cut"
+                    ? existingLocalCuts[localKey].flatMap { $0.state == "cut" && $0.piece == cutPiece ? $0 : nil }
+                    : nil
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO recordingCutQuotes(
+                        ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                        quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [
+                        ownerKind, localOwnerID, record.id, cutPiece, cutRecordingID, channel, cutOriginStartUS,
+                        preserved?.quote ?? "", preserved?.quoteAt, atWord ? 1 : 0, preserved?.quoteSpeaker ?? "",
+                        cutSourceTitle, cutState, cutRestoreUntil, cutDeletedAt
+                    ])
+            }
+        }
+    }
+
+    /// Promotes any comment reply whose parent comment was concurrently deleted to a top-level
+    /// comment so replies are never orphaned or hidden from `PromiseCommentThread.threads` or `get_promise`.
+    private static func promoteOrphanedCommentReplies(
+        in record: inout ItemRecord,
+        writer: String,
+        nowMicros: Int64
+    ) -> Bool {
+        guard var col = record.content.children["comments"] else { return false }
+        let rootIDs = Set(col.rows.compactMap { id, row -> String? in
+            Self.uuidStringValue(row.fields["parentID"]) == nil ? id : nil
+        })
+        var changed = false
+        for (id, var row) in col.rows {
+            guard let parentID = Self.uuidStringValue(row.fields["parentID"]),
+                  !rootIDs.contains(parentID) else { continue }
+            let priorMicros: Int64
+            switch row.fields["parentID"]?.stamp {
+            case .edited(let t, _): priorMicros = t
+            case .preSync(_, let t?, _): priorMicros = t
+            default: priorMicros = 0
+            }
+            let promoteAt = max(nowMicros, priorMicros + 1)
+            row.fields["parentID"] = ItemField(value: .null, stamp: .edited(updatedAt: promoteAt, writer: writer))
+            col.rows[id] = row
+            changed = true
+        }
+        if changed {
+            record.content.children["comments"] = col
+        }
+        return changed
+    }
+
+    /// Clears any unconfirmed `pendingUpload` for `promiseID` when a quote is cut so hidden cut text
+    /// is never uploaded by a subsequent `prepareUpload`.
+    static func clearPendingUploadForCutQuote(promiseID: String, in db: Database) throws {
+        guard try db.tableExists("syncItems") else { return }
+        try db.execute(
+            sql: "UPDATE syncItems SET pendingUpload = NULL, dirty = 1 WHERE kind = ? AND id = ? AND pendingUpload IS NOT NULL",
+            arguments: [ItemSyncKind.promise, promiseID]
+        )
+    }
+
+    /// Permanently scrubs erased quote texts from `syncItems` (`acceptedSnapshot`, `lastLiveContent`,
+    /// `pendingUpload`) so no erased text survives in the live database or backup copies.
+    static func scrubErasedPromiseQuotes(
+        affectedPromises: Set<String>,
+        scrubPromiseQuoteFor: Set<String>,
+        scrubEventsByPromise: [String: Set<String>],
+        in db: Database
+    ) throws {
+        guard !affectedPromises.isEmpty else { return }
+        let decoder = JSONDecoder()
+
+        func scrubContent(_ content: inout ItemContent, promiseID: String) -> Bool {
+            var changed = false
+            let scrubPromise = scrubPromiseQuoteFor.contains(promiseID)
+            let eventTargets = scrubEventsByPromise[promiseID] ?? []
+            let scrubAllEvents = eventTargets.contains("*")
+
+            if scrubPromise {
+                for (key, replacement) in [
+                    ("quote", ItemSyncValue.string("")),
+                    ("quoteAt", ItemSyncValue.null),
+                    ("quoteSpeaker", ItemSyncValue.string(""))
+                ] {
+                    if var field = content.fields[key], field.value != replacement {
+                        field.value = replacement
+                        content.fields[key] = field
+                        changed = true
+                    }
+                }
+            }
+
+            if var eventsCol = content.children["events"] {
+                for (eventID, var row) in eventsCol.rows {
+                    let isCreated = Self.stringValue(row.fields["kind"]) == PromiseEventKind.created.rawValue
+                    let shouldScrub = (scrubPromise && isCreated) || scrubAllEvents || eventTargets.contains(eventID)
+                    guard shouldScrub else { continue }
+                    for (key, replacement) in [
+                        ("quote", ItemSyncValue.string("")),
+                        ("quoteAt", ItemSyncValue.null),
+                        ("quoteSpeaker", ItemSyncValue.string(""))
+                    ] {
+                        if var field = row.fields[key], field.value != replacement {
+                            field.value = replacement
+                            row.fields[key] = field
+                            changed = true
+                        }
+                    }
+                    eventsCol.rows[eventID] = row
+                }
+                content.children["events"] = eventsCol
+            }
+
+            if var sourcesCol = content.children["quoteSources"] {
+                let promiseKey = Self.quoteSourceRowKey(ownerKind: "promise", stableOwnerID: promiseID)
+                for (rowKey, var row) in sourcesCol.rows {
+                    let matchesPromise = scrubPromise && rowKey == promiseKey
+                    let matchesEvent: Bool
+                    if rowKey.hasPrefix("event:") {
+                        let eid = String(rowKey.dropFirst("event:".count))
+                        matchesEvent = scrubAllEvents || eventTargets.contains(eid)
+                    } else {
+                        matchesEvent = false
+                    }
+                    guard matchesPromise || matchesEvent else { continue }
+                    for (key, replacement) in [
+                        ("recordingID", ItemSyncValue.null),
+                        ("channel", ItemSyncValue.string("")),
+                        ("startUS", ItemSyncValue.null),
+                        ("wordCount", ItemSyncValue.int(0)),
+                        ("ambiguous", ItemSyncValue.bool(false)),
+                        ("cutRestoreUntil", ItemSyncValue.null)
+                    ] {
+                        if var field = row.fields[key], field.value != replacement {
+                            field.value = replacement
+                            row.fields[key] = field
+                            changed = true
+                        }
+                    }
+                    sourcesCol.rows[rowKey] = row
+                }
+                content.children["quoteSources"] = sourcesCol
+            }
+            return changed
+        }
+
+        for promiseID in affectedPromises.sorted() {
+            guard let row = try Row.fetchOne(
+                db,
+                sql: "SELECT acceptedSnapshot, lastLiveContent, pendingUpload, dirty FROM syncItems WHERE kind = ? AND id = ?",
+                arguments: [ItemSyncKind.promise, promiseID]
+            ) else { continue }
+
+            var acceptedRaw: String? = row["acceptedSnapshot"]
+            var lastLiveRaw: String? = row["lastLiveContent"]
+            var pendingRaw: String? = row["pendingUpload"]
+            var dirty: Int = row["dirty"]
+            var modified = false
+
+            if let raw = acceptedRaw,
+               var record = try? decoder.decode(ItemRecord.self, from: Data(raw.utf8)),
+               scrubContent(&record.content, promiseID: promiseID) {
+                acceptedRaw = try AppDatabase.encodeSyncJSON(record)
+                modified = true
+            }
+            if let raw = lastLiveRaw,
+               var content = try? decoder.decode(ItemContent.self, from: Data(raw.utf8)),
+               scrubContent(&content, promiseID: promiseID) {
+                lastLiveRaw = try AppDatabase.encodeSyncJSON(content)
+                modified = true
+            }
+            if let raw = pendingRaw,
+               let pending = try? decoder.decode(ItemPendingUpload.self, from: Data(raw.utf8)) {
+                var snap = pending.snapshot
+                if scrubContent(&snap.content, promiseID: promiseID) {
+                    // Drop unconfirmed pending snapshot containing erased text so next upload builds clean.
+                    pendingRaw = nil
+                    dirty = 1
+                    modified = true
+                }
+            }
+            if modified {
+                try db.execute(sql: """
+                    UPDATE syncItems
+                    SET acceptedSnapshot = ?, lastLiveContent = ?, pendingUpload = ?, dirty = ?
+                    WHERE kind = ? AND id = ?
+                    """, arguments: [acceptedRaw, lastLiveRaw, pendingRaw, dirty, ItemSyncKind.promise, promiseID])
+            }
         }
     }
 
@@ -2687,19 +2981,16 @@ public struct ItemSyncStore: Sendable {
         writer: String,
         fallback: () -> ItemFieldStamp
     ) -> ItemField? {
-        if let localStamp = fieldStamps[key] {
-            return ItemField(value: value, stamp: Self.bindWriter(localStamp, writer: writer))
-        }
-        if let acceptedField = accepted?.content.fields[key] {
-            if acceptedField.value == value {
-                return acceptedField
-            }
-        } else if accepted != nil, Self.isUntouchedDefaultWhenOmitted(key: key, value: value) {
-            // Accepted snapshot omitted this field and local still carries only the synthesized default;
-            // keep it omitted so repeated deliveries of sparse snapshots do not trigger echo uploads.
-            return nil
-        }
-        return ItemField(value: value, stamp: fallback())
+        resolvedOptionalField(
+            stampKey: key,
+            fieldName: key,
+            value: value,
+            acceptedFields: accepted?.content.fields,
+            hasAcceptedContainer: accepted != nil,
+            fieldStamps: fieldStamps,
+            writer: writer,
+            fallback: fallback
+        )
     }
 
     private static func isUntouchedDefaultWhenOmitted(key: String, value: ItemSyncValue) -> Bool {
@@ -2730,6 +3021,29 @@ public struct ItemSyncStore: Sendable {
         return ItemField(value: value, stamp: fallback())
     }
 
+    private static func resolvedOptionalField(
+        stampKey: String,
+        fieldName: String,
+        value: ItemSyncValue,
+        acceptedFields: [String: ItemField]?,
+        hasAcceptedContainer: Bool,
+        fieldStamps: [String: ItemFieldStamp],
+        writer: String,
+        fallback: () -> ItemFieldStamp
+    ) -> ItemField? {
+        if let localStamp = fieldStamps[stampKey] {
+            return ItemField(value: value, stamp: Self.bindWriter(localStamp, writer: writer))
+        }
+        if let acceptedField = acceptedFields?[fieldName] {
+            if acceptedField.value == value {
+                return acceptedField
+            }
+        } else if hasAcceptedContainer, Self.isUntouchedDefaultWhenOmitted(key: fieldName, value: value) {
+            return nil
+        }
+        return ItemField(value: value, stamp: fallback())
+    }
+
     private static func resolvedOptionalChildField(
         stampKey: String,
         fieldName: String,
@@ -2739,17 +3053,16 @@ public struct ItemSyncStore: Sendable {
         writer: String,
         fallback: () -> ItemFieldStamp
     ) -> ItemField? {
-        if let localStamp = fieldStamps[stampKey] {
-            return ItemField(value: value, stamp: Self.bindWriter(localStamp, writer: writer))
-        }
-        if let acceptedField = acceptedRow?.fields[fieldName] {
-            if acceptedField.value == value {
-                return acceptedField
-            }
-        } else if acceptedRow != nil, Self.isUntouchedDefaultWhenOmitted(key: fieldName, value: value) {
-            return nil
-        }
-        return ItemField(value: value, stamp: fallback())
+        resolvedOptionalField(
+            stampKey: stampKey,
+            fieldName: fieldName,
+            value: value,
+            acceptedFields: acceptedRow?.fields,
+            hasAcceptedContainer: acceptedRow != nil,
+            fieldStamps: fieldStamps,
+            writer: writer,
+            fallback: fallback
+        )
     }
 
     static func childStampKey(_ collection: String, rowID: String, field: String) -> String {
@@ -2839,6 +3152,11 @@ public struct ItemSyncStore: Sendable {
     private static func intValue(_ field: ItemField?) -> Int64? {
         guard let field, case .int(let i) = field.value else { return nil }
         return i
+    }
+
+    private static func doubleValue(_ field: ItemField?) -> Double? {
+        guard let field, case .double(let d) = field.value else { return nil }
+        return d
     }
 
     private struct CompanyDomainEntry {

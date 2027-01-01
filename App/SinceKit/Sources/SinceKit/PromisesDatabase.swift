@@ -325,6 +325,15 @@ extension AppDatabase {
     static func registerPromiseEventIDsMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v35-promise-event-ids") { db in
             // Forward only: gives every promise history event a random cross-Mac UUID (U5).
+            // Temporarily suspend `lock_promiseEvents_UPDATE` in this transaction so a database
+            // upgrading after a crash mid-recording-edit (non-empty `recordingEditLocks`) still opens.
+            let hadLockTrigger = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'lock_promiseEvents_UPDATE')"
+            ) ?? false
+            if hadLockTrigger {
+                try db.execute(sql: "DROP TRIGGER lock_promiseEvents_UPDATE")
+            }
             try db.execute(sql: "ALTER TABLE promiseEvents ADD COLUMN eventID TEXT NOT NULL DEFAULT ''")
             for rowID in try Int64.fetchAll(db, sql: "SELECT id FROM promiseEvents WHERE eventID = '' ORDER BY id") {
                 try db.execute(
@@ -333,6 +342,13 @@ extension AppDatabase {
                 )
             }
             try db.execute(sql: "CREATE UNIQUE INDEX promiseEvents_eventID ON promiseEvents(eventID) WHERE eventID <> ''")
+            if hadLockTrigger {
+                try db.execute(sql: """
+                    CREATE TRIGGER lock_promiseEvents_UPDATE BEFORE UPDATE ON promiseEvents
+                    WHEN EXISTS (SELECT 1 FROM recordingEditLocks WHERE cardID IN (OLD.cardID,NEW.cardID))
+                    BEGIN SELECT RAISE(ABORT, '\(editInProgress)'); END
+                    """)
+            }
         }
     }
 
@@ -990,18 +1006,16 @@ private extension String {
 }
 
 extension CardTextTable {
-    /// Promises and their history follow the card to its recording; erasing a
-    /// card keeps the promise and its quote without a meeting. Erasing all local
-    /// content never touches promises (like People).
-    static let promises = CardTextTable(name: "promises", move: { db, from, to in
+    /// Reassigns or clears `cardID` on promises and their events, recording sync stamps when tracking is active.
+    private static func reassignPromiseCard(from: UUID, to: UUID?, in db: Database) throws {
         let track = try AppDatabase.hasSyncItemsTriggers(in: db)
         let affectedPromises = track ? try String.fetchAll(db, sql: "SELECT id FROM promises WHERE cardID = ?", arguments: [from.uuidString]) : []
         let affectedEvents: [(promiseID: String, eventID: String)] = track
             ? try Row.fetchAll(db, sql: "SELECT promiseID, eventID FROM promiseEvents WHERE cardID = ? AND eventID <> ''", arguments: [from.uuidString])
                 .map { ($0["promiseID"], $0["eventID"]) }
             : []
-        try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, from.uuidString])
-        try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, from.uuidString])
+        try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
+        try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
         if track {
             let now = Date()
             for promiseID in affectedPromises {
@@ -1017,30 +1031,15 @@ extension CardTextTable {
                 )
             }
         }
+    }
+
+    /// Promises and their history follow the card to its recording; erasing a
+    /// card keeps the promise and its quote without a meeting. Erasing all local
+    /// content never touches promises (like People).
+    static let promises = CardTextTable(name: "promises", move: { db, from, to in
+        try reassignPromiseCard(from: from, to: to, in: db)
     }, erasingDocuments: { db, id in
-        let track = try AppDatabase.hasSyncItemsTriggers(in: db)
-        let affectedPromises = track ? try String.fetchAll(db, sql: "SELECT id FROM promises WHERE cardID = ?", arguments: [id.uuidString]) : []
-        let affectedEvents: [(promiseID: String, eventID: String)] = track
-            ? try Row.fetchAll(db, sql: "SELECT promiseID, eventID FROM promiseEvents WHERE cardID = ? AND eventID <> ''", arguments: [id.uuidString])
-                .map { ($0["promiseID"], $0["eventID"]) }
-            : []
-        try db.execute(sql: "UPDATE promises SET cardID = NULL WHERE cardID = ?", arguments: [id.uuidString])
-        try db.execute(sql: "UPDATE promiseEvents SET cardID = NULL WHERE cardID = ?", arguments: [id.uuidString])
-        if track {
-            let now = Date()
-            for promiseID in affectedPromises {
-                try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: ["cardID"], at: now, in: db)
-            }
-            for (promiseID, eventID) in affectedEvents {
-                try AppDatabase.recordSyncItemFieldStamps(
-                    kind: ItemSyncKind.promise,
-                    id: promiseID,
-                    fields: [ItemSyncStore.childStampKey("events", rowID: eventID, field: "cardID")],
-                    at: now,
-                    in: db
-                )
-            }
-        }
+        try reassignPromiseCard(from: id, to: nil, in: db)
         return []
     }, hasText: { db, id in
         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM promises WHERE cardID = ?)", arguments: [id.uuidString]) ?? false

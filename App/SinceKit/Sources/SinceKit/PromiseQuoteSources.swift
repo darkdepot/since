@@ -541,6 +541,7 @@ extension AppDatabase {
         }
         if trackSync {
             try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: stampDate, in: db)
+            try ItemSyncStore.clearPendingUploadForCutQuote(promiseID: promiseID, in: db)
         }
     }
 }
@@ -655,6 +656,7 @@ extension AppDatabase {
                 FROM promiseQuoteSources s
                 JOIN promises p ON p.id = s.ownerID
                 WHERE s.ownerKind = 'promise' AND s.recordingID IN (\(marks)) AND s.startUS IS NOT NULL
+                  AND p.quote <> ''
                   AND NOT EXISTS (SELECT 1 FROM recordingCutQuotes c WHERE c.ownerKind = 'promise' AND c.ownerID = s.ownerID)
                 """, arguments: StatementArguments(recordings)) {
                 guard let channel = Channel(rawValue: row["channel"] as String) else { continue }
@@ -673,6 +675,7 @@ extension AppDatabase {
                 FROM promiseQuoteSources s
                 JOIN promiseEvents e ON CAST(e.id AS TEXT) = s.ownerID
                 WHERE s.ownerKind = 'event' AND s.recordingID IN (\(marks)) AND s.startUS IS NOT NULL
+                  AND e.quote <> ''
                   AND NOT EXISTS (SELECT 1 FROM recordingCutQuotes c WHERE c.ownerKind = 'event' AND c.ownerID = s.ownerID)
                 """, arguments: StatementArguments(recordings)) {
                 guard let channel = Channel(rawValue: row["channel"] as String) else { continue }
@@ -1003,10 +1006,11 @@ extension AppDatabase {
                         cut.channel, cut.originStartUS, cut.quote, cut.quoteAt, cut.atWord, cut.quoteSpeaker, title, cut.restoreUntil
                     ])
                 try db.execute(sql: """
-                    UPDATE promiseQuoteSources SET wordCount = ? WHERE ownerKind = ? AND ownerID = ?
+                    UPDATE promiseQuoteSources SET startUS = NULL, wordCount = ? WHERE ownerKind = ? AND ownerID = ?
                     """, arguments: [cut.wordCount, cut.ownerKind, cut.ownerID])
                 if trackSync {
                     try recordQuoteSourceSyncStamps(ownerKind: cut.ownerKind, ownerID: cut.ownerID, at: stampDate, in: db)
+                    try ItemSyncStore.clearPendingUploadForCutQuote(promiseID: cut.promiseID, in: db)
                 }
                 if cut.ownerKind == "promise" {
                     try db.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
@@ -1106,7 +1110,12 @@ extension AppDatabase {
         guard try db.tableExists("recordingCutQuotes") else { return }
         let stamp = timestamp(date)
         let liveTitle = (UUID(uuidString: recording).flatMap { try? cardDisplayTitle(forRecording: $0, in: db) }) ?? ""
+        let erasingRows: [Row]
         if piece.isEmpty {
+            erasingRows = try Row.fetchAll(db, sql: """
+                SELECT ownerKind, ownerID, promiseID FROM recordingCutQuotes
+                WHERE recordingID = ? AND state = 'cut'
+                """, arguments: [recording])
             try db.execute(sql: """
                 UPDATE recordingCutQuotes
                 SET quote = '', quoteAt = NULL, quoteSpeaker = '', state = 'deleted',
@@ -1126,6 +1135,10 @@ extension AppDatabase {
                 }
             }
         } else {
+            erasingRows = try Row.fetchAll(db, sql: """
+                SELECT ownerKind, ownerID, promiseID FROM recordingCutQuotes
+                WHERE piece = ? AND state = 'cut'
+                """, arguments: [piece])
             try db.execute(sql: """
                 UPDATE recordingCutQuotes
                 SET quote = '', quoteAt = NULL, quoteSpeaker = '', state = 'deleted',
@@ -1147,6 +1160,42 @@ extension AppDatabase {
                 }
             }
         }
+        // Scrub erased quote text from `syncItems` snapshots (`acceptedSnapshot`, `lastLiveContent`, `pendingUpload`).
+        if try db.tableExists("syncItems") {
+            try scrubErasedQuotesInSyncItems(erasingRows: erasingRows, in: db)
+        }
+    }
+
+    private static func scrubErasedQuotesInSyncItems(erasingRows: [Row], in db: Database) throws {
+        guard !erasingRows.isEmpty else { return }
+        var scrubPromiseQuoteFor: Set<String> = []
+        var scrubEventsByPromise: [String: Set<String>] = [:]
+        var affectedPromises: Set<String> = []
+        let hasEventIDColumn: Bool = try db.tableExists("promiseEvents")
+            && db.columns(in: "promiseEvents").contains { $0.name == "eventID" }
+
+        for row in erasingRows {
+            let ownerKind: String = row["ownerKind"]
+            let ownerID: String = row["ownerID"]
+            let promiseID: String = row["promiseID"]
+            affectedPromises.insert(promiseID)
+            if ownerKind == "promise" {
+                scrubPromiseQuoteFor.insert(promiseID)
+            } else if ownerKind == "event", hasEventIDColumn, let localID = Int64(ownerID),
+                      let eventID = try String.fetchOne(db, sql: "SELECT eventID FROM promiseEvents WHERE id = ?", arguments: [localID]),
+                      !eventID.isEmpty {
+                scrubEventsByPromise[promiseID, default: []].insert(eventID)
+            } else if ownerKind == "event" {
+                // Backup DB predating `eventID` or already-deleted event row: scrub all event quotes for this promise.
+                scrubEventsByPromise[promiseID, default: []].insert("*")
+            }
+        }
+        try ItemSyncStore.scrubErasedPromiseQuotes(
+            affectedPromises: affectedPromises,
+            scrubPromiseQuoteFor: scrubPromiseQuoteFor,
+            scrubEventsByPromise: scrubEventsByPromise,
+            in: db
+        )
     }
 
     private static func recordQuoteSourceSyncStamps(ownerKind: String, ownerID: String, at date: Date, in db: Database) throws {
@@ -1165,8 +1214,10 @@ extension AppDatabase {
         } else {
             return
         }
-        let fields = ["ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord"]
-            .map { ItemSyncStore.childStampKey("quoteSources", rowID: stableKey, field: $0) }
+        let fields = [
+            "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord",
+            "cutState", "cutPiece", "cutRecordingID", "cutOriginStartUS", "cutSourceTitle", "cutRestoreUntil", "cutDeletedAt"
+        ].map { ItemSyncStore.childStampKey("quoteSources", rowID: stableKey, field: $0) }
         try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: fields, at: date, in: db)
     }
 
@@ -1252,10 +1303,15 @@ extension AppDatabase {
         }
 
         // Also scrub any matching cut rows already in the backup (even if the promise was later deleted in live).
+        var backupExtraCutRows: [Row] = []
         if backupHasCutQuotes {
             let nowStamp = timestamp(Date())
             if piece.isEmpty {
                 let ids = Array(Set(descendants + [recording]))
+                backupExtraCutRows = try Row.fetchAll(backup, sql: """
+                    SELECT ownerKind, ownerID, promiseID FROM recordingCutQuotes
+                    WHERE recordingID IN (\(databaseQuestionMarks(count: ids.count)))
+                    """, arguments: StatementArguments(ids))
                 try backup.execute(sql: """
                     UPDATE recordingCutQuotes
                     SET quote = '', quoteAt = NULL, quoteSpeaker = '', state = 'deleted',
@@ -1263,12 +1319,23 @@ extension AppDatabase {
                     WHERE recordingID IN (\(databaseQuestionMarks(count: ids.count)))
                     """, arguments: StatementArguments([nowStamp] + ids))
             } else {
+                backupExtraCutRows = try Row.fetchAll(backup, sql: """
+                    SELECT ownerKind, ownerID, promiseID FROM recordingCutQuotes WHERE piece = ?
+                    """, arguments: [piece])
                 try backup.execute(sql: """
                     UPDATE recordingCutQuotes
                     SET quote = '', quoteAt = NULL, quoteSpeaker = '', state = 'deleted',
                         restoreUntil = NULL, deletedAt = COALESCE(deletedAt, ?)
                     WHERE piece = ?
                     """, arguments: [nowStamp, piece])
+            }
+        }
+
+        // Scrub erased quote texts from `syncItems` in the backup copy as well.
+        if try backup.tableExists("syncItems") {
+            let combined = liveDeleted + backupExtraCutRows
+            if !combined.isEmpty {
+                try scrubErasedQuotesInSyncItems(erasingRows: combined, in: backup)
             }
         }
     }
