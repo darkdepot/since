@@ -3962,6 +3962,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var mergeVsRemoteManualPinCount = 0
         var preSyncPeopleTrialsCount = 0
         var lateStartWithStaleLinksCount = 0
+        var accountSwitchTrialsCount = 0
         var voiceInvalidSpeakersCount = 0
         var fastVsFullParityChecksCount = 0
 
@@ -4553,6 +4554,84 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 XCTAssertTrue(try freshFullStore.preparePendingUploads().isEmpty, "seed=\(seed): full fresh delivery left pending uploads")
                 fastVsFullParityChecksCount += 1
             }
+
+            // Account switch X -> Y -> X -> Y isolation check on a subset of seeds:
+            // verify foreign-account cards stay bit-for-bit untouched across account switches,
+            // disable/re-enable full reconciliation, and peer sync.
+            if seedIndex % 10 == 7 {
+                let switchURL = scratchDir.appendingPathComponent("switch-\(seed).sqlite")
+                defer {
+                    try? FileManager.default.removeItem(at: switchURL)
+                    try? FileManager.default.removeItem(atPath: switchURL.path + "-wal")
+                    try? FileManager.default.removeItem(atPath: switchURL.path + "-shm")
+                }
+                let swDom = "switch-\(seed).example"
+                let serverX = MemoryItemServer()
+                let serverY = MemoryItemServer()
+
+                let db1X = try AppDatabase(url: switchURL, syncClock: { baseTime }, itemSyncEnabled: true)
+                let store1X = ItemSyncStore(database: db1X, writer: "mac-1", accountHash: "acct-x", enabled: true)
+                try store1X.activateAccount()
+                let pX = try db1X.savePerson(email: "xemp-\(seed)@\(swDom)", PersonChanges(name: "X Emp"), at: baseTime).person
+                let autoXID = try XCTUnwrap(pX.companyID)
+                try serverX.push(from: store1X)
+                _ = try db1X.updatePerson(pX.id, PersonChanges(company: PersonCompanyChange.none), at: baseTime.addingTimeInterval(1))
+                try serverX.push(from: store1X)
+
+                // Account Y on Mac 2 creates a named company + employee on the same domain, then drops the domain.
+                let db2Y = try AppDatabase(url: nil, syncClock: { baseTime }, itemSyncEnabled: true)
+                let store2Y = ItemSyncStore(database: db2Y, writer: "mac-2", accountHash: "acct-y", enabled: true)
+                try store2Y.activateAccount()
+                let coY = try db2Y.createCompany(name: "Y Co \(seed)", domains: [swDom], at: baseTime)
+                let pY = try db2Y.savePerson(email: "yemp-\(seed)@\(swDom)", PersonChanges(name: "Y Emp"), at: baseTime).person
+                _ = try db2Y.updateCompany(coY.id, CompanyChanges(removeDomains: [swDom]), at: baseTime.addingTimeInterval(2))
+                try serverY.push(from: store2Y)
+
+                // Mac 1 switches X -> Y and pulls Y's records.
+                let store1Y = ItemSyncStore(database: db1X, writer: "mac-1", accountHash: "acct-y", enabled: true)
+                try store1Y.activateAccount()
+                try serverY.pull(into: store1Y, reverseOrder: rng.bool())
+
+                func dumpAccountYRows(_ db: AppDatabase) throws -> ([String], [String], [String]) {
+                    try db.writer.read { rawDB in
+                        let people = try Row.fetchAll(rawDB, sql: """
+                            SELECT p.id, p.email, p.name, p.companyID, p.companyManual
+                            FROM people p JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
+                            WHERE s.accountHash = 'acct-y' ORDER BY p.id
+                            """).map { "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)" }
+                        let companies = try Row.fetchAll(rawDB, sql: """
+                            SELECT c.id, c.name, c.auto
+                            FROM companies c JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
+                            WHERE s.accountHash = 'acct-y' ORDER BY c.id
+                            """).map { "\($0["id"] as String)|\($0["name"] as String)|\($0["auto"] as Int)" }
+                        let syncRows = try Row.fetchAll(rawDB, sql: """
+                            SELECT kind, id, serverRevision, dirty, pendingDelete, fieldStamps, COALESCE(acceptedSnapshot, '') AS snap
+                            FROM syncItems WHERE accountHash = 'acct-y' ORDER BY kind, id
+                            """).map { "\($0["kind"] as String)|\($0["id"] as String)|\($0["serverRevision"] as Int64)|\($0["dirty"] as Int)|\($0["pendingDelete"] as Int)|\($0["fieldStamps"] as String)|\($0["snap"] as String)" }
+                        return (people, companies, syncRows)
+                    }
+                }
+                let beforeY = try dumpAccountYRows(db1X)
+
+                // Switch Y -> X, disable, close, reopen ON (triggers full reconcile under X).
+                try store1X.activateAccount()
+                _ = ItemSyncStore(database: db1X, writer: "mac-1", accountHash: "acct-x", enabled: false)
+                let db1Reopen = try AppDatabase(url: switchURL, syncClock: { baseTime.addingTimeInterval(5) }, itemSyncEnabled: true)
+                let afterY = try dumpAccountYRows(db1Reopen)
+                XCTAssertEqual(afterY.0, beforeY.0, "seed=\(seed): account Y people mutated during account X full reconcile")
+                XCTAssertEqual(afterY.1, beforeY.1, "seed=\(seed): account Y companies mutated during account X full reconcile")
+                XCTAssertEqual(afterY.2, beforeY.2, "seed=\(seed): account Y syncItems mutated during account X full reconcile")
+                XCTAssertNil(try db1Reopen.company(autoXID), "seed=\(seed): shadowed auto company X must not resurrect for account Y person")
+
+                // Switch X -> Y and sync with Mac 2.
+                let store1YAfter = ItemSyncStore(database: db1Reopen, writer: "mac-1", accountHash: "acct-y", enabled: true)
+                try store1YAfter.activateAccount()
+                try serverY.converge([store1YAfter, store2Y], reversePullOrder: rng.bool())
+                XCTAssertNil(try db1Reopen.person(pY.id)?.companyID, "seed=\(seed): Y person must stay unlinked on Mac 1")
+                XCTAssertNil(try db2Y.person(pY.id)?.companyID, "seed=\(seed): Y person must stay unlinked on Mac 2")
+                XCTAssertEqual(try serverY.converge([store1YAfter, store2Y]), 0)
+                accountSwitchTrialsCount += 1
+            }
         }
 
         print(
@@ -4568,6 +4647,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "mergeVsRemoteManualPin=\(mergeVsRemoteManualPinCount) "
                 + "preSyncPeopleTrials=\(preSyncPeopleTrialsCount) "
                 + "lateStartWithStaleLinks=\(lateStartWithStaleLinksCount) "
+                + "accountSwitchTrials=\(accountSwitchTrialsCount) "
                 + "voiceInvalidSpeakers=\(voiceInvalidSpeakersCount) "
                 + "fastVsFullParityChecks=\(fastVsFullParityChecksCount)"
         )
@@ -4585,6 +4665,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(mergeVsRemoteManualPinCount, 0)
         XCTAssertGreaterThan(preSyncPeopleTrialsCount, 0)
         XCTAssertGreaterThan(lateStartWithStaleLinksCount, 0)
+        XCTAssertGreaterThan(accountSwitchTrialsCount, 0)
         XCTAssertGreaterThan(voiceInvalidSpeakersCount, 0)
         XCTAssertGreaterThan(fastVsFullParityChecksCount, 0)
     }
@@ -5851,6 +5932,35 @@ final class ItemSyncDatabaseTests: XCTestCase {
         try storeFast.activateAccount()
         try storeFull.activateAccount()
 
+        // Also seed a foreign-account unlinked person on `prelocal.example` and a foreign-account
+        // company on `foreign-only.example` to verify neither fast paths nor full reconcile touch them.
+        let foreignPersonID = AppDatabase.personID(for: "foreign@prelocal.example").uuidString
+        let foreignCompanyID = UUID().uuidString
+        for db in [dbFast, dbFull] {
+            try db.writer.write { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                try rawDB.execute(
+                    sql: "INSERT INTO people(id, email, name, companyID, companyManual, createdAt, updatedAt) VALUES (?, ?, ?, NULL, 0, ?, ?)",
+                    arguments: [foreignPersonID, "foreign@prelocal.example", "Foreign Person", stamp0, stamp0]
+                )
+                try rawDB.execute(
+                    sql: "INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, dirty, dirtyAt, fieldStamps, updatedAt) VALUES ('person', ?, 'acct-foreign', 1, 'mac-f', 0, '', '{}', ?)",
+                    arguments: [foreignPersonID, stamp0]
+                )
+                try rawDB.execute(
+                    sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, 'Foreign Co', '', 0, ?, ?)",
+                    arguments: [foreignCompanyID, stamp0, stamp0]
+                )
+                try rawDB.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES ('foreign-only.example', ?)", arguments: [foreignCompanyID])
+                try rawDB.execute(sql: "INSERT INTO syncCompanyDomainClaims(domain, companyID, position) VALUES ('foreign-only.example', ?, 0)", arguments: [foreignCompanyID])
+                try rawDB.execute(
+                    sql: "INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, dirty, dirtyAt, fieldStamps, updatedAt) VALUES ('company', ?, 'acct-foreign', 1, 'mac-f', 0, '', '{}', ?)",
+                    arguments: [foreignCompanyID, stamp0]
+                )
+            }
+        }
+
         // Build a representative sequence exercising every fast path and fallback:
         // 1. Fresh uncontested manual companies (prelocal.example, alpha.example, voice.invalid)
         // 2. Fresh people arriving BEFORE and AFTER their company (including www., personal, voice.invalid)
@@ -5903,8 +6013,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
             coRec(coCal, rev: 1, name: "Cal Co", domain: "resource.calendar.google.com", at: 1000),
             coRec(coBeta, rev: 1, name: "Beta Co", domain: "beta.example", at: 1000),
             coRec(coAlphaWin, rev: 1, name: "Alpha Win", domain: "alpha.example", at: 1000),
-            // Fresh person arriving AFTER company:
+            // Fresh person arriving AFTER company (including one matching a foreign company's domain):
             personRec("after@alpha.example", rev: 1, name: "After Alpha", companyID: coAlphaWin, at: 1000),
+            personRec("active@foreign-only.example", rev: 1, name: "Active On Foreign Domain", at: 1000),
             // Pure metadata edit on existing person:
             personRec("after@alpha.example", rev: 2, name: "After Alpha", role: "Lead", companyID: coAlphaWin, at: 2000),
             // Contested second company on alpha.example + deletion of winner:
@@ -5954,6 +6065,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         // Sanity-check key expectations on both DBs.
         XCTAssertEqual(try dbFast.person(email: "pre@prelocal.example")?.companyID, coPreLocal)
+        XCTAssertNil(try dbFast.person(email: "foreign@prelocal.example")?.companyID, "foreign-account person must not be linked by fast path or full reconcile")
+        XCTAssertNil(try dbFast.person(email: "active@foreign-only.example")?.companyID, "active-account person must not link to a foreign-account company")
         XCTAssertNil(try dbFast.person(email: "voice-guest@voice.invalid")?.companyID)
         XCTAssertNil(try dbFast.person(email: "remote-guest@voice.invalid")?.companyID)
         XCTAssertNil(try dbFast.person(email: "room@resource.calendar.google.com")?.companyID)
@@ -6166,6 +6279,245 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertEqual(wrongLinks, 0)
         print(String(format: "ENABLE_FULL_RECONCILE_BENCH(%dp/%dc) = %.1fms", peopleCount, companyCount, ms))
         XCTAssertGreaterThan(ms, 0)
+    }
+
+    func testFullReconcileNeverTouchesForeignAccountRecordsAcrossAccountSwitchAndReopen() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let t3 = calendarDate("2026-11-18T14:15:00Z")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("since-cross-account-reconcile-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. Exact repro:
+        //    - Account X on Mac 1: employee + auto company `reed.example`, confirm upload, manually clear company -> empty auto company pruned (shadowed).
+        //    - Account Y on Mac 2: named company `reed.example` + employee, remove domain, sync.
+        //    - Mac 1 switches to Y and pulls records.
+        //    - Mac 1 switches back to X, closes DB, opens with sync OFF, closes, opens with sync ON.
+        //    - Mac 1 switches back to Y and syncs with Mac 2.
+        //    Result: auto company X is NOT restored, Y's employee stays unlinked, and every Y row is bit-for-bit untouched.
+        do {
+            let mac1URL = dir.appendingPathComponent("mac1.sqlite")
+            let serverX = MemoryItemServer()
+            let serverY = MemoryItemServer()
+
+            let autoXID: UUID
+            let empXID: UUID
+            let coYID: UUID
+            let empYID: UUID
+
+            // Mac 2 (Account Y) prepares named company + employee, removes domain, pushes to serverY.
+            let db2Y = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let store2Y = ItemSyncStore(database: db2Y, writer: "mac-2", accountHash: "acct-y", enabled: true)
+            try store2Y.activateAccount()
+            let coY = try db2Y.createCompany(name: "Reed Named Y", domains: ["reed.example"], at: t0)
+            coYID = coY.id
+            let empY = try db2Y.savePerson(email: "bob@reed.example", PersonChanges(name: "Bob Y"), at: t0).person
+            empYID = empY.id
+            _ = try db2Y.updateCompany(coY.id, CompanyChanges(removeDomains: ["reed.example"]), at: t1)
+            XCTAssertNil(try db2Y.person(empY.id)?.companyID)
+            try serverY.push(from: store2Y)
+
+            func snapshotAccountY(_ db: AppDatabase) throws -> (people: [String], companies: [String], domains: [String], syncItems: [String]) {
+                try db.writer.read { rawDB in
+                    let people = try Row.fetchAll(rawDB, sql: """
+                        SELECT p.id, p.email, p.name, p.companyID, p.companyManual, p.updatedAt
+                        FROM people p JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
+                        WHERE s.accountHash = 'acct-y' ORDER BY p.id
+                        """).map { "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["updatedAt"] as String)" }
+                    let companies = try Row.fetchAll(rawDB, sql: """
+                        SELECT c.id, c.name, c.description, c.auto, c.updatedAt
+                        FROM companies c JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
+                        WHERE s.accountHash = 'acct-y' ORDER BY c.id
+                        """).map { "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["updatedAt"] as String)" }
+                    let domains = try Row.fetchAll(rawDB, sql: """
+                        SELECT cd.domain, cd.companyID
+                        FROM companyDomains cd JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
+                        WHERE s.accountHash = 'acct-y' ORDER BY cd.domain, cd.companyID
+                        """).map { "\($0["domain"] as String)|\($0["companyID"] as String)" }
+                    let syncItems = try Row.fetchAll(rawDB, sql: """
+                        SELECT kind, id, serverRevision, serverWriter, dirty, pendingDelete, fieldStamps, COALESCE(acceptedSnapshot, '') AS snap
+                        FROM syncItems WHERE accountHash = 'acct-y' ORDER BY kind, id
+                        """).map { "\($0["kind"] as String)|\($0["id"] as String)|\($0["serverRevision"] as Int64)|\($0["serverWriter"] as String)|\($0["dirty"] as Int)|\($0["pendingDelete"] as Int)|\($0["fieldStamps"] as String)|\($0["snap"] as String)" }
+                    return (people, companies, domains, syncItems)
+                }
+            }
+
+            let yBefore: (people: [String], companies: [String], domains: [String], syncItems: [String])
+            do {
+                let db1 = try AppDatabase(url: mac1URL, syncClock: { t0 }, itemSyncEnabled: true)
+                let store1X = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-x", enabled: true)
+                try store1X.activateAccount()
+
+                let empX = try db1.savePerson(email: "alice@reed.example", PersonChanges(name: "Alice X"), at: t0).person
+                empXID = empX.id
+                autoXID = try XCTUnwrap(empX.companyID)
+                try serverX.push(from: store1X)
+
+                // Manually clear Alice's company -> empty autoX is removed (remains shadowed for X).
+                _ = try db1.updatePerson(empX.id, PersonChanges(company: PersonCompanyChange.none), at: t1)
+                XCTAssertNil(try db1.company(autoXID))
+                try serverX.push(from: store1X)
+
+                // Switch Mac 1 to Account Y and pull Y's records.
+                let store1Y = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-y", enabled: true)
+                try store1Y.activateAccount()
+                try serverY.pull(into: store1Y)
+                XCTAssertNotNil(try db1.company(coYID))
+                XCTAssertNil(try db1.person(empYID)?.companyID)
+                XCTAssertNil(try db1.company(autoXID))
+                yBefore = try snapshotAccountY(db1)
+
+                // Switch back to Account X before closing the database.
+                try store1X.activateAccount()
+            }
+
+            // Close and reopen Mac 1 with sync OFF, then close and reopen with sync ON.
+            do {
+                _ = try AppDatabase(url: mac1URL, syncClock: { t2 }, itemSyncEnabled: false)
+            }
+            do {
+                let db1On = try AppDatabase(url: mac1URL, syncClock: { t3 }, itemSyncEnabled: true)
+                XCTAssertNil(try db1On.company(autoXID), "account X full reconcile must NOT resurrect auto company X for account Y's employee")
+                XCTAssertNil(try db1On.person(empYID)?.companyID, "account X full reconcile must NOT modify account Y's employee")
+                XCTAssertNil(try db1On.person(empXID)?.companyID)
+
+                let yAfter = try snapshotAccountY(db1On)
+                XCTAssertEqual(yAfter.people, yBefore.people)
+                XCTAssertEqual(yAfter.companies, yBefore.companies)
+                XCTAssertEqual(yAfter.domains, yBefore.domains)
+                XCTAssertEqual(yAfter.syncItems, yBefore.syncItems)
+
+                // Switch back to Account Y and exchange with Mac 2.
+                let store1YAfter = ItemSyncStore(database: db1On, writer: "mac-1", accountHash: "acct-y", enabled: true)
+                try store1YAfter.activateAccount()
+                try serverY.converge([store1YAfter, store2Y])
+                XCTAssertNil(try db1On.company(autoXID))
+                XCTAssertNil(try db1On.person(empYID)?.companyID)
+                XCTAssertNil(try db2Y.person(empYID)?.companyID)
+                XCTAssertEqual(try db1On.company(coYID)?.domains, [])
+                XCTAssertEqual(try db2Y.company(coYID)?.domains, [])
+                XCTAssertEqual(try serverY.converge([store1YAfter, store2Y]), 0)
+            }
+        }
+
+        // 2. When `activeAccount` is not yet known at enablement time, full reconcile reconciles
+        //    only unbound records (never touches account-bound records blindly), and completes
+        //    the active account's reconcile once `activateAccount()` identifies it.
+        do {
+            let unknownURL = dir.appendingPathComponent("unknown-account.sqlite")
+            let coXID: UUID
+            let pXID: UUID
+            let pYID: UUID
+            let preCoID: UUID
+            let prePersonID: UUID
+            do {
+                let db = try AppDatabase(url: unknownURL, syncClock: { t0 }, itemSyncEnabled: true)
+                let storeX = ItemSyncStore(database: db, writer: "mac-1", accountHash: "acct-x", enabled: true)
+                try storeX.activateAccount()
+                let coX = try db.createCompany(name: "Bound X", domains: ["boundx.example"], at: t0)
+                coXID = coX.id
+                pXID = try db.savePerson(email: "x@boundx.example", PersonChanges(name: "X"), at: t0).person.id
+
+                let storeY = ItemSyncStore(database: db, writer: "mac-1", accountHash: "acct-y", enabled: true)
+                try storeY.activateAccount()
+                _ = try db.createCompany(name: "Bound Y", domains: ["boundy.example"], at: t0)
+                pYID = try db.savePerson(email: "y@boundy.example", PersonChanges(name: "Y"), at: t0).person.id
+
+                // Create an unbound pre-sync company + person with a stale link, plus simulate a raw
+                // `www.` domain on both X and Y, and clear `sync_items_account` + reconcile marker.
+                preCoID = UUID()
+                prePersonID = AppDatabase.personID(for: "pre@unbound.example")
+                let stamp = AppDatabase.timestamp(t0)
+                try db.writer.write { rawDB in
+                    try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                    defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                    try rawDB.execute(sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, 'Unbound Co', '', 0, ?, ?)", arguments: [preCoID.uuidString, stamp, stamp])
+                    try rawDB.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES ('www.unbound.example', ?)", arguments: [preCoID.uuidString])
+                    try rawDB.execute(sql: "INSERT INTO people(id, email, name, companyID, companyManual, createdAt, updatedAt) VALUES (?, 'pre@unbound.example', 'Pre', NULL, 0, ?, ?)", arguments: [prePersonID.uuidString, stamp, stamp])
+                    // Corrupt X and Y links to detect whether unknown-account reconcile touches them.
+                    try rawDB.execute(sql: "UPDATE people SET companyID = NULL WHERE id IN (?, ?)", arguments: [pXID.uuidString, pYID.uuidString])
+                    try rawDB.execute(sql: "DELETE FROM syncState WHERE key IN (?, ?)", arguments: [AppDatabase.syncItemsAccountKey, AppDatabase.syncItemsCompaniesReconciledKey])
+                }
+            }
+
+            // Reopen with unknown activeAccount: unbound records ARE reconciled, X and Y are untouched.
+            let db2 = try AppDatabase(url: unknownURL, syncClock: { t1 }, itemSyncEnabled: true)
+            XCTAssertEqual(try db2.company(preCoID)?.domains, ["unbound.example"], "unbound company must be normalized")
+            XCTAssertEqual(try db2.person(prePersonID)?.companyID, preCoID, "unbound person must be reconciled")
+            XCTAssertNil(try db2.person(pXID)?.companyID, "account-X record must NOT be touched while active account is unknown")
+            XCTAssertNil(try db2.person(pYID)?.companyID, "account-Y record must NOT be touched while active account is unknown")
+
+            // Once Account X activates, X's reconcile completes while Y stays untouched.
+            let storeX2 = ItemSyncStore(database: db2, writer: "mac-1", accountHash: "acct-x", enabled: true)
+            try storeX2.activateAccount()
+            XCTAssertEqual(try db2.person(pXID)?.companyID, coXID, "account-X record reconciles once X activates")
+            XCTAssertNil(try db2.person(pYID)?.companyID, "account-Y record must remain untouched when X activates")
+        }
+    }
+
+    func testDisabledItemSyncStoreClearsReconcileMarkerOnDiskAcrossAppRestart() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("since-disable-marker-disk-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // 1. On a DB where sync was enabled, constructing `ItemSyncStore(enabled: false)` clears
+        //    the reconcile marker ON DISK so closing and reopening with `enabled: true` still runs reconcile.
+        let enabledURL = dir.appendingPathComponent("enabled.sqlite")
+        let coID: UUID
+        let personID: UUID
+        do {
+            let db1 = try AppDatabase(url: enabledURL, syncClock: { t0 }, itemSyncEnabled: true)
+            let co = try db1.createCompany(name: "Disk Marker Co", domains: ["diskmark.example"], at: t0)
+            coID = co.id
+            personID = try db1.savePerson(email: "dm@diskmark.example", PersonChanges(name: "DM"), at: t0).person.id
+            let hasMarkerBefore = try db1.writer.read { rawDB in
+                (try Bool.fetchOne(rawDB, sql: "SELECT EXISTS(SELECT 1 FROM syncState WHERE key = ?)", arguments: [AppDatabase.syncItemsCompaniesReconciledKey])) == true
+            }
+            XCTAssertTrue(hasMarkerBefore)
+
+            // Disable via ItemSyncStore(enabled: false) without reopening AppDatabase(itemSyncEnabled: false).
+            _ = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-1", enabled: false)
+            let hasMarkerAfter = try db1.writer.read { rawDB in
+                (try Bool.fetchOne(rawDB, sql: "SELECT EXISTS(SELECT 1 FROM syncState WHERE key = ?)", arguments: [AppDatabase.syncItemsCompaniesReconciledKey])) == true
+            }
+            XCTAssertFalse(hasMarkerAfter, "ItemSyncStore(enabled: false) must clear reconcile marker on disk")
+
+            // Simulate an old-rule state (stale link + raw www. domain) before closing the app.
+            try db1.writer.write { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                try rawDB.execute(sql: "UPDATE people SET companyID = NULL WHERE id = ?", arguments: [personID.uuidString])
+                try rawDB.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [coID.uuidString])
+                try rawDB.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES ('www.diskmark.example', ?)", arguments: [coID.uuidString])
+            }
+        }
+
+        // Reopen after app restart with itemSyncEnabled: true -> marker was cleared on disk, so reconcile runs!
+        do {
+            let db2 = try AppDatabase(url: enabledURL, syncClock: { t1 }, itemSyncEnabled: true)
+            XCTAssertEqual(try db2.company(coID)?.domains, ["diskmark.example"], "restart after ItemSyncStore(enabled: false) must normalize www. domain")
+            XCTAssertEqual(try db2.person(personID)?.companyID, coID, "restart after ItemSyncStore(enabled: false) must reconcile stale link")
+        }
+
+        // 2. On a DB where sync has NEVER been enabled, `ItemSyncStore(enabled: false)` writes ZERO rows.
+        let neverURL = dir.appendingPathComponent("never-enabled.sqlite")
+        let dbNever = try AppDatabase(url: neverURL, syncClock: { t0 }, itemSyncEnabled: false)
+        _ = ItemSyncStore(database: dbNever, writer: "mac-1", accountHash: "acct-1", enabled: false)
+        XCTAssertFalse(dbNever.isItemSyncTrackingEnabled)
+        XCTAssertTrue(try syncItemsTriggerNames(in: dbNever).isEmpty)
+        XCTAssertEqual(try syncItemsRowCount(in: dbNever), 0)
+        let syncStateCount = try dbNever.writer.read { rawDB in
+            try Int.fetchOne(rawDB, sql: "SELECT count(*) FROM syncState") ?? 0
+        }
+        XCTAssertEqual(syncStateCount, 0, "never-enabled DB must still have zero syncState rows")
     }
 }
 

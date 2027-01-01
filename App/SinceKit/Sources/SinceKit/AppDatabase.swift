@@ -90,7 +90,6 @@ public final class AppDatabase: Sendable {
     private struct ItemSyncTrackingState: Sendable {
         var enabled = false
         var companiesReconciled = false
-        var reconcilePendingAfterDisable = false
         var checkedSchemaVersion: Int64?
     }
     private let syncDirtyNotifier = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
@@ -104,7 +103,7 @@ public final class AppDatabase: Sendable {
     public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0.enabled } }
     /// Whether item sync tracking is active and the one-time enablement company reconcile has run.
     var isItemSyncReady: Bool {
-        itemSyncTrackingLock.withLock { $0.enabled && $0.companiesReconciled && !$0.reconcilePendingAfterDisable }
+        itemSyncTrackingLock.withLock { $0.enabled && $0.companiesReconciled }
     }
 
     /// nil opens an isolated in-memory database, including for app unit tests.
@@ -185,20 +184,14 @@ public final class AppDatabase: Sendable {
         itemSyncTrackingLock.withLock { state in
             state.enabled = enabled
             state.companiesReconciled = reconciled
-            if reconciled { state.reconcilePendingAfterDisable = false }
             state.checkedSchemaVersion = schemaVersion
         }
     }
 
-    func markItemSyncReconcileNeededInMemory() {
+    func clearItemSyncReconciledFlagInMemory() {
         itemSyncTrackingLock.withLock { state in
             state.companiesReconciled = false
-            state.reconcilePendingAfterDisable = true
         }
-    }
-
-    func isItemSyncReconcilePendingAfterDisable() -> Bool {
-        itemSyncTrackingLock.withLock { $0.reconcilePendingAfterDisable }
     }
 
     /// Resolves whether per-field item sync stamps should be recorded inside an active write
