@@ -285,8 +285,14 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: ["email", "createdAt"], at: date, in: db)
                 }
             }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            let previousName = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            let dirty: Bool
+            if let previousName {
+                try Self.forgetConvergedPreservedPersonName(forPerson: id, previousName: previousName, in: db)
+                dirty = try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db)
+            } else {
+                dirty = false
+            }
             if created { try Self.linkCompanies(in: db, at: date) }
             return ((try Self.person(id, in: db)!, created), dirty)
         }
@@ -300,8 +306,14 @@ extension AppDatabase {
         let trackSync = isItemSyncTrackingEnabled
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            let previousName = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            let dirty: Bool
+            if let previousName {
+                try Self.forgetConvergedPreservedPersonName(forPerson: id, previousName: previousName, in: db)
+                dirty = try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db)
+            } else {
+                dirty = false
+            }
             try Self.linkCompanies(in: db, at: date)
             return (try Self.person(id, in: db)!, dirty)
         }
@@ -575,12 +587,14 @@ extension AppDatabase {
                     text(changes.about, "about", limit: PersonFieldLimit.about)].compactMap { $0 }
     }
     /// Writes only differing columns and stamps updatedAt when anything changed.
-    /// Returns `true` when `people.name` changed (which affects synced meeting payloads).
+    /// Returns the previous `people.name` when `people.name` changed (which affects synced meeting payloads),
+    /// or `nil` when the name did not change.
     @discardableResult
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> Bool {
+    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> String? {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
+        let previousName: String = row["name"]
         if PersonEmail.visible(row["email"]) == nil,
-           (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+           (changes.name ?? previousName).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             throw PersonError.invalid("Enter a name for this person.")
         }
         var changed: [(String, DatabaseValueConvertible?)] = values.filter { (row[$0.0] as String) != $0.1 }.map { ($0.0, $0.1) }
@@ -627,12 +641,12 @@ extension AppDatabase {
             }
         case nil: break
         }
-        guard touched else { return false }
+        guard touched else { return nil }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
         if recordStamps {
             try recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: stampedFields, at: date, in: db)
         }
-        return nameChanged
+        return nameChanged ? previousName : nil
     }
 }

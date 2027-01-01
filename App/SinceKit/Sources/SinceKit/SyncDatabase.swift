@@ -148,12 +148,32 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// from the meeting payload, so untouched local names are neither uploaded nor overwritten
     /// while genuine local renames or clears are detected and uploaded.
     public struct PreservedPersonName: Codable, Equatable, Sendable {
+        public enum State: Equatable, Sendable {
+            /// Local card still holds the pre-existing `local` value: not a local edit; export `incoming`.
+            case untouched
+            /// Local card now equals `incoming`: divergence ended; treat `incoming` as accepted and forget the pair.
+            case converged
+            /// Local card differs from both `local` and `incoming`: genuine local edit.
+            case locallyEdited
+        }
+
         public var local: String
         public var incoming: String
 
         public init(local: String, incoming: String) {
             self.local = local
             self.incoming = incoming
+        }
+
+        /// Single value-only classification of a local person card against this preserved pair.
+        public func state(for localName: String) -> State {
+            if localName == local {
+                return .untouched
+            }
+            if localName == incoming {
+                return .converged
+            }
+            return .locallyEdited
         }
     }
 
@@ -1207,6 +1227,49 @@ extension AppDatabase {
             includeReceived: false,
             in: db
         )
+    }
+
+    /// When a person's card had already converged to a received meeting's `preserved.incoming`
+    /// (e.g. via `ItemSyncStore`) and the user now edits the name away from `previousName`
+    /// (including renaming back to the original `preserved.local`), forget the preserved pair
+    /// and promote `preserved.incoming` into `peopleNames` so the edit is never masked as untouched.
+    static func forgetConvergedPreservedPersonName(
+        forPerson personID: UUID,
+        previousName: String,
+        in db: Database
+    ) throws {
+        let key = personID.uuidString
+        let rows = try Row.fetchAll(db, sql: """
+            SELECT noteID, lastAccepted FROM syncMeetings
+            WHERE origin = 'received'
+              AND lastAccepted IS NOT NULL
+              AND instr(lastAccepted, 'preservedPeopleNames') > 0
+              AND instr(lastAccepted, ?) > 0
+            """, arguments: [key])
+        guard !rows.isEmpty else { return }
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        for row in rows {
+            guard let noteID: String = row["noteID"],
+                  let text: String = row["lastAccepted"],
+                  var accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)),
+                  var preservedMap = accepted.preservedPeopleNames,
+                  let preserved = preservedMap[key],
+                  preserved.state(for: previousName) == .converged else {
+                continue
+            }
+            preservedMap.removeValue(forKey: key)
+            accepted.preservedPeopleNames = preservedMap.isEmpty ? nil : preservedMap
+            var names = accepted.peopleNames ?? [:]
+            names[key] = preserved.incoming
+            accepted.peopleNames = names
+            let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
+            try db.execute(
+                sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                arguments: [updatedJSON, noteID]
+            )
+        }
     }
 
     /// Marks synced meetings mentioning `personID` via calendar participants dirty,
