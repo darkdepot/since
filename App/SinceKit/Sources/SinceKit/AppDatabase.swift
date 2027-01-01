@@ -188,6 +188,8 @@ public final class AppDatabase: Sendable {
     func resolveItemSyncTracking(in db: Database) throws -> Bool {
         let snapshot = itemSyncTrackingLock.withLock { $0 }
         if snapshot.enabled { return true }
+        // An in-memory database cannot have another process enable sync behind its back.
+        if fileURL == nil { return false }
         let currentVersion = try Int64.fetchOne(db.cachedStatement(sql: "PRAGMA schema_version"))
         if let checked = snapshot.checkedSchemaVersion, checked == currentVersion {
             return false

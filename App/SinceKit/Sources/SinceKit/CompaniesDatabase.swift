@@ -383,7 +383,17 @@ extension AppDatabase {
             if trackSync {
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
             }
-            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            try Self.linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: .none,
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: Set(domains),
+                    addedDomains: Set(domains),
+                    companyIDs: [id.uuidString]
+                )
+            )
             return try Self.company(id, in: db)!
         }
     }
@@ -400,8 +410,10 @@ extension AppDatabase {
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
             }
-            let storedClaimedDomains = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: id.uuidString, in: db) : nil
-            let existingClaimed = storedClaimedDomains ?? old.domains
+            let hadStoredClaimed = trackSync ? (try ItemSyncStore.loadStoredClaimedCompanyDomains(for: id.uuidString, in: db) != nil) : false
+            let existingClaimed = trackSync
+                ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: id.uuidString, activeDomains: old.domains, in: db)
+                : old.domains
             for domain in add where !existingClaimed.contains(domain) { try Self.ensureFree(domain, for: id, in: db) }
             let domains = old.domains.filter { !remove.contains($0) } + add.filter { !old.domains.contains($0) && !remove.contains($0) }
             let nextClaimed = existingClaimed.filter { !remove.contains($0) } + add.filter { !existingClaimed.contains($0) && !remove.contains($0) }
@@ -428,8 +440,12 @@ extension AppDatabase {
                     stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
                 }
             }
-            if trackSync && storedClaimedDomains != nil && nextClaimed != existingClaimed {
-                try ItemSyncStore.saveClaimedCompanyDomains(nextClaimed.isEmpty ? nil : nextClaimed, for: id.uuidString, in: db)
+            if trackSync {
+                if nextClaimed != domains {
+                    try ItemSyncStore.saveClaimedCompanyDomains(nextClaimed, for: id.uuidString, in: db)
+                } else if hadStoredClaimed {
+                    try ItemSyncStore.saveClaimedCompanyDomains(nil, for: id.uuidString, in: db)
+                }
             }
             if let logo = changes.logo, try Self.writeLogo(logo, for: id, stamp: Self.timestamp(date), in: db) {
                 touched = true
@@ -449,7 +465,21 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            let droppedAnyDomain = !Set(old.domains).isSubset(of: Set(nextClaimed))
+            let addedDomains = Set(add.filter { !existingClaimed.contains($0) && !remove.contains($0) })
+            let affectedDomains = Set(old.domains).union(existingClaimed).union(nextClaimed)
+            try Self.linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: .none,
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: affectedDomains,
+                    addedDomains: addedDomains,
+                    companyIDs: [id.uuidString],
+                    companiesWithDroppedDomains: droppedAnyDomain ? [id.uuidString] : []
+                )
+            )
             return try Self.company(id, in: db)!
         }
     }
@@ -462,10 +492,14 @@ extension AppDatabase {
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
             let movedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ?", arguments: [from.uuidString]) : []
-            let targetStoredClaimed = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: into.uuidString, in: db) : nil
-            let sourceStoredClaimed = trackSync ? try ItemSyncStore.loadClaimedCompanyDomains(for: from.uuidString, in: db) : nil
-            let targetClaimed = targetStoredClaimed ?? target.domains
-            let movedDomains = trackSync ? (sourceStoredClaimed ?? source.domains) : []
+            let targetClaimed = trackSync
+                ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: into.uuidString, activeDomains: target.domains, in: db)
+                : target.domains
+            let movedDomains = trackSync
+                ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: from.uuidString, activeDomains: source.domains, in: db)
+                : source.domains
+            let combinedClaimed = targetClaimed + movedDomains.filter { !targetClaimed.contains($0) }
+            let visibleTargetDomains = target.domains + source.domains.filter { !target.domains.contains($0) }
             try db.execute(sql: "UPDATE companyDomains SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
             try db.execute(sql: "UPDATE companies SET name = ?, description = ?, auto = 0, updatedAt = ? WHERE id = ?",
@@ -477,10 +511,11 @@ extension AppDatabase {
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [from.uuidString])
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [from.uuidString])
             if trackSync {
-                try ItemSyncStore.saveClaimedCompanyDomains(nil, for: from.uuidString, in: db)
-                if targetStoredClaimed != nil || sourceStoredClaimed != nil {
-                    let combined = targetClaimed + movedDomains.filter { !targetClaimed.contains($0) }
-                    try ItemSyncStore.saveClaimedCompanyDomains(combined.isEmpty ? nil : combined, for: into.uuidString, in: db)
+                try ItemSyncStore.recordExplicitCompanyDeletion(id: from.uuidString, at: date, in: db)
+                if combinedClaimed != visibleTargetDomains {
+                    try ItemSyncStore.saveClaimedCompanyDomains(combinedClaimed, for: into.uuidString, in: db)
+                } else {
+                    try ItemSyncStore.saveClaimedCompanyDomains(nil, for: into.uuidString, in: db)
                 }
                 var targetStamps = ["auto"]
                 if target.name.isEmpty && !source.name.isEmpty { targetStamps.append("name") }
@@ -495,20 +530,52 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            try Self.linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: .none,
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: Set(combinedClaimed).union(visibleTargetDomains),
+                    companyIDs: [into.uuidString, from.uuidString],
+                    personIDs: Set(movedPeople),
+                    companiesWithDroppedDomains: [from.uuidString]
+                )
+            )
             return try Self.company(into, in: db)!
         }
     }
     /// Only a company without people; its domains go with it.
     public func deleteCompany(_ id: UUID) throws {
         try writer.write { db in
-            guard try Self.company(id, in: db) != nil else { throw CompanyError.notFound }
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            guard let old = try Self.company(id, in: db) else { throw CompanyError.notFound }
             let people = try Int.fetchOne(db, sql: "SELECT count(*) FROM people WHERE companyID = ?", arguments: [id.uuidString]) ?? 0
             guard people == 0 else { throw CompanyError.hasPeople(people) }
+            let removedClaimed = trackSync
+                ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: id.uuidString, activeDomains: old.domains, in: db)
+                : old.domains
             try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [id.uuidString])
-            try ItemSyncStore.saveClaimedCompanyDomains(nil, for: id.uuidString, in: db)
+            if trackSync {
+                let now = syncClock()
+                try ItemSyncStore.recordExplicitCompanyDeletion(id: id.uuidString, at: now, in: db)
+                let affectedDomains = Set(old.domains).union(removedClaimed)
+                if !affectedDomains.isEmpty {
+                    try Self.linkCompanies(
+                        in: db,
+                        at: now,
+                        syncTracking: true,
+                        createMissingAutoCompanies: .none,
+                        scope: ItemSyncStore.CompanyReconcileScope(
+                            domains: affectedDomains,
+                            companyIDs: [id.uuidString],
+                            companiesWithDroppedDomains: [id.uuidString]
+                        )
+                    )
+                }
+            }
         }
     }
     /// Sets or removes the company's own image; true when a row changed.
@@ -601,13 +668,16 @@ extension AppDatabase {
         in db: Database,
         at date: Date = Date(),
         syncTracking: Bool = false,
-        createMissingAutoCompanies: AutoCompanyCreationMode = .allUnlinked
+        createMissingAutoCompanies: AutoCompanyCreationMode = .allUnlinked,
+        scope: ItemSyncStore.CompanyReconcileScope? = nil
     ) throws {
         if syncTracking {
+            var effectiveScope = scope ?? ItemSyncStore.CompanyReconcileScope()
+            effectiveScope.createMissingAutoCompanies = createMissingAutoCompanies
             try ItemSyncStore.reconcileCompaniesAndPeople(
+                scope: effectiveScope,
                 in: db,
                 accountHash: nil,
-                createMissingAutoCompanies: createMissingAutoCompanies,
                 at: date
             )
             return

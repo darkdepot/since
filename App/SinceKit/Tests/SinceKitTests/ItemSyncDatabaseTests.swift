@@ -3939,9 +3939,21 @@ final class ItemSyncDatabaseTests: XCTestCase {
             "ana@lumen.example", "ben@lumen.example",
             "cora@harbor.example", "dan@harbor.example",
             "eva@birch.example", "finn@cedar.example",
+            "sky@www.lumen.example", "SKY@WWW.HARBOR.EXAMPLE",
+            "Mixed.Case@Birch.Example",
             "someone.fictional@gmail.com",
             "owner.alt@second.example"
         ]
+
+        var mergesCount = 0
+        var manualDeletesCount = 0
+        var domainRemovalsAfterMergeCount = 0
+        var wwwEmailsCount = 0
+        var mixedCaseEmailsCount = 0
+        var clearedClaimStateTrials = 0
+        var autoCompanyManualPinsCount = 0
+        var newEmployeeAfterPinCount = 0
+        var domainTransfersOnDeleteOrDropCount = 0
 
         let scratchDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("since-company-fuzz-" + UUID().uuidString)
@@ -3959,6 +3971,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
             var rng = SplitMix64(state: seed)
             let dbCount = seedIndex.isMultiple(of: 2) ? 2 : 3
             let useDiskForRestart = seedIndex.isMultiple(of: 10)
+            let stripClaimStateMidTrial = seedIndex.isMultiple(of: 4)
+            var mergedTargetsThisTrial: Set<UUID> = []
+            var pinnedAutoDomainsThisTrial: Set<String> = []
+            var strippedClaimStateThisTrial = false
 
             var urls: [URL?] = []
             var clocks: [ClockBox] = []
@@ -3991,33 +4007,72 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 }
             }
 
-            let stepCount = 22
+            let stepCount = 26
             for step in 1...stepCount {
                 let at = baseTime.addingTimeInterval(Double(step * 10 + rng.int(5)))
                 let nodeIdx = rng.int(dbCount)
                 clocks[nodeIdx].now = at
                 let db = dbs[nodeIdx]
 
-                switch rng.int(12) {
+                // Simulate starting from an upgraded database with no `sync_company_domains:*`
+                // rows in `syncState` once some synced state exists.
+                if stripClaimStateMidTrial && !strippedClaimStateThisTrial && step == 10 {
+                    try server.converge(stores, reversePullOrder: rng.bool(), maxRounds: 8)
+                    for nodeDB in dbs {
+                        try await nodeDB.writer.write { rawDB in
+                            try rawDB.execute(sql: "DELETE FROM syncState WHERE key GLOB 'sync_company_domains:*'")
+                        }
+                    }
+                    strippedClaimStateThisTrial = true
+                    clearedClaimStateTrials += 1
+                }
+
+                switch rng.int(16) {
                 case 0, 1:
-                    // Create or edit person (name / role).
-                    let email = emailPool[rng.int(emailPool.count)]
+                    // Create or edit person (including www., mixed case, and new employees after auto-pin).
+                    let email: String
+                    if !pinnedAutoDomainsThisTrial.isEmpty && rng.bool(),
+                       let pinnedDom = pinnedAutoDomainsThisTrial.sorted().randomElement(using: &rng) {
+                        email = "joiner-\(step)@\(rng.bool() ? "www." : "")\(pinnedDom)"
+                        newEmployeeAfterPinCount += 1
+                    } else {
+                        email = emailPool[rng.int(emailPool.count)]
+                    }
+                    if email.lowercased().contains("@www.") { wwwEmailsCount += 1 }
+                    if email != email.lowercased() { mixedCaseEmailsCount += 1 }
                     _ = try? db.savePerson(
                         email: email,
                         PersonChanges(name: "P-\(seed)-\(step)", role: rng.bool() ? "R-\(step)" : nil),
                         at: at
                     )
                 case 2:
-                    // Manual company choice: assign existing company, create named, or clear (.none).
+                    // Manual company choice: assign existing company (favoring auto companies to stress Finding 5/6),
+                    // create named, or clear (.none).
                     let existingPeople = try db.people(now: at).map(\.person)
                     if let victim = existingPeople.randomElement(using: &rng) {
+                        let allCompanies = try db.companies()
+                        let autoCompanies = allCompanies.filter(\.auto)
                         let choice: PersonCompanyChange
-                        switch rng.int(3) {
+                        switch rng.int(4) {
                         case 0:
                             choice = .none
                         case 1:
-                            if let co = try db.companies().randomElement(using: &rng) {
+                            if let autoCo = autoCompanies.randomElement(using: &rng) {
+                                choice = .id(autoCo.id)
+                                autoCompanyManualPinsCount += 1
+                                for dom in autoCo.domains { pinnedAutoDomainsThisTrial.insert(dom) }
+                            } else if let co = allCompanies.randomElement(using: &rng) {
                                 choice = .id(co.id)
+                            } else {
+                                choice = .create("Pinned-\(seed)-\(step)")
+                            }
+                        case 2:
+                            if let co = allCompanies.randomElement(using: &rng) {
+                                choice = .id(co.id)
+                                if co.auto {
+                                    autoCompanyManualPinsCount += 1
+                                    for dom in co.domains { pinnedAutoDomainsThisTrial.insert(dom) }
+                                }
                             } else {
                                 choice = .create("Pinned-\(seed)-\(step)")
                             }
@@ -4088,24 +4143,70 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         )
                     }
                 case 6:
-                    // Add or remove a domain on an existing company.
-                    if let co = try db.companies().randomElement(using: &rng) {
-                        if !co.domains.isEmpty && (rng.bool() || co.domains.count > 1) {
+                    // Add or remove a domain on an existing company (prefer merged targets to test domain removal after merge).
+                    let allCompanies = try db.companies()
+                    let mergedCandidate = allCompanies.first { mergedTargetsThisTrial.contains($0.id) && !$0.domains.isEmpty }
+                    if let co = (mergedCandidate != nil && rng.bool()) ? mergedCandidate : allCompanies.randomElement(using: &rng) {
+                        if !co.domains.isEmpty && (mergedTargetsThisTrial.contains(co.id) || rng.bool() || co.domains.count > 1) {
                             let target = co.domains[rng.int(co.domains.count)]
                             let fallbackName = co.name.isEmpty && co.domains.count == 1 ? "Kept-\(seed)-\(step)" : nil
-                            _ = try? db.updateCompany(
+                            let beforeOwners = Dictionary(uniqueKeysWithValues: allCompanies.flatMap { c in c.domains.map { ($0, c.id) } })
+                            if (try? db.updateCompany(
                                 co.id,
                                 CompanyChanges(name: fallbackName, removeDomains: [target]),
                                 at: at
-                            )
+                            )) != nil {
+                                if mergedTargetsThisTrial.contains(co.id) {
+                                    domainRemovalsAfterMergeCount += 1
+                                }
+                                let afterOwners = Dictionary(uniqueKeysWithValues: (try db.companies()).flatMap { c in c.domains.map { ($0, c.id) } })
+                                if let newOwner = afterOwners[target], newOwner != beforeOwners[target] {
+                                    domainTransfersOnDeleteOrDropCount += 1
+                                }
+                            }
                         } else {
                             let addDom = domainPool[rng.int(domainPool.count)]
                             _ = try? db.updateCompany(co.id, CompanyChanges(addDomains: [addDom]), at: at)
                         }
                     }
                 case 7:
+                    // Merge two companies (covering both manual->manual and auto->manual, both ID orders).
+                    let allCompanies = try db.companies()
+                    if allCompanies.count >= 2 {
+                        let firstIdx = rng.int(allCompanies.count)
+                        var secondIdx = rng.int(allCompanies.count - 1)
+                        if secondIdx >= firstIdx { secondIdx += 1 }
+                        let c1 = allCompanies[firstIdx]
+                        let c2 = allCompanies[secondIdx]
+                        let into = (!c1.auto && c2.auto) ? c1 : c2
+                        let from = (into.id == c1.id) ? c2 : c1
+                        if (try? db.mergeCompanies(into: into.id, from: from.id, at: at)) != nil {
+                            mergesCount += 1
+                            mergedTargetsThisTrial.insert(into.id)
+                        }
+                    }
+                case 8:
+                    // Manual deletion of an empty company (`deleteCompany`).
+                    let allCompanies = try db.companies()
+                    let peopleByCompany = Dictionary(grouping: try db.people(now: at).map(\.person), by: \.companyID)
+                    let emptyCompanies = allCompanies.filter { (peopleByCompany[$0.id] ?? []).isEmpty }
+                    if let victim = emptyCompanies.randomElement(using: &rng) {
+                        let victimDomains = victim.domains
+                        if (try? db.deleteCompany(victim.id)) != nil {
+                            manualDeletesCount += 1
+                            if !victimDomains.isEmpty {
+                                let afterOwners = Dictionary(uniqueKeysWithValues: (try db.companies()).flatMap { c in c.domains.map { ($0, c.id) } })
+                                if victimDomains.contains(where: { afterOwners[$0] != nil }) {
+                                    domainTransfersOnDeleteOrDropCount += 1
+                                }
+                            }
+                        }
+                    }
+                case 9:
                     // Calendar reconcile: discover participants (and occasionally learn owner's second address).
                     let email = emailPool[rng.int(emailPool.count)]
+                    if email.lowercased().contains("@www.") { wwwEmailsCount += 1 }
+                    if email != email.lowercased() { mixedCaseEmailsCount += 1 }
                     var owners = ["owner@own.example"]
                     if rng.int(5) == 0 {
                         owners.append("owner.alt@second.example")
@@ -4117,10 +4218,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         owner: owners
                     )
                     _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: db).reconcile(context)
-                case 8, 9:
+                case 10, 11, 12:
                     // Push from a random node (half with lost response!).
                     try server.push(from: stores[nodeIdx], loseResponse: rng.bool())
-                case 10:
+                case 13, 14:
                     // Pull into a random node in forward, reverse, or shuffled partial/full order.
                     var keys = Array(server.records.keys.sorted())
                     switch rng.int(3) {
@@ -4179,7 +4280,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         linkedCompanyIDs.insert(cid)
                     }
                     if !p.companyManual {
-                        let expectedID = CompanyDomain.work(email: p.email).flatMap { domainToCompany[$0] }
+                        let expectedID = ItemSyncStore.syncWorkDomain(email: p.email).flatMap { domainToCompany[$0] }
                         XCTAssertEqual(p.companyID, expectedID, "seed=\(seed) node=\(i): AC12 violated for \(p.email)")
                     }
                 }
@@ -4189,6 +4290,22 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         linkedCompanyIDs.contains(co.id),
                         "seed=\(seed) node=\(i): empty auto company remained: \(co)"
                     )
+                    if co.domains.isEmpty {
+                        // A surviving auto company may only lack its domain if another surviving company owns it.
+                        let claimed = try await dbs[i].writer.read { rawDB in
+                            try ItemSyncStore.loadEffectiveClaimedCompanyDomains(
+                                for: co.id.uuidString,
+                                activeDomains: co.domains,
+                                in: rawDB
+                            )
+                        }
+                        for dom in claimed {
+                            XCTAssertNotNil(
+                                domainToCompany[dom],
+                                "seed=\(seed) node=\(i): surviving auto company \(co.id) lost domain \(dom) with no surviving owner"
+                            )
+                        }
+                    }
                 }
             }
 
@@ -4217,6 +4334,477 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 XCTAssertEqual(try canonicalPeople(freshDB, now: baseTime), refPeople, "seed=\(seed): fresh shuffled delivery people diverged")
                 XCTAssertTrue(try freshStore.preparePendingUploads().isEmpty, "seed=\(seed): fresh shuffled delivery left pending uploads")
             }
+        }
+
+        print(
+            "COMPANY_FUZZ_COUNTERS seeds=\(seedCount) merges=\(mergesCount) manualDeletes=\(manualDeletesCount) "
+                + "domainRemovalsAfterMerge=\(domainRemovalsAfterMergeCount) wwwEmails=\(wwwEmailsCount) "
+                + "mixedCaseEmails=\(mixedCaseEmailsCount) clearedClaimStateTrials=\(clearedClaimStateTrials) "
+                + "autoCompanyManualPins=\(autoCompanyManualPinsCount) newEmployeeAfterPin=\(newEmployeeAfterPinCount) "
+                + "domainTransfersOnDeleteOrDrop=\(domainTransfersOnDeleteOrDropCount)"
+        )
+        XCTAssertGreaterThan(mergesCount, 0)
+        XCTAssertGreaterThan(manualDeletesCount, 0)
+        XCTAssertGreaterThan(domainRemovalsAfterMergeCount, 0)
+        XCTAssertGreaterThan(wwwEmailsCount, 0)
+        XCTAssertGreaterThan(mixedCaseEmailsCount, 0)
+        XCTAssertGreaterThan(clearedClaimStateTrials, 0)
+        XCTAssertGreaterThan(autoCompanyManualPinsCount, 0)
+        XCTAssertGreaterThan(newEmployeeAfterPinCount, 0)
+    }
+
+    // MARK: - Company Sync Regression Tests (Merge, Resurrect, Upgraded DB, www., Immediate Transfer)
+
+    func testMergeNamedCompanyIntoLargerIDConvergesAcrossBothDeliveryOrders() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        for reversePull in [false, true] {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            // Guarantee id(S) < id(T).
+            let id1 = UUID(), id2 = UUID()
+            let sID = id1.uuidString < id2.uuidString ? id1 : id2
+            let tID = id1.uuidString < id2.uuidString ? id2 : id1
+
+            _ = try dbA.createCompany(name: "Source S", domains: ["merge-repro.example"], at: t0, id: sID)
+            _ = try dbA.createCompany(name: "Target T", at: t0, id: tID)
+            let alice = try dbA.savePerson(email: "alice@merge-repro.example", PersonChanges(name: "Alice"), at: t0).person
+            XCTAssertEqual(alice.companyID, sID)
+            try server.converge([storeA, storeB])
+
+            // Merge S into T on Mac A.
+            _ = try dbA.mergeCompanies(into: tID, from: sID, at: t1)
+            XCTAssertNil(try dbA.company(sID))
+            XCTAssertEqual(try dbA.company(tID)?.domains, ["merge-repro.example"])
+            XCTAssertEqual(try dbA.person(alice.id)?.companyID, tID)
+
+            // Sync to Mac B in both delivery orders.
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            XCTAssertNil(try dbB.company(sID), "reverse=\(reversePull): merged company S must be deleted on B")
+            XCTAssertEqual(try dbB.company(tID)?.domains, ["merge-repro.example"], "reverse=\(reversePull)")
+            XCTAssertEqual(try dbB.person(alice.id)?.companyID, tID, "reverse=\(reversePull): B must link Alice to T")
+            XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB), "reverse=\(reversePull)")
+            XCTAssertEqual(try canonicalPeople(dbA, now: t1), try canonicalPeople(dbB, now: t1), "reverse=\(reversePull)")
+            XCTAssertEqual(try server.converge([storeA, storeB], reversePullOrder: reversePull), 0)
+        }
+    }
+
+    func testMergedAutoCompanyNeverResurrectsWhenTargetRemovesDomainAndDeleteReturnsDomainImmediately() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        // 1. Server-accepted auto company merged into manual company must NEVER resurrect when target removes domain (even offline).
+        do {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            let alice = try dbA.savePerson(email: "alice@no-revive.example", PersonChanges(name: "Alice"), at: t0).person
+            let autoID = try XCTUnwrap(alice.companyID)
+            let manualT = try dbA.createCompany(name: "Manual Target", at: t0)
+            try server.converge([storeA, storeB])
+
+            _ = try dbA.mergeCompanies(into: manualT.id, from: autoID, at: t1)
+            XCTAssertNil(try dbA.company(autoID))
+
+            // Remove domain from manualT without syncing first: merged autoID must NOT resurrect!
+            _ = try dbA.updateCompany(manualT.id, CompanyChanges(removeDomains: ["no-revive.example"]), at: t2)
+            XCTAssertNil(try dbA.company(autoID), "explicitly merged auto company must never resurrect on local domain removal")
+            XCTAssertNil(try dbA.person(alice.id)?.companyID)
+
+            // Sync to Mac B: autoID stays gone on both Macs and both converge identically.
+            try server.converge([storeA, storeB])
+            XCTAssertNil(try dbA.company(autoID))
+            XCTAssertNil(try dbB.company(autoID), "merged auto company must not resurrect on B")
+            XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB))
+            XCTAssertEqual(try canonicalPeople(dbA, now: t2), try canonicalPeople(dbB, now: t2))
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
+
+        // 2. Deleting a winning company immediately returns the domain to a displaced loser in the same operation.
+        do {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            let id1 = UUID(), id2 = UUID()
+            let winID = id1.uuidString < id2.uuidString ? id1 : id2
+            let loseID = id1.uuidString < id2.uuidString ? id2 : id1
+
+            _ = try dbA.createCompany(name: "Winner", domains: ["handoff.example"], at: t0, id: winID)
+            _ = try dbB.createCompany(name: "Loser", domains: ["handoff.example"], at: t0, id: loseID)
+            try server.converge([storeA, storeB])
+            XCTAssertEqual(try dbA.company(winID)?.domains, ["handoff.example"])
+            XCTAssertEqual(try dbA.company(loseID)?.domains, [])
+
+            // Delete Winner on A (0 people): Loser must IMMEDIATELY regain handoff.example in the same call!
+            try dbA.deleteCompany(winID)
+            XCTAssertNil(try dbA.company(winID))
+            XCTAssertEqual(try dbA.company(loseID)?.domains, ["handoff.example"], "loser must regain domain immediately upon winner deletion")
+
+            // Sync to B: B also deletes Winner and returns handoff.example to Loser.
+            try server.converge([storeA, storeB])
+            XCTAssertNil(try dbB.company(winID))
+            XCTAssertEqual(try dbB.company(loseID)?.domains, ["handoff.example"])
+            XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB))
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
+    }
+
+    func testUpgradedDatabaseWithoutSyncCompanyDomainsTransfersDomainOnWinnerRemoval() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeA.activateAccount()
+        try storeB.activateAccount()
+        let server = MemoryItemServer()
+
+        let id1 = UUID(), id2 = UUID()
+        let winID = id1.uuidString < id2.uuidString ? id1 : id2
+        let loseID = id1.uuidString < id2.uuidString ? id2 : id1
+
+        _ = try dbA.createCompany(name: "Legacy Win", domains: ["legacy-claim.example"], at: t0, id: winID)
+        _ = try dbB.createCompany(name: "Legacy Lose", domains: ["legacy-claim.example"], at: t0, id: loseID)
+        try server.converge([storeA, storeB])
+
+        // Simulate an upgraded database on Mac A with zero `sync_company_domains:*` keys in syncState;
+        // loser's domain claim exists ONLY in `syncItems.acceptedSnapshot`.
+        try dbA.writer.write { rawDB in
+            try rawDB.execute(sql: "DELETE FROM syncState WHERE key GLOB 'sync_company_domains:*'")
+        }
+
+        // Remove domain from Winner on Mac A; add employee on Mac B (a fresh/new Mac).
+        _ = try dbA.updateCompany(winID, CompanyChanges(removeDomains: ["legacy-claim.example"]), at: t1)
+        let eve = try dbB.savePerson(email: "eve@legacy-claim.example", PersonChanges(name: "Eve"), at: t1).person
+        try server.converge([storeA, storeB])
+
+        XCTAssertEqual(try dbA.company(loseID)?.domains, ["legacy-claim.example"], "upgraded DB without sync_company_domains must still transfer domain to loser")
+        XCTAssertEqual(try dbB.company(loseID)?.domains, ["legacy-claim.example"])
+        XCTAssertEqual(try dbA.person(eve.id)?.companyID, loseID, "upgraded DB must link Eve to loser, not nil")
+        XCTAssertEqual(try dbB.person(eve.id)?.companyID, loseID)
+        XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB))
+        XCTAssertEqual(try canonicalPeople(dbA, now: t1), try canonicalPeople(dbB, now: t1))
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    func testWWWSubdomainEmailConvergesWithNormalizedCompanyDomain() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+
+        // Sync OFF behavior remains unchanged.
+        XCTAssertEqual(CompanyDomain.work(email: "sky@www.jade.example"), "www.jade.example")
+
+        for reversePull in [false, true] {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            let sky = try dbA.savePerson(email: "Sky@WWW.Jade.Example", PersonChanges(name: "Sky"), at: t0).person
+            let companyID = try XCTUnwrap(sky.companyID)
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            XCTAssertNotNil(try dbA.company(companyID), "reverse=\(reversePull)")
+            XCTAssertNotNil(try dbB.company(companyID), "reverse=\(reversePull): company for www. email must exist on B")
+            XCTAssertEqual(try dbA.person(sky.id)?.companyID, companyID, "reverse=\(reversePull)")
+            XCTAssertEqual(try dbB.person(sky.id)?.companyID, companyID, "reverse=\(reversePull): Sky must stay linked on B")
+            XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB), "reverse=\(reversePull)")
+            XCTAssertEqual(try canonicalPeople(dbA, now: t0), try canonicalPeople(dbB, now: t0), "reverse=\(reversePull)")
+            XCTAssertEqual(try server.converge([storeA, storeB], reversePullOrder: reversePull), 0)
+        }
+    }
+
+    func testIncrementalReconcileBenchmark500And4000People() throws {
+        let now = calendarDate("2026-11-18T14:00:00Z")
+
+        func measure(peopleCount: Int, companyCount: Int) throws -> Double {
+            let db = try AppDatabase(url: nil, syncClock: { now }, itemSyncEnabled: true)
+            let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try store.activateAccount()
+
+            let stamp = AppDatabase.timestamp(now)
+            var companyIDs: [String] = []
+            companyIDs.reserveCapacity(companyCount)
+            try db.writer.write { rawDB in
+                try rawDB.execute(
+                    sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                    arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
+                )
+                defer {
+                    try? rawDB.execute(
+                        sql: "DELETE FROM syncState WHERE key = ?",
+                        arguments: [AppDatabase.syncItemsApplyingKey]
+                    )
+                }
+                for c in 0..<companyCount {
+                    let cid = UUID().uuidString
+                    companyIDs.append(cid)
+                    let dom = "benchco\(c).example"
+                    try rawDB.execute(
+                        sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, ?, '', 0, ?, ?)",
+                        arguments: [cid, "BenchCo \(c)", stamp, stamp]
+                    )
+                    try rawDB.execute(
+                        sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)",
+                        arguments: [dom, cid]
+                    )
+                    var snap = ItemRecord(kind: ItemSyncKind.company, id: cid, version: ItemSyncVersion(revision: 1, writer: "mac-a"))
+                    snap.setField("name", value: .string("BenchCo \(c)"), at: 1000, writer: "mac-a")
+                    snap.setField("auto", value: .bool(false), at: 1000, writer: "mac-a")
+                    snap.upsertChild(
+                        "domains",
+                        strategy: .byID,
+                        row: ItemChildRow(
+                            id: dom,
+                            fields: [
+                                "domain": ItemField(value: .string(dom), stamp: .edited(updatedAt: 1000, writer: "mac-a")),
+                                "position": ItemField(value: .int(0), stamp: .edited(updatedAt: 1000, writer: "mac-a"))
+                            ]
+                        )
+                    )
+                    let snapJSON = try AppDatabase.encodeSyncJSON(snap)
+                    try rawDB.execute(
+                        sql: """
+                            INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, acceptedSnapshot, dirty, dirtyAt, fieldStamps, updatedAt)
+                            VALUES (?, ?, 'acct-1', 1, 'mac-a', ?, 0, '', '{}', ?)
+                            """,
+                        arguments: [ItemSyncKind.company, cid, snapJSON, stamp]
+                    )
+                }
+                for p in 0..<peopleCount {
+                    let domainIdx = p % companyCount
+                    let email = p.isMultiple(of: 5) ? "personal\(p)@gmail.com" : "emp\(p)@benchco\(domainIdx).example"
+                    let pid = AppDatabase.personID(for: email).uuidString
+                    let cid: String? = p.isMultiple(of: 5) ? nil : companyIDs[domainIdx]
+                    try rawDB.execute(
+                        sql: "INSERT INTO people(id, email, name, companyID, companyManual, createdAt, updatedAt) VALUES (?, ?, ?, ?, 0, ?, ?)",
+                        arguments: [pid, email, "Emp \(p)", cid, stamp, stamp]
+                    )
+                }
+            }
+
+            // Build 30 incoming records: 15 companies + 15 people.
+            var incoming: [ItemRecord] = []
+            for i in 0..<15 {
+                let cid = UUID().uuidString
+                var co = ItemRecord(kind: ItemSyncKind.company, id: cid, version: ItemSyncVersion(revision: 1, writer: "mac-b"))
+                co.setField("name", value: .string("Incoming Co \(i)"), at: 1000, writer: "mac-b")
+                co.setField("auto", value: .bool(false), at: 1000, writer: "mac-b")
+                co.upsertChild(
+                    "domains",
+                    strategy: .byID,
+                    row: ItemChildRow(
+                        id: "incoming\(i).example",
+                        fields: [
+                            "domain": ItemField(value: .string("incoming\(i).example"), stamp: .edited(updatedAt: 1000, writer: "mac-b")),
+                            "position": ItemField(value: .int(0), stamp: .edited(updatedAt: 1000, writer: "mac-b"))
+                        ]
+                    )
+                )
+                incoming.append(co)
+
+                let email = "new\(i)@incoming\(i).example"
+                let pid = AppDatabase.personID(for: email).uuidString
+                var person = ItemRecord(kind: ItemSyncKind.person, id: pid, version: ItemSyncVersion(revision: 1, writer: "mac-b"))
+                person.setField("email", value: .string(email), at: 1000, writer: "mac-b")
+                person.setField("name", value: .string("New \(i)"), at: 1000, writer: "mac-b")
+                person.setField("companyID", value: .string(cid), at: 1000, writer: "mac-b")
+                person.setField("companyManual", value: .bool(false), at: 1000, writer: "mac-b")
+                incoming.append(person)
+            }
+
+            let tStart = ContinuousClock.now
+            for rec in incoming {
+                _ = try store.applyRemote(rec)
+            }
+            let dur = ContinuousClock.now - tStart
+            return Double(dur.components.seconds) * 1000.0 + Double(dur.components.attoseconds) / 1e15
+        }
+
+        let ms500 = try measure(peopleCount: 500, companyCount: 100)
+        let ms4000 = try measure(peopleCount: 4000, companyCount: 300)
+        print(String(format: "RECONCILE_SCALE_BENCH 30_records(500p/100c=%.2fms 4000p/300c=%.2fms ratio=%.2fx)", ms500, ms4000, ms4000 / max(0.01, ms500)))
+        XCTAssertGreaterThan(ms500, 0)
+        XCTAssertGreaterThan(ms4000, 0)
+    }
+
+    // MARK: - Surviving Company Ownership & Dangling-Link Regression Tests
+
+    func testEmptyAutoCompanyNeverStealsDomainFromSurvivingAutoCompanyAcrossMacs() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        // Repeat 20 times with fresh random UUIDs to hit both `id(A) < id(B)` and `id(B) < id(A)`
+        // and both delivery orders.
+        var sawALessThanB = false
+        var sawBLessThanA = false
+        for iteration in 0..<20 {
+            let reversePull = iteration.isMultiple(of: 2)
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            // Both Macs create an @alpha.example person and their own auto company.
+            let annA = try dbA.savePerson(email: "ann@alpha.example", PersonChanges(name: "Ann"), at: t0).person
+            let annB = try dbB.savePerson(email: "ann@alpha.example", PersonChanges(name: "Ann"), at: t0).person
+            let autoA = try XCTUnwrap(annA.companyID)
+            let autoB = try XCTUnwrap(annB.companyID)
+            if autoA.uuidString < autoB.uuidString { sawALessThanB = true } else { sawBLessThanA = true }
+
+            // On B, pin Ann manually to B's auto company and push B first.
+            _ = try dbB.updatePerson(annB.id, PersonChanges(company: .id(autoB)), at: t1)
+            try server.push(from: storeB)
+
+            // Converge A and B: A's auto company has 0 people and is pruned; B's surviving auto
+            // company must keep `alpha.example` identically on BOTH Macs.
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            let coOnA = try XCTUnwrap(dbA.company(autoB), "iter=\(iteration): surviving company missing on A")
+            let coOnB = try XCTUnwrap(dbB.company(autoB), "iter=\(iteration): surviving company missing on B")
+            XCTAssertEqual(coOnA.domains, ["alpha.example"], "iter=\(iteration): domain disappeared on A")
+            XCTAssertEqual(coOnB.domains, ["alpha.example"], "iter=\(iteration): domain disappeared on B")
+            XCTAssertNil(try dbA.company(autoA), "iter=\(iteration): empty auto company must be pruned on A")
+            XCTAssertNil(try dbB.company(autoA), "iter=\(iteration): empty auto company must be pruned on B")
+            XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbB))
+            XCTAssertEqual(try canonicalPeople(dbA, now: t1), try canonicalPeople(dbB, now: t1))
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+
+            // Also test moving A's sole employee to a brand-new named company while B has another
+            // employee on @beta.example (same domain on both Macs, A empties its auto company).
+            let pA = try dbA.savePerson(email: "one@beta.example", PersonChanges(name: "One"), at: t0).person
+            let pB = try dbB.savePerson(email: "two@beta.example", PersonChanges(name: "Two"), at: t0).person
+            _ = try dbA.updatePerson(pA.id, PersonChanges(company: .named("Other Beta")), at: t1)
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            let betaOnA = try XCTUnwrap(dbA.person(pB.id)?.companyID.flatMap { try dbA.company($0) })
+            let betaOnB = try XCTUnwrap(dbB.person(pB.id)?.companyID.flatMap { try dbB.company($0) })
+            XCTAssertEqual(betaOnA.id, betaOnB.id)
+            XCTAssertEqual(betaOnA.domains, ["beta.example"], "iter=\(iteration): beta.example missing on A")
+            XCTAssertEqual(betaOnB.domains, ["beta.example"], "iter=\(iteration): beta.example missing on B")
+        }
+        XCTAssertTrue(sawALessThanB && sawBLessThanA, "expected both UUID orderings across 20 runs")
+    }
+
+    func testPinnedAutoCompanyKeepsDomainAndReceivesNewDomainEmployeesWithoutShadowDuplicate() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        // Ann exists on both Macs with separate auto companies; B pins Ann to B's auto
+        // company; both push & converge; then a new @alpha.example employee is added.
+        // Regardless of whether id(autoA) < id(autoB), shadow autoA must NEVER steal alpha.example
+        // or create a second company leaving Ann's company unnamed and domainless.
+        var sawALessThanB = false
+        var sawBLessThanA = false
+        for iteration in 0..<20 {
+            let reversePull = iteration.isMultiple(of: 2)
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            let annA = try dbA.savePerson(email: "ann@alpha.example", PersonChanges(name: "Ann"), at: t0).person
+            let annB = try dbB.savePerson(email: "ann@alpha.example", PersonChanges(name: "Ann"), at: t0).person
+            let autoA = try XCTUnwrap(annA.companyID)
+            let autoB = try XCTUnwrap(annB.companyID)
+            if autoA.uuidString < autoB.uuidString { sawALessThanB = true } else { sawBLessThanA = true }
+
+            _ = try dbB.updatePerson(annB.id, PersonChanges(company: .id(autoB)), at: t1)
+
+            // Both push (so BOTH autoA and autoB exist on the server and in syncItems!).
+            try server.push(from: storeA)
+            try server.push(from: storeB)
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            XCTAssertEqual(try dbA.companies().map(\.id), [autoB], "iter=\(iteration): only B's surviving company should remain on A")
+            XCTAssertEqual(try dbB.companies().map(\.id), [autoB], "iter=\(iteration): only B's surviving company should remain on B")
+            XCTAssertEqual(try dbA.company(autoB)?.domains, ["alpha.example"])
+            XCTAssertEqual(try dbB.company(autoB)?.domains, ["alpha.example"])
+
+            // Add a brand-new employee @alpha.example on A (where shadow autoA exists in syncItems!).
+            let ben = try dbA.savePerson(email: "ben@alpha.example", PersonChanges(name: "Ben"), at: t2).person
+            XCTAssertEqual(ben.companyID, autoB, "iter=\(iteration): new employee must join Ann's company, not resurrect shadow autoA")
+            XCTAssertEqual(try dbA.companies().count, 1, "iter=\(iteration): must not create a second company on A")
+
+            try server.converge([storeA, storeB], reversePullOrder: !reversePull)
+            XCTAssertEqual(try dbA.companies().map(\.id), [autoB])
+            XCTAssertEqual(try dbB.companies().map(\.id), [autoB])
+            XCTAssertEqual(try dbA.company(autoB)?.domains, ["alpha.example"])
+            XCTAssertEqual(try dbB.company(autoB)?.domains, ["alpha.example"])
+            XCTAssertEqual(try dbA.person(ben.id)?.companyID, autoB)
+            XCTAssertEqual(try dbB.person(ben.id)?.companyID, autoB)
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
+        XCTAssertTrue(sawALessThanB && sawBLessThanA, "expected both UUID orderings across 20 runs")
+    }
+
+    func testManualDeleteOfSyncedCompanyLeavesNoDanglingPersonLinkAcrossMacs() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        for reversePull in [false, true] {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            let co = try dbA.createCompany(name: "TempCo", domains: ["tempco.example"], at: t0)
+            try server.converge([storeA, storeB])
+
+            // Offline: A manually deletes empty TempCo while B manually pins Pat to TempCo.
+            try dbA.deleteCompany(co.id)
+            let pat = try dbB.savePerson(
+                email: "pat@other.example",
+                PersonChanges(name: "Pat", company: .id(co.id)),
+                at: t1
+            ).person
+            XCTAssertEqual(pat.companyID, co.id)
+
+            try server.converge([storeA, storeB], reversePullOrder: reversePull)
+
+            // Neither Mac has TempCo, and neither Mac has a dangling `people.companyID`.
+            XCTAssertNil(try dbA.company(co.id))
+            XCTAssertNil(try dbB.company(co.id))
+            let patA = try XCTUnwrap(dbA.person(pat.id))
+            let patB = try XCTUnwrap(dbB.person(pat.id))
+            XCTAssertNil(patA.companyID, "reverse=\(reversePull): dangling companyID must be cleared on A")
+            XCTAssertNil(patB.companyID, "reverse=\(reversePull): dangling companyID must be cleared on B")
+            XCTAssertTrue(patA.companyManual)
+            XCTAssertTrue(patB.companyManual)
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
         }
     }
 }

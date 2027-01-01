@@ -276,7 +276,8 @@ extension AppDatabase {
                 throw PersonError.invalid("This is the owner's address: the owner is not a person card.")
             }
             let id = Self.personID(for: email)
-            let created = try Self.person(id, in: db) == nil
+            let existingPerson = try Self.person(id, in: db)
+            let created = existingPerson == nil
             if created {
                 let stamp = Self.timestamp(date)
                 try db.execute(sql: "INSERT INTO people(id, email, createdAt, updatedAt) VALUES (?, ?, ?, ?)",
@@ -288,9 +289,31 @@ extension AppDatabase {
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             if created {
-                try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .emails([email]))
+                let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
+                try Self.linkCompanies(
+                    in: db,
+                    at: date,
+                    syncTracking: trackSync,
+                    createMissingAutoCompanies: .emails([email]),
+                    scope: ItemSyncStore.CompanyReconcileScope(
+                        domains: ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? [],
+                        companyIDs: newCompanyID.map { [$0] } ?? [],
+                        personIDs: [id.uuidString]
+                    )
+                )
             } else if changes.company != nil {
-                try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+                let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
+                try Self.linkCompanies(
+                    in: db,
+                    at: date,
+                    syncTracking: trackSync,
+                    createMissingAutoCompanies: .none,
+                    scope: ItemSyncStore.CompanyReconcileScope(
+                        domains: ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? [],
+                        companyIDs: Set([existingPerson?.companyID?.uuidString, newCompanyID].compactMap { $0 }),
+                        personIDs: [id.uuidString]
+                    )
+                )
             }
             return ((try Self.person(id, in: db)!, created), dirty)
         }
@@ -303,10 +326,23 @@ extension AppDatabase {
         let values = try Self.validated(changes)
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             let trackSync = try self.resolveItemSyncTracking(in: db)
-            guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
+            guard let existingPerson = try Self.person(id, in: db) else { throw PersonError.notFound }
             let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
             let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            try Self.linkCompanies(in: db, at: date, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            if !trackSync || changes.company != nil {
+                let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
+                try Self.linkCompanies(
+                    in: db,
+                    at: date,
+                    syncTracking: trackSync,
+                    createMissingAutoCompanies: .none,
+                    scope: ItemSyncStore.CompanyReconcileScope(
+                        domains: ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? [],
+                        companyIDs: Set([existingPerson.companyID?.uuidString, newCompanyID].compactMap { $0 }),
+                        personIDs: [id.uuidString]
+                    )
+                )
+            }
             return (try Self.person(id, in: db)!, dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -320,11 +356,19 @@ extension AppDatabase {
     public func deletePerson(_ id: UUID) throws {
         let syncDirty = try writer.write { db -> Bool in
             let trackSync = try self.resolveItemSyncTracking(in: db)
-            guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
+            guard let existingPerson = try Self.person(id, in: db) else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
             let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
-            try Self.linkCompanies(in: db, syncTracking: trackSync, createMissingAutoCompanies: .none)
+            try Self.linkCompanies(
+                in: db,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: .none,
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? [],
+                    companyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? []
+                )
+            )
             return dirty
         }
         if syncDirty { notifySyncDirty() }
@@ -361,7 +405,13 @@ extension AppDatabase {
                 in: db,
                 at: date,
                 syncTracking: trackSync,
-                createMissingAutoCompanies: trackSync ? .emails(insertedEmails) : .allUnlinked
+                createMissingAutoCompanies: trackSync ? .emails(insertedEmails) : .allUnlinked,
+                scope: trackSync
+                    ? ItemSyncStore.CompanyReconcileScope(
+                        domains: Set(insertedEmails.compactMap(ItemSyncStore.syncWorkDomain(email:))),
+                        personIDs: Set(insertedEmails.map { personID(for: $0).uuidString })
+                    )
+                    : nil
             )
         }
         var current: [String: (declined: Bool, organizer: Bool)] = [:]
@@ -402,6 +452,8 @@ extension AppDatabase {
             }
         }
         var erasedAny = false
+        var erasedCompanyIDs: Set<String> = []
+        var erasedDomains: Set<String> = []
         for email in owner {
             let id = personID(for: email)
             // An automatic company is no content (the owner's second address may first
@@ -413,6 +465,8 @@ extension AppDatabase {
                 arguments: [id.uuidString]
             ) ?? false
             guard isEmptyOwnerPerson(person, hasExplicitSpace: hasExplicitSpace) else { continue }
+            if let cid = person.companyID { erasedCompanyIDs.insert(cid.uuidString) }
+            if let domain = ItemSyncStore.syncWorkDomain(email: person.email) { erasedDomains.insert(domain) }
             if try erasePerson(id, at: date, in: db) { syncDirty = true }
             erasedAny = true
         }
@@ -435,7 +489,14 @@ extension AppDatabase {
                 in: db,
                 at: date,
                 syncTracking: syncTracking,
-                createMissingAutoCompanies: syncTracking ? (insertedEmails.isEmpty ? .none : .emails(insertedEmails)) : .allUnlinked
+                createMissingAutoCompanies: syncTracking ? (insertedEmails.isEmpty ? .none : .emails(insertedEmails)) : .allUnlinked,
+                scope: syncTracking
+                    ? ItemSyncStore.CompanyReconcileScope(
+                        domains: erasedDomains.union(insertedEmails.compactMap(ItemSyncStore.syncWorkDomain(email:))),
+                        companyIDs: erasedCompanyIDs,
+                        personIDs: Set(insertedEmails.map { personID(for: $0).uuidString })
+                    )
+                    : nil
             )
         }
         return syncDirty
