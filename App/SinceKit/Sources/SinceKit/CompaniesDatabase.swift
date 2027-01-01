@@ -684,15 +684,23 @@ extension AppDatabase {
         in db: Database,
         at date: Date = Date(),
         syncTracking: Bool = false,
+        userInitiated: Bool = true,
         createMissingAutoCompanies: AutoCompanyCreationMode = .allUnlinked,
         scope: ItemSyncStore.CompanyReconcileScope? = nil
     ) throws {
         if syncTracking {
             var effectiveScope = scope ?? ItemSyncStore.CompanyReconcileScope()
             effectiveScope.createMissingAutoCompanies = createMissingAutoCompanies
+            let mode: ItemSyncStore.ReconcileMode
+            if userInitiated {
+                mode = .localUserAction
+            } else {
+                let effectiveAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
+                mode = .backgroundSync(activeAccount: effectiveAccount)
+            }
             try ItemSyncStore.reconcileCompaniesAndPeople(
                 scope: effectiveScope,
-                mode: .localUserAction,
+                mode: mode,
                 in: db,
                 at: date
             )

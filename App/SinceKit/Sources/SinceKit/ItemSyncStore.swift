@@ -1775,7 +1775,6 @@ public struct ItemSyncStore: Sendable {
             baseline: baseline,
             fieldStamps: fieldStamps,
             writer: writer,
-            accountHash: accountHash,
             pendingDelete: pendingDelete,
             dirty: dirty,
             stateUpdatedAt: stateUpdatedAt,
@@ -1789,7 +1788,6 @@ public struct ItemSyncStore: Sendable {
         baseline: ItemSyncBaseline?,
         fieldStamps: [String: ItemFieldStamp],
         writer: String,
-        accountHash: String = "",
         pendingDelete: Bool = false,
         dirty: Bool = false,
         stateUpdatedAt: String = "",
@@ -1797,14 +1795,7 @@ public struct ItemSyncStore: Sendable {
     ) throws -> ItemRecord? {
         switch kind {
         case ItemSyncKind.person:
-            return try buildPersonRecord(
-                id: id,
-                baseline: baseline,
-                fieldStamps: fieldStamps,
-                writer: writer,
-                accountHash: accountHash,
-                in: db
-            )
+            return try buildPersonRecord(id: id, baseline: baseline, fieldStamps: fieldStamps, writer: writer, in: db)
         case ItemSyncKind.company:
             return try buildCompanyRecord(
                 id: id,
@@ -1840,7 +1831,6 @@ public struct ItemSyncStore: Sendable {
         baseline: ItemSyncBaseline?,
         fieldStamps: [String: ItemFieldStamp],
         writer: String,
-        accountHash: String = "",
         in db: Database
     ) throws -> ItemRecord? {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id]) else {
@@ -1937,36 +1927,22 @@ public struct ItemSyncStore: Sendable {
         set("role", .string(role), fallback: emptyOrOwnerFallback(.string(role)))
         set("about", .string(about), fallback: emptyOrOwnerFallback(.string(about)))
         set("labelID", labelID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: emptyOrOwnerFallback(labelID.map(ItemSyncValue.string) ?? .null))
-        var serializedCompanyID = companyID
-        var serializedCompanyManual = companyManual
-        if let cid = companyID, !accountHash.isEmpty {
-            let companyAccount = try String.fetchOne(
-                db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
-                arguments: [ItemSyncKind.company, cid]
-            ) ?? ""
-            if !companyAccount.isEmpty && companyAccount != accountHash {
-                // Never upload a person carrying a `companyID` belonging exclusively to another
-                // account that will not upload into `accountHash` (U13).
-                serializedCompanyID = nil
-                serializedCompanyManual = false
-            }
-        }
         let syncedCompanyID = baseline?.pendingUpload?.snapshot.content.fields["companyID"]
             ?? accepted?.content.fields["companyID"]
         let boundCompanyStamp = fieldStamps["companyID"].map { Self.bindWriter($0, writer: writer) }
-        let deferredManualCompanyID = (serializedCompanyManual && serializedCompanyID == nil)
+        let deferredManualCompanyID = (companyManual && companyID == nil)
             ? try Self.loadDeferredManualCompanyID(for: id, in: db)
             : nil
-        if !serializedCompanyManual, fieldStamps["companyID"] == nil {
+        if !companyManual, fieldStamps["companyID"] == nil {
             if let syncedCompanyID {
                 content.fields["companyID"] = syncedCompanyID
             } else if accepted != nil {
                 // Keep omitted `companyID` for an accepted non-manual person so derived
                 // domain-based linking never triggers echo uploads (AC2, AC12).
             } else {
-                set("companyID", serializedCompanyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: autoFallback)
+                set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: autoFallback)
             }
-        } else if serializedCompanyManual, serializedCompanyID == nil, let deferredManualCompanyID {
+        } else if companyManual, companyID == nil, let deferredManualCompanyID {
             // Preserve the user's manual company selection while that company is tombstoned,
             // both for already-synced links (no echo uploads) and for unsent local edits.
             if let syncedCompanyID,
@@ -1976,7 +1952,7 @@ public struct ItemSyncStore: Sendable {
             } else {
                 set("companyID", .string(deferredManualCompanyID), matchesAccepted: Self.normalizedUUIDMatches, fallback: ownerFallback)
             }
-        } else if serializedCompanyManual, serializedCompanyID == nil,
+        } else if companyManual, companyID == nil,
                   let syncedCompanyID,
                   boundCompanyStamp == nil || boundCompanyStamp == syncedCompanyID.stamp,
                   let syncedCID = Self.uuidStringValue(syncedCompanyID),
@@ -1984,9 +1960,9 @@ public struct ItemSyncStore: Sendable {
             // Legacy fallback when a synced dangling pointer was cleared before deferred storage existed.
             content.fields["companyID"] = syncedCompanyID
         } else {
-            set("companyID", serializedCompanyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: serializedCompanyManual ? ownerFallback : autoFallback)
+            set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: companyManual ? ownerFallback : autoFallback)
         }
-        set("companyManual", .bool(serializedCompanyManual), fallback: serializedCompanyManual ? ownerFallback : autoFallback)
+        set("companyManual", .bool(companyManual), fallback: companyManual ? ownerFallback : autoFallback)
         set("photo", photoData.map(ItemSyncValue.blob) ?? .null, fallback: {
             if photoData == nil {
                 return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
@@ -3797,9 +3773,29 @@ public struct ItemSyncStore: Sendable {
         )
     }
 
-    /// Distinguishes background sync/enablement reconciliation (strictly isolated to `activeAccount`
-    /// and unbound records) from local user actions in the app (which immediately match sync-OFF
-    /// visible behavior across signed-in, signed-out, and other-account states).
+    /// Returns the active account hash from `syncState`, falling back to `sync_items_last_account`
+    /// when signed out (`""` if no account has ever been active).
+    static func resolveActiveOrLastItemSyncAccount(in db: Database) throws -> String {
+        var currentAccount = ""
+        var lastAccount = ""
+        let stateStmt = try db.cachedStatement(
+            sql: "SELECT key, value FROM syncState WHERE key IN (?, ?)"
+        )
+        for row in try Row.fetchAll(stateStmt, arguments: [AppDatabase.syncItemsAccountKey, AppDatabase.syncItemsLastAccountKey]) {
+            let key: String = row["key"]
+            guard let data: Data = row["value"], let str = String(data: data, encoding: .utf8) else { continue }
+            if key == AppDatabase.syncItemsAccountKey {
+                currentAccount = str
+            } else if key == AppDatabase.syncItemsLastAccountKey {
+                lastAccount = str
+            }
+        }
+        return !currentAccount.isEmpty ? currentAccount : lastAccount
+    }
+
+    /// Distinguishes background sync/enablement/calendar reconciliation (strictly isolated to
+    /// `activeAccount` and unbound records) from local user actions in the app (which immediately
+    /// match sync-OFF visible behavior across signed-in, signed-out, and other-account states).
     enum ReconcileMode {
         case backgroundSync(activeAccount: String)
         case localUserAction

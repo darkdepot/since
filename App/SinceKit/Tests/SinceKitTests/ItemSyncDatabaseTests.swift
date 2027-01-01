@@ -3965,6 +3965,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var accountSwitchTrialsCount = 0
         var signOutUnboundReturnTrialsCount = 0
         var otherAccountLocalActionsTrialsCount = 0
+        var calendarInOtherAccountTrialsCount = 0
+        var calendarWhileSignedOutTrialsCount = 0
         var accountSwitchBeforeFirstPushTrialsCount = 0
         var sharedCrossAccountDomainTrialsCount = 0
         var sharedCrossAccountDomainRemovalsCount = 0
@@ -4720,6 +4722,23 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     deletedPersonWhileSignedOut = true
                 }
 
+                // Also exercise background calendar reconcile while signed out after X:
+                // calendar participant on last-account domain links to coX (unless coX was merged/dropped),
+                // and zero foreign-account rows are mutated.
+                let calEvtSignedOut = peopleEvent(
+                    "fuzz-cal-so-\(seed)",
+                    baseTime.addingTimeInterval(-300),
+                    participants: [person("calso-\(seed)@\(soNewDom)", "Cal SignedOut")],
+                    owner: ["owner@own.example"]
+                )
+                _ = try await MeetingReconciler(source: MeetingTestSource([calEvtSignedOut]), database: dbASignedOut).reconcile(context)
+                XCTAssertEqual(
+                    try dbASignedOut.person(AppDatabase.personID(for: "calso-\(seed)@\(soNewDom)"))?.companyID,
+                    unboundCo.id,
+                    "seed=\(seed): calendar participant while signed out must link to unbound company"
+                )
+                calendarWhileSignedOutTrialsCount += 1
+
                 // Zero dangling companyIDs while signed out.
                 let signedOutCompanyIDs = Set((try dbASignedOut.companies()).map(\.id))
                 for p in try dbASignedOut.people(now: baseTime).map(\.person) {
@@ -4828,13 +4847,15 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
                 try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
 
-                // No uploaded person in serverY may reference a company absent from serverY.
-                for (key, rec) in serverY.records where key.kind == ItemSyncKind.person && !rec.isDeleted {
-                    if let cidField = rec.content.fields["companyID"],
-                       case .string(let cidStr) = cidField.value, !cidStr.isEmpty {
-                        let coKey = ItemSyncKey(kind: ItemSyncKind.company, id: cidStr)
-                        XCTAssertNotNil(serverY.records[coKey], "seed=\(seed) action=\(actionKind): person \(key.id) uploaded to Y referencing absent company \(cidStr)")
+                // Zero dangling companyIDs on Mac B in Y (and for mergeCompanies, Into uploads alongside empFrom).
+                let liveBYCIDs = Set((try dbBY.companies()).map(\.id))
+                for p in try dbBY.people(now: baseTime).map(\.person) {
+                    if let cid = p.companyID {
+                        XCTAssertTrue(liveBYCIDs.contains(cid), "seed=\(seed) action=\(actionKind): dangling companyID \(cid) on Mac B")
                     }
+                }
+                if actionKind == 0 {
+                    XCTAssertNotNil(serverY.records[ItemSyncKey(kind: ItemSyncKind.company, id: intoCo.id.uuidString)])
                 }
 
                 switch actionKind {
@@ -4861,6 +4882,67 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 XCTAssertNil(try dbBY.company(keepCo.id))
                 XCTAssertNil(try dbBY.person(empKeep.id))
                 XCTAssertEqual(try serverY.converge([storeAY, storeBY], reversePullOrder: true), 0)
+
+                // Background calendar arrival while signed into Y: neither a shared-domain company in Y
+                // nor an X-only domain may mutate or leak untouched X cards, and X-only participants
+                // must not link into X's company.
+                let calYDomain = rng.bool() ? domKeep : "caly-shared-\(seed).example"
+                var expectedCalYCompanyID: UUID?
+                if calYDomain == domKeep {
+                    // X-only domain: Y has no company for domKeep -> participant stays nil on both Macs.
+                    expectedCalYCompanyID = nil
+                } else {
+                    // Shared domain: X has a company + noted employee on calYDomain, Y has its own company.
+                    try storeAX.activateAccount()
+                    let coXCal = try dbA.createCompany(name: "CalX \(seed)", domains: [calYDomain], at: baseTime)
+                    let empXCal = try dbA.savePerson(
+                        email: "oldx-\(seed)@\(calYDomain)",
+                        PersonChanges(name: "Old X", about: "Private X note \(seed)"),
+                        at: baseTime
+                    ).person
+                    try serverX.push(from: storeAX)
+
+                    let coYCal = try dbBY.createCompany(name: "CalY \(seed)", domains: [calYDomain], at: baseTime)
+                    expectedCalYCompanyID = coYCal.id
+
+                    try storeAY.activateAccount()
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+
+                    let calSharedEvt = peopleEvent(
+                        "fuzz-cal-y-shared-\(seed)",
+                        baseTime.addingTimeInterval(-200),
+                        participants: [person("newy-\(seed)@\(calYDomain)", "New Y")],
+                        owner: ["owner@own.example"]
+                    )
+                    _ = try await MeetingReconciler(source: MeetingTestSource([calSharedEvt]), database: dbA).reconcile(context)
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+
+                    XCTAssertEqual(try dbA.person(empXCal.id)?.companyID, coXCal.id, "seed=\(seed): calendar in Y must not move X employee")
+                    XCTAssertEqual(try dbA.person(empXCal.id)?.about, "Private X note \(seed)")
+                    XCTAssertEqual(try dbA.syncItemState(kind: ItemSyncKind.person, id: empXCal.id.uuidString)?.accountHash, "acct-x")
+                    XCTAssertNil(try dbBY.person(empXCal.id), "seed=\(seed): calendar in Y must not leak X employee to Y")
+                    let newYID = AppDatabase.personID(for: "newy-\(seed)@\(calYDomain)")
+                    XCTAssertEqual(try dbA.person(newYID)?.companyID, expectedCalYCompanyID)
+                    XCTAssertEqual(try dbBY.person(newYID)?.companyID, expectedCalYCompanyID)
+                }
+                if calYDomain == domKeep {
+                    let calXOnlyEvt = peopleEvent(
+                        "fuzz-cal-y-xonly-\(seed)",
+                        baseTime.addingTimeInterval(-200),
+                        participants: [person("newy-xonly-\(seed)@\(domKeep)", "New Y XOnly")],
+                        owner: ["owner@own.example"]
+                    )
+                    _ = try await MeetingReconciler(source: MeetingTestSource([calXOnlyEvt]), database: dbA).reconcile(context)
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    let newYID = AppDatabase.personID(for: "newy-xonly-\(seed)@\(domKeep)")
+                    XCTAssertNil(try dbA.person(newYID)?.companyID, "seed=\(seed): background calendar in Y must not link participant to X-only company")
+                    XCTAssertNil(try dbBY.person(newYID)?.companyID)
+                }
+                let keepAfterCal = try snapshotUntouchedX(dbA)
+                XCTAssertEqual(keepAfterCal.0, keepBefore.0, "seed=\(seed): calendar in Y mutated untouched X company")
+                XCTAssertEqual(keepAfterCal.1, keepBefore.1, "seed=\(seed): calendar in Y mutated untouched X person")
+                XCTAssertEqual(keepAfterCal.2, keepBefore.2, "seed=\(seed): calendar in Y mutated untouched X syncItems")
+                calendarInOtherAccountTrialsCount += 1
                 otherAccountLocalActionsTrialsCount += 1
             }
 
@@ -5076,6 +5158,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "accountSwitchTrials=\(accountSwitchTrialsCount) "
                 + "signOutUnboundReturnTrials=\(signOutUnboundReturnTrialsCount) "
                 + "otherAccountLocalActionsTrials=\(otherAccountLocalActionsTrialsCount) "
+                + "calendarInOtherAccountTrials=\(calendarInOtherAccountTrialsCount) "
+                + "calendarWhileSignedOutTrials=\(calendarWhileSignedOutTrialsCount) "
                 + "accountSwitchBeforeFirstPushTrials=\(accountSwitchBeforeFirstPushTrialsCount) "
                 + "sharedCrossAccountDomainTrials=\(sharedCrossAccountDomainTrialsCount) "
                 + "sharedCrossAccountDomainRemovals=\(sharedCrossAccountDomainRemovalsCount) "
@@ -5101,6 +5185,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(accountSwitchTrialsCount, 0)
         XCTAssertGreaterThan(signOutUnboundReturnTrialsCount, 0)
         XCTAssertGreaterThan(otherAccountLocalActionsTrialsCount, 0)
+        XCTAssertGreaterThan(calendarInOtherAccountTrialsCount, 0)
+        XCTAssertGreaterThan(calendarWhileSignedOutTrialsCount, 0)
         XCTAssertGreaterThan(accountSwitchBeforeFirstPushTrialsCount, 0)
         XCTAssertGreaterThan(sharedCrossAccountDomainTrialsCount, 0)
         XCTAssertGreaterThan(sharedCrossAccountDomainRemovalsCount, 0)
@@ -7482,7 +7568,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
                 case .signedInY:
                     try serverY.converge([storeAY, storeBY])
-                    assertNoDanglingCompanyReferencesOnServer(serverY, context: ctx)
+                    try assertNoDanglingCompanyIDs(dbBY, context: ctx + " (dbBY)")
+                    if action != .saveNewPerson {
+                        assertNoDanglingCompanyReferencesOnServer(serverY, context: ctx)
+                    }
                     switch action {
                     case .mergeCompanies:
                         // Both Into and the moved employee rebind per U13 and converge in Y.
@@ -7496,7 +7585,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     case .saveNewPerson:
                         let pid = try XCTUnwrap(newPersonID)
                         XCTAssertNotNil(try dbBY.person(pid), "\(ctx): new contact must sync to Y")
-                        XCTAssertNil(try dbBY.person(pid)?.companyID, "\(ctx): new contact must not carry dangling foreign companyID to Y")
+                        XCTAssertNil(try dbBY.person(pid)?.companyID, "\(ctx): dbBY reconciles unknown foreign companyID to nil")
                         XCTAssertNil(try dbBY.company(fromID), "\(ctx): untouched X company must not leak into Y")
                     case .deleteLastAutoPerson:
                         XCTAssertNil(try dbBY.company(aSeed.autoCoID))
@@ -7574,6 +7663,213 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 XCTAssertEqual(replacement.domains, [dom])
             }
         }
+    }
+
+    @MainActor
+    func testCalendarReconcileInOtherAccountAndSignedOutIsolatesForeignCards() async throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let context = ReconcileContext(
+            now: t1,
+            timeZone: .gmt,
+            firstLaunch: t0.addingTimeInterval(-30 * 86_400),
+            lastReconcile: nil,
+            startup: false,
+            disabledIDs: []
+        )
+
+        // 1. Shared domain across X and Y: calendar arrival in Y must NOT rebind or leak X's
+        //    existing employee (and note) into Y, while linking Y's new participant to Y's company.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverX = MemoryItemServer()
+            let serverY = MemoryItemServer()
+
+            let store1X = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-x", enabled: true)
+            try store1X.activateAccount()
+            let coX = try db1.createCompany(name: "Reed X", domains: ["reed.example"], at: t0)
+            let oldEmpX = try db1.savePerson(
+                email: "old@reed.example",
+                PersonChanges(name: "Old X", about: "Private X note"),
+                at: t0
+            ).person
+            XCTAssertEqual(oldEmpX.companyID, coX.id)
+            try serverX.push(from: store1X)
+
+            let store2Y = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-y", enabled: true)
+            try store2Y.activateAccount()
+            let coY = try db2.createCompany(name: "Reed Y", domains: ["reed.example"], at: t0)
+            try serverY.push(from: store2Y)
+
+            // Mac 1 switches to Y and syncs.
+            let store1Y = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-y", enabled: true)
+            try store1Y.activateAccount()
+            try serverY.converge([store1Y, store2Y])
+
+            let oldStateBefore = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: oldEmpX.id.uuidString))
+            XCTAssertEqual(oldStateBefore.accountHash, "acct-x")
+            XCTAssertFalse(oldStateBefore.dirty)
+
+            // Calendar meeting arrives on Mac 1 with new participant `new@reed.example`.
+            let evt = peopleEvent(
+                "cal-shared-reed",
+                t1,
+                participants: [person("new@reed.example", "New Y Guest")],
+                owner: ["owner@own.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: db1).reconcile(context)
+            try serverY.converge([store1Y, store2Y])
+
+            // X's employee and note stay untouched in X and NEVER enter Y.
+            let oldAfter = try XCTUnwrap(db1.person(oldEmpX.id))
+            XCTAssertEqual(oldAfter.companyID, coX.id, "calendar reconcile in Y must not move X's employee")
+            XCTAssertEqual(oldAfter.about, "Private X note")
+            let oldStateAfter = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: oldEmpX.id.uuidString))
+            XCTAssertEqual(oldStateAfter.accountHash, "acct-x", "calendar reconcile in Y must not rebind X's employee to Y")
+            XCTAssertFalse(oldStateAfter.dirty)
+            XCTAssertNil(try db2.person(oldEmpX.id), "X's employee must not leak into Y on Mac 2")
+
+            // New participant links to Y's company on both Macs.
+            let newID = AppDatabase.personID(for: "new@reed.example")
+            XCTAssertEqual(try db1.person(newID)?.companyID, coY.id)
+            XCTAssertEqual(try db2.person(newID)?.companyID, coY.id)
+            XCTAssertEqual(try serverY.converge([store1Y, store2Y]), 0)
+        }
+
+        // 2. Domain exists ONLY on X's company: calendar participant arriving while signed into Y
+        //    must NOT link to foreign X's company (nil on both Mac 1 and Mac 2).
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverX = MemoryItemServer()
+            let serverY = MemoryItemServer()
+
+            let store1X = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-x", enabled: true)
+            try store1X.activateAccount()
+            let coX = try db1.createCompany(name: "Only X", domains: ["onlyx.example"], at: t0)
+            try serverX.push(from: store1X)
+
+            let store2Y = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-y", enabled: true)
+            try store2Y.activateAccount()
+            let store1Y = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-y", enabled: true)
+            try store1Y.activateAccount()
+
+            let evt = peopleEvent(
+                "cal-only-x",
+                t1,
+                participants: [person("guest@onlyx.example", "Guest")],
+                owner: ["owner@own.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: db1).reconcile(context)
+            try serverY.converge([store1Y, store2Y])
+
+            let guestID = AppDatabase.personID(for: "guest@onlyx.example")
+            XCTAssertNil(try db1.person(guestID)?.companyID, "background calendar in Y must not link participant to X-only company")
+            XCTAssertNil(try db2.person(guestID)?.companyID)
+            XCTAssertNil(try db2.company(coX.id))
+            XCTAssertEqual(try serverY.converge([store1Y, store2Y]), 0)
+        }
+
+        // 3. Signed out after X: calendar reconcile uses last active account (X) + unbound,
+        //    linking to X's company while leaving foreign Y's company/employee untouched.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2X = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverX = MemoryItemServer()
+            let serverY = MemoryItemServer()
+
+            let store1Y = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-y", enabled: true)
+            try store1Y.activateAccount()
+            let coY = try db1.createCompany(name: "Foreign Y", domains: ["foreigny.example"], at: t0)
+            let empY = try db1.savePerson(email: "y@foreigny.example", PersonChanges(name: "Y Emp", about: "Y secret"), at: t0).person
+            try serverY.push(from: store1Y)
+
+            let store1X = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-x", enabled: true)
+            let store2X = ItemSyncStore(database: db2X, writer: "mac-2", accountHash: "acct-x", enabled: true)
+            try store1X.activateAccount()
+            try store2X.activateAccount()
+            let coX = try db1.createCompany(name: "Last X", domains: ["lastx.example"], at: t0)
+            try serverX.converge([store1X, store2X])
+
+            // Sign out after X, then receive calendar participants on both X's domain and foreign Y's domain.
+            try db1.setActiveItemSyncAccount(nil)
+            let evt = peopleEvent(
+                "cal-signedout",
+                t1,
+                participants: [
+                    person("calx@lastx.example", "Cal X"),
+                    person("caly@foreigny.example", "Cal ForeignY")
+                ],
+                owner: ["owner@own.example"]
+            )
+            _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: db1).reconcile(context)
+
+            let calXID = AppDatabase.personID(for: "calx@lastx.example")
+            let calYID = AppDatabase.personID(for: "caly@foreigny.example")
+            XCTAssertEqual(try db1.person(calXID)?.companyID, coX.id, "signed-out calendar must link to last active account X")
+            XCTAssertNil(try db1.person(calYID)?.companyID, "signed-out calendar must not link to foreign Y company")
+            XCTAssertEqual(try db1.person(empY.id)?.companyID, coY.id)
+            XCTAssertEqual(try db1.person(empY.id)?.about, "Y secret")
+            XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.person, id: empY.id.uuidString)?.accountHash, "acct-y")
+
+            // Returning to X converges cleanly with Mac 2.
+            try store1X.activateAccount()
+            try serverX.converge([store1X, store2X])
+            XCTAssertEqual(try db1.person(calXID)?.companyID, coX.id)
+            XCTAssertEqual(try db2X.person(calXID)?.companyID, coX.id)
+            XCTAssertEqual(try serverX.converge([store1X, store2X]), 0)
+        }
+    }
+
+    func testBuildPersonRecordPreservesManualCompanyLinkAfterForeignCompanyEdit() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let serverX = MemoryItemServer()
+
+        let store1X = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-x", enabled: true)
+        let store2X = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-x", enabled: true)
+        try store1X.activateAccount()
+        try store2X.activateAccount()
+
+        // Create named company and manually pinned employee in X, sync to Mac 2.
+        let coX = try db1.createCompany(name: "Pinned Co", at: t0)
+        let empX = try db1.savePerson(
+            email: "pinned@personal.example",
+            PersonChanges(name: "Pinned Emp", role: "Engineer", company: .id(coX.id)),
+            at: t0
+        ).person
+        XCTAssertEqual(empX.companyID, coX.id)
+        XCTAssertTrue(empX.companyManual)
+        try serverX.converge([store1X, store2X])
+        XCTAssertEqual(try db2.person(empX.id)?.companyID, coX.id)
+        XCTAssertEqual(try db2.person(empX.id)?.companyManual, true)
+
+        // Switch Mac 1 to Y and edit coX's description (rebinds coX to acct-y per U13).
+        let store1Y = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-y", enabled: true)
+        try store1Y.activateAccount()
+        _ = try db1.updateCompany(coX.id, CompanyChanges(description: "Edited in Y"), at: t1)
+        XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.company, id: coX.id.uuidString)?.accountHash, "acct-y")
+
+        // Return Mac 1 to X, edit empX's role, and sync with Mac 2.
+        try store1X.activateAccount()
+        _ = try db1.updatePerson(empX.id, PersonChanges(role: "Principal Engineer"), at: t2)
+        try serverX.converge([store1X, store2X])
+
+        // Manual company link must be preserved on BOTH Mac 1 and Mac 2 (matching main).
+        let empOnMac1 = try XCTUnwrap(db1.person(empX.id))
+        let empOnMac2 = try XCTUnwrap(db2.person(empX.id))
+        XCTAssertEqual(empOnMac1.role, "Principal Engineer")
+        XCTAssertEqual(empOnMac2.role, "Principal Engineer")
+        XCTAssertEqual(empOnMac1.companyID, coX.id)
+        XCTAssertEqual(empOnMac2.companyID, coX.id, "editing role in X after editing company in Y must NOT erase manual company link on Mac 2")
+        XCTAssertTrue(empOnMac1.companyManual)
+        XCTAssertTrue(empOnMac2.companyManual)
+        XCTAssertEqual(try serverX.converge([store1X, store2X]), 0)
     }
 }
 

@@ -408,6 +408,7 @@ extension AppDatabase {
                 in: db,
                 at: date,
                 syncTracking: trackSync,
+                userInitiated: false,
                 createMissingAutoCompanies: trackSync ? .emails(insertedEmails) : .allUnlinked,
                 scope: trackSync
                     ? ItemSyncStore.CompanyReconcileScope(
@@ -492,6 +493,7 @@ extension AppDatabase {
                 in: db,
                 at: date,
                 syncTracking: syncTracking,
+                userInitiated: false,
                 createMissingAutoCompanies: syncTracking ? (insertedEmails.isEmpty ? .none : .emails(insertedEmails)) : .allUnlinked,
                 scope: syncTracking
                     ? ItemSyncStore.CompanyReconcileScope(
