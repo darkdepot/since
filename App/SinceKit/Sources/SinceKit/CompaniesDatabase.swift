@@ -417,7 +417,7 @@ extension AppDatabase {
             for domain in add where !existingClaimed.contains(domain) { try Self.ensureFree(domain, for: id, in: db) }
             let domains = old.domains.filter { !remove.contains($0) } + add.filter { !old.domains.contains($0) && !remove.contains($0) }
             let nextClaimed = existingClaimed.filter { !remove.contains($0) } + add.filter { !existingClaimed.contains($0) && !remove.contains($0) }
-            guard !(name ?? old.name).isEmpty || !domains.isEmpty else {
+            guard !(name ?? old.name).isEmpty || !domains.isEmpty || !nextClaimed.isEmpty else {
                 throw CompanyError.invalid("A company without domains needs a name.")
             }
             guard max(domains.count, nextClaimed.count) <= CompanyFieldLimit.domains else { throw CompanyError.invalid("A company has at most \(CompanyFieldLimit.domains) domains.") }
@@ -425,9 +425,10 @@ extension AppDatabase {
             var stampedFields: [String] = []
             var removedStampPrefixes: [String] = []
             for domain in remove where existingClaimed.contains(domain) {
-                if old.domains.contains(domain) {
-                    try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [domain])
-                }
+                try db.execute(
+                    sql: "DELETE FROM companyDomains WHERE companyID = ? AND (domain = ? OR domain = ?)",
+                    arguments: [id.uuidString, domain, "www." + domain]
+                )
                 touched = true
                 if trackSync {
                     removedStampPrefixes.append(ItemSyncStore.childStampPrefix("domains", rowID: domain))
@@ -461,10 +462,11 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
-            let droppedAnyDomain = !Set(old.domains).isSubset(of: Set(nextClaimed))
+            let preEffectiveClaimed = Set(existingClaimed).union(old.domains.compactMap(CompanyDomain.normalize))
+            let droppedAnyDomain = !preEffectiveClaimed.isSubset(of: Set(nextClaimed))
             let addedDomains = Set(add.filter { !existingClaimed.contains($0) && !remove.contains($0) })
-            let removedDomains = Set(remove.filter { existingClaimed.contains($0) })
-            let affectedDomains = Set(old.domains).union(existingClaimed).union(nextClaimed)
+            let removedDomains = Set(remove.filter { preEffectiveClaimed.contains($0) })
+            let affectedDomains = preEffectiveClaimed.union(nextClaimed)
             let changedClaimDomains = addedDomains.union(removedDomains).union(old.auto ? affectedDomains : [])
             try Self.linkCompanies(
                 in: db,

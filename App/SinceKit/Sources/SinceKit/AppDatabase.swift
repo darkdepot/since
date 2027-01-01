@@ -89,7 +89,7 @@ public final class AppDatabase: Sendable {
     let syncClock: @Sendable () -> Date
     private struct ItemSyncTrackingState: Sendable {
         var enabled = false
-        var companiesReconciled = false
+        var reconciledAccount: String?
         var checkedSchemaVersion: Int64?
     }
     private let syncDirtyNotifier = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
@@ -101,9 +101,11 @@ public final class AppDatabase: Sendable {
     public var fileURL: URL? { (writer as? DatabasePool).map { URL(fileURLWithPath: $0.path) } }
     /// Whether `syncItems` dirty triggers and per-field edit stamps are active on this connection.
     public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0.enabled } }
-    /// Whether item sync tracking is active and the one-time enablement company reconcile has run.
-    var isItemSyncReady: Bool {
-        itemSyncTrackingLock.withLock { $0.enabled && $0.companiesReconciled }
+    /// Account hash (`""` for unbound-only) for which enablement reconciliation has completed on this connection.
+    var reconciledItemSyncAccount: String? { itemSyncTrackingLock.withLock { $0.reconciledAccount } }
+    /// Whether item sync tracking is active and enablement reconciliation has completed for `accountHash`.
+    func isItemSyncReady(for accountHash: String) -> Bool {
+        itemSyncTrackingLock.withLock { $0.enabled && $0.reconciledAccount == accountHash }
     }
 
     /// nil opens an isolated in-memory database, including for app unit tests.
@@ -180,17 +182,17 @@ public final class AppDatabase: Sendable {
         guard expected.isSubset(of: applied) else { throw CardReadError.updateDatabase }
     }
 
-    func setItemSyncTrackingFlag(_ enabled: Bool, reconciled: Bool = false, schemaVersion: Int64? = nil) {
+    func setItemSyncTrackingFlag(_ enabled: Bool, reconciledAccount: String? = nil, schemaVersion: Int64? = nil) {
         itemSyncTrackingLock.withLock { state in
             state.enabled = enabled
-            state.companiesReconciled = reconciled
+            state.reconciledAccount = reconciledAccount
             state.checkedSchemaVersion = schemaVersion
         }
     }
 
     func clearItemSyncReconciledFlagInMemory() {
         itemSyncTrackingLock.withLock { state in
-            state.companiesReconciled = false
+            state.reconciledAccount = nil
         }
     }
 

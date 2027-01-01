@@ -86,12 +86,42 @@ extension AppDatabase {
     public static let syncItemsAccountKey = "sync_items_account"
 
     /// Records the active iCloud account hash for `syncItems` dirty tracking (U13).
-    /// Pass `nil` on sign-out. Never deletes or modifies local data or existing `syncItems` baselines.
+    /// Pass `nil` on sign-out. Invalidates the company-reconcile marker whenever the account
+    /// changes or signs out, without deleting or modifying local data or existing `syncItems` baselines.
     public func setActiveItemSyncAccount(_ accountHash: String?) throws {
-        if let accountHash, !accountHash.isEmpty {
-            try setSyncStateValue(Data(accountHash.utf8), forKey: Self.syncItemsAccountKey)
-        } else {
-            try setSyncStateValue(nil, forKey: Self.syncItemsAccountKey)
+        let normalized = (accountHash?.isEmpty == false) ? accountHash! : nil
+        let invalidated = try writer.write { db -> Bool in
+            let existingData = try Data.fetchOne(
+                db,
+                sql: "SELECT value FROM syncState WHERE key = ?",
+                arguments: [Self.syncItemsAccountKey]
+            )
+            let existing = existingData
+                .flatMap { String(data: $0, encoding: .utf8) }
+                .flatMap { $0.isEmpty ? nil : $0 }
+            let changed = existing != normalized
+            if let normalized {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                    arguments: [Self.syncItemsAccountKey, Data(normalized.utf8)]
+                )
+            } else {
+                try db.execute(
+                    sql: "DELETE FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsAccountKey]
+                )
+            }
+            if changed || normalized == nil {
+                try db.execute(
+                    sql: "DELETE FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsCompaniesReconciledKey]
+                )
+                return true
+            }
+            return false
+        }
+        if invalidated {
+            clearItemSyncReconciledFlagInMemory()
         }
     }
 
@@ -184,8 +214,9 @@ extension AppDatabase {
     private static let syncItemsUnlinkedDomainIndexName = "syncItems_people_unlinked_domain"
     private static let syncCompanyDomainClaimsTableName = "syncCompanyDomainClaims"
     static let syncItemsCompaniesReconciledKey = "sync_items_companies_reconciled"
-    private static let syncItemsReconciledDoneValue = Data("done".utf8)
-    private static let syncItemsReconciledUnboundValue = Data("unbound".utf8)
+    static func syncItemsReconciledMarkerValue(for activeAccount: String) -> Data {
+        Data(("acct:" + activeAccount).utf8)
+    }
 
     func clearItemSyncReconciledMarkerIfPresent() throws {
         guard isItemSyncTrackingEnabled else { return }
@@ -211,13 +242,123 @@ extension AppDatabase {
         clearItemSyncReconciledFlagInMemory()
     }
 
-    func configureItemSyncTracking(enabled: Bool) throws {
+    /// Atomically activates `accountHash`, ensures sync triggers/indexes/claims exist, runs a
+    /// one-time full reconcile for `accountHash` if the stored marker does not match `accountHash`,
+    /// and writes the account-keyed reconcile marker — all in a single SQLite transaction.
+    /// A normal startup or repeated activation for the same account performs zero reconciliation.
+    func activateItemSyncAccountAndReconcile(_ accountHash: String) throws {
+        guard !accountHash.isEmpty else { return }
+        if isItemSyncReady(for: accountHash) { return }
+        let expectedMarker = Self.syncItemsReconciledMarkerValue(for: accountHash)
+        let (reconciledAccount, schemaVersion): (String?, Int64?) = try writer.writeWithoutTransaction { db in
+            var initialVersion: Int64?
+            var needsSetup = false
+            try db.inTransaction(.deferred) {
+                let current = try String.fetchAll(
+                    db,
+                    sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
+                )
+                initialVersion = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
+                let hasIndex = (try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)",
+                    arguments: [Self.syncItemsUnlinkedDomainIndexName]
+                )) == true
+                let hasClaimsTable = (try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+                    arguments: [Self.syncCompanyDomainClaimsTableName]
+                )) == true
+                let activeAccountData = try Data.fetchOne(
+                    db,
+                    sql: "SELECT value FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsAccountKey]
+                )
+                let currentAccount = activeAccountData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let markerData = try Data.fetchOne(
+                    db,
+                    sql: "SELECT value FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsCompaniesReconciledKey]
+                )
+                needsSetup = Set(current) != Self.syncItemsTriggerNames
+                    || !hasIndex
+                    || !hasClaimsTable
+                    || currentAccount != accountHash
+                    || markerData != expectedMarker
+                return .commit
+            }
+            guard needsSetup else {
+                return (accountHash, initialVersion)
+            }
+            var versionAfter: Int64?
+            try db.inTransaction {
+                let latest = try String.fetchAll(
+                    db,
+                    sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
+                )
+                if Set(latest) != Self.syncItemsTriggerNames {
+                    for name in latest {
+                        let escaped = name.replacingOccurrences(of: "\"", with: "\"\"")
+                        try db.execute(sql: "DROP TRIGGER IF EXISTS \"\(escaped)\"")
+                    }
+                    try Self.createSyncItemsTriggers(in: db)
+                }
+                try db.execute(sql: """
+                    CREATE INDEX IF NOT EXISTS \(Self.syncItemsUnlinkedDomainIndexName)
+                    ON people(substr(email, instr(email, '@') + 1))
+                    WHERE companyID IS NULL AND companyManual = 0
+                    """)
+                let hadClaimsTable = (try Bool.fetchOne(
+                    db,
+                    sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
+                    arguments: [Self.syncCompanyDomainClaimsTableName]
+                )) == true
+                if !hadClaimsTable {
+                    try ItemSyncStore.createAndBackfillCompanyDomainClaimsTable(in: db)
+                }
+                let accountNowData = try Data.fetchOne(
+                    db,
+                    sql: "SELECT value FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsAccountKey]
+                )
+                let accountNow = accountNowData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                let markerNow = try Data.fetchOne(
+                    db,
+                    sql: "SELECT value FROM syncState WHERE key = ?",
+                    arguments: [Self.syncItemsCompaniesReconciledKey]
+                )
+                if accountNow != accountHash {
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                        arguments: [Self.syncItemsAccountKey, Data(accountHash.utf8)]
+                    )
+                }
+                if accountNow != accountHash || markerNow != expectedMarker {
+                    try ItemSyncStore.reconcileAllCompaniesAndPeopleForEnablement(
+                        activeAccount: accountHash,
+                        in: db,
+                        at: self.syncClock()
+                    )
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                        arguments: [Self.syncItemsCompaniesReconciledKey, expectedMarker]
+                    )
+                }
+                versionAfter = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
+                return .commit
+            }
+            return (accountHash, versionAfter)
+        }
+        setItemSyncTrackingFlag(true, reconciledAccount: reconciledAccount, schemaVersion: schemaVersion)
+    }
+
+    func configureItemSyncTracking(enabled: Bool, reconcileWhenAccountUnset: Bool = true) throws {
         // Read sqlite_master triggers, reconcile marker, active account, and PRAGMA schema_version
         // inside one transaction on the writer connection so an inactive handle can never cache
         // "tracking off" paired with a newer schema_version, and without spawning reader connections.
-        let (active, reconciled, schemaVersion): (Bool, Bool, Int64?) = try writer.writeWithoutTransaction { db in
+        let (active, reconciledAccount, schemaVersion): (Bool, String?, Int64?) = try writer.writeWithoutTransaction { db in
             var initialActive = false
-            var initialReconciled = false
+            var initialReconciledAccount: String?
             var initialVersion: Int64?
             var needsSetup = false
             var needsClearReconciled = false
@@ -252,16 +393,16 @@ extension AppDatabase {
                     )
                     let activeAccount = activeAccountData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                     if enabled {
-                        let isDone = markerData == Self.syncItemsReconciledDoneValue || markerData == Data([1])
-                        let isUnboundOnly = markerData == Self.syncItemsReconciledUnboundValue
-                        let needsReconcile = !isDone && (!isUnboundOnly || !activeAccount.isEmpty)
-                        initialReconciled = isDone
+                        let expectedMarker = Self.syncItemsReconciledMarkerValue(for: activeAccount)
+                        let matchesAccount = markerData == expectedMarker
+                        let shouldReconcileHere = !activeAccount.isEmpty || reconcileWhenAccountUnset
+                        initialReconciledAccount = matchesAccount ? activeAccount : nil
                         needsSetup = Set(current) != Self.syncItemsTriggerNames
                             || !hasIndex
                             || !hasClaimsTable
-                            || needsReconcile
+                            || (shouldReconcileHere && !matchesAccount)
                     } else {
-                        initialReconciled = false
+                        initialReconciledAccount = nil
                         needsClearReconciled = markerData != nil
                         needsSetup = Set(current) != Self.syncItemsTriggerNames
                             || !hasIndex
@@ -272,13 +413,13 @@ extension AppDatabase {
                 return .commit
             }
             guard initialActive else {
-                return (false, false, initialVersion)
+                return (false, nil, initialVersion)
             }
             guard needsSetup else {
-                return (true, initialReconciled, initialVersion)
+                return (true, initialReconciledAccount, initialVersion)
             }
             var versionAfter: Int64?
-            var reconciledAfter = false
+            var reconciledAfter: String?
             try db.inTransaction {
                 let latest = try String.fetchAll(
                     db,
@@ -316,40 +457,37 @@ extension AppDatabase {
                         arguments: [Self.syncItemsAccountKey]
                     )
                     let activeAccount = activeAccountData.flatMap { String(data: $0, encoding: .utf8) } ?? ""
-                    let isDoneNow = markerNow == Self.syncItemsReconciledDoneValue || markerNow == Data([1])
-                    let isUnboundOnlyNow = markerNow == Self.syncItemsReconciledUnboundValue
-                    if !isDoneNow && (!isUnboundOnlyNow || !activeAccount.isEmpty) {
-                        try ItemSyncStore.reconcileAllCompaniesAndPeopleForEnablement(
-                            activeAccount: activeAccount,
-                            in: db,
-                            at: self.syncClock()
-                        )
-                        let hasAccountBoundItems = (try Bool.fetchOne(
-                            db,
-                            sql: "SELECT EXISTS(SELECT 1 FROM syncItems WHERE accountHash <> '')"
-                        )) == true
-                        let fullyDone = !activeAccount.isEmpty || !hasAccountBoundItems
-                        let nextMarker = fullyDone ? Self.syncItemsReconciledDoneValue : Self.syncItemsReconciledUnboundValue
-                        try db.execute(
-                            sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-                            arguments: [Self.syncItemsCompaniesReconciledKey, nextMarker]
-                        )
-                        reconciledAfter = fullyDone
+                    let expectedMarker = Self.syncItemsReconciledMarkerValue(for: activeAccount)
+                    let shouldReconcileHere = !activeAccount.isEmpty || reconcileWhenAccountUnset
+                    if shouldReconcileHere {
+                        if markerNow != expectedMarker {
+                            try ItemSyncStore.reconcileAllCompaniesAndPeopleForEnablement(
+                                activeAccount: activeAccount,
+                                in: db,
+                                at: self.syncClock()
+                            )
+                            try db.execute(
+                                sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                                arguments: [Self.syncItemsCompaniesReconciledKey, expectedMarker]
+                            )
+                        }
+                        reconciledAfter = activeAccount
                     } else {
-                        reconciledAfter = isDoneNow
+                        reconciledAfter = (markerNow == expectedMarker) ? activeAccount : nil
                     }
                 } else if needsClearReconciled {
                     try db.execute(
                         sql: "DELETE FROM syncState WHERE key = ?",
                         arguments: [Self.syncItemsCompaniesReconciledKey]
                     )
+                    reconciledAfter = nil
                 }
                 versionAfter = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
                 return .commit
             }
             return (true, reconciledAfter, versionAfter)
         }
-        setItemSyncTrackingFlag(active, reconciled: reconciled, schemaVersion: schemaVersion)
+        setItemSyncTrackingFlag(active, reconciledAccount: reconciledAccount, schemaVersion: schemaVersion)
     }
 
     private static func createSyncItemsTriggers(in db: Database) throws {
@@ -673,8 +811,8 @@ public struct ItemSyncStore: Sendable {
         self.enabled = enabled
         self.skipFastPaths = skipFastPaths
         if enabled {
-            if !database.isItemSyncReady {
-                try? database.configureItemSyncTracking(enabled: true)
+            if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
+                try? database.configureItemSyncTracking(enabled: true, reconcileWhenAccountUnset: accountHash.isEmpty)
             }
         } else if database.isItemSyncTrackingEnabled {
             try? database.clearItemSyncReconciledMarkerIfPresent()
@@ -683,14 +821,13 @@ public struct ItemSyncStore: Sendable {
 
     // MARK: - Public Exchange Surface
 
-    /// Marks `accountHash` as the active account for subsequent local edits (U13).
+    /// Marks `accountHash` as the active account for subsequent local edits (U13) and runs a
+    /// one-time full reconcile for `accountHash` in the same transaction as recording the marker
+    /// whenever the database has not yet been reconciled for `accountHash`.
     /// Does not modify or delete any local data or prior account baselines.
     public func activateAccount() throws {
         guard enabled, !accountHash.isEmpty else { return }
-        try database.setActiveItemSyncAccount(accountHash)
-        if !database.isItemSyncReady {
-            try database.configureItemSyncTracking(enabled: true)
-        }
+        try database.activateItemSyncAccountAndReconcile(accountHash)
     }
 
     /// Dirty items eligible for upload under `accountHash` (including unbound local edits,
@@ -699,6 +836,9 @@ public struct ItemSyncStore: Sendable {
     /// Returns `[]` while `enabled` is `false` (U13, U15, AC2).
     public func dirtyItemKeys() throws -> [ItemSyncKey] {
         guard enabled, !accountHash.isEmpty else { return [] }
+        if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
+            try database.configureItemSyncTracking(enabled: true)
+        }
         return try database.writer.read { db in
             let rows = try Row.fetchAll(db, sql: """
                 SELECT kind, id FROM syncItems
@@ -841,7 +981,7 @@ public struct ItemSyncStore: Sendable {
     /// or there is no difference from the accepted baseline.
     public func prepareUpload(kind: String, id: String) throws -> ItemRecord? {
         guard enabled, !accountHash.isEmpty, !writer.isEmpty else { return nil }
-        if !database.isItemSyncReady {
+        if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
         return try database.writer.write { db in
@@ -958,7 +1098,7 @@ public struct ItemSyncStore: Sendable {
     /// Keeps `dirty = true` if concurrent local edits happened after `prepareUpload`.
     public func confirmUpload(_ uploaded: ItemRecord) throws {
         guard enabled, !accountHash.isEmpty else { return }
-        if !database.isItemSyncReady {
+        if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
         try database.writer.write { db in
@@ -1034,7 +1174,7 @@ public struct ItemSyncStore: Sendable {
         guard enabled, !accountHash.isEmpty else {
             return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
         }
-        if !database.isItemSyncReady {
+        if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
         return try database.writer.write { db in
@@ -1236,17 +1376,16 @@ public struct ItemSyncStore: Sendable {
                         try Self.replaceCompanyDomainClaims(newClaimed, for: server.id, in: db)
                     }
                     let normalizedPreActive = Set(preApplyCompanyDomains.compactMap(CompanyDomain.normalize))
-                    let affectedDomains = normalizedPreActive
-                        .union(preApplyCompanyClaimed)
-                        .union(newClaimed)
+                    let preEffectiveClaimed = Set(preApplyCompanyClaimed).union(normalizedPreActive)
+                    let affectedDomains = preEffectiveClaimed.union(newClaimed)
                     let newAuto = Self.boolValue(effectiveMerged.content.fields["auto"]) ?? false
                     appliedNewCompanyAuto = newAuto
-                    let droppedOrDowngraded = !normalizedPreActive.isSubset(of: Set(newClaimed))
+                    let droppedOrDowngraded = !preEffectiveClaimed.isSubset(of: Set(newClaimed))
                         || (preApplyCompanyAuto == 0 && newAuto)
                     let autoChanged = preApplyCompanyAuto == nil || ((preApplyCompanyAuto != 0) != newAuto)
                     let changedClaims = autoChanged
                         ? affectedDomains
-                        : Set(preApplyCompanyClaimed).symmetricDifference(newClaimed)
+                        : preEffectiveClaimed.symmetricDifference(newClaimed)
                     reconcileScope = CompanyReconcileScope(
                         domains: affectedDomains,
                         domainsWithChangedClaims: changedClaims,
@@ -3671,6 +3810,8 @@ public struct ItemSyncStore: Sendable {
         var nonManualWorkDomainsInAffectedPeople: Set<String> = []
         var manualPeopleCompanyIDs: Set<String> = []
         var allIndexedClaimantsByDomain: [String: [String]] = [:]
+        var foreignActiveDomains: Set<String> = []
+        var claimantCompanyIDsByDomain: [String: [String]] = [:]
         let allExistingPreloaded = scope.allExisting
 
         func indexLiveClaims(_ cid: String, domains: [String]) {
@@ -3871,8 +4012,13 @@ public struct ItemSyncStore: Sendable {
             }
             for row in try Row.fetchAll(db, sql: "SELECT domain, companyID FROM companyDomains ORDER BY rowid") {
                 let cid: String = row["companyID"]
-                guard liveCompanies[cid] != nil else { continue }
                 let rawDom: String = row["domain"]
+                guard liveCompanies[cid] != nil else {
+                    if let norm = CompanyDomain.normalize(rawDom) {
+                        foreignActiveDomains.insert(norm)
+                    }
+                    continue
+                }
                 rawActiveDomainsByCompany[cid, default: []].append(rawDom)
                 if let norm = CompanyDomain.normalize(rawDom) {
                     var active = activeDomainsByCompany[cid] ?? []
@@ -4123,6 +4269,7 @@ public struct ItemSyncStore: Sendable {
                     consider(DomainOwnerCandidate(companyID: cid, tier: try shadowCompanyTier(cid)))
                 }
             }
+            claimantCompanyIDsByDomain[domain] = candidateLiveIDs
 
             // Only a company that survives reconciliation may own `domain`: an automatic company
             // without own content and without manual people survives only if `domain` has >= 1
@@ -4212,6 +4359,9 @@ public struct ItemSyncStore: Sendable {
                 let next = domainOwner[domain]?.companyID
                 if prev != next || domainsWithChangedClaimsNormalized.contains(domain) {
                     if let prev, prev != next { companiesNeedingPeopleRefresh.insert(prev) }
+                    for claimantID in claimantCompanyIDsByDomain[domain] ?? [] where claimantID != next {
+                        companiesNeedingPeopleRefresh.insert(claimantID)
+                    }
                     if next != nil {
                         for row in try Row.fetchAll(unlinkedDomainPeopleStmt, arguments: [domain, "www." + domain, activeAccount, activeAccount]) {
                             loadPersonRow(row)
@@ -4402,17 +4552,40 @@ public struct ItemSyncStore: Sendable {
                 }
             }
 
-            // 6d. Synchronize `companyDomains` ONLY for touched surviving companies.
+            // 6d. Synchronize `companyDomains` ONLY for touched surviving companies, skipping
+            //     domains currently held by another account in `companyDomains` without spuriously
+            //     rewriting unchanged rows or dirtying unsynced companies.
+            let foreignDomainOwnerStmt = try db.cachedStatement(sql: """
+                SELECT cd.companyID FROM companyDomains cd
+                JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
+                WHERE (cd.domain = ? OR cd.domain = ?)
+                  AND s.accountHash <> '' AND (? = '' OR s.accountHash <> ?)
+                LIMIT 1
+                """)
+            var foreignDomainCache: [String: Bool] = [:]
+            func isForeignOccupiedDomain(_ domain: String) throws -> Bool {
+                if allExistingPreloaded { return foreignActiveDomains.contains(domain) }
+                if let cached = foreignDomainCache[domain] { return cached }
+                let occupied = try String.fetchOne(
+                    foreignDomainOwnerStmt,
+                    arguments: [domain, "www." + domain, activeAccount, activeAccount]
+                ) != nil
+                foreignDomainCache[domain] = occupied
+                return occupied
+            }
             var desiredActiveByCompany: [String: [String]] = [:]
             var companiesNeedingDomainRewrite: [String] = []
             for cid in touchedCompanyIDs.sorted() where liveCompanies[cid] != nil {
                 let claimed = claimedDomainsByCompany[cid] ?? []
                 let currentActiveSet = Set(activeDomainsByCompany[cid] ?? [])
-                let desiredActive = claimed.filter { domain in
-                    if resolvedDomains.contains(domain) {
-                        return domainOwner[domain]?.companyID == cid
+                var desiredActive: [String] = []
+                for domain in claimed {
+                    let shouldOwn = resolvedDomains.contains(domain)
+                        ? (domainOwner[domain]?.companyID == cid)
+                        : currentActiveSet.contains(domain)
+                    if shouldOwn, !(try isForeignOccupiedDomain(domain)) {
+                        desiredActive.append(domain)
                     }
-                    return currentActiveSet.contains(domain)
                 }
                 desiredActiveByCompany[cid] = desiredActive
                 if (rawActiveDomainsByCompany[cid] ?? []) != desiredActive {
@@ -4421,13 +4594,6 @@ public struct ItemSyncStore: Sendable {
             }
             if !companiesNeedingDomainRewrite.isEmpty {
                 let deleteCompanyDomainsStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE companyID = ?")
-                let foreignDomainOwnerStmt = try db.cachedStatement(sql: """
-                    SELECT cd.companyID FROM companyDomains cd
-                    JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
-                    WHERE (cd.domain = ? OR cd.domain = ?)
-                      AND s.accountHash <> '' AND (? = '' OR s.accountHash <> ?)
-                    LIMIT 1
-                    """)
                 let deleteSpecificDomainStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE domain = ? OR domain = ?")
                 let insertCompanyDomainStmt = try db.cachedStatement(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)")
                 for cid in companiesNeedingDomainRewrite {
@@ -4435,9 +4601,6 @@ public struct ItemSyncStore: Sendable {
                 }
                 for cid in companiesNeedingDomainRewrite {
                     for domain in desiredActiveByCompany[cid] ?? [] {
-                        if try String.fetchOne(foreignDomainOwnerStmt, arguments: [domain, "www." + domain, activeAccount, activeAccount]) != nil {
-                            continue
-                        }
                         try deleteSpecificDomainStmt.execute(arguments: [domain, "www." + domain])
                         try insertCompanyDomainStmt.execute(arguments: [domain, cid])
                     }
