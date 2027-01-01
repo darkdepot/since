@@ -3674,4 +3674,304 @@ import SinceCore
         XCTAssertEqual(try folderB.db.person(veraB.id)?.name, "Vera",
                        "Crash-retry after Step 1 wrote a new speaker must not mistake that speaker for a Rev 1 baseline")
     }
+
+    func testLegacyDisplayNameFallbackEmailAndPlaceholderAcceptIncomingName() async throws {
+        let folderA = try await makeFolder("legacy-fallback-a")
+        let folderB = try await makeFolder("legacy-fallback-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let t1 = Date(timeIntervalSince1970: 1_798_640_000)
+        let t2 = t1.addingTimeInterval(30)
+        let t3 = t1.addingTimeInterval(60)
+
+        // Speaker 1: unnamed person with visible email -> displayName writes email into recordings.sqlite.
+        let alex = try folderA.db.savePerson(email: "alex.fallback@example.test", PersonChanges(name: ""), at: t1).person
+        XCTAssertEqual(alex.displayName, "alex.fallback@example.test")
+
+        // Speaker 2: unnamed synthetic speaker (@voice.invalid) -> displayName writes "Unnamed person".
+        let blakeEmail = "blake-\(UUID().uuidString.lowercased())@voice.invalid"
+        let blakeID = AppDatabase.personID(for: blakeEmail)
+        let t1Stamp = AppDatabase.timestamp(t1)
+        try await folderA.db.writer.write { db in
+            try db.execute(
+                sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, '', ?, ?)",
+                arguments: [blakeID.uuidString, blakeEmail, t1Stamp, t1Stamp]
+            )
+        }
+        let blake = try XCTUnwrap(try folderA.db.person(blakeID))
+        XCTAssertEqual(blake.displayName, "Unnamed person")
+
+        // Speaker 3: unnamed person whose recordings.sqlite name has mixed-case/whitespace email.
+        let casey = try folderA.db.savePerson(email: "casey.fallback@example.test", PersonChanges(name: ""), at: t1).person
+
+        // Speaker 4: person deliberately given their own email as a name on Mac B before import (createdAt == updatedAt).
+        let deliberateA = try folderA.db.savePerson(email: "deliberate@example.test", PersonChanges(name: ""), at: t1).person
+        let deliberateB = try folderB.db.savePerson(
+            email: "deliberate@example.test",
+            PersonChanges(name: "deliberate@example.test"),
+            at: t1.addingTimeInterval(-120)
+        ).person
+
+        // Speaker 5 & 6: real-named speakers that Mac B clears or renames locally (must stay preserved).
+        let maya = try folderA.db.savePerson(email: "maya.fallback@example.test", PersonChanges(name: "Maya"), at: t1).person
+        let vera = try folderA.db.savePerson(email: "vera.fallback@example.test", PersonChanges(name: "Vera"), at: t1).person
+
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            calendarMeeting: nil,
+            startedAt: t1,
+            lines: [
+                (nil, 0, 2, "Opening"),
+                (1, 2, 4, "Alex line"),
+                (2, 4, 6, "Blake line"),
+                (3, 6, 8, "Casey line"),
+                (4, 8, 10, "Deliberate line"),
+                (5, 10, 12, "Maya line"),
+                (6, 12, 14, "Vera line")
+            ]
+        )
+
+        try await folderA.store.assign(.new(alex.displayName), to: .group(1), in: key, externalID: alex.id.uuidString)
+        try await folderA.store.assign(.new(blake.displayName), to: .group(2), in: key, externalID: blake.id.uuidString)
+        try await folderA.store.assign(.new("  CASEY.FALLBACK@EXAMPLE.TEST  "), to: .group(3), in: key, externalID: casey.id.uuidString)
+        try await folderA.store.assign(.new(deliberateA.displayName), to: .group(4), in: key, externalID: deliberateA.id.uuidString)
+        try await folderA.store.assign(.new(maya.displayName), to: .group(5), in: key, externalID: maya.id.uuidString)
+        try await folderA.store.assign(.new(vera.displayName), to: .group(6), in: key, externalID: vera.id.uuidString)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        let rev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let import1 = try await folderB.transfer.importPackage(rev1, accountHash: "acct-fallback", localWriter: "mac-b", now: t1)
+        XCTAssertEqual(import1, .applied(noteID: noteID))
+
+        // Simulate a migrated pre-1.1.0 record (nil `peopleNames` + legacy v24 recording hashes).
+        let snapshotB = try await folderB.store.exportSyncRecording(recID)
+        let legacyV24 = try await folderB.store.disk.db.read { db in
+            try MeetingDatabase.legacyV24Fingerprints(for: snapshotB, in: db)
+        }
+        try await rewriteLastAccepted(in: folderB.db, noteID: noteID) { accepted in
+            accepted.peopleNames = nil
+            accepted.recordingContentSHA256 = legacyV24.contentSHA256
+            accepted.recordingAssignmentsSHA256 = legacyV24.assignmentsSHA256
+        }
+
+        // Local edits on Mac B: clear Maya at t1 (same timestamp), rename Vera at t2.
+        _ = try folderB.db.updatePerson(maya.id, PersonChanges(name: ""), at: t1)
+        _ = try folderB.db.updatePerson(vera.id, PersonChanges(name: "Vera Local"), at: t2)
+
+        // Remote edits on Mac A: give real names to Alex, Blake, Casey, Deliberate; rename Vera.
+        _ = try folderA.db.updatePerson(alex.id, PersonChanges(name: "Alex Rivera"), at: t3)
+        _ = try folderA.db.updatePerson(blake.id, PersonChanges(name: "Blake Chen"), at: t3)
+        _ = try folderA.db.updatePerson(casey.id, PersonChanges(name: "Casey Morgan"), at: t3)
+        _ = try folderA.db.updatePerson(deliberateA.id, PersonChanges(name: "Deliberate Remote"), at: t3)
+        _ = try folderA.db.updatePerson(vera.id, PersonChanges(name: "Vera Remote"), at: t3)
+        try folderA.db.updateCard(noteID, title: "Named Speakers Call")
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        let rev2 = try await folderA.transfer.exportPackage(
+            noteID: noteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        let import2 = try await folderB.transfer.importPackage(rev2, accountHash: "acct-fallback", localWriter: "mac-b", now: t3)
+        XCTAssertEqual(import2, .applied(noteID: noteID))
+
+        XCTAssertEqual(try folderB.db.person(alex.id)?.name, "Alex Rivera",
+                       "Email displayName fallback in recordings.sqlite must not block incoming name")
+        XCTAssertEqual(try folderB.db.person(blake.id)?.name, "Blake Chen",
+                       "Unnamed person placeholder in recordings.sqlite must not block incoming name")
+        XCTAssertEqual(try folderB.db.person(casey.id)?.name, "Casey Morgan",
+                       "Case/whitespace email fallback must not block incoming name")
+        XCTAssertEqual(try folderB.db.person(deliberateB.id)?.name, "deliberate@example.test",
+                       "Pre-existing deliberate email-as-name must keep base behavior and not be overwritten")
+        XCTAssertEqual(try folderB.db.person(maya.id)?.name, "",
+                       "Locally cleared real speaker name must stay cleared")
+        XCTAssertEqual(try folderB.db.person(vera.id)?.name, "Vera Local",
+                       "Locally renamed real speaker must stay preserved")
+
+        let transcriptB = try XCTUnwrap(try folderB.db.note(noteID)?.transcript)
+        XCTAssertTrue(transcriptB.contains("**Alex Rivera**"))
+        XCTAssertTrue(transcriptB.contains("**Blake Chen**"))
+        XCTAssertTrue(transcriptB.contains("**Casey Morgan**"))
+        XCTAssertTrue(transcriptB.contains("**deliberate@example.test**"))
+        XCTAssertTrue(transcriptB.contains("**maya.fallback@example.test**"))
+        XCTAssertFalse(transcriptB.contains("**Maya**"))
+        XCTAssertTrue(transcriptB.contains("**Vera Local**"))
+        XCTAssertFalse(transcriptB.contains("**Vera Remote**"))
+    }
+
+    func testLegacyDisplayNameFallbackAcrossReprocessingAndTrim() async throws {
+        // Part 1: Reprocessing (new published AnalysisRun) on Mac A alongside naming an email-fallback speaker
+        // and keeping locally cleared / renamed real speakers on Mac B.
+        let reprocA = try await makeFolder("legacy-reproc-a")
+        let reprocB = try await makeFolder("legacy-reproc-b")
+        defer { Task { try? await reprocA.close(); try? await reprocB.close() } }
+
+        let t1 = Date(timeIntervalSince1970: 1_798_650_000)
+        let t2 = t1.addingTimeInterval(30)
+        let t3 = t1.addingTimeInterval(60)
+
+        let alex = try reprocA.db.savePerson(email: "alex.reproc@example.test", PersonChanges(name: ""), at: t1).person
+        let maya = try reprocA.db.savePerson(email: "maya.reproc@example.test", PersonChanges(name: "Maya"), at: t1).person
+        let vera = try reprocA.db.savePerson(email: "vera.reproc@example.test", PersonChanges(name: "Vera"), at: t1).person
+
+        let (recID1, noteID1, key1) = try await recordAndProcess(
+            in: reprocA,
+            calendarMeeting: nil,
+            startedAt: t1,
+            lines: [
+                (nil, 0, 2, "Opening"),
+                (1, 2, 4, "Original Alex line"),
+                (2, 4, 6, "Original Maya line"),
+                (3, 6, 8, "Original Vera line")
+            ]
+        )
+        try await reprocA.store.assign(.new(alex.displayName), to: .group(1), in: key1, externalID: alex.id.uuidString)
+        try await reprocA.store.assign(.new(maya.displayName), to: .group(2), in: key1, externalID: maya.id.uuidString)
+        try await reprocA.store.assign(.new(vera.displayName), to: .group(3), in: key1, externalID: vera.id.uuidString)
+        try await refreshTranscript(in: reprocA, recordingID: recID1)
+
+        let rev1 = try await reprocA.transfer.exportPackage(noteID: noteID1, writer: "mac-a", revision: 1)
+        _ = try await reprocB.transfer.importPackage(rev1, accountHash: "acct-reproc", localWriter: "mac-b", now: t1)
+
+        let snapReprocB = try await reprocB.store.exportSyncRecording(recID1)
+        let legacyReprocV24 = try await reprocB.store.disk.db.read { db in
+            try MeetingDatabase.legacyV24Fingerprints(for: snapReprocB, in: db)
+        }
+        try await rewriteLastAccepted(in: reprocB.db, noteID: noteID1) { accepted in
+            accepted.peopleNames = nil
+            accepted.recordingContentSHA256 = legacyReprocV24.contentSHA256
+            accepted.recordingAssignmentsSHA256 = legacyReprocV24.assignmentsSHA256
+        }
+
+        _ = try reprocB.db.updatePerson(maya.id, PersonChanges(name: ""), at: t1)
+        _ = try reprocB.db.updatePerson(vera.id, PersonChanges(name: "Vera Local"), at: t2)
+
+        // Mac A names Alex, renames Vera, and publishes a reprocessed AnalysisRun with new diarization voice IDs.
+        _ = try reprocA.db.updatePerson(alex.id, PersonChanges(name: "Alex Rivera"), at: t3)
+        _ = try reprocA.db.updatePerson(vera.id, PersonChanges(name: "Vera Remote"), at: t3)
+        let secUS = sec
+        let reprocessQueue = ProcessingQueue(
+            store: reprocA.store,
+            transcribe: { _, _ in
+                XCTFail("Trial reprocessing reuses existing words without re-running recognition")
+                return ([], 0)
+            },
+            diarize: { _, _, _ in
+                [
+                    Activity(group: 10, span: Span(2 * secUS, 4 * secUS)!),
+                    Activity(group: 20, span: Span(4 * secUS, 6 * secUS)!),
+                    Activity(group: 30, span: Span(6 * secUS, 8 * secUS)!)
+                ]
+            },
+            voiceNamingEnabled: false
+        )
+        let trial = try await reprocA.store.createTrial(for: recID1, mode: .recordingDefault)
+        try await reprocessQueue.processTrial(trial)
+        _ = try await reprocA.store.publishTrial(trial)
+        try await refreshTranscript(in: reprocA, recordingID: recID1)
+
+        let rev2Reproc = try await reprocA.transfer.exportPackage(
+            noteID: noteID1, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        let import2Reproc = try await reprocB.transfer.importPackage(
+            rev2Reproc, accountHash: "acct-reproc", localWriter: "mac-b", now: t3
+        )
+        XCTAssertEqual(import2Reproc, .applied(noteID: noteID1))
+        let runIDAfterReproc = try await reprocB.store.analysisRun(for: recID1).id
+        XCTAssertEqual(runIDAfterReproc, trial.runID)
+        XCTAssertEqual(try reprocB.db.person(alex.id)?.name, "Alex Rivera")
+        XCTAssertEqual(try reprocB.db.person(maya.id)?.name, "")
+        XCTAssertEqual(try reprocB.db.person(vera.id)?.name, "Vera Local")
+        let reprocTranscriptB = try XCTUnwrap(try reprocB.db.note(noteID1)?.transcript)
+        XCTAssertTrue(reprocTranscriptB.contains("Original Alex line"))
+        XCTAssertTrue(reprocTranscriptB.contains("**Alex Rivera**"))
+        XCTAssertTrue(reprocTranscriptB.contains("**maya.reproc@example.test**"))
+        XCTAssertFalse(reprocTranscriptB.contains("**Maya**"))
+        XCTAssertTrue(reprocTranscriptB.contains("**Vera Local**"))
+        XCTAssertFalse(reprocTranscriptB.contains("**Vera Remote**"))
+
+        // Part 2: Trim on Mac A alongside naming an "Unnamed person" speaker and keeping local edits on Mac B.
+        let trimA = try await makeFolder("legacy-trim-a")
+        let trimB = try await makeFolder("legacy-trim-b")
+        defer { Task { try? await trimA.close(); try? await trimB.close() } }
+
+        let blakeEmail = "blake-trim-\(UUID().uuidString.lowercased())@voice.invalid"
+        let blakeID = AppDatabase.personID(for: blakeEmail)
+        let t1Stamp = AppDatabase.timestamp(t1)
+        try await trimA.db.writer.write { db in
+            try db.execute(
+                sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, '', ?, ?)",
+                arguments: [blakeID.uuidString, blakeEmail, t1Stamp, t1Stamp]
+            )
+        }
+        let blake = try XCTUnwrap(try trimA.db.person(blakeID))
+        XCTAssertEqual(blake.displayName, "Unnamed person")
+        let mayaTrim = try trimA.db.savePerson(email: "maya.trim@example.test", PersonChanges(name: "Maya"), at: t1).person
+        let veraTrim = try trimA.db.savePerson(email: "vera.trim@example.test", PersonChanges(name: "Vera"), at: t1).person
+
+        let (recID2, noteID2, key2) = try await recordAndProcess(
+            in: trimA,
+            calendarMeeting: nil,
+            startedAt: t1,
+            lines: [
+                (nil, 0, 2, "Trimmed opening"),
+                (1, 2, 4, "Blake line"),
+                (2, 4, 6, "Maya line"),
+                (3, 6, 8, "Vera line")
+            ]
+        )
+        try await trimA.store.assign(.new(blake.displayName), to: .group(1), in: key2, externalID: blake.id.uuidString)
+        try await trimA.store.assign(.new(mayaTrim.displayName), to: .group(2), in: key2, externalID: mayaTrim.id.uuidString)
+        try await trimA.store.assign(.new(veraTrim.displayName), to: .group(3), in: key2, externalID: veraTrim.id.uuidString)
+        try await refreshTranscript(in: trimA, recordingID: recID2)
+
+        let trimRev1 = try await trimA.transfer.exportPackage(noteID: noteID2, writer: "mac-a", revision: 1)
+        _ = try await trimB.transfer.importPackage(trimRev1, accountHash: "acct-trim", localWriter: "mac-b", now: t1)
+
+        let snapTrimB = try await trimB.store.exportSyncRecording(recID2)
+        let legacyTrimV24 = try await trimB.store.disk.db.read { db in
+            try MeetingDatabase.legacyV24Fingerprints(for: snapTrimB, in: db)
+        }
+        try await rewriteLastAccepted(in: trimB.db, noteID: noteID2) { accepted in
+            accepted.peopleNames = nil
+            accepted.recordingContentSHA256 = legacyTrimV24.contentSHA256
+            accepted.recordingAssignmentsSHA256 = legacyTrimV24.assignmentsSHA256
+        }
+
+        _ = try trimB.db.updatePerson(mayaTrim.id, PersonChanges(name: ""), at: t1)
+        _ = try trimB.db.updatePerson(veraTrim.id, PersonChanges(name: "Vera Local"), at: t2)
+
+        // Mac A names Blake, renames Vera, and trims the opening 2 seconds.
+        _ = try trimA.db.updatePerson(blake.id, PersonChanges(name: "Blake Chen"), at: t3)
+        _ = try trimA.db.updatePerson(veraTrim.id, PersonChanges(name: "Vera Remote"), at: t3)
+        let settingsTrimA = RecordingSettings(
+            root: trimA.root,
+            preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
+            models: SpeechModels(inspect: { [] }, prepare: { _ in }),
+            voiceNamingEnabled: false
+        )
+        let controllerTrimA = MeetingRecording(database: trimA.db, settings: settingsTrimA)
+        let trimRunTask = Task { await controllerTrimA.run(store: trimA.store) }
+        defer { trimRunTask.cancel() }
+        for _ in 0..<200 where !controllerTrimA.canStart {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        _ = try await controllerTrimA.editRecording(recID2, .trim(.before, at: 2 * sec), now: t3)
+
+        let trimRev2 = try await trimA.transfer.exportPackage(
+            noteID: noteID2, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        let trimImport2 = try await trimB.transfer.importPackage(
+            trimRev2, accountHash: "acct-trim", localWriter: "mac-b", now: t3
+        )
+        XCTAssertEqual(trimImport2, .applied(noteID: noteID2))
+        XCTAssertEqual(try trimB.db.person(blake.id)?.name, "Blake Chen")
+        XCTAssertEqual(try trimB.db.person(mayaTrim.id)?.name, "")
+        XCTAssertEqual(try trimB.db.person(veraTrim.id)?.name, "Vera Local")
+        let trimTranscriptB = try XCTUnwrap(try trimB.db.note(noteID2)?.transcript)
+        XCTAssertFalse(trimTranscriptB.contains("Trimmed opening"))
+        XCTAssertTrue(trimTranscriptB.contains("**Blake Chen**"))
+        XCTAssertTrue(trimTranscriptB.contains("**maya.trim@example.test**"))
+        XCTAssertFalse(trimTranscriptB.contains("**Maya**"))
+        XCTAssertTrue(trimTranscriptB.contains("**Vera Local**"))
+        XCTAssertFalse(trimTranscriptB.contains("**Vera Remote**"))
+    }
 }
