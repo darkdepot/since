@@ -728,7 +728,7 @@ public final class AppDatabase: Sendable {
                     DELETE FROM noteMeetings;
                     DELETE FROM syncMeetings;
                     DELETE FROM syncAudioDeletions;
-                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*';
+                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*' OR key = '\(Self.preservedPeopleNotesIndexKey)';
                     DELETE FROM notes;
                     DELETE FROM meetings;
                     DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';

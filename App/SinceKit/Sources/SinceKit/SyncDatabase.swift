@@ -148,32 +148,12 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// from the meeting payload, so untouched local names are neither uploaded nor overwritten
     /// while genuine local renames or clears are detected and uploaded.
     public struct PreservedPersonName: Codable, Equatable, Sendable {
-        public enum State: Equatable, Sendable {
-            /// Local card still holds the pre-existing `local` value: not a local edit; export `incoming`.
-            case untouched
-            /// Local card now equals `incoming`: divergence ended; treat `incoming` as accepted and forget the pair.
-            case converged
-            /// Local card differs from both `local` and `incoming`: genuine local edit.
-            case locallyEdited
-        }
-
         public var local: String
         public var incoming: String
 
         public init(local: String, incoming: String) {
             self.local = local
             self.incoming = incoming
-        }
-
-        /// Single value-only classification of a local person card against this preserved pair.
-        public func state(for localName: String) -> State {
-            if localName == local {
-                return .untouched
-            }
-            if localName == incoming {
-                return .converged
-            }
-            return .locallyEdited
         }
     }
 
@@ -209,6 +189,14 @@ extension AppDatabase {
     /// before the current session's iCloud account is confirmed (offline launch, temporary outage,
     /// signed out, or immediately after toggle-on). Distinct from legacy empty `accountHash == ""`.
     public static let pendingSyncAccountHash = "pending-account"
+    static let preservedPeopleNotesIndexKey = "sync_preserved_people_notes"
+
+    enum PersonNameChangeSource: Equatable, Sendable {
+        /// Edited or deleted manually by the user on this Mac (UI, clear, Agent socket, MCP).
+        case manual
+        /// Updated automatically from a non-manual source (`ItemSyncStore`, another meeting import, calendar).
+        case external(newName: String)
+    }
 
     static func registerSyncMeetingsMigration(_ migrator: inout DatabaseMigrator) {
         migrator.registerMigration("v28-sync-meetings") { db in
@@ -974,6 +962,7 @@ extension AppDatabase {
             return true
         }
         try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID = ?", arguments: [noteID.uuidString])
+        try Self.updatePreservedPeopleIndex(noteID: noteID.uuidString, personIDs: [], in: db)
         return false
     }
 
@@ -1229,46 +1218,187 @@ extension AppDatabase {
         )
     }
 
-    /// When a person's card had already converged to a received meeting's `preserved.incoming`
-    /// (e.g. via `ItemSyncStore`) and the user now edits the name away from `previousName`
-    /// (including renaming back to the original `preserved.local`), forget the preserved pair
-    /// and promote `preserved.incoming` into `peopleNames` so the edit is never masked as untouched.
-    static func forgetConvergedPreservedPersonName(
-        forPerson personID: UUID,
-        previousName: String,
-        in db: Database
-    ) throws {
-        let key = personID.uuidString
+    private static let emptyJSONObjectData = Data("{}".utf8)
+
+    private static func loadPreservedPeopleIndex(in db: Database) throws -> [String: [String]] {
+        if let raw = try Data.fetchOne(
+            db,
+            sql: "SELECT value FROM syncState WHERE key = ?",
+            arguments: [preservedPeopleNotesIndexKey]
+        ) {
+            if raw == emptyJSONObjectData { return [:] }
+            if let decoded = try? JSONDecoder().decode([String: [String]].self, from: raw) {
+                return decoded
+            }
+        }
+        // Backfill once for databases created before the index existed.
         let rows = try Row.fetchAll(db, sql: """
             SELECT noteID, lastAccepted FROM syncMeetings
             WHERE origin = 'received'
               AND lastAccepted IS NOT NULL
               AND instr(lastAccepted, 'preservedPeopleNames') > 0
-              AND instr(lastAccepted, ?) > 0
-            """, arguments: [key])
-        guard !rows.isEmpty else { return }
+            """)
         let decoder = JSONDecoder()
-        let encoder = JSONEncoder()
-        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        var index: [String: [String]] = [:]
         for row in rows {
             guard let noteID: String = row["noteID"],
                   let text: String = row["lastAccepted"],
-                  var accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)),
-                  var preservedMap = accepted.preservedPeopleNames,
-                  let preserved = preservedMap[key],
-                  preserved.state(for: previousName) == .converged else {
+                  let accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)),
+                  let preservedMap = accepted.preservedPeopleNames,
+                  !preservedMap.isEmpty else {
                 continue
             }
-            preservedMap.removeValue(forKey: key)
-            accepted.preservedPeopleNames = preservedMap.isEmpty ? nil : preservedMap
-            var names = accepted.peopleNames ?? [:]
-            names[key] = preserved.incoming
-            accepted.peopleNames = names
-            let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
-            try db.execute(
-                sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
-                arguments: [updatedJSON, noteID]
-            )
+            index[noteID] = preservedMap.keys.sorted()
+        }
+        try savePreservedPeopleIndex(index, in: db)
+        return index
+    }
+
+    private static func savePreservedPeopleIndex(_ index: [String: [String]], in db: Database) throws {
+        let data: Data
+        if index.isEmpty {
+            data = emptyJSONObjectData
+        } else {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            data = try encoder.encode(index)
+        }
+        try db.execute(
+            sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+            arguments: [preservedPeopleNotesIndexKey, data]
+        )
+    }
+
+    private static func updatePreservedPeopleIndex(
+        noteID: String,
+        personIDs: [String],
+        in db: Database
+    ) throws {
+        if personIDs.isEmpty {
+            guard let raw = try Data.fetchOne(
+                db,
+                sql: "SELECT value FROM syncState WHERE key = ?",
+                arguments: [preservedPeopleNotesIndexKey]
+            ) else {
+                return
+            }
+            if raw == emptyJSONObjectData { return }
+            guard var index = try? JSONDecoder().decode([String: [String]].self, from: raw),
+                  index.removeValue(forKey: noteID) != nil else {
+                return
+            }
+            try savePreservedPeopleIndex(index, in: db)
+            return
+        }
+        var index = try loadPreservedPeopleIndex(in: db)
+        if index[noteID] != personIDs {
+            index[noteID] = personIDs
+            try savePreservedPeopleIndex(index, in: db)
+        }
+    }
+
+    /// Maintains `preservedPeopleNames` across all received meetings in a single batched pass
+    /// whenever `people.name` changes (in the same SQLite transaction):
+    /// - `.manual`: forget the pair and promote `incoming` into `peopleNames` so any divergence from
+    ///   `incoming` is uploaded as a genuine local edit, while matching `incoming` is treated as accepted.
+    /// - `.external(newName)`: if `newName == incoming`, forget the pair and accept `incoming`;
+    ///   otherwise update `local` to `newName` while keeping the pair untouched.
+    static func reconcilePreservedPeopleNames(
+        _ changes: [String: PersonNameChangeSource],
+        excludingNoteID: String? = nil,
+        in db: Database
+    ) throws {
+        guard !changes.isEmpty else { return }
+        // Fast skip when no received meetings hold any preserved pairs: zero `syncMeetings` reads.
+        if let raw = try Data.fetchOne(
+            db,
+            sql: "SELECT value FROM syncState WHERE key = ?",
+            arguments: [preservedPeopleNotesIndexKey]
+        ), raw == emptyJSONObjectData {
+            return
+        }
+        var index = try loadPreservedPeopleIndex(in: db)
+        guard !index.isEmpty else { return }
+
+        var affectedNoteIDs: [String] = []
+        for (noteID, personIDs) in index {
+            if let excludingNoteID, noteID == excludingNoteID { continue }
+            if personIDs.contains(where: { changes[$0] != nil }) {
+                affectedNoteIDs.append(noteID)
+            }
+        }
+        guard !affectedNoteIDs.isEmpty else { return }
+        affectedNoteIDs.sort()
+
+        let decoder = JSONDecoder()
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        var foundNoteIDs = Set<String>()
+        var indexChanged = false
+
+        for start in stride(from: 0, to: affectedNoteIDs.count, by: 500) {
+            let batch = Array(affectedNoteIDs[start..<min(start + 500, affectedNoteIDs.count)])
+            let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT noteID, origin, lastAccepted FROM syncMeetings
+                WHERE noteID IN (\(placeholders))
+                """, arguments: StatementArguments(batch))
+            for row in rows {
+                guard let noteID: String = row["noteID"] else { continue }
+                foundNoteIDs.insert(noteID)
+                guard (row["origin"] as String?) == SyncMeetingOrigin.received.rawValue,
+                      let text: String = row["lastAccepted"],
+                      var accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)),
+                      var preservedMap = accepted.preservedPeopleNames,
+                      !preservedMap.isEmpty else {
+                    if index.removeValue(forKey: noteID) != nil { indexChanged = true }
+                    continue
+                }
+                var mutated = false
+                var names = accepted.peopleNames ?? [:]
+                for (personID, source) in changes {
+                    guard let preserved = preservedMap[personID] else { continue }
+                    switch source {
+                    case .manual:
+                        preservedMap.removeValue(forKey: personID)
+                        names[personID] = preserved.incoming
+                        mutated = true
+                    case .external(let newName):
+                        if newName == preserved.incoming {
+                            preservedMap.removeValue(forKey: personID)
+                            names[personID] = preserved.incoming
+                            mutated = true
+                        } else if preserved.local != newName {
+                            preservedMap[personID] = SyncLastAccepted.PreservedPersonName(
+                                local: newName,
+                                incoming: preserved.incoming
+                            )
+                            mutated = true
+                        }
+                    }
+                }
+                guard mutated else { continue }
+                accepted.preservedPeopleNames = preservedMap.isEmpty ? nil : preservedMap
+                accepted.peopleNames = names
+                let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
+                try db.execute(
+                    sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                    arguments: [updatedJSON, noteID]
+                )
+                let nextKeys = preservedMap.keys.sorted()
+                if nextKeys.isEmpty {
+                    if index.removeValue(forKey: noteID) != nil { indexChanged = true }
+                } else if index[noteID] != nextKeys {
+                    index[noteID] = nextKeys
+                    indexChanged = true
+                }
+            }
+        }
+        for noteID in affectedNoteIDs where !foundNoteIDs.contains(noteID) {
+            if index.removeValue(forKey: noteID) != nil { indexChanged = true }
+        }
+        if indexChanged {
+            try savePreservedPeopleIndex(index, in: db)
         }
     }
 
@@ -1595,6 +1725,10 @@ extension AppDatabase {
                 record.dirtyAt,
                 record.archive ? 1 : 0
             ])
+        let preservedKeys: [String] = record.origin == .received
+            ? (record.lastAccepted?.preservedPeopleNames.map { Array($0.keys).sorted() } ?? [])
+            : []
+        try Self.updatePreservedPeopleIndex(noteID: record.noteID.uuidString, personIDs: preservedKeys, in: db)
         // If a live meeting references an audio record that was previously queued for deletion
         // (e.g. restored or re-referenced by another Mac), cancel the stale deletion immediately.
         if record.deletedAt == nil {

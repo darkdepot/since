@@ -796,8 +796,16 @@ public struct ItemSyncStore: Sendable {
     /// SQLite transaction with dirty triggers suppressed (U1, U2, U4, U5, U12, U15).
     @discardableResult
     public func applyRemote(_ server: ItemRecord) throws -> ItemApplyResult {
+        try applyRemoteBatch([server]).first ?? ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+    }
+
+    /// Merges a batch of remote `ItemRecord`s in a single SQLite transaction with dirty triggers
+    /// suppressed, reconciling `preservedPeopleNames` once for the entire batch.
+    @discardableResult
+    public func applyRemoteBatch(_ servers: [ItemRecord]) throws -> [ItemApplyResult] {
+        guard !servers.isEmpty else { return [] }
         guard enabled, !accountHash.isEmpty else {
-            return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+            return Array(repeating: ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false), count: servers.count)
         }
         if !database.isItemSyncTrackingEnabled {
             try database.configureItemSyncTracking(enabled: true)
@@ -814,6 +822,24 @@ public struct ItemSyncStore: Sendable {
                 )
             }
 
+            var results: [ItemApplyResult] = []
+            results.reserveCapacity(servers.count)
+            var personNameChanges: [String: AppDatabase.PersonNameChangeSource] = [:]
+            for server in servers {
+                results.append(try applyRemoteInTransaction(server, personNameChanges: &personNameChanges, in: db))
+            }
+            if !personNameChanges.isEmpty {
+                try AppDatabase.reconcilePreservedPeopleNames(personNameChanges, in: db)
+            }
+            return results
+        }
+    }
+
+    private func applyRemoteInTransaction(
+        _ server: ItemRecord,
+        personNameChanges: inout [String: AppDatabase.PersonNameChangeSource],
+        in db: Database
+    ) throws -> ItemApplyResult {
             let state = try Self.fetchState(kind: server.kind, id: server.id, in: db)
             if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
                 // Local item belongs to a prior account and was not edited after switching:
@@ -894,7 +920,11 @@ public struct ItemSyncStore: Sendable {
             }
 
             if !effectiveMerged.isDeleted {
-                let suppressedOwnerPerson = try applyMergedRecord(effectiveMerged, in: db)
+                let suppressedOwnerPerson = try applyMergedRecord(
+                    effectiveMerged,
+                    personNameChanges: &personNameChanges,
+                    in: db
+                )
                 if suppressedOwnerPerson {
                     // Empty person row matching an owner email is dropped cleanly without re-upload (U12).
                     needsUpload = false
@@ -962,7 +992,6 @@ public struct ItemSyncStore: Sendable {
                 needsUpload: needsUpload,
                 recognizedPendingUpload: outcome.recognizedPendingUpload
             )
-        }
     }
 
     // MARK: - SyncItems Persistence
@@ -2130,10 +2159,14 @@ public struct ItemSyncStore: Sendable {
 
     /// Applies a merged known-kind `ItemRecord` to local domain tables.
     /// Returns `true` only when a `person` item was skipped/erased because its email is an empty owner address.
-    private func applyMergedRecord(_ record: ItemRecord, in db: Database) throws -> Bool {
+    private func applyMergedRecord(
+        _ record: ItemRecord,
+        personNameChanges: inout [String: AppDatabase.PersonNameChangeSource],
+        in db: Database
+    ) throws -> Bool {
         switch record.kind {
         case ItemSyncKind.person:
-            return try applyPersonRecord(record, in: db)
+            return try applyPersonRecord(record, personNameChanges: &personNameChanges, in: db)
         case ItemSyncKind.company:
             try applyCompanyRecord(record, in: db)
             return false
@@ -2144,7 +2177,7 @@ public struct ItemSyncStore: Sendable {
             try applySpaceRecord(record, in: db)
             return false
         case ItemSyncKind.ownerEmails:
-            try applyOwnerEmailsRecord(record, in: db)
+            try applyOwnerEmailsRecord(record, personNameChanges: &personNameChanges, in: db)
             return false
         case ItemSyncKind.promiseStatus:
             try applyPromiseStatusRecord(record, in: db)
@@ -2157,7 +2190,11 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
-    private func applyPersonRecord(_ record: ItemRecord, in db: Database) throws -> Bool {
+    private func applyPersonRecord(
+        _ record: ItemRecord,
+        personNameChanges: inout [String: AppDatabase.PersonNameChangeSource],
+        in db: Database
+    ) throws -> Bool {
         guard UUID(uuidString: record.id) != nil else { return false }
         let fields = record.content.fields
         guard let rawEmail = Self.stringValue(fields["email"]), !rawEmail.isEmpty else { return false }
@@ -2217,9 +2254,11 @@ public struct ItemSyncStore: Sendable {
                spaceID: spaceID
            ) {
             try Self.eraseEmptyOwnerPersonRow(id: record.id, in: db)
+            personNameChanges[record.id] = .manual
             return true
         }
 
+        let previousName = try String.fetchOne(db, sql: "SELECT name FROM people WHERE id = ?", arguments: [record.id])
         let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
@@ -2240,6 +2279,9 @@ public struct ItemSyncStore: Sendable {
             """, arguments: [
                 record.id, email, name, role, companyID, companyManual ? 1 : 0, labelID, about, createdAt, updatedAt
             ])
+        if previousName != name {
+            personNameChanges[record.id] = .external(newName: name)
+        }
 
         if let photoData {
             let photoUpdatedAt = Self.fieldTimestamp(fields["photo"]) ?? updatedAt
@@ -2467,7 +2509,11 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
-    private func applyOwnerEmailsRecord(_ record: ItemRecord, in db: Database) throws {
+    private func applyOwnerEmailsRecord(
+        _ record: ItemRecord,
+        personNameChanges: inout [String: AppDatabase.PersonNameChangeSource],
+        in db: Database
+    ) throws {
         let emailRows: [String: ItemChildRow] = record.content.children["emails"]?.rows ?? [:]
         let emails: [String] = emailRows.keys
             .map { PersonEmail.normalize($0) }
@@ -2505,6 +2551,7 @@ public struct ItemSyncStore: Sendable {
                 spaceID: spaceID
             ) {
                 try Self.eraseEmptyOwnerPersonRow(id: personID, in: db)
+                personNameChanges[personID] = .manual
             }
         }
     }
