@@ -175,14 +175,22 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         XCTAssertFalse(model.isEmpty)
 
         // A status change returns without the store's fetch running inside the write.
-        let storeChanges = ObservedValues { _ = model.store }
-        defer { storeChanges.cancel() }
+        let observationDelivered = expectation(description: "off-main observation delivers status change")
+        var deliveredOnce = false
+        let previousOnChange = store.onChange
+        store.onChange = {
+            previousOnChange?()
+            if !deliveredOnce {
+                deliveredOnce = true
+                observationDelivered.fulfill()
+            }
+        }
+        defer { store.onChange = previousOnChange }
         model.setStatus(.done, for: promise.id)
         XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
-        await waitUntil("status change confirmed by observation") {
-            _ = model.store
-            return storeChanges.changeCount > 0 && store.promise(id: promise.id)?.status == .done
-        }
+        XCTAssertFalse(deliveredOnce, "store fetch must not deliver synchronously inside the owner write")
+        await fulfillment(of: [observationDelivered], timeout: 30)
+        XCTAssertEqual(store.promise(id: promise.id)?.status, .done)
     }
 
     /// The Inbox filters and sorts once per change, not on every read.

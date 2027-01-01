@@ -118,8 +118,14 @@ extension MeetingSplitAudioTests {
         try await withTestWatchdog("split file staging") { for await _ in staged.stream {} }
         #expect(try await other.accept([11, 12, 13], channel: .mic, startUS: 0) == .accepted)
         #expect(try await other.waitForCheckpoint(.mic) == 125)
-        #expect(try await store.pendingSplit() == nil)
-        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, appCommitted: false) }
+        #expect(try await withTestWatchdog("pendingSplit while staging is held") {
+            try await store.pendingSplit()
+        } == nil)
+        await #expect(throws: MeetingAudioError.busy) {
+            try await withTestWatchdog("finishSplit busy check while staging is held") {
+                try await store.finishSplit(operation, appCommitted: false)
+            }
+        }
         release.signal()
         _ = try await withTestWatchdog("split to finish after release") { try await split.value }
         try await store.finishSplit(operation, appCommitted: true)
