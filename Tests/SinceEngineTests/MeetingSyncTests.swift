@@ -1212,7 +1212,7 @@ import SinceCore
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     defer { try? FileManager.default.removeItem(at: dir) }
 
-    let store = try await MeetingStore.open(in: EngineDirectory(root: dir))
+    let store = try await MeetingStore.open(in: EngineDirectory(root: dir), deadlineClock: TestRecordingClock())
     defer { Task { try? await store.close() } }
 
     func makeProcessedMeeting() async throws -> UUID {
