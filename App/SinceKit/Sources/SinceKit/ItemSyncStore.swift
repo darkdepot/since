@@ -867,13 +867,26 @@ public struct ItemSyncStore: Sendable {
 
             var needsUpload = outcome.needsUpload
             var effectiveMerged = outcome.merged
+            var effectiveBaselineToSave = outcome.baseline
 
             if !effectiveMerged.isDeleted, effectiveMerged.kind == ItemSyncKind.promise {
+                let nowMicros = AppDatabase.syncMicroseconds(database.syncClock())
+                var adjustedMerged = false
                 if Self.promoteOrphanedCommentReplies(
                     in: &effectiveMerged,
                     writer: writer,
-                    nowMicros: AppDatabase.syncMicroseconds(database.syncClock())
+                    nowMicros: nowMicros
                 ) {
+                    adjustedMerged = true
+                }
+                if Self.enforceCutOrDeletedQuotes(
+                    in: &effectiveMerged,
+                    writer: writer,
+                    nowMicros: nowMicros
+                ) {
+                    adjustedMerged = true
+                }
+                if adjustedMerged {
                     needsUpload = effectiveMerged.content != server.content
                 }
             }
@@ -887,24 +900,53 @@ public struct ItemSyncStore: Sendable {
                 }
             }
 
+            // Never re-introduce permanently erased quote text into `syncItems` (`acceptedSnapshot`
+            // or `lastLiveContent`) when pulling a stale peer revision that still carries it.
+            if effectiveMerged.kind == ItemSyncKind.promise, var baseline = effectiveBaselineToSave {
+                let deletedTargets = Self.deletedQuoteTargets(in: effectiveMerged)
+                if deletedTargets.scrubPromise || !deletedTargets.eventIDs.isEmpty {
+                    let scrubPromiseSet: Set<String> = deletedTargets.scrubPromise ? [effectiveMerged.id] : []
+                    let scrubEventsMap: [String: Set<String>] = deletedTargets.eventIDs.isEmpty ? [:] : [effectiveMerged.id: deletedTargets.eventIDs]
+                    if var acceptedRecord = baseline.accepted {
+                        _ = Self.scrubPromiseContent(
+                            &acceptedRecord.content,
+                            promiseID: effectiveMerged.id,
+                            scrubPromiseQuoteFor: scrubPromiseSet,
+                            scrubEventsByPromise: scrubEventsMap
+                        )
+                        baseline.accepted = acceptedRecord
+                    }
+                    if var liveContent = baseline.lastLiveContent {
+                        _ = Self.scrubPromiseContent(
+                            &liveContent,
+                            promiseID: effectiveMerged.id,
+                            scrubPromiseQuoteFor: scrubPromiseSet,
+                            scrubEventsByPromise: scrubEventsMap
+                        )
+                        baseline.lastLiveContent = liveContent
+                    }
+                    effectiveBaselineToSave = baseline
+                }
+            }
+
             let nextFieldStamps: [String: ItemFieldStamp]
             if needsUpload {
                 nextFieldStamps = Self.differingFieldStamps(
                     local: effectiveMerged.content,
-                    accepted: outcome.baseline?.accepted?.content
+                    accepted: effectiveBaselineToSave?.accepted?.content
                 )
             } else {
                 nextFieldStamps = [:]
             }
 
-            let accepted = outcome.baseline?.accepted
+            let accepted = effectiveBaselineToSave?.accepted
             let nextState = SyncItemState(
                 kind: server.kind,
                 id: server.id,
                 accountHash: accountHash,
                 serverRevision: accepted?.version?.revision ?? server.version?.revision ?? 0,
                 serverWriter: accepted?.version?.writer ?? server.version?.writer ?? "",
-                baseline: outcome.baseline,
+                baseline: effectiveBaselineToSave,
                 pendingDelete: state?.pendingDelete ?? false,
                 dirty: needsUpload,
                 dirtyAt: needsUpload ? nowStamp : "",
@@ -2787,18 +2829,217 @@ public struct ItemSyncStore: Sendable {
         return changed
     }
 
-    /// Clears any unconfirmed `pendingUpload` for `promiseID` when a quote is cut so hidden cut text
-    /// is never uploaded by a subsequent `prepareUpload`.
-    static func clearPendingUploadForCutQuote(promiseID: String, in db: Database) throws {
-        guard try db.tableExists("syncItems") else { return }
-        try db.execute(
-            sql: "UPDATE syncItems SET pendingUpload = NULL, dirty = 1 WHERE kind = ? AND id = ? AND pendingUpload IS NOT NULL",
-            arguments: [ItemSyncKind.promise, promiseID]
-        )
+    /// Ensures any quote whose merged `quoteSources` state is `"cut"` or `"deleted"` clears its
+    /// visible quote fields (even under equal-timestamp ties after scrubbing an unconfirmed upload).
+    private static func enforceCutOrDeletedQuotes(
+        in record: inout ItemRecord,
+        writer: String,
+        nowMicros: Int64
+    ) -> Bool {
+        guard let sources = record.content.children["quoteSources"]?.rows else { return false }
+        var clearPromise = false
+        var clearEvents: Set<String> = []
+        for row in sources.values {
+            let cutState = Self.stringValue(row.fields["cutState"]) ?? ""
+            guard cutState == "cut" || cutState == "deleted",
+                  let ownerKind = Self.nonEmptyStringValue(row.fields["ownerKind"]),
+                  let stableOwnerID = Self.nonEmptyStringValue(row.fields["ownerID"]) else { continue }
+            if ownerKind == "promise" && stableOwnerID == record.id {
+                clearPromise = true
+            } else if ownerKind == "event" {
+                clearEvents.insert(stableOwnerID)
+            }
+        }
+        guard clearPromise || !clearEvents.isEmpty else { return false }
+
+        func bumpStamp(_ prior: ItemFieldStamp?) -> ItemFieldStamp {
+            let prev: Int64
+            switch prior {
+            case .edited(let t, _): prev = t
+            case .preSync(_, let t?, _): prev = t
+            default: prev = 0
+            }
+            return .edited(updatedAt: max(nowMicros, prev + 1), writer: writer)
+        }
+
+        var changed = false
+        if clearPromise {
+            for (key, replacement) in [
+                ("quote", ItemSyncValue.string("")),
+                ("quoteAt", ItemSyncValue.null),
+                ("quoteSpeaker", ItemSyncValue.string(""))
+            ] {
+                if let existing = record.content.fields[key], existing.value != replacement {
+                    record.content.fields[key] = ItemField(value: replacement, stamp: bumpStamp(existing.stamp))
+                    changed = true
+                }
+            }
+        }
+        if var eventsCol = record.content.children["events"] {
+            for (eventID, var row) in eventsCol.rows {
+                let isCreated = Self.stringValue(row.fields["kind"]) == PromiseEventKind.created.rawValue
+                guard (clearPromise && isCreated) || clearEvents.contains(eventID) else { continue }
+                for (key, replacement) in [
+                    ("quote", ItemSyncValue.string("")),
+                    ("quoteAt", ItemSyncValue.null),
+                    ("quoteSpeaker", ItemSyncValue.string(""))
+                ] {
+                    if let existing = row.fields[key], existing.value != replacement {
+                        row.fields[key] = ItemField(value: replacement, stamp: bumpStamp(existing.stamp))
+                        changed = true
+                    }
+                }
+                eventsCol.rows[eventID] = row
+            }
+            record.content.children["events"] = eventsCol
+        }
+        return changed
+    }
+
+    private static func deletedQuoteTargets(in record: ItemRecord) -> (scrubPromise: Bool, eventIDs: Set<String>) {
+        guard let sources = record.content.children["quoteSources"]?.rows else { return (false, []) }
+        var scrubPromise = false
+        var eventIDs: Set<String> = []
+        for row in sources.values {
+            guard Self.stringValue(row.fields["cutState"]) == "deleted",
+                  let ownerKind = Self.nonEmptyStringValue(row.fields["ownerKind"]),
+                  let stableOwnerID = Self.nonEmptyStringValue(row.fields["ownerID"]) else { continue }
+            if ownerKind == "promise" && stableOwnerID == record.id {
+                scrubPromise = true
+            } else if ownerKind == "event" {
+                eventIDs.insert(stableOwnerID)
+            }
+        }
+        return (scrubPromise, eventIDs)
+    }
+
+    /// Scrubs newly-cut quote text out of an unconfirmed `pendingUpload.snapshot` in place while
+    /// preserving its `(revision, writer)` identity and pre-cut non-quote content so a lost
+    /// confirmation never drops the cut or subsequent local edits (comments, field edits).
+    static func scrubPendingUploadForCutQuote(
+        promiseID: String,
+        ownerKind: String,
+        ownerID: String,
+        in db: Database
+    ) throws {
+        guard try db.tableExists("syncItems"),
+              let row = try Row.fetchOne(
+                  db,
+                  sql: "SELECT pendingUpload FROM syncItems WHERE kind = ? AND id = ?",
+                  arguments: [ItemSyncKind.promise, promiseID]
+              ),
+              let pendingRaw: String = row["pendingUpload"],
+              var pending = try? JSONDecoder().decode(ItemPendingUpload.self, from: Data(pendingRaw.utf8))
+        else { return }
+
+        var scrubPromiseQuoteFor: Set<String> = []
+        var scrubEventsByPromise: [String: Set<String>] = [:]
+        if ownerKind == "promise" {
+            scrubPromiseQuoteFor.insert(promiseID)
+        } else if ownerKind == "event", let localID = Int64(ownerID),
+                  let eventID = try String.fetchOne(db, sql: "SELECT eventID FROM promiseEvents WHERE id = ?", arguments: [localID]),
+                  !eventID.isEmpty {
+            scrubEventsByPromise[promiseID] = [eventID]
+        } else {
+            return
+        }
+
+        if Self.scrubPromiseContent(
+            &pending.snapshot.content,
+            promiseID: promiseID,
+            scrubPromiseQuoteFor: scrubPromiseQuoteFor,
+            scrubEventsByPromise: scrubEventsByPromise
+        ) {
+            let encoded = try AppDatabase.encodeSyncJSON(pending)
+            try db.execute(
+                sql: "UPDATE syncItems SET pendingUpload = ?, dirty = 1 WHERE kind = ? AND id = ?",
+                arguments: [encoded, ItemSyncKind.promise, promiseID]
+            )
+        }
+    }
+
+    private static func scrubPromiseContent(
+        _ content: inout ItemContent,
+        promiseID: String,
+        scrubPromiseQuoteFor: Set<String>,
+        scrubEventsByPromise: [String: Set<String>]
+    ) -> Bool {
+        var changed = false
+        let scrubPromise = scrubPromiseQuoteFor.contains(promiseID)
+        let eventTargets = scrubEventsByPromise[promiseID] ?? []
+        let scrubAllEvents = eventTargets.contains("*")
+
+        if scrubPromise {
+            for (key, replacement) in [
+                ("quote", ItemSyncValue.string("")),
+                ("quoteAt", ItemSyncValue.null),
+                ("quoteSpeaker", ItemSyncValue.string(""))
+            ] {
+                if var field = content.fields[key], field.value != replacement {
+                    field.value = replacement
+                    content.fields[key] = field
+                    changed = true
+                }
+            }
+        }
+
+        if var eventsCol = content.children["events"] {
+            for (eventID, var row) in eventsCol.rows {
+                let isCreated = Self.stringValue(row.fields["kind"]) == PromiseEventKind.created.rawValue
+                let shouldScrub = (scrubPromise && isCreated) || scrubAllEvents || eventTargets.contains(eventID)
+                guard shouldScrub else { continue }
+                for (key, replacement) in [
+                    ("quote", ItemSyncValue.string("")),
+                    ("quoteAt", ItemSyncValue.null),
+                    ("quoteSpeaker", ItemSyncValue.string(""))
+                ] {
+                    if var field = row.fields[key], field.value != replacement {
+                        field.value = replacement
+                        row.fields[key] = field
+                        changed = true
+                    }
+                }
+                eventsCol.rows[eventID] = row
+            }
+            content.children["events"] = eventsCol
+        }
+
+        if var sourcesCol = content.children["quoteSources"] {
+            let promiseKey = Self.quoteSourceRowKey(ownerKind: "promise", stableOwnerID: promiseID)
+            for (rowKey, var row) in sourcesCol.rows {
+                let matchesPromise = scrubPromise && rowKey == promiseKey
+                let matchesEvent: Bool
+                if rowKey.hasPrefix("event:") {
+                    let eid = String(rowKey.dropFirst("event:".count))
+                    matchesEvent = scrubAllEvents || eventTargets.contains(eid)
+                } else {
+                    matchesEvent = false
+                }
+                guard matchesPromise || matchesEvent else { continue }
+                for (key, replacement) in [
+                    ("recordingID", ItemSyncValue.null),
+                    ("channel", ItemSyncValue.string("")),
+                    ("startUS", ItemSyncValue.null),
+                    ("wordCount", ItemSyncValue.int(0)),
+                    ("ambiguous", ItemSyncValue.bool(false)),
+                    ("cutRestoreUntil", ItemSyncValue.null)
+                ] {
+                    if var field = row.fields[key], field.value != replacement {
+                        field.value = replacement
+                        row.fields[key] = field
+                        changed = true
+                    }
+                }
+                sourcesCol.rows[rowKey] = row
+            }
+            content.children["quoteSources"] = sourcesCol
+        }
+        return changed
     }
 
     /// Permanently scrubs erased quote texts from `syncItems` (`acceptedSnapshot`, `lastLiveContent`,
-    /// `pendingUpload`) so no erased text survives in the live database or backup copies.
+    /// `pendingUpload`) in place, preserving `pendingUpload.version` identity so lost confirmations
+    /// never conflate two distinct upload contents.
     static func scrubErasedPromiseQuotes(
         affectedPromises: Set<String>,
         scrubPromiseQuoteFor: Set<String>,
@@ -2807,80 +3048,6 @@ public struct ItemSyncStore: Sendable {
     ) throws {
         guard !affectedPromises.isEmpty else { return }
         let decoder = JSONDecoder()
-
-        func scrubContent(_ content: inout ItemContent, promiseID: String) -> Bool {
-            var changed = false
-            let scrubPromise = scrubPromiseQuoteFor.contains(promiseID)
-            let eventTargets = scrubEventsByPromise[promiseID] ?? []
-            let scrubAllEvents = eventTargets.contains("*")
-
-            if scrubPromise {
-                for (key, replacement) in [
-                    ("quote", ItemSyncValue.string("")),
-                    ("quoteAt", ItemSyncValue.null),
-                    ("quoteSpeaker", ItemSyncValue.string(""))
-                ] {
-                    if var field = content.fields[key], field.value != replacement {
-                        field.value = replacement
-                        content.fields[key] = field
-                        changed = true
-                    }
-                }
-            }
-
-            if var eventsCol = content.children["events"] {
-                for (eventID, var row) in eventsCol.rows {
-                    let isCreated = Self.stringValue(row.fields["kind"]) == PromiseEventKind.created.rawValue
-                    let shouldScrub = (scrubPromise && isCreated) || scrubAllEvents || eventTargets.contains(eventID)
-                    guard shouldScrub else { continue }
-                    for (key, replacement) in [
-                        ("quote", ItemSyncValue.string("")),
-                        ("quoteAt", ItemSyncValue.null),
-                        ("quoteSpeaker", ItemSyncValue.string(""))
-                    ] {
-                        if var field = row.fields[key], field.value != replacement {
-                            field.value = replacement
-                            row.fields[key] = field
-                            changed = true
-                        }
-                    }
-                    eventsCol.rows[eventID] = row
-                }
-                content.children["events"] = eventsCol
-            }
-
-            if var sourcesCol = content.children["quoteSources"] {
-                let promiseKey = Self.quoteSourceRowKey(ownerKind: "promise", stableOwnerID: promiseID)
-                for (rowKey, var row) in sourcesCol.rows {
-                    let matchesPromise = scrubPromise && rowKey == promiseKey
-                    let matchesEvent: Bool
-                    if rowKey.hasPrefix("event:") {
-                        let eid = String(rowKey.dropFirst("event:".count))
-                        matchesEvent = scrubAllEvents || eventTargets.contains(eid)
-                    } else {
-                        matchesEvent = false
-                    }
-                    guard matchesPromise || matchesEvent else { continue }
-                    for (key, replacement) in [
-                        ("recordingID", ItemSyncValue.null),
-                        ("channel", ItemSyncValue.string("")),
-                        ("startUS", ItemSyncValue.null),
-                        ("wordCount", ItemSyncValue.int(0)),
-                        ("ambiguous", ItemSyncValue.bool(false)),
-                        ("cutRestoreUntil", ItemSyncValue.null)
-                    ] {
-                        if var field = row.fields[key], field.value != replacement {
-                            field.value = replacement
-                            row.fields[key] = field
-                            changed = true
-                        }
-                    }
-                    sourcesCol.rows[rowKey] = row
-                }
-                content.children["quoteSources"] = sourcesCol
-            }
-            return changed
-        }
 
         for promiseID in affectedPromises.sorted() {
             guard let row = try Row.fetchOne(
@@ -2897,25 +3064,39 @@ public struct ItemSyncStore: Sendable {
 
             if let raw = acceptedRaw,
                var record = try? decoder.decode(ItemRecord.self, from: Data(raw.utf8)),
-               scrubContent(&record.content, promiseID: promiseID) {
+               Self.scrubPromiseContent(
+                   &record.content,
+                   promiseID: promiseID,
+                   scrubPromiseQuoteFor: scrubPromiseQuoteFor,
+                   scrubEventsByPromise: scrubEventsByPromise
+               ) {
                 acceptedRaw = try AppDatabase.encodeSyncJSON(record)
                 modified = true
             }
             if let raw = lastLiveRaw,
                var content = try? decoder.decode(ItemContent.self, from: Data(raw.utf8)),
-               scrubContent(&content, promiseID: promiseID) {
+               Self.scrubPromiseContent(
+                   &content,
+                   promiseID: promiseID,
+                   scrubPromiseQuoteFor: scrubPromiseQuoteFor,
+                   scrubEventsByPromise: scrubEventsByPromise
+               ) {
                 lastLiveRaw = try AppDatabase.encodeSyncJSON(content)
                 modified = true
             }
             if let raw = pendingRaw,
-               let pending = try? decoder.decode(ItemPendingUpload.self, from: Data(raw.utf8)) {
-                var snap = pending.snapshot
-                if scrubContent(&snap.content, promiseID: promiseID) {
-                    // Drop unconfirmed pending snapshot containing erased text so next upload builds clean.
-                    pendingRaw = nil
-                    dirty = 1
-                    modified = true
-                }
+               var pending = try? decoder.decode(ItemPendingUpload.self, from: Data(raw.utf8)),
+               Self.scrubPromiseContent(
+                   &pending.snapshot.content,
+                   promiseID: promiseID,
+                   scrubPromiseQuoteFor: scrubPromiseQuoteFor,
+                   scrubEventsByPromise: scrubEventsByPromise
+               ) {
+                // Keep `pending.version` intact so a lost-response upload cannot reuse `(revision, writer)`,
+                // while ensuring zero erased quote bytes remain in SQLite or get re-uploaded.
+                pendingRaw = try AppDatabase.encodeSyncJSON(pending)
+                dirty = 1
+                modified = true
             }
             if modified {
                 try db.execute(sql: """

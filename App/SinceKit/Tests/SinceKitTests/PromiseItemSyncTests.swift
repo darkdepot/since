@@ -1084,4 +1084,206 @@ final class PromiseItemSyncTests: XCTestCase {
         XCTAssertEqual(deletedPeer.promise.quoteState.sourceMeetingTitle, "Design Sync")
         XCTAssertEqual(try server.converge([storeA, storeB]), 0)
     }
+
+    // MARK: - Review Round 2 Regression Tests
+
+    func testPullingPeerEditAfterQuoteErasureDoesNotReintroduceErasedQuoteIntoSyncItems() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let secretQuote = "Erased quote must never return to syncItems"
+
+        let recordingID = UUID()
+        let cardID = RecordingNote.id(recordingID)
+        let pieceID = UUID()
+
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        try seedMeetingCard(in: dbA, id: cardID, title: "Planning Sync", at: t0)
+        try seedMeetingCard(in: dbB, id: cardID, title: "Planning Sync", at: t0)
+
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let promise = try dbA.createPromise(
+            PromiseDraft(
+                title: "Send audit notes",
+                status: .todo,
+                direction: .owe,
+                personName: "Owen Park",
+                cardID: cardID,
+                quote: secretQuote,
+                quoteAt: 12
+            ),
+            at: t0
+        ).promise
+        try dbA.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                VALUES ('promise', ?, ?, 'mic', 12000000, 7, 0, 1)
+                """, arguments: [promise.id.uuidString, recordingID.uuidString])
+        }
+        try server.converge([storeA, storeB])
+
+        // Offline on Mac A: cut and permanently erase the quote fragment.
+        try dbA.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO recordingCutQuotes(
+                    ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                    quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                ) VALUES ('promise', ?, ?, ?, ?, 'mic', 12000000, ?, 12, 1, '', 'Planning Sync', 'cut', ?, NULL)
+                """, arguments: [promise.id.uuidString, promise.id.uuidString, pieceID.uuidString, recordingID.uuidString, secretQuote, t2.timeIntervalSince1970])
+            try raw.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?", arguments: [promise.id.uuidString])
+            try raw.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE promiseID = ? AND kind = 'created'", arguments: [promise.id.uuidString])
+            try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promise.id.uuidString, fields: ["quote", "quoteAt", "quoteSpeaker"], at: t1, in: raw)
+            try AppDatabase.eraseCutQuotes(recordingID.uuidString, piece: pieceID.uuidString, at: t2, in: raw)
+        }
+
+        // Offline on Mac B: edit dueDate and push rev 2 (which still carries `secretQuote`).
+        _ = try dbB.updatePromise(promise.id, PromiseChanges(dueDate: "2026-12-18"), at: t1)
+        try server.push(from: storeB)
+
+        // Mac A pulls Mac B's rev 2 BEFORE Mac A pushes its erasure.
+        let pullApplied = try server.pull(into: storeA)
+        XCTAssertGreaterThan(pullApplied, 0)
+
+        // `syncItems` on Mac A must NOT contain `secretQuote` in `acceptedSnapshot`, `lastLiveContent`, or `pendingUpload`.
+        try dbA.writer.read { raw in
+            let row = try XCTUnwrap(Row.fetchOne(
+                raw,
+                sql: "SELECT acceptedSnapshot, lastLiveContent, pendingUpload FROM syncItems WHERE kind = ? AND id = ?",
+                arguments: [ItemSyncKind.promise, promise.id.uuidString]
+            ))
+            let combined = [
+                row["acceptedSnapshot"] as String? ?? "",
+                row["lastLiveContent"] as String? ?? "",
+                row["pendingUpload"] as String? ?? ""
+            ].joined(separator: "\n")
+            XCTAssertFalse(combined.contains(secretQuote), "pulling a peer edit must never reintroduce erased quote text into syncItems")
+        }
+
+        // Mac A preserves Mac B's dueDate AND its own erased quote state, then converges cleanly to Mac B.
+        let detailA = try XCTUnwrap(dbA.promise(promise.id))
+        XCTAssertEqual(detailA.promise.dueDate, "2026-12-18")
+        XCTAssertEqual(detailA.promise.quote, "")
+        XCTAssertEqual(detailA.promise.quoteState.rawState, "deleted")
+
+        try server.converge([storeA, storeB])
+        let detailB = try XCTUnwrap(dbB.promise(promise.id))
+        XCTAssertEqual(detailB.promise.dueDate, "2026-12-18")
+        XCTAssertEqual(detailB.promise.quote, "")
+        XCTAssertEqual(detailB.promise.quoteState.rawState, "deleted")
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    func testLostConfirmationBeforeQuoteCutPreservesCutAndSubsequentComment() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+        let secretQuote = "Lost-response cut snippet"
+
+        let recordingID = UUID()
+        let cardID = RecordingNote.id(recordingID)
+        let pieceID = UUID()
+
+        let dbA = try makeDB(clock: t0)
+        let dbB = try makeDB(clock: t0)
+        try seedMeetingCard(in: dbA, id: cardID, title: "Product Review", at: t0)
+        try seedMeetingCard(in: dbB, id: cardID, title: "Product Review", at: t0)
+
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        let server = MemoryItemServer()
+
+        let promise = try dbA.createPromise(
+            PromiseDraft(
+                title: "Share launch checklist",
+                status: .todo,
+                direction: .owe,
+                personName: "Maya Sato",
+                cardID: cardID,
+                quote: secretQuote,
+                quoteAt: 8
+            ),
+            at: t0
+        ).promise
+        try dbA.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                VALUES ('promise', ?, ?, 'mic', 8000000, 4, 0, 1)
+                """, arguments: [promise.id.uuidString, recordingID.uuidString])
+        }
+
+        // 1. Server accepts Mac A's rev 1 (with visible quote), but confirmation is lost.
+        try server.push(from: storeA, loseResponse: true)
+
+        // 2. Mac B receives rev 1, updates dueDate, and pushes rev 2 (incorporating Mac A's rev 1).
+        try server.pull(into: storeB)
+        _ = try dbB.updatePromise(promise.id, PromiseChanges(dueDate: "2026-12-22"), at: t1)
+        try server.push(from: storeB)
+
+        // 3. Offline on Mac A: cut the quote, add a new comment, and prepare an upload BEFORE pulling rev 2.
+        let restoreUntil = t2.addingTimeInterval(30 * 86_400)
+        try dbA.writer.write { raw in
+            try raw.execute(sql: """
+                INSERT INTO recordingCutQuotes(
+                    ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                    quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt
+                ) VALUES ('promise', ?, ?, ?, ?, 'mic', 8000000, ?, 8, 1, '', 'Product Review', 'cut', ?, NULL)
+                """, arguments: [promise.id.uuidString, promise.id.uuidString, pieceID.uuidString, recordingID.uuidString, secretQuote, restoreUntil.timeIntervalSince1970])
+            try raw.execute(sql: "UPDATE promiseQuoteSources SET startUS = NULL WHERE ownerKind = 'promise' AND ownerID = ?", arguments: [promise.id.uuidString])
+            try raw.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?", arguments: [promise.id.uuidString])
+            try raw.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE promiseID = ? AND kind = 'created'", arguments: [promise.id.uuidString])
+            try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promise.id.uuidString, fields: ["quote", "quoteAt", "quoteSpeaker"], at: t2, in: raw)
+            let qKey = ItemSyncStore.quoteSourceRowKey(ownerKind: "promise", stableOwnerID: promise.id.uuidString)
+            try AppDatabase.recordSyncItemFieldStamps(
+                kind: ItemSyncKind.promise,
+                id: promise.id.uuidString,
+                fields: ["startUS", "cutState", "cutPiece", "cutRecordingID", "cutOriginStartUS", "cutSourceTitle", "cutRestoreUntil"]
+                    .map { ItemSyncStore.childStampKey("quoteSources", rowID: qKey, field: $0) },
+                at: t2,
+                in: raw
+            )
+            try ItemSyncStore.scrubPendingUploadForCutQuote(
+                promiseID: promise.id.uuidString,
+                ownerKind: "promise",
+                ownerID: promise.id.uuidString,
+                in: raw
+            )
+        }
+        let addedComment = try dbA.addPromiseComment(promise.id, body: "Keep after lost ack", at: t2)
+
+        // Preparing an upload before pulling rev 2 must keep `(1, mac-a)` identity and never leak hidden cut text.
+        let retryUpload = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        XCTAssertEqual(retryUpload.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
+        XCTAssertFalse(try AppDatabase.encodeSyncJSON(retryUpload).contains(secretQuote))
+
+        // 4. Mac A pulls rev 2 and converges with Mac B.
+        try server.pull(into: storeA)
+        try server.converge([storeA, storeB])
+
+        // Both Macs must retain Mac B's dueDate, Mac A's cut state, AND Mac A's new comment.
+        let detailA = try XCTUnwrap(dbA.promise(promise.id))
+        let detailB = try XCTUnwrap(dbB.promise(promise.id))
+        XCTAssertEqual(detailA.promise.dueDate, "2026-12-22")
+        XCTAssertEqual(detailB.promise.dueDate, "2026-12-22")
+        XCTAssertEqual(detailA.promise.quote, "")
+        XCTAssertEqual(detailB.promise.quote, "")
+        XCTAssertEqual(detailA.promise.quoteState.rawState, "cut")
+        XCTAssertEqual(detailB.promise.quoteState.rawState, "cut")
+        XCTAssertEqual(try dbA.promiseComments(promise.id).map(\.id), [addedComment.id])
+        XCTAssertEqual(try dbB.promiseComments(promise.id).map(\.id), [addedComment.id])
+
+        // Mac A still retains its local hidden cut text for future restore.
+        try dbA.writer.read { raw in
+            let localHidden = try String.fetchOne(
+                raw,
+                sql: "SELECT quote FROM recordingCutQuotes WHERE ownerKind = 'promise' AND ownerID = ?",
+                arguments: [promise.id.uuidString]
+            )
+            XCTAssertEqual(localHidden, secretQuote)
+        }
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
 }

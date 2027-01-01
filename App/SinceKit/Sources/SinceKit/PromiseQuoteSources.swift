@@ -541,7 +541,12 @@ extension AppDatabase {
         }
         if trackSync {
             try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: stampDate, in: db)
-            try ItemSyncStore.clearPendingUploadForCutQuote(promiseID: promiseID, in: db)
+            try ItemSyncStore.scrubPendingUploadForCutQuote(
+                promiseID: promiseID,
+                ownerKind: ownerKind,
+                ownerID: ownerID,
+                in: db
+            )
         }
     }
 }
@@ -1010,7 +1015,12 @@ extension AppDatabase {
                     """, arguments: [cut.wordCount, cut.ownerKind, cut.ownerID])
                 if trackSync {
                     try recordQuoteSourceSyncStamps(ownerKind: cut.ownerKind, ownerID: cut.ownerID, at: stampDate, in: db)
-                    try ItemSyncStore.clearPendingUploadForCutQuote(promiseID: cut.promiseID, in: db)
+                    try ItemSyncStore.scrubPendingUploadForCutQuote(
+                        promiseID: cut.promiseID,
+                        ownerKind: cut.ownerKind,
+                        ownerID: cut.ownerID,
+                        in: db
+                    )
                 }
                 if cut.ownerKind == "promise" {
                     try db.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
