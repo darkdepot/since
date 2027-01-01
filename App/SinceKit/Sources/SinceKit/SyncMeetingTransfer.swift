@@ -807,7 +807,7 @@ public struct SyncMeetingTransfer: Sendable {
         let preStep1SpeakerBaseline: (names: [String: String], voiceNameIDs: Set<String>)
         if let recordingID, let store,
            let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil {
-            preStep1SpeakerBaseline = (try? await store.recordingSpeakerBaseline(for: recordingID)) ?? ([:], [])
+            preStep1SpeakerBaseline = try await store.recordingSpeakerBaseline(for: recordingID)
         } else {
             preStep1SpeakerBaseline = ([:], [])
         }

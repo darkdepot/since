@@ -3329,4 +3329,211 @@ import SinceCore
                        "Undoing local group edit after merge must restore prior accepted name Anna")
         XCTAssertEqual(afterUndo3.groupNames[2]?.externalID, boris.id.uuidString)
     }
+
+    func testLegacyBaselineWithoutPeopleNamesPreservesLocalSpeakerAndVoiceNameEdits() async throws {
+        let folderA = try await makeFolder("legacy-baseline-a")
+        let folderB = try await makeFolder("legacy-baseline-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let t1 = Date(timeIntervalSince1970: 1_798_600_000)
+        let t2 = t1.addingTimeInterval(30)
+        let t3 = t1.addingTimeInterval(60)
+
+        // Non-calendar meeting (meetingPeople is empty), so recordingSpeakerBaseline is the only
+        // record of which speakers and voice-matched people were part of Rev 1.
+        let maya = try folderA.db.savePerson(email: "maya.legacy@example.test", PersonChanges(name: "Maya"), at: t1).person
+        let sam = try folderA.db.savePerson(email: "sam.legacy@example.test", PersonChanges(name: "Sam"), at: t1).person
+        let nina = try folderA.db.savePerson(email: "nina.legacy@example.test", PersonChanges(name: "Nina"), at: t1).person
+        let owen = try folderA.db.savePerson(email: "owen.legacy@example.test", PersonChanges(name: "Owen"), at: t1).person
+        let vera = try folderA.db.savePerson(email: "vera.legacy@example.test", PersonChanges(name: "Vera"), at: t1).person
+
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            calendarMeeting: nil,
+            startedAt: t1,
+            lines: [
+                (nil, 0, 2, "Opening"),
+                (1, 2, 4, "Maya line"),
+                (2, 4, 6, "Sam line"),
+                (3, 6, 8, "Nina line"),
+                (4, 8, 10, "Owen line"),
+                (5, 10, 12, "Vera line")
+            ]
+        )
+
+        // Voices 1, 3, 5 are signed in `people`; voices 2 and 4 are voice-matched in `voiceNames` only.
+        try await folderA.store.assign(.new(maya.displayName), to: .group(1), in: key, externalID: maya.id.uuidString)
+        try await folderA.store.assign(.new(nina.displayName), to: .group(3), in: key, externalID: nina.id.uuidString)
+        try await folderA.store.assign(.new(vera.displayName), to: .group(5), in: key, externalID: vera.id.uuidString)
+        try await folderA.store.disk.db.write { db in
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+                INSERT OR REPLACE INTO voiceNames(run, voice, externalID) VALUES (?, 4, ?);
+                """, arguments: [key.runID.uuidString, sam.id.uuidString, key.runID.uuidString, owen.id.uuidString])
+        }
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        let rev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let import1 = try await folderB.transfer.importPackage(rev1, accountHash: "acct-legacy", localWriter: "mac-b", now: t1)
+        XCTAssertEqual(import1, .applied(noteID: noteID))
+
+        // Simulate a legacy pre-v32 syncMeetings row whose `lastAccepted` lacks `peopleNames`.
+        let syncRowB = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
+        var legacyAccepted = try XCTUnwrap(syncRowB.lastAccepted)
+        legacyAccepted.peopleNames = nil
+        let legacyRecord = SyncMeetingRecord(
+            noteID: syncRowB.noteID,
+            accountHash: syncRowB.accountHash,
+            origin: syncRowB.origin,
+            revision: syncRowB.revision,
+            writer: syncRowB.writer,
+            baseRevision: syncRowB.baseRevision,
+            baseWriter: syncRowB.baseWriter,
+            contentSHA256: syncRowB.contentSHA256,
+            format: syncRowB.format,
+            minReader: syncRowB.minReader,
+            stage: syncRowB.stage,
+            deletedAt: syncRowB.deletedAt,
+            lastAccepted: legacyAccepted,
+            sortTime: syncRowB.sortTime,
+            updatedAt: syncRowB.updatedAt,
+            audioRefs: syncRowB.audioRefs,
+            archive: syncRowB.archive,
+            dirtySeq: syncRowB.dirtySeq,
+            dirtyAt: syncRowB.dirtyAt
+        )
+        try await folderB.db.saveSyncMeeting(legacyRecord)
+
+        // Local edits on Mac B before receiving Rev 2:
+        // - Clear Maya (signed speaker) at exact same timestamp t1 (recording speaker name must still prove clear).
+        // - Clear Sam (voiceNames-only speaker) at t2 (voiceNameIDs must prove Sam belonged to Rev 1).
+        // - Locally rename Vera (signed speaker) to "Vera Local" at t2.
+        // - Leave Nina (signed speaker) and Owen (voiceNames-only speaker) untouched.
+        _ = try folderB.db.updatePerson(maya.id, PersonChanges(name: ""), at: t1)
+        _ = try folderB.db.updatePerson(sam.id, PersonChanges(name: ""), at: t2)
+        _ = try folderB.db.updatePerson(vera.id, PersonChanges(name: "Vera Local"), at: t2)
+
+        // Remote changes on Mac A for Rev 2:
+        try folderA.db.updateCard(noteID, title: "Updated Legacy Call")
+        _ = try folderA.db.updatePerson(nina.id, PersonChanges(name: "Nina Park"), at: t3)
+        _ = try folderA.db.updatePerson(owen.id, PersonChanges(name: "Owen Lee"), at: t3)
+        _ = try folderA.db.updatePerson(vera.id, PersonChanges(name: "Vera Remote"), at: t3)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        let rev2 = try await folderA.transfer.exportPackage(
+            noteID: noteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        let import2 = try await folderB.transfer.importPackage(rev2, accountHash: "acct-legacy", localWriter: "mac-b", now: t3)
+        XCTAssertEqual(import2, .applied(noteID: noteID))
+
+        XCTAssertEqual(try folderB.db.note(noteID)?.title, "Updated Legacy Call")
+        XCTAssertEqual(try folderB.db.person(maya.id)?.name, "",
+                       "Locally cleared non-calendar speaker must not be overwritten back to Maya")
+        XCTAssertEqual(try folderB.db.person(sam.id)?.name, "",
+                       "Locally cleared voice-matched speaker must not be overwritten back to Sam")
+        XCTAssertEqual(try folderB.db.person(vera.id)?.name, "Vera Local",
+                       "Locally renamed speaker must stay preserved")
+        XCTAssertEqual(try folderB.db.person(nina.id)?.name, "Nina Park",
+                       "Untouched non-calendar speaker must receive remote rename")
+        XCTAssertEqual(try folderB.db.person(owen.id)?.name, "Owen Lee",
+                       "Untouched voice-matched speaker must receive remote rename")
+
+        let transcriptB = try XCTUnwrap(try folderB.db.note(noteID)?.transcript)
+        XCTAssertTrue(transcriptB.contains("**maya.legacy@example.test**"))
+        XCTAssertFalse(transcriptB.contains("**Maya**"))
+        XCTAssertTrue(transcriptB.contains("**sam.legacy@example.test**"))
+        XCTAssertFalse(transcriptB.contains("**Sam**"))
+        XCTAssertTrue(transcriptB.contains("**Vera Local**"))
+        XCTAssertTrue(transcriptB.contains("**Nina Park**"))
+        XCTAssertTrue(transcriptB.contains("**Owen Lee**"))
+    }
+
+    func testLegacyBaselineQueryFailureThrowsWithoutOverwritingLocalSpeakerName() async throws {
+        let folderA = try await makeFolder("legacy-error-a")
+        let folderB = try await makeFolder("legacy-error-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let t1 = Date(timeIntervalSince1970: 1_798_610_000)
+        let t2 = t1.addingTimeInterval(30)
+
+        let maya = try folderA.db.savePerson(email: "maya.err@example.test", PersonChanges(name: "Maya"), at: t1).person
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            calendarMeeting: nil,
+            startedAt: t1,
+            lines: [(nil, 0, 2, "Opening"), (1, 2, 4, "Maya line")]
+        )
+        try await folderA.store.assign(.new(maya.displayName), to: .group(1), in: key, externalID: maya.id.uuidString)
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        let rev1 = try await folderA.transfer.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        _ = try await folderB.transfer.importPackage(rev1, accountHash: "acct-err", localWriter: "mac-b", now: t1)
+
+        // Strip `peopleNames` to trigger `recordingSpeakerBaseline`.
+        let syncRowB = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
+        var legacyAccepted = try XCTUnwrap(syncRowB.lastAccepted)
+        legacyAccepted.peopleNames = nil
+        try await folderB.db.saveSyncMeeting(SyncMeetingRecord(
+            noteID: syncRowB.noteID,
+            accountHash: syncRowB.accountHash,
+            origin: syncRowB.origin,
+            revision: syncRowB.revision,
+            writer: syncRowB.writer,
+            baseRevision: syncRowB.baseRevision,
+            baseWriter: syncRowB.baseWriter,
+            contentSHA256: syncRowB.contentSHA256,
+            format: syncRowB.format,
+            minReader: syncRowB.minReader,
+            stage: syncRowB.stage,
+            deletedAt: syncRowB.deletedAt,
+            lastAccepted: legacyAccepted,
+            sortTime: syncRowB.sortTime,
+            updatedAt: syncRowB.updatedAt,
+            audioRefs: syncRowB.audioRefs,
+            archive: syncRowB.archive,
+            dirtySeq: syncRowB.dirtySeq,
+            dirtyAt: syncRowB.dirtyAt
+        ))
+        _ = try folderB.db.updatePerson(maya.id, PersonChanges(name: ""), at: t2)
+
+        try folderA.db.updateCard(noteID, title: "Title Update")
+        let fullRev2 = try await folderA.transfer.exportPackage(
+            noteID: noteID, writer: "mac-a", revision: 2, baseRevision: 1, baseWriter: "mac-a"
+        )
+        // Build a metadata-only package (`recording: nil`) so Step 1 is skipped and ONLY
+        // `recordingSpeakerBaseline` queries `visibleRuns` — isolating `try?` error swallowing.
+        let decodedRev2 = try SyncMeetingContent.decompress(
+            try XCTUnwrap(fullRev2.compressedContent),
+            expectedSHA256: fullRev2.metadata.contentSHA256
+        )
+        let appOnlyContent = SyncMeetingContent(
+            format: decodedRev2.format,
+            minReader: decodedRev2.minReader,
+            app: decodedRev2.app,
+            recording: nil
+        )
+        let (compressedAppOnly, shaAppOnly) = try appOnlyContent.compressed()
+        var appOnlyMeta = fullRev2.metadata
+        appOnlyMeta.contentSHA256 = shaAppOnly
+        let rev2 = SyncMeetingPackage(metadata: appOnlyMeta, compressedContent: compressedAppOnly)
+
+        // Break the recordings DB view that `recordingSpeakerBaseline` queries so the query throws.
+        try await folderB.store.disk.db.write { db in
+            try db.execute(sql: "DROP VIEW visibleRuns")
+        }
+
+        do {
+            _ = try await folderB.transfer.importPackage(rev2, accountHash: "acct-err", localWriter: "mac-b", now: t2)
+            XCTFail("Expected baseline query failure to propagate instead of turning into an empty baseline")
+        } catch let error as MeetingAudioError {
+            XCTAssertEqual(error, .unavailable)
+        } catch {
+            XCTFail("Expected MeetingAudioError.unavailable, got \(error)")
+        }
+
+        XCTAssertEqual(try folderB.db.person(maya.id)?.name, "",
+                       "Failed baseline read must not overwrite local speaker edit")
+        XCTAssertEqual(try folderB.db.syncMeeting(noteID)?.revision, 1,
+                       "Failed baseline read must not advance syncMeetings revision")
+    }
 }
