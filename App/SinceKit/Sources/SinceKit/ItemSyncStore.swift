@@ -8,15 +8,19 @@ public enum ItemSyncKind {
     public static let label = "label"
     public static let space = "space"
     public static let ownerEmails = "ownerEmails"
+    public static let promiseStatus = "promiseStatus"
+    public static let promise = "promise"
 
     /// Canonical singleton ID for the per-account `ownerEmails` union item (U12).
     public static let ownerEmailsID = "owner"
 
     /// Kinds this store can assemble from and apply to local domain tables.
-    public static let supportedKinds: Set<String> = [person, company, label, space, ownerEmails]
+    public static let supportedKinds: Set<String> = [
+        person, company, label, space, ownerEmails, promiseStatus, promise
+    ]
 
     /// Deterministic ordering when processing dirty batches so referenced items
-    /// (`ownerEmails`, `label`, `company`, `space`) travel ahead of `person`.
+    /// (`ownerEmails`, `label`, `company`, `space`, `person`, `promiseStatus`) travel ahead of dependents.
     static func sortRank(_ kind: String) -> Int {
         switch kind {
         case ownerEmails: return 0
@@ -24,6 +28,8 @@ public enum ItemSyncKind {
         case company: return 2
         case space: return 3
         case person: return 4
+        case promiseStatus: return 5
+        case promise: return 6
         default: return 100
         }
     }
@@ -142,19 +148,32 @@ extension AppDatabase {
         var names: Set<String> = [
             "syncItems_ownerEmails_insert",
             "syncItems_ownerEmails_update",
-            "syncItems_ownerEmails_delete"
+            "syncItems_ownerEmails_delete",
+            "syncItems_promiseQuoteSources_insert",
+            "syncItems_promiseQuoteSources_update",
+            "syncItems_promiseQuoteSources_delete"
         ]
-        for table in ["people", "companies", "labels", "spaces"] {
+        for table in ["people", "companies", "labels", "spaces", "promises", "promiseStatuses"] {
             names.insert("syncItems_\(table)_insert")
             names.insert("syncItems_\(table)_update")
         }
-        for table in ["personPhotos", "personSpaces", "companyDomains", "companyLogos", "spaceResources"] {
+        for table in [
+            "personPhotos", "personSpaces", "companyDomains", "companyLogos", "spaceResources",
+            "promiseLinks", "promiseComments", "promiseEvents"
+        ] {
             names.insert("syncItems_\(table)_insert")
             names.insert("syncItems_\(table)_update")
             names.insert("syncItems_\(table)_delete")
         }
         return names
     }()
+
+    static func hasSyncItemsTriggers(in db: Database) throws -> Bool {
+        try Bool.fetchOne(
+            db,
+            sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%')"
+        ) ?? false
+    }
 
     /// Configures `syncItems_*` triggers and per-field edit tracking for this database connection:
     /// - If item sync has never been enabled on this database (no `syncItems_*` triggers exist)
@@ -220,23 +239,26 @@ extension AppDatabase {
         // Parent tables: INSERT and UPDATE mark touched items dirty.
         // DELETE is intentionally omitted because absence without an explicit tombstone
         // is never a deletion (U8); explicit deletions arrive later.
-        let parents: [(table: String, kind: String)] = [
-            ("people", ItemSyncKind.person),
-            ("companies", ItemSyncKind.company),
-            ("labels", ItemSyncKind.label),
-            ("spaces", ItemSyncKind.space)
+        let parents: [(table: String, kind: String, hasUpdatedAt: Bool)] = [
+            ("people", ItemSyncKind.person, true),
+            ("companies", ItemSyncKind.company, true),
+            ("labels", ItemSyncKind.label, true),
+            ("spaces", ItemSyncKind.space, true),
+            ("promises", ItemSyncKind.promise, true),
+            ("promiseStatuses", ItemSyncKind.promiseStatus, false)
         ]
-        for (table, kind) in parents {
+        for (table, kind, hasUpdatedAt) in parents {
+            let timeExpr = hasUpdatedAt ? "new.updatedAt" : nowSQL
             try db.execute(sql: """
                 CREATE TRIGGER IF NOT EXISTS syncItems_\(table)_insert AFTER INSERT ON \(table)
                 \(guardClause)
                 BEGIN
-                    \(markSQL(kind: kind, idExpr: "new.id", timeExpr: "new.updatedAt"))
+                    \(markSQL(kind: kind, idExpr: "new.id", timeExpr: timeExpr))
                 END;
                 CREATE TRIGGER IF NOT EXISTS syncItems_\(table)_update AFTER UPDATE ON \(table)
                 \(guardClause)
                 BEGIN
-                    \(markSQL(kind: kind, idExpr: "new.id", timeExpr: "new.updatedAt"))
+                    \(markSQL(kind: kind, idExpr: "new.id", timeExpr: timeExpr))
                 END;
                 """)
         }
@@ -247,7 +269,10 @@ extension AppDatabase {
             ("personSpaces", ItemSyncKind.person, "personID", false),
             ("companyDomains", ItemSyncKind.company, "companyID", false),
             ("companyLogos", ItemSyncKind.company, "companyID", true),
-            ("spaceResources", ItemSyncKind.space, "spaceID", false)
+            ("spaceResources", ItemSyncKind.space, "spaceID", false),
+            ("promiseLinks", ItemSyncKind.promise, "promiseID", false),
+            ("promiseComments", ItemSyncKind.promise, "promiseID", true),
+            ("promiseEvents", ItemSyncKind.promise, "promiseID", false)
         ]
         for (table, kind, ownerCol, hasUpdatedAt) in children {
             let newTime = hasUpdatedAt ? "new.updatedAt" : nowSQL
@@ -276,6 +301,42 @@ extension AppDatabase {
                 END;
                 """)
         }
+
+        // Owned child table `promiseQuoteSources`: owner may be a promise directly or an event of a promise.
+        func quoteSourceOwnerExpr(_ prefix: String) -> String {
+            """
+            CASE WHEN \(prefix).ownerKind = 'promise' THEN \(prefix).ownerID
+                 WHEN \(prefix).ownerKind = 'event' THEN (SELECT promiseID FROM promiseEvents WHERE id = CAST(\(prefix).ownerID AS INTEGER))
+                 ELSE NULL END
+            """
+        }
+        func markQuoteSourceSQL(_ prefix: String) -> String {
+            """
+            INSERT INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt)
+            SELECT '\(ItemSyncKind.promise)', resolvedID, \(activeAccountSQL), 1, \(nowSQL), \(nowSQL)
+            FROM (SELECT \(quoteSourceOwnerExpr(prefix)) AS resolvedID)
+            WHERE resolvedID IS NOT NULL
+            \(conflictUpdateSQL)
+            """
+        }
+        try db.execute(sql: """
+            CREATE TRIGGER IF NOT EXISTS syncItems_promiseQuoteSources_insert AFTER INSERT ON promiseQuoteSources
+            \(guardClause)
+            BEGIN
+                \(markQuoteSourceSQL("new"))
+            END;
+            CREATE TRIGGER IF NOT EXISTS syncItems_promiseQuoteSources_update AFTER UPDATE ON promiseQuoteSources
+            \(guardClause)
+            BEGIN
+                \(markQuoteSourceSQL("new"))
+                \(markQuoteSourceSQL("old"))
+            END;
+            CREATE TRIGGER IF NOT EXISTS syncItems_promiseQuoteSources_delete AFTER DELETE ON promiseQuoteSources
+            \(guardClause)
+            BEGIN
+                \(markQuoteSourceSQL("old"))
+            END;
+            """)
 
         // Owner email union item (U12).
         let ownerID = "'\(ItemSyncKind.ownerEmailsID)'"
@@ -442,6 +503,26 @@ public struct ItemSyncStore: Sendable {
                 """, arguments: [accountHash])
             var keys = Set(rows.map { ItemSyncKey(kind: $0["kind"], id: $0["id"]) })
 
+            // Ensure a migrated or edited promise brings its never-synced custom/edited status
+            // and referenced person along so receiving Macs resolve every reference.
+            let promiseIDs = keys.filter { $0.kind == ItemSyncKind.promise }.map(\.id)
+            for promiseID in promiseIDs {
+                if let row = try Row.fetchOne(
+                    db,
+                    sql: "SELECT status, personID FROM promises WHERE id = ?",
+                    arguments: [promiseID]
+                ) {
+                    let statusID: String = row["status"]
+                    if try Self.needsPromiseStatusDependencyUpload(id: statusID, accountHash: accountHash, in: db) {
+                        keys.insert(ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusID))
+                    }
+                    if let personID: String = row["personID"],
+                       try Self.needsDependencyUpload(kind: ItemSyncKind.person, id: personID, table: "people", accountHash: accountHash, in: db) {
+                        keys.insert(ItemSyncKey(kind: ItemSyncKind.person, id: personID))
+                    }
+                }
+            }
+
             // Ensure a migrated or newly edited person always brings its never-synced company,
             // label, and explicit space along so receiving Macs resolve every reference (AC2).
             let personIDs = keys.filter { $0.kind == ItemSyncKind.person }.map(\.id)
@@ -470,6 +551,40 @@ public struct ItemSyncStore: Sendable {
             }
             return keys.sorted()
         }
+    }
+
+    private static let factoryPromiseStatusesByID: [String: PromiseStatus] = Dictionary(
+        uniqueKeysWithValues: PromiseStatus.defaults.map { ($0.id, $0) }
+    )
+
+    private static func needsPromiseStatusDependencyUpload(
+        id: String,
+        accountHash: String,
+        in db: Database
+    ) throws -> Bool {
+        guard try needsDependencyUpload(
+            kind: ItemSyncKind.promiseStatus,
+            id: id,
+            table: "promiseStatuses",
+            accountHash: accountHash,
+            in: db
+        ) else { return false }
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM promiseStatuses WHERE id = ?", arguments: [id]) else {
+            return false
+        }
+        return !Self.isUntouchedFactoryPromiseStatus(row)
+    }
+
+    private static func isUntouchedFactoryPromiseStatus(_ row: Row) -> Bool {
+        let id: String = row["id"]
+        guard let factory = Self.factoryPromiseStatusesByID[id] else { return false }
+        return (row["name"] as String) == factory.name
+            && (row["stage"] as String) == factory.stage.rawValue
+            && (row["color"] as String) == factory.hex
+            && (row["description"] as String) == factory.description
+            && (row["position"] as Int) == factory.position
+            && (row["isDefault"] as Bool) == factory.isDefault
+            && (row["deletedAt"] as String?) == nil
     }
 
     private static func needsDependencyUpload(
@@ -900,6 +1015,10 @@ public struct ItemSyncStore: Sendable {
             return try buildSpaceRecord(id: id, baseline: baseline, fieldStamps: fieldStamps, writer: writer, in: db)
         case ItemSyncKind.ownerEmails:
             return try buildOwnerEmailsRecord(id: id, baseline: baseline, in: db)
+        case ItemSyncKind.promiseStatus:
+            return try buildPromiseStatusRecord(id: id, baseline: baseline, fieldStamps: fieldStamps, writer: writer, in: db)
+        case ItemSyncKind.promise:
+            return try buildPromiseRecord(id: id, baseline: baseline, fieldStamps: fieldStamps, writer: writer, in: db)
         default:
             return nil
         }
@@ -1395,6 +1514,497 @@ public struct ItemSyncStore: Sendable {
         )
     }
 
+    private static let promiseStatusKnownFields: Set<String> = [
+        "name", "stage", "color", "description", "position", "isDefault", "deletedAt"
+    ]
+
+    private static func buildPromiseStatusRecord(
+        id: String,
+        baseline: ItemSyncBaseline?,
+        fieldStamps: [String: ItemFieldStamp],
+        writer: String,
+        in db: Database
+    ) throws -> ItemRecord? {
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM promiseStatuses WHERE id = ?", arguments: [id]) else {
+            return nil
+        }
+        let name: String = row["name"]
+        let stage: String = row["stage"]
+        let color: String = row["color"]
+        let description: String = row["description"]
+        let position: Int = row["position"]
+        let isDefault: Bool = row["isDefault"]
+        let deletedAt: String? = row["deletedAt"]
+
+        let accepted = baseline?.accepted
+        let factory = Self.factoryPromiseStatusesByID[id]
+
+        var content = Self.preservedUnknownContent(
+            from: accepted?.content,
+            knownFields: Self.promiseStatusKnownFields,
+            knownTexts: [],
+            knownChildren: []
+        )
+
+        func set(_ key: String, _ value: ItemSyncValue, fallback: () -> ItemFieldStamp) {
+            if let field = resolvedField(
+                key: key,
+                value: value,
+                accepted: accepted,
+                fieldStamps: fieldStamps,
+                writer: writer,
+                fallback: fallback
+            ) {
+                content.fields[key] = field
+            }
+        }
+
+        func preSyncStamp(matchesFactory: Bool, value: ItemSyncValue) -> ItemFieldStamp {
+            if matchesFactory || !value.isFilled {
+                return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+            }
+            return .preSync(source: .owner, updatedAt: nil, writer: writer)
+        }
+
+        set("name", .string(name), fallback: { preSyncStamp(matchesFactory: factory?.name == name, value: .string(name)) })
+        set("stage", .string(stage), fallback: { preSyncStamp(matchesFactory: factory?.stage.rawValue == stage, value: .string(stage)) })
+        set("color", .string(color), fallback: { preSyncStamp(matchesFactory: factory?.hex == color, value: .string(color)) })
+        set("description", .string(description), fallback: { preSyncStamp(matchesFactory: factory?.description == description, value: .string(description)) })
+        set("position", .int(Int64(position)), fallback: { preSyncStamp(matchesFactory: factory?.position == position, value: .int(Int64(position))) })
+        set("isDefault", .bool(isDefault), fallback: { preSyncStamp(matchesFactory: factory?.isDefault == isDefault, value: .bool(isDefault)) })
+        let deletedVal: ItemSyncValue = deletedAt.map(ItemSyncValue.string) ?? .null
+        set("deletedAt", deletedVal, fallback: {
+            if let deletedAt {
+                return .preSync(source: .owner, updatedAt: AppDatabase.syncMicroseconds(timestamp: deletedAt), writer: writer)
+            }
+            return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+        })
+
+        return ItemRecord(
+            kind: ItemSyncKind.promiseStatus,
+            id: id,
+            version: accepted?.version,
+            incorporatedVersions: accepted?.incorporatedVersions ?? [:],
+            content: content
+        )
+    }
+
+    private static let promiseKnownFields: Set<String> = [
+        "title", "description", "status", "direction", "personID", "personName",
+        "dueDate", "dueText", "cardID", "quote", "quoteAt", "quoteSpeaker",
+        "closedAt", "createdAt"
+    ]
+    private static let promiseLinkKnownFields: Set<String> = ["url", "urlKey", "title", "createdAt"]
+    private static let promiseCommentKnownFields: Set<String> = [
+        "parentID", "author", "agentName", "body", "createdAt", "updatedAt"
+    ]
+    private static let promiseEventKnownFields: Set<String> = [
+        "kind", "agent", "field", "oldValue", "newValue", "cardID",
+        "quote", "quoteAt", "quoteSpeaker", "url", "note", "createdAt"
+    ]
+    private static let promiseQuoteSourceKnownFields: Set<String> = [
+        "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord"
+    ]
+    private static let promiseEventFallbackNamespace = UUID(uuidString: "E26C2C4E-51F7-4B8F-9B61-A531E18F2A91")!
+
+    static func quoteSourceRowKey(ownerKind: String, stableOwnerID: String) -> String {
+        "\(ownerKind):\(stableOwnerID)"
+    }
+
+    private static func fallbackPromiseEventID(promiseID: String, row: Row) -> String {
+        let key = [
+            promiseID,
+            String(row["id"] as Int64),
+            row["kind"] as String,
+            row["createdAt"] as String,
+            row["field"] as String,
+            row["newValue"] as String
+        ].joined(separator: "|")
+        return AppDatabase.uuidV5(namespace: Self.promiseEventFallbackNamespace, name: key).uuidString
+    }
+
+    private static func buildPromiseRecord(
+        id: String,
+        baseline: ItemSyncBaseline?,
+        fieldStamps: [String: ItemFieldStamp],
+        writer: String,
+        in db: Database
+    ) throws -> ItemRecord? {
+        guard let row = try Row.fetchOne(db, sql: "SELECT * FROM promises WHERE id = ?", arguments: [id]) else {
+            return nil
+        }
+        let title: String = row["title"]
+        let description: String = row["description"]
+        let status: String = row["status"]
+        let direction: String = row["direction"]
+        let personID: String? = row["personID"]
+        let personName: String = row["personName"]
+        let dueDate: String = row["dueDate"]
+        let dueText: String = row["dueText"]
+        let cardID: String? = row["cardID"]
+        let quote: String = row["quote"]
+        let quoteAt: Int? = row["quoteAt"]
+        let quoteSpeaker: String = row["quoteSpeaker"]
+        let closedAt: String? = row["closedAt"]
+        let createdAt: String = row["createdAt"]
+        let updatedAt: String = row["updatedAt"]
+
+        let accepted = baseline?.accepted
+        let editedAfterCreate = updatedAt != createdAt
+        let rowMicros = editedAfterCreate ? AppDatabase.syncMicroseconds(timestamp: updatedAt) : AppDatabase.syncMicroseconds(timestamp: createdAt)
+
+        var content = Self.preservedUnknownContent(
+            from: accepted?.content,
+            knownFields: Self.promiseKnownFields,
+            knownTexts: [],
+            knownChildren: ["links", "comments", "events", "quoteSources"]
+        )
+
+        func set(_ key: String, _ value: ItemSyncValue, fallback: () -> ItemFieldStamp) {
+            if let field = resolvedField(
+                key: key,
+                value: value,
+                accepted: accepted,
+                fieldStamps: fieldStamps,
+                writer: writer,
+                fallback: fallback
+            ) {
+                content.fields[key] = field
+            }
+        }
+
+        let ownerFallback: () -> ItemFieldStamp = {
+            .preSync(source: .owner, updatedAt: rowMicros, writer: writer)
+        }
+        let emptyAwareFallback: (ItemSyncValue) -> () -> ItemFieldStamp = { value in
+            {
+                if !value.isFilled {
+                    return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+                }
+                return .preSync(source: .owner, updatedAt: rowMicros, writer: writer)
+            }
+        }
+
+        set("title", .string(title), fallback: ownerFallback)
+        set("description", .string(description), fallback: emptyAwareFallback(.string(description)))
+        set("status", .string(status), fallback: ownerFallback)
+        set("direction", .string(direction), fallback: ownerFallback)
+        let personIDVal: ItemSyncValue = personID.map(ItemSyncValue.string) ?? .null
+        set("personID", personIDVal, fallback: emptyAwareFallback(personIDVal))
+        set("personName", .string(personName), fallback: ownerFallback)
+        set("dueDate", .string(dueDate), fallback: emptyAwareFallback(.string(dueDate)))
+        set("dueText", .string(dueText), fallback: emptyAwareFallback(.string(dueText)))
+        let cardIDVal: ItemSyncValue = cardID.map(ItemSyncValue.string) ?? .null
+        set("cardID", cardIDVal, fallback: emptyAwareFallback(cardIDVal))
+        set("quote", .string(quote), fallback: emptyAwareFallback(.string(quote)))
+        let quoteAtVal: ItemSyncValue = quoteAt.map { .int(Int64($0)) } ?? .null
+        set("quoteAt", quoteAtVal, fallback: emptyAwareFallback(quoteAtVal))
+        set("quoteSpeaker", .string(quoteSpeaker), fallback: emptyAwareFallback(.string(quoteSpeaker)))
+        let closedAtVal: ItemSyncValue = closedAt.map(ItemSyncValue.string) ?? .null
+        set("closedAt", closedAtVal, fallback: {
+            if let closedAt {
+                return .preSync(source: .owner, updatedAt: AppDatabase.syncMicroseconds(timestamp: closedAt) ?? rowMicros, writer: writer)
+            }
+            return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+        })
+        set("createdAt", .string(createdAt), fallback: {
+            .preSync(source: .automaticOrFactory, updatedAt: AppDatabase.syncMicroseconds(timestamp: createdAt), writer: writer)
+        })
+
+        // 1. Owned child collection `links` (deduplicated by `urlKey`, AC3).
+        let linkRows = try Row.fetchAll(
+            db,
+            sql: "SELECT * FROM promiseLinks WHERE promiseID = ? ORDER BY createdAt, id",
+            arguments: [id]
+        )
+        let acceptedLinks = accepted?.content.children["links"]?.rows ?? [:]
+        let acceptedLinkKeys = acceptedLinks.keys.sorted()
+        var links: [String: ItemChildRow] = [:]
+        for linkRow in linkRows {
+            let linkID: String = linkRow["id"]
+            let url: String = linkRow["url"]
+            let urlKey: String = linkRow["urlKey"]
+            let linkTitle: String = linkRow["title"]
+            let linkCreatedAt: String = linkRow["createdAt"]
+
+            let acceptedByID = acceptedLinks[linkID]
+            var fields: [String: ItemField] = [:]
+            var texts: [String: String] = [:]
+            var unknownSources: [ItemChildRow] = []
+            if let byID = acceptedByID { unknownSources.append(byID) }
+            for key in acceptedLinkKeys where key != linkID {
+                guard let candidate = acceptedLinks[key] else { continue }
+                let storedKey = Self.nonEmptyStringValue(candidate.fields["urlKey"])
+                let normalizedKey = Self.nonEmptyStringValue(candidate.fields["url"]).flatMap {
+                    try? NormalizedNoteLink.normalize($0, title: "").urlKey
+                }
+                if storedKey == urlKey || normalizedKey == urlKey {
+                    unknownSources.append(candidate)
+                }
+            }
+            for source in unknownSources {
+                for (k, v) in source.fields where !Self.promiseLinkKnownFields.contains(k) {
+                    fields[k] = fields[k].flatMap { ItemSyncMerge.mergeField(accepted: nil, local: $0, server: v) } ?? v
+                }
+                for (k, v) in source.texts {
+                    texts[k] = texts[k].flatMap { ItemSyncMerge.mergeLongText(accepted: nil, local: $0, server: v) } ?? v
+                }
+            }
+
+            let linkMicros = AppDatabase.syncMicroseconds(timestamp: linkCreatedAt)
+            let linkFallback: () -> ItemFieldStamp = {
+                .preSync(source: .owner, updatedAt: linkMicros, writer: writer)
+            }
+            for (fieldName, value, fallback) in [
+                ("url", ItemSyncValue.string(url), linkFallback),
+                ("urlKey", ItemSyncValue.string(urlKey), linkFallback),
+                ("title", ItemSyncValue.string(linkTitle), {
+                    linkTitle.isEmpty
+                        ? ItemFieldStamp.preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+                        : ItemFieldStamp.preSync(source: .owner, updatedAt: linkMicros, writer: writer)
+                }),
+                ("createdAt", ItemSyncValue.string(linkCreatedAt), {
+                    ItemFieldStamp.preSync(source: .automaticOrFactory, updatedAt: linkMicros, writer: writer)
+                })
+            ] {
+                if let field = resolvedOptionalChildField(
+                    stampKey: Self.childStampKey("links", rowID: linkID, field: fieldName),
+                    fieldName: fieldName,
+                    value: value,
+                    acceptedRow: acceptedByID,
+                    fieldStamps: fieldStamps,
+                    writer: writer,
+                    fallback: fallback
+                ) {
+                    fields[fieldName] = field
+                }
+            }
+            links[linkID] = ItemChildRow(id: linkID, fields: fields, texts: texts)
+        }
+        if !links.isEmpty {
+            content.children["links"] = ItemChildCollection(
+                strategy: .byIDAndSecondaryKey("urlKey"),
+                rows: links
+            )
+        }
+
+        // 2. Owned child collection `comments` (keyed by comment UUID).
+        let commentRows = try Row.fetchAll(
+            db,
+            sql: "SELECT * FROM promiseComments WHERE promiseID = ? ORDER BY createdAt, id",
+            arguments: [id]
+        )
+        let acceptedComments = accepted?.content.children["comments"]?.rows ?? [:]
+        var comments: [String: ItemChildRow] = [:]
+        for commentRow in commentRows {
+            let commentID: String = commentRow["id"]
+            let parentID: String? = commentRow["parentID"]
+            let author: String = commentRow["author"]
+            let agentName: String = commentRow["agentName"]
+            let body: String = commentRow["body"]
+            let cCreatedAt: String = commentRow["createdAt"]
+            let cUpdatedAt: String = commentRow["updatedAt"]
+
+            let acceptedRow = acceptedComments[commentID]
+            var fields = (acceptedRow?.fields ?? [:]).filter { !Self.promiseCommentKnownFields.contains($0.key) }
+            let texts = acceptedRow?.texts ?? [:]
+
+            let createdMicros = AppDatabase.syncMicroseconds(timestamp: cCreatedAt)
+            let updatedMicros = AppDatabase.syncMicroseconds(timestamp: cUpdatedAt) ?? createdMicros
+            let createFallback: () -> ItemFieldStamp = {
+                .preSync(source: .owner, updatedAt: createdMicros, writer: writer)
+            }
+            let editFallback: () -> ItemFieldStamp = {
+                .preSync(source: .owner, updatedAt: updatedMicros, writer: writer)
+            }
+            let commentPairs: [(String, ItemSyncValue, () -> ItemFieldStamp)] = [
+                ("parentID", parentID.map(ItemSyncValue.string) ?? .null, parentID == nil ? { .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer) } : createFallback),
+                ("author", .string(author), createFallback),
+                ("agentName", .string(agentName), agentName.isEmpty ? { .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer) } : createFallback),
+                ("body", .string(body), editFallback),
+                ("createdAt", .string(cCreatedAt), { .preSync(source: .automaticOrFactory, updatedAt: createdMicros, writer: writer) }),
+                ("updatedAt", .string(cUpdatedAt), editFallback)
+            ]
+            for (fieldName, value, fallback) in commentPairs {
+                if let field = resolvedOptionalChildField(
+                    stampKey: Self.childStampKey("comments", rowID: commentID, field: fieldName),
+                    fieldName: fieldName,
+                    value: value,
+                    acceptedRow: acceptedRow,
+                    fieldStamps: fieldStamps,
+                    writer: writer,
+                    fallback: fallback
+                ) {
+                    fields[fieldName] = field
+                }
+            }
+            comments[commentID] = ItemChildRow(id: commentID, fields: fields, texts: texts)
+        }
+        if !comments.isEmpty {
+            content.children["comments"] = ItemChildCollection(strategy: .byID, rows: comments)
+        }
+
+        // 3. Owned child collection `events` (append-only, keyed by shared random `eventID`, U5, AC2).
+        let eventRows = try Row.fetchAll(
+            db,
+            sql: "SELECT * FROM promiseEvents WHERE promiseID = ? ORDER BY id",
+            arguments: [id]
+        )
+        let acceptedEvents = accepted?.content.children["events"]?.rows ?? [:]
+        var events: [String: ItemChildRow] = [:]
+        var localEventIDToSyncID: [Int64: String] = [:]
+        for eventRow in eventRows {
+            let localID: Int64 = eventRow["id"]
+            let rawEventID: String = eventRow["eventID"] ?? ""
+            let syncID = rawEventID.isEmpty ? Self.fallbackPromiseEventID(promiseID: id, row: eventRow) : rawEventID
+            localEventIDToSyncID[localID] = syncID
+
+            let kind: String = eventRow["kind"]
+            let agent: String = eventRow["agent"]
+            let field: String = eventRow["field"]
+            let oldValue: String = eventRow["oldValue"]
+            let newValue: String = eventRow["newValue"]
+            let eCardID: String? = eventRow["cardID"]
+            let eQuote: String = eventRow["quote"]
+            let eQuoteAt: Int? = eventRow["quoteAt"]
+            let eQuoteSpeaker: String = eventRow["quoteSpeaker"]
+            let eURL: String = eventRow["url"]
+            let eNote: String = eventRow["note"]
+            let eCreatedAt: String = eventRow["createdAt"]
+
+            let acceptedRow = acceptedEvents[syncID]
+            var fields = (acceptedRow?.fields ?? [:]).filter { !Self.promiseEventKnownFields.contains($0.key) }
+            let texts = acceptedRow?.texts ?? [:]
+
+            let eventMicros = AppDatabase.syncMicroseconds(timestamp: eCreatedAt)
+            let eventFallback: () -> ItemFieldStamp = {
+                .preSync(source: .owner, updatedAt: eventMicros, writer: writer)
+            }
+            let eventEmptyAware: (ItemSyncValue) -> () -> ItemFieldStamp = { value in
+                {
+                    if !value.isFilled {
+                        return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
+                    }
+                    return .preSync(source: .owner, updatedAt: eventMicros, writer: writer)
+                }
+            }
+            let eCardVal: ItemSyncValue = eCardID.map(ItemSyncValue.string) ?? .null
+            let eQuoteAtVal: ItemSyncValue = eQuoteAt.map { .int(Int64($0)) } ?? .null
+            let eventPairs: [(String, ItemSyncValue, () -> ItemFieldStamp)] = [
+                ("kind", .string(kind), eventFallback),
+                ("agent", .string(agent), eventEmptyAware(.string(agent))),
+                ("field", .string(field), eventEmptyAware(.string(field))),
+                ("oldValue", .string(oldValue), eventEmptyAware(.string(oldValue))),
+                ("newValue", .string(newValue), eventEmptyAware(.string(newValue))),
+                ("cardID", eCardVal, eventEmptyAware(eCardVal)),
+                ("quote", .string(eQuote), eventEmptyAware(.string(eQuote))),
+                ("quoteAt", eQuoteAtVal, eventEmptyAware(eQuoteAtVal)),
+                ("quoteSpeaker", .string(eQuoteSpeaker), eventEmptyAware(.string(eQuoteSpeaker))),
+                ("url", .string(eURL), eventEmptyAware(.string(eURL))),
+                ("note", .string(eNote), eventEmptyAware(.string(eNote))),
+                ("createdAt", .string(eCreatedAt), { .preSync(source: .automaticOrFactory, updatedAt: eventMicros, writer: writer) })
+            ]
+            for (fieldName, value, fallback) in eventPairs {
+                if let resolved = resolvedOptionalChildField(
+                    stampKey: Self.childStampKey("events", rowID: syncID, field: fieldName),
+                    fieldName: fieldName,
+                    value: value,
+                    acceptedRow: acceptedRow,
+                    fieldStamps: fieldStamps,
+                    writer: writer,
+                    fallback: fallback
+                ) {
+                    fields[fieldName] = resolved
+                }
+            }
+            events[syncID] = ItemChildRow(id: syncID, fields: fields, texts: texts)
+        }
+        if !events.isEmpty {
+            content.children["events"] = ItemChildCollection(strategy: .appendOnly, rows: events)
+        }
+
+        // 4. Owned child collection `quoteSources` (for this promise and its events, keyed by stable ID).
+        let acceptedQuoteSources = accepted?.content.children["quoteSources"]?.rows ?? [:]
+        var quoteSources: [String: ItemChildRow] = [:]
+
+        func appendQuoteSourceRow(_ sourceRow: Row, ownerKind: String, stableOwnerID: String) {
+            let rowKey = Self.quoteSourceRowKey(ownerKind: ownerKind, stableOwnerID: stableOwnerID)
+            let recordingID: String? = sourceRow["recordingID"]
+            let channel: String = sourceRow["channel"]
+            let startUS: Int64? = sourceRow["startUS"]
+            let wordCount: Int = sourceRow["wordCount"]
+            let ambiguous: Bool = sourceRow["ambiguous"]
+            let atWord: Bool = sourceRow["atWord"]
+
+            let acceptedRow = acceptedQuoteSources[rowKey]
+            var fields = (acceptedRow?.fields ?? [:]).filter { !Self.promiseQuoteSourceKnownFields.contains($0.key) }
+            let texts = acceptedRow?.texts ?? [:]
+
+            let fallback: () -> ItemFieldStamp = {
+                .preSync(source: .owner, updatedAt: rowMicros, writer: writer)
+            }
+            let pairs: [(String, ItemSyncValue)] = [
+                ("ownerKind", .string(ownerKind)),
+                ("ownerID", .string(stableOwnerID)),
+                ("recordingID", recordingID.map(ItemSyncValue.string) ?? .null),
+                ("channel", .string(channel)),
+                ("startUS", startUS.map(ItemSyncValue.int) ?? .null),
+                ("wordCount", .int(Int64(wordCount))),
+                ("ambiguous", .bool(ambiguous)),
+                ("atWord", .bool(atWord))
+            ]
+            for (fieldName, value) in pairs {
+                if let resolved = resolvedOptionalChildField(
+                    stampKey: Self.childStampKey("quoteSources", rowID: rowKey, field: fieldName),
+                    fieldName: fieldName,
+                    value: value,
+                    acceptedRow: acceptedRow,
+                    fieldStamps: fieldStamps,
+                    writer: writer,
+                    fallback: fallback
+                ) {
+                    fields[fieldName] = resolved
+                }
+            }
+            quoteSources[rowKey] = ItemChildRow(id: rowKey, fields: fields, texts: texts)
+        }
+
+        if let promiseSourceRow = try Row.fetchOne(
+            db,
+            sql: "SELECT * FROM promiseQuoteSources WHERE ownerKind = 'promise' AND ownerID = ?",
+            arguments: [id]
+        ) {
+            appendQuoteSourceRow(promiseSourceRow, ownerKind: "promise", stableOwnerID: id)
+        }
+        let eventSourceRows = try Row.fetchAll(
+            db,
+            sql: """
+                SELECT s.*
+                FROM promiseQuoteSources s
+                JOIN promiseEvents e ON CAST(e.id AS TEXT) = s.ownerID
+                WHERE s.ownerKind = 'event' AND e.promiseID = ?
+                ORDER BY e.id
+                """,
+            arguments: [id]
+        )
+        for sourceRow in eventSourceRows {
+            let localOwnerID: String = sourceRow["ownerID"]
+            guard let localID = Int64(localOwnerID), let syncID = localEventIDToSyncID[localID] else { continue }
+            appendQuoteSourceRow(sourceRow, ownerKind: "event", stableOwnerID: syncID)
+        }
+        if !quoteSources.isEmpty {
+            content.children["quoteSources"] = ItemChildCollection(strategy: .byID, rows: quoteSources)
+        }
+
+        return ItemRecord(
+            kind: ItemSyncKind.promise,
+            id: id,
+            version: accepted?.version,
+            incorporatedVersions: accepted?.incorporatedVersions ?? [:],
+            content: content
+        )
+    }
+
     // MARK: - Remote Item Application (ItemRecord -> SQLite, 1 Transaction)
 
     /// Applies a merged known-kind `ItemRecord` to local domain tables.
@@ -1414,6 +2024,12 @@ public struct ItemSyncStore: Sendable {
             return false
         case ItemSyncKind.ownerEmails:
             try applyOwnerEmailsRecord(record, in: db)
+            return false
+        case ItemSyncKind.promiseStatus:
+            try applyPromiseStatusRecord(record, in: db)
+            return false
+        case ItemSyncKind.promise:
+            try applyPromiseRecord(record, in: db)
             return false
         default:
             return false
@@ -1772,6 +2388,251 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
+    private func applyPromiseStatusRecord(_ record: ItemRecord, in db: Database) throws {
+        guard !record.id.isEmpty else { return }
+        let fields = record.content.fields
+        guard let name = Self.nonEmptyStringValue(fields["name"]),
+              let stageRaw = Self.nonEmptyStringValue(fields["stage"]),
+              PromiseStage(rawValue: stageRaw) != nil else { return }
+        let color = Self.stringValue(fields["color"]) ?? ""
+        let description = Self.stringValue(fields["description"]) ?? ""
+        let position = Int(Self.intValue(fields["position"]) ?? 0)
+        let isDefault = Self.boolValue(fields["isDefault"]) ?? false
+        let deletedAt = Self.nonEmptyStringValue(fields["deletedAt"])
+
+        try db.execute(sql: """
+            INSERT INTO promiseStatuses(id, name, stage, color, description, position, isDefault, deletedAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                stage = excluded.stage,
+                color = excluded.color,
+                description = excluded.description,
+                position = excluded.position,
+                isDefault = excluded.isDefault,
+                deletedAt = excluded.deletedAt
+            """, arguments: [
+                record.id, name, stageRaw, color, description, position, isDefault ? 1 : 0, deletedAt
+            ])
+    }
+
+    private func applyPromiseRecord(_ record: ItemRecord, in db: Database) throws {
+        guard UUID(uuidString: record.id) != nil else { return }
+        let fields = record.content.fields
+        guard let title = Self.nonEmptyStringValue(fields["title"]),
+              let status = Self.nonEmptyStringValue(fields["status"]),
+              let directionRaw = Self.nonEmptyStringValue(fields["direction"]),
+              PromiseDirection(rawValue: directionRaw) != nil else { return }
+
+        let description = Self.stringValue(fields["description"]) ?? ""
+        // Preserve personID verbatim even if the person item has not arrived yet;
+        // personName keeps the promise readable until the person syncs.
+        let personID = Self.uuidStringValue(fields["personID"])
+        let personName = Self.stringValue(fields["personName"]) ?? ""
+        let dueDate = Self.stringValue(fields["dueDate"]) ?? ""
+        let dueText = Self.stringValue(fields["dueText"]) ?? ""
+        let cardID = Self.uuidStringValue(fields["cardID"])
+        let quote = Self.stringValue(fields["quote"]) ?? ""
+        let quoteAt = Self.intValue(fields["quoteAt"]).map(Int.init)
+        let quoteSpeaker = Self.stringValue(fields["quoteSpeaker"]) ?? ""
+        let closedAt = Self.nonEmptyStringValue(fields["closedAt"])
+
+        let nowStamp = AppDatabase.timestamp(database.syncClock())
+        let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
+        let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
+
+        try db.execute(sql: """
+            INSERT INTO promises(
+                id, title, description, status, direction, personID, personName,
+                dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker,
+                closedAt, createdAt, updatedAt
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                title = excluded.title,
+                description = excluded.description,
+                status = excluded.status,
+                direction = excluded.direction,
+                personID = excluded.personID,
+                personName = excluded.personName,
+                dueDate = excluded.dueDate,
+                dueText = excluded.dueText,
+                cardID = excluded.cardID,
+                quote = excluded.quote,
+                quoteAt = excluded.quoteAt,
+                quoteSpeaker = excluded.quoteSpeaker,
+                closedAt = excluded.closedAt,
+                createdAt = excluded.createdAt,
+                updatedAt = excluded.updatedAt
+            """, arguments: [
+                record.id, title, description, status, directionRaw, personID, personName,
+                dueDate, dueText, cardID, quote, quoteAt, quoteSpeaker,
+                closedAt, createdAt, updatedAt
+            ])
+
+        // 1. Owned child collection `promiseLinks`, deduplicated by `urlKey` (AC3).
+        let linkRows: [String: ItemChildRow] = record.content.children["links"]?.rows ?? [:]
+        var links: [PromiseLinkEntry] = []
+        links.reserveCapacity(linkRows.count)
+        for child in linkRows.values {
+            guard UUID(uuidString: child.id) != nil,
+                  let url = Self.nonEmptyStringValue(child.fields["url"]),
+                  let storedKey = Self.nonEmptyStringValue(child.fields["urlKey"]) else { continue }
+            let linkTitle = Self.stringValue(child.fields["title"]) ?? ""
+            let urlKey = (try? NormalizedNoteLink.normalize(url, title: linkTitle).urlKey) ?? storedKey
+            let linkCreatedAt = Self.nonEmptyStringValue(child.fields["createdAt"]) ?? createdAt
+            links.append(PromiseLinkEntry(id: child.id, url: url, urlKey: urlKey, title: linkTitle, createdAt: linkCreatedAt))
+        }
+        links.sort { lhs, rhs in
+            lhs.createdAt == rhs.createdAt ? lhs.id < rhs.id : lhs.createdAt < rhs.createdAt
+        }
+        try db.execute(sql: "DELETE FROM promiseLinks WHERE promiseID = ?", arguments: [record.id])
+        var seenURLKeys: Set<String> = []
+        for link in links where seenURLKeys.insert(link.urlKey).inserted {
+            try db.execute(sql: """
+                INSERT INTO promiseLinks(id, promiseID, url, urlKey, title, createdAt)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """, arguments: [link.id, record.id, link.url, link.urlKey, link.title, link.createdAt])
+        }
+
+        // 2. Owned child collection `promiseComments`.
+        let commentRows: [String: ItemChildRow] = record.content.children["comments"]?.rows ?? [:]
+        var comments: [PromiseCommentEntry] = []
+        comments.reserveCapacity(commentRows.count)
+        for child in commentRows.values {
+            guard UUID(uuidString: child.id) != nil,
+                  let authorRaw = Self.nonEmptyStringValue(child.fields["author"]),
+                  PromiseCommentAuthor(rawValue: authorRaw) != nil,
+                  let body = Self.nonEmptyStringValue(child.fields["body"]) else { continue }
+            let parentID = Self.uuidStringValue(child.fields["parentID"])
+            let agentName = authorRaw == PromiseCommentAuthor.agent.rawValue ? (Self.stringValue(child.fields["agentName"]) ?? "") : ""
+            let cCreatedAt = Self.nonEmptyStringValue(child.fields["createdAt"]) ?? createdAt
+            let cUpdatedAt = Self.nonEmptyStringValue(child.fields["updatedAt"]) ?? cCreatedAt
+            comments.append(PromiseCommentEntry(
+                id: child.id, parentID: parentID, author: authorRaw, agentName: agentName,
+                body: body, createdAt: cCreatedAt, updatedAt: cUpdatedAt
+            ))
+        }
+        comments.sort { lhs, rhs in
+            let lIsReply = lhs.parentID != nil
+            let rIsReply = rhs.parentID != nil
+            if lIsReply != rIsReply { return !lIsReply }
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            return lhs.id < rhs.id
+        }
+        try db.execute(sql: "DELETE FROM promiseComments WHERE promiseID = ?", arguments: [record.id])
+        for comment in comments {
+            try db.execute(sql: """
+                INSERT INTO promiseComments(id, promiseID, parentID, author, agentName, body, createdAt, updatedAt)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    comment.id, record.id, comment.parentID, comment.author,
+                    comment.agentName, comment.body, comment.createdAt, comment.updatedAt
+                ])
+        }
+
+        // 3. Owned child collection `promiseEvents` (append-only, preserving local row IDs for existing events, AC2).
+        var eventIDToLocalID: [String: Int64] = [:]
+        for existing in try Row.fetchAll(
+            db,
+            sql: "SELECT id, eventID FROM promiseEvents WHERE promiseID = ? AND eventID <> ''",
+            arguments: [record.id]
+        ) {
+            eventIDToLocalID[existing["eventID"]] = existing["id"]
+        }
+
+        let eventRows: [String: ItemChildRow] = record.content.children["events"]?.rows ?? [:]
+        var events: [PromiseEventEntry] = []
+        events.reserveCapacity(eventRows.count)
+        for child in eventRows.values {
+            guard !child.id.isEmpty,
+                  let kindRaw = Self.nonEmptyStringValue(child.fields["kind"]),
+                  PromiseEventKind(rawValue: kindRaw) != nil else { continue }
+            events.append(PromiseEventEntry(
+                eventID: child.id,
+                kind: kindRaw,
+                agent: Self.stringValue(child.fields["agent"]) ?? "",
+                field: Self.stringValue(child.fields["field"]) ?? "",
+                oldValue: Self.stringValue(child.fields["oldValue"]) ?? "",
+                newValue: Self.stringValue(child.fields["newValue"]) ?? "",
+                cardID: Self.uuidStringValue(child.fields["cardID"]),
+                quote: Self.stringValue(child.fields["quote"]) ?? "",
+                quoteAt: Self.intValue(child.fields["quoteAt"]).map(Int.init),
+                quoteSpeaker: Self.stringValue(child.fields["quoteSpeaker"]) ?? "",
+                url: Self.stringValue(child.fields["url"]) ?? "",
+                note: Self.stringValue(child.fields["note"]) ?? "",
+                createdAt: Self.nonEmptyStringValue(child.fields["createdAt"]) ?? createdAt
+            ))
+        }
+        events.sort { lhs, rhs in
+            if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            if lhs.kind != rhs.kind { return lhs.kind < rhs.kind }
+            return lhs.eventID < rhs.eventID
+        }
+        for event in events {
+            if let existingLocalID = eventIDToLocalID[event.eventID] {
+                try db.execute(sql: """
+                    UPDATE promiseEvents
+                    SET kind = ?, agent = ?, field = ?, oldValue = ?, newValue = ?,
+                        cardID = ?, quote = ?, quoteAt = ?, quoteSpeaker = ?, url = ?, note = ?, createdAt = ?
+                    WHERE id = ?
+                    """, arguments: [
+                        event.kind, event.agent, event.field, event.oldValue, event.newValue,
+                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.createdAt,
+                        existingLocalID
+                    ])
+            } else {
+                try db.execute(sql: """
+                    INSERT INTO promiseEvents(
+                        promiseID, eventID, kind, agent, field, oldValue, newValue,
+                        cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """, arguments: [
+                        record.id, event.eventID, event.kind, event.agent, event.field, event.oldValue, event.newValue,
+                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.createdAt
+                    ])
+                eventIDToLocalID[event.eventID] = db.lastInsertedRowID
+            }
+        }
+
+        // 4. Owned child collection `promiseQuoteSources`, mapping event sync IDs back to local event row IDs.
+        try db.execute(sql: """
+            DELETE FROM promiseQuoteSources
+            WHERE (ownerKind = 'promise' AND ownerID = ?)
+               OR (ownerKind = 'event' AND ownerID IN (SELECT CAST(id AS TEXT) FROM promiseEvents WHERE promiseID = ?))
+            """, arguments: [record.id, record.id])
+        let quoteSourceRows: [String: ItemChildRow] = record.content.children["quoteSources"]?.rows ?? [:]
+        for key in quoteSourceRows.keys.sorted() {
+            guard let child = quoteSourceRows[key],
+                  let ownerKind = Self.nonEmptyStringValue(child.fields["ownerKind"]),
+                  let stableOwnerID = Self.nonEmptyStringValue(child.fields["ownerID"]) else { continue }
+            let localOwnerID: String
+            switch ownerKind {
+            case "promise":
+                guard stableOwnerID == record.id else { continue }
+                localOwnerID = record.id
+            case "event":
+                guard let localEventID = eventIDToLocalID[stableOwnerID] else { continue }
+                localOwnerID = String(localEventID)
+            default:
+                continue
+            }
+            let recordingID = Self.uuidStringValue(child.fields["recordingID"])
+            let channel = Self.stringValue(child.fields["channel"]) ?? ""
+            let startUS = Self.intValue(child.fields["startUS"])
+            let wordCount = Int(Self.intValue(child.fields["wordCount"]) ?? 0)
+            let ambiguous = Self.boolValue(child.fields["ambiguous"]) ?? false
+            let atWord = Self.boolValue(child.fields["atWord"]) ?? false
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO promiseQuoteSources(
+                    ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """, arguments: [
+                    ownerKind, localOwnerID, recordingID, channel, startUS, wordCount,
+                    ambiguous ? 1 : 0, atWord ? 1 : 0
+                ])
+        }
+    }
+
     // MARK: - Helpers
 
     private static func isEmptyOwnerPerson(
@@ -1865,6 +2726,28 @@ public struct ItemSyncStore: Sendable {
         }
         if let acceptedField = acceptedRow?.fields[fieldName], acceptedField.value == value {
             return acceptedField
+        }
+        return ItemField(value: value, stamp: fallback())
+    }
+
+    private static func resolvedOptionalChildField(
+        stampKey: String,
+        fieldName: String,
+        value: ItemSyncValue,
+        acceptedRow: ItemChildRow?,
+        fieldStamps: [String: ItemFieldStamp],
+        writer: String,
+        fallback: () -> ItemFieldStamp
+    ) -> ItemField? {
+        if let localStamp = fieldStamps[stampKey] {
+            return ItemField(value: value, stamp: Self.bindWriter(localStamp, writer: writer))
+        }
+        if let acceptedField = acceptedRow?.fields[fieldName] {
+            if acceptedField.value == value {
+                return acceptedField
+            }
+        } else if acceptedRow != nil, Self.isUntouchedDefaultWhenOmitted(key: fieldName, value: value) {
+            return nil
         }
         return ItemField(value: value, stamp: fallback())
     }
@@ -1969,6 +2852,40 @@ public struct ItemSyncStore: Sendable {
         let urlKey: String
         let title: String
         let position: Int
+    }
+
+    private struct PromiseLinkEntry {
+        let id: String
+        let url: String
+        let urlKey: String
+        let title: String
+        let createdAt: String
+    }
+
+    private struct PromiseCommentEntry {
+        let id: String
+        let parentID: String?
+        let author: String
+        let agentName: String
+        let body: String
+        let createdAt: String
+        let updatedAt: String
+    }
+
+    private struct PromiseEventEntry {
+        let eventID: String
+        let kind: String
+        let agent: String
+        let field: String
+        let oldValue: String
+        let newValue: String
+        let cardID: String?
+        let quote: String
+        let quoteAt: Int?
+        let quoteSpeaker: String
+        let url: String
+        let note: String
+        let createdAt: String
     }
 
     private static func blobValue(_ field: ItemField?) -> Data? {

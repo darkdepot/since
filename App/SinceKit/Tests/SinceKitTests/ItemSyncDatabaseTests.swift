@@ -1022,9 +1022,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
             }
         }
 
-        // Open with AppDatabase -> runs v34-sync-items migration.
+        // Open with AppDatabase -> runs v34-sync-items and v35-promise-event-ids migrations.
         let migratedDB = try AppDatabase(url: url, syncClock: { t1 })
-        XCTAssertEqual(AppDatabase.latestMigration, "v34-sync-items")
+        XCTAssertEqual(AppDatabase.latestMigration, "v35-promise-event-ids")
         XCTAssertTrue(try migratedDB.writer.read { try $0.tableExists("syncItems") })
 
         // Verify zero data loss across every pre-existing table.

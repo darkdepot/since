@@ -155,8 +155,10 @@ extension AppDatabase {
 
     /// Adds a status at the end of its stage; `name` is made unique («New status 2»).
     @discardableResult
-    public func addPromiseStatus(stage: PromiseStage, name: String = "New status") throws -> PromiseStatus {
-        try writer.write { db in
+    public func addPromiseStatus(stage: PromiseStage, name: String = "New status", at date: Date? = nil) throws -> PromiseStatus {
+        let trackSync = isItemSyncTrackingEnabled
+        let now = date ?? syncClock()
+        return try writer.write { db in
             let all = try Self.promiseStatuses(in: db).ordered
             let base = try Self.statusName(name)
             var unique = base, index = 2
@@ -165,62 +167,112 @@ extension AppDatabase {
             let status = PromiseStatus(id: UUID().uuidString, name: unique, stage: stage, position: position)
             try db.execute(sql: "INSERT INTO promiseStatuses(id, name, stage, position) VALUES (?, ?, ?, ?)",
                            arguments: [status.id, status.name, stage.rawValue, position])
+            if trackSync {
+                try Self.recordSyncItemFieldStamps(
+                    kind: ItemSyncKind.promiseStatus,
+                    id: status.id,
+                    fields: ["name", "stage", "position", "isDefault"],
+                    at: now,
+                    in: db
+                )
+            }
             return status
         }
     }
     /// nil leaves a field as it is; "" clears the colour (stage colour) or the description.
     @discardableResult
-    public func updatePromiseStatus(_ id: String, name: String? = nil, color: String? = nil, description: String? = nil) throws -> PromiseStatus {
-        try writer.write { db in
+    public func updatePromiseStatus(_ id: String, name: String? = nil, color: String? = nil, description: String? = nil, at date: Date? = nil) throws -> PromiseStatus {
+        let trackSync = isItemSyncTrackingEnabled
+        let now = date ?? syncClock()
+        return try writer.write { db in
             var status = try Self.requireStatus(id, in: db)
+            var stampedFields: [String] = []
             if let name {
                 let value = try Self.statusName(name)
                 if try Self.promiseStatuses(in: db).ordered.contains(where: { $0.id != id && $0.name.compare(value, options: .caseInsensitive) == .orderedSame }) {
                     throw PromiseStatusError.nameTaken(value)
                 }
-                status.name = value
+                if value != status.name {
+                    status.name = value
+                    stampedFields.append("name")
+                }
             }
             if let color {
                 let value = color.trimmingCharacters(in: .whitespaces).lowercased()
                 guard value.isEmpty || value.range(of: "^#[0-9a-f]{6}$", options: .regularExpression) != nil else {
                     throw PromiseStatusError.invalid("A colour is #rrggbb.")
                 }
-                status.hex = value
+                if value != status.hex {
+                    status.hex = value
+                    stampedFields.append("color")
+                }
             }
             if let description {
                 let value = description.components(separatedBy: .newlines).joined(separator: " ").trimmingCharacters(in: .whitespaces)
                 guard value.count <= PromiseStatusLimit.description else {
                     throw PromiseStatusError.invalid("A description is at most \(PromiseStatusLimit.description) characters.")
                 }
-                status.description = value
+                if value != status.description {
+                    status.description = value
+                    stampedFields.append("description")
+                }
             }
+            guard !stampedFields.isEmpty else { return status }
             try db.execute(sql: "UPDATE promiseStatuses SET name = ?, color = ?, description = ? WHERE id = ?",
                            arguments: [status.name, status.hex, status.description, id])
+            if trackSync {
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: id, fields: stampedFields, at: now, in: db)
+            }
             return status
         }
     }
     /// The status new promises start in; a closed stage cannot be the default.
-    public func setDefaultPromiseStatus(_ id: String) throws {
+    public func setDefaultPromiseStatus(_ id: String, at date: Date? = nil) throws {
+        let trackSync = isItemSyncTrackingEnabled
+        let now = date ?? syncClock()
         try writer.write { db in
             let status = try Self.requireStatus(id, in: db)
             guard !status.isClosed else { throw PromiseStatusError.closedDefault }
-            try db.execute(sql: "UPDATE promiseStatuses SET isDefault = (id = ?)", arguments: [id])
+            let previousDefaults = try String.fetchAll(
+                db,
+                sql: "SELECT id FROM promiseStatuses WHERE isDefault <> 0 AND id <> ?",
+                arguments: [id]
+            )
+            if !previousDefaults.isEmpty {
+                try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 0 WHERE isDefault <> 0 AND id <> ?", arguments: [id])
+            }
+            try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 1 WHERE id = ? AND isDefault = 0", arguments: [id])
+            let activated = db.changesCount > 0
+            if trackSync {
+                for prevID in previousDefaults {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: prevID, fields: ["isDefault"], at: now, in: db)
+                }
+                if activated {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: id, fields: ["isDefault"], at: now, in: db)
+                }
+            }
         }
     }
     /// Moves a status to `index` inside its own stage (clamped) and renumbers the stage.
-    public func movePromiseStatus(_ id: String, to index: Int) throws {
+    public func movePromiseStatus(_ id: String, to index: Int, at date: Date? = nil) throws {
+        let trackSync = isItemSyncTrackingEnabled
+        let now = date ?? syncClock()
         try writer.write { db in
             let status = try Self.requireStatus(id, in: db)
             var stage = try Self.promiseStatuses(in: db).ordered.filter { $0.stage == status.stage && $0.id != id }
             stage.insert(status, at: min(max(index, 0), stage.count))
             for (position, item) in stage.enumerated() {
-                try db.execute(sql: "UPDATE promiseStatuses SET position = ? WHERE id = ?", arguments: [position, item.id])
+                try db.execute(sql: "UPDATE promiseStatuses SET position = ? WHERE id = ? AND position <> ?", arguments: [position, item.id, position])
+                if trackSync && db.changesCount > 0 {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: item.id, fields: ["position"], at: now, in: db)
+                }
             }
         }
     }
     /// Deletes a status; its promises move to `replacement` with a status line in their
     /// history. The stage's last status and the default cannot be deleted.
     public func deletePromiseStatus(_ id: String, movingTo replacement: String, at date: Date = Date()) throws {
+        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
             let status = try Self.requireStatus(id, in: db)
             let target = try Self.requireStatus(replacement, in: db)
@@ -230,11 +282,17 @@ extension AppDatabase {
             }
             guard !status.isDefault else { throw PromiseStatusError.deletingDefault }
             let ids = try String.fetchAll(db, sql: "SELECT id FROM promises WHERE status = ?", arguments: [id]).compactMap(UUID.init(uuidString:))
-            for promise in ids { try Self.writeStatus(try Self.requirePromise(promise, in: db), to: target, note: "", by: .owner, at: date, in: db) }
+            for promise in ids { try Self.writeStatus(try Self.requirePromise(promise, in: db), to: target, note: "", by: .owner, at: date, recordStamps: trackSync, in: db) }
             try db.execute(sql: "UPDATE promiseStatuses SET deletedAt = ?, isDefault = 0 WHERE id = ?", arguments: [Self.timestamp(date), id])
+            if trackSync {
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: id, fields: ["deletedAt", "isDefault"], at: date, in: db)
+            }
             let rest = try Self.promiseStatuses(in: db).ordered.filter { $0.stage == status.stage }
             for (position, item) in rest.enumerated() {
-                try db.execute(sql: "UPDATE promiseStatuses SET position = ? WHERE id = ?", arguments: [position, item.id])
+                try db.execute(sql: "UPDATE promiseStatuses SET position = ? WHERE id = ? AND position <> ?", arguments: [position, item.id, position])
+                if trackSync && db.changesCount > 0 {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.promiseStatus, id: item.id, fields: ["position"], at: date, in: db)
+                }
             }
         }
     }
