@@ -790,6 +790,28 @@ extension MeetingStore {
         }
     }
 
+    /// Returns whether `snapshot` (after person-ID remapping) matches a legacy v24 `lastAccepted`
+    /// `(recordingContentSHA256, recordingAssignmentsSHA256)` pair computed before `meetingTimeline`,
+    /// `voiceFingerprints`, and `assignments`/`voiceRejections` edit-stamp columns were added.
+    public func matchesLegacyV24RecordingFingerprints(
+        _ snapshot: SyncRecordingSnapshot,
+        personIDRemap: [String: String] = [:],
+        contentSHA256: String?,
+        assignmentsSHA256: String?
+    ) async throws -> Bool {
+        try await Self.io {
+            try disk.db.read { db in
+                try MeetingDatabase.matchesLegacyV24Fingerprints(
+                    snapshot,
+                    personIDRemap: personIDRemap,
+                    contentSHA256: contentSHA256,
+                    assignmentsSHA256: assignmentsSHA256,
+                    in: db
+                )
+            }
+        }
+    }
+
     /// Atomically imports one published recording snapshot into `recordings.sqlite` (U5, U7, U9, U10, U13).
     /// Re-issues database-assigned IDs (`assignments.id`, `voiceRejections.id`, `people.linkedAtAssignment`),
     /// skips unknown columns, applies schema defaults for missing columns, merges speaker edits and
@@ -3286,6 +3308,60 @@ extension MeetingDatabase {
             sourceLineEditDigests: sourceLineDigests,
             voiceRejectionDigests: rejectionDigests
         )
+    }
+
+    static func matchesLegacyV24Fingerprints(
+        _ snapshot: SyncRecordingSnapshot,
+        personIDRemap: [String: String],
+        contentSHA256: String?,
+        assignmentsSHA256: String?,
+        in db: Database
+    ) throws -> Bool {
+        guard let contentSHA256, let assignmentsSHA256,
+              let meetingRow = snapshot.tables["meetings"]?.first,
+              let recordingKey = meetingRow["id"]?.stringValue,
+              let outcome = meetingRow["outcome"]?.stringValue,
+              let runRows = snapshot.tables["runs"], runRows.count == 1,
+              let runKey = runRows[0]["id"]?.stringValue else {
+            return false
+        }
+        let prepared = try prepareIncomingSnapshot(
+            snapshot,
+            recordingKey: recordingKey,
+            runKey: runKey,
+            outcome: outcome,
+            personIDRemap: personIDRemap,
+            in: db
+        )
+        let (legacyContent, legacyAssignments) = try legacyV24Fingerprints(for: prepared, in: db)
+        return legacyContent == contentSHA256 && legacyAssignments == assignmentsSHA256
+    }
+
+    /// Computes canonical SHA-256 content and speaker assignment digests matching schema v24
+    /// (without `meetingTimeline`, `voiceFingerprints`, or `editedAt`/`writer` stamp columns).
+    static func legacyV24Fingerprints(
+        for snapshot: SyncRecordingSnapshot,
+        in db: Database
+    ) throws -> (contentSHA256: String, assignmentsSHA256: String) {
+        var all = try canonicalTables(snapshot, tables: allExportedRecordingTables, in: db)
+        all.removeValue(forKey: "meetingTimeline")
+        all.removeValue(forKey: "voiceFingerprints")
+        for table in ["assignments", "voiceRejections"] {
+            if let rows = all[table] {
+                all[table] = rows.map { row in
+                    var stripped = row
+                    stripped.removeValue(forKey: "editedAt")
+                    stripped.removeValue(forKey: "writer")
+                    return stripped
+                }
+            }
+        }
+        let assignmentTables: [String: [SyncRow]] = [
+            "people": all["people"] ?? [],
+            "assignments": all["assignments"] ?? [],
+            "voiceRejections": all["voiceRejections"] ?? []
+        ]
+        return (try sha256Hex(all), try sha256Hex(assignmentTables))
     }
 
     private struct VoiceExternalKey: Hashable {

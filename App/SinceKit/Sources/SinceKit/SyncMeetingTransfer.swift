@@ -807,7 +807,7 @@ public struct SyncMeetingTransfer: Sendable {
         let preStep1SpeakerBaseline: (names: [String: String], voiceNameIDs: Set<String>)
         if let recordingID, let store,
            let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil {
-            preStep1SpeakerBaseline = (try? await store.recordingSpeakerBaseline(for: recordingID)) ?? ([:], [])
+            preStep1SpeakerBaseline = try await store.recordingSpeakerBaseline(for: recordingID)
         } else {
             preStep1SpeakerBaseline = ([:], [])
         }
@@ -891,9 +891,25 @@ public struct SyncMeetingTransfer: Sendable {
         let step1AlreadyAppliedDifferentIncoming: Bool
         if let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil,
            !recordingChanged, let fp = recordingFingerprints {
-            step1AlreadyAppliedDifferentIncoming =
-                fp.contentSHA256 != accepted.recordingContentSHA256
-                || fp.assignmentsSHA256 != accepted.recordingAssignmentsSHA256
+            let matchesCurrentHashes =
+                fp.contentSHA256 == accepted.recordingContentSHA256
+                && fp.assignmentsSHA256 == accepted.recordingAssignmentsSHA256
+            if matchesCurrentHashes {
+                step1AlreadyAppliedDifferentIncoming = false
+            } else if let recordingTables = content.recording, let store {
+                // Legacy pre-1.1.0 `lastAccepted` rows without `peopleNames` also stored v24 recording
+                // hashes (before `meetingTimeline`, `voiceFingerprints`, and speaker edit-stamp columns).
+                // Distinguish a hash-format upgrade on an unchanged recording from a crash-retry after Step 1.
+                let matchesLegacyHashes = try await store.matchesLegacyV24RecordingFingerprints(
+                    SyncRecordingSnapshot(tables: recordingTables),
+                    personIDRemap: personIDRemap,
+                    contentSHA256: accepted.recordingContentSHA256,
+                    assignmentsSHA256: accepted.recordingAssignmentsSHA256
+                )
+                step1AlreadyAppliedDifferentIncoming = !matchesLegacyHashes
+            } else {
+                step1AlreadyAppliedDifferentIncoming = true
+            }
         } else {
             step1AlreadyAppliedDifferentIncoming = false
         }
@@ -919,13 +935,14 @@ public struct SyncMeetingTransfer: Sendable {
                 var personDiverged = false
                 for entry in parsed.people {
                     let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
-                    guard let existing = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+                    guard let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                           arguments: [targetID, entry.email]) else { continue }
                     let existingName: String = existing["name"]
                     if existingName != entry.name,
                        !(try Self.evaluateIncomingPersonName(
                            entry: entry,
                            existingID: existing["id"],
+                           existingEmail: existing["email"],
                            targetID: targetID,
                            existingName: existingName,
                            existingCreatedAt: existing["createdAt"],
@@ -967,12 +984,13 @@ public struct SyncMeetingTransfer: Sendable {
                         for entry in parsed.people {
                             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
                             guard let uuid = UUID(uuidString: targetID), !recordingPeople.removed.contains(uuid) else { continue }
-                            let existingRow = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+                            let existingRow = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                                arguments: [targetID, entry.email])
                             if let existingRow {
                                 if try Self.evaluateIncomingPersonName(
                                     entry: entry,
                                     existingID: existingRow["id"],
+                                    existingEmail: existingRow["email"],
                                     targetID: targetID,
                                     existingName: existingRow["name"],
                                     existingCreatedAt: existingRow["createdAt"],
@@ -2056,7 +2074,7 @@ public struct SyncMeetingTransfer: Sendable {
         var acceptedPeopleNames: [String: String] = [:]
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
-            if let existing = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+            if let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                arguments: [targetID, entry.email]) {
                 let existingID: String = existing["id"]
                 let existingName: String = existing["name"]
@@ -2064,6 +2082,7 @@ public struct SyncMeetingTransfer: Sendable {
                 if try Self.evaluateIncomingPersonName(
                     entry: entry,
                     existingID: existingID,
+                    existingEmail: existing["email"],
                     targetID: targetID,
                     existingName: existingName,
                     existingCreatedAt: existing["createdAt"],
@@ -2527,6 +2546,7 @@ public struct SyncMeetingTransfer: Sendable {
     private static func evaluateIncomingPersonName(
         entry: ParsedAppPayload.PersonEntry,
         existingID: String,
+        existingEmail: String,
         targetID: String,
         existingName: String,
         existingCreatedAt: String,
@@ -2551,6 +2571,7 @@ public struct SyncMeetingTransfer: Sendable {
             existingID: existingID,
             targetID: targetID,
             existingName: existingName,
+            emails: [existingEmail, entry.email],
             existingCreatedAt: existingCreatedAt,
             existingUpdatedAt: existingUpdatedAt,
             matchesReceivedSyncTimestamp: matchesReceivedSyncTimestamp,
@@ -2564,6 +2585,27 @@ public struct SyncMeetingTransfer: Sendable {
             email: entry.email,
             accepted: accepted
         )
+    }
+
+    /// Returns a recording-side speaker name only when it proves a real prior name existed.
+    /// `MeetingRecording.assign` writes `PersonRecord.displayName` into `recordings.sqlite.people.name`,
+    /// so an unnamed person's visible email or the `"Unnamed person"` placeholder is not proof of a name.
+    private static func realLegacySpeakerName(_ raw: String?, emails: [String]) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare("Unnamed person") == .orderedSame {
+            return nil
+        }
+        for email in emails {
+            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let visible = PersonEmail.visible(normalizedEmail),
+               !visible.isEmpty,
+               trimmed.caseInsensitiveCompare(visible) == .orderedSame {
+                return nil
+            }
+        }
+        return raw
     }
 
     private static func matchesReceivedSyncTimestamp(
@@ -2589,6 +2631,7 @@ public struct SyncMeetingTransfer: Sendable {
         existingID: String,
         targetID: String,
         existingName: String,
+        emails: [String],
         existingCreatedAt: String,
         existingUpdatedAt: String,
         matchesReceivedSyncTimestamp: Bool,
@@ -2605,7 +2648,10 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // Legacy v31 `lastAccepted` lacked `peopleNames`.
-        let speakerName = legacySpeakerNames[existingID] ?? legacySpeakerNames[targetID]
+        let speakerName = Self.realLegacySpeakerName(
+            legacySpeakerNames[existingID] ?? legacySpeakerNames[targetID],
+            emails: emails
+        )
         let isLegacyParticipant = lastAccepted.meetingPeople.contains {
             $0.personID == existingID || $0.personID == targetID
         }
