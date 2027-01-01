@@ -3964,6 +3964,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var lateStartWithStaleLinksCount = 0
         var accountSwitchTrialsCount = 0
         var signOutUnboundReturnTrialsCount = 0
+        var otherAccountLocalActionsTrialsCount = 0
         var accountSwitchBeforeFirstPushTrialsCount = 0
         var sharedCrossAccountDomainTrialsCount = 0
         var sharedCrossAccountDomainRemovalsCount = 0
@@ -4661,9 +4662,15 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 try storeBX.activateAccount()
 
                 let coX = try dbA.createCompany(name: "SignOut X \(seed)", domains: [soDom], at: baseTime)
+                let coXTarget = try dbA.createCompany(name: "SignOut Target \(seed)", at: baseTime)
+                let empX = try dbA.savePerson(email: "xemp-\(seed)@\(soDom)", PersonChanges(name: "X Emp"), at: baseTime).person
+                let autoEmpX = try dbA.savePerson(email: "xauto-\(seed)@soauto-\(seed).example", PersonChanges(name: "X Auto"), at: baseTime).person
+                let autoCoXID = try XCTUnwrap(autoEmpX.companyID)
                 try serverX.converge([storeAX, storeBX], reversePullOrder: rng.bool())
 
-                // Sign out on Mac A, optionally restart while signed out, create unbound person + company.
+                // Sign out on Mac A, optionally restart while signed out, and exercise user actions
+                // while signed out: immediate visible result matches main, zero dangling companyIDs,
+                // and returning to X converges Mac A and Mac B.
                 try dbA.setActiveItemSyncAccount(nil)
                 let dbASignedOut: AppDatabase
                 if rng.bool() {
@@ -4676,7 +4683,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     PersonChanges(name: "Unbound Return"),
                     at: baseTime.addingTimeInterval(3)
                 ).person
-                XCTAssertNil(unboundPerson.companyID, "seed=\(seed): signed-out person must not link into signed-out account X company")
+                XCTAssertEqual(unboundPerson.companyID, coX.id, "seed=\(seed): signed-out new contact must immediately link to last-account company")
                 let unboundCo = try dbASignedOut.createCompany(
                     name: "Unbound Co \(seed)",
                     domains: [soNewDom],
@@ -4689,21 +4696,172 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 ).person
                 XCTAssertEqual(unboundEmp2.companyID, unboundCo.id)
 
+                var deletedPersonWhileSignedOut = false
+                switch (seedIndex / 10) % 4 {
+                case 0:
+                    // Merge X companies while signed out: empX + unboundPerson move to coXTarget immediately.
+                    _ = try dbASignedOut.mergeCompanies(into: coXTarget.id, from: coX.id, at: baseTime.addingTimeInterval(4.5))
+                    XCTAssertNil(try dbASignedOut.company(coX.id))
+                    XCTAssertEqual(try dbASignedOut.person(empX.id)?.companyID, coXTarget.id)
+                    XCTAssertEqual(try dbASignedOut.person(unboundPerson.id)?.companyID, coXTarget.id)
+                case 1:
+                    // Remove domain from coX while signed out: empX + unboundPerson unlink immediately.
+                    _ = try dbASignedOut.updateCompany(coX.id, CompanyChanges(removeDomains: [soDom]), at: baseTime.addingTimeInterval(4.5))
+                    XCTAssertNil(try dbASignedOut.person(empX.id)?.companyID)
+                    XCTAssertNil(try dbASignedOut.person(unboundPerson.id)?.companyID)
+                case 2:
+                    // Delete empty company coXTarget while signed out.
+                    try dbASignedOut.deleteCompany(coXTarget.id)
+                    XCTAssertNil(try dbASignedOut.company(coXTarget.id))
+                default:
+                    // Delete sole employee of auto company while signed out: autoCoX disappears immediately.
+                    try dbASignedOut.deletePerson(autoEmpX.id)
+                    XCTAssertNil(try dbASignedOut.company(autoCoXID))
+                    deletedPersonWhileSignedOut = true
+                }
+
+                // Zero dangling companyIDs while signed out.
+                let signedOutCompanyIDs = Set((try dbASignedOut.companies()).map(\.id))
+                for p in try dbASignedOut.people(now: baseTime).map(\.person) {
+                    if let cid = p.companyID {
+                        XCTAssertTrue(signedOutCompanyIDs.contains(cid), "seed=\(seed): dangling companyID \(cid) while signed out")
+                    }
+                }
+
                 // Re-activate Account X on Mac A (optionally after restart) and sync with Mac B.
                 let dbAReturn = rng.bool()
                     ? try AppDatabase(url: signOutURL, syncClock: { baseTime.addingTimeInterval(5) }, itemSyncEnabled: true)
                     : dbASignedOut
                 let storeAXReturn = ItemSyncStore(database: dbAReturn, writer: "mac-a", accountHash: "acct-x", enabled: true)
                 try storeAXReturn.activateAccount()
-                XCTAssertEqual(try dbAReturn.person(unboundPerson.id)?.companyID, coX.id, "seed=\(seed): re-activating X must link signed-out person")
 
                 try serverX.converge([storeAXReturn, storeBX], reversePullOrder: rng.bool())
-                XCTAssertEqual(try canonicalCompanies(dbAReturn), try canonicalCompanies(dbB), "seed=\(seed): sign-out return companies diverged")
-                XCTAssertEqual(try canonicalPeople(dbAReturn, now: baseTime), try canonicalPeople(dbB, now: baseTime), "seed=\(seed): sign-out return people diverged")
-                XCTAssertEqual(try dbAReturn.person(unboundPerson.id)?.companyID, coX.id)
-                XCTAssertEqual(try dbB.person(unboundPerson.id)?.companyID, coX.id)
+                if !deletedPersonWhileSignedOut {
+                    XCTAssertEqual(try canonicalCompanies(dbAReturn), try canonicalCompanies(dbB), "seed=\(seed): sign-out return companies diverged")
+                    XCTAssertEqual(try canonicalPeople(dbAReturn, now: baseTime), try canonicalPeople(dbB, now: baseTime), "seed=\(seed): sign-out return people diverged")
+                }
                 XCTAssertEqual(try serverX.converge([storeAXReturn, storeBX], reversePullOrder: true), 0)
                 signOutUnboundReturnTrialsCount += 1
+            }
+
+            // Local user actions performed while signed into another account Y on X's cards:
+            // immediate visible result matches main with zero dangling companyIDs, changed cards
+            // converge cleanly in Y with no dangling company references, and untouched X cards
+            // stay bit-for-bit identical and never enter Y.
+            if seedIndex % 10 == 4 {
+                let otherAcctURL = scratchDir.appendingPathComponent("otheracct-\(seed).sqlite")
+                defer {
+                    try? FileManager.default.removeItem(at: otherAcctURL)
+                    try? FileManager.default.removeItem(atPath: otherAcctURL.path + "-wal")
+                    try? FileManager.default.removeItem(atPath: otherAcctURL.path + "-shm")
+                }
+                let dom1 = "oact1-\(seed).example"
+                let domAuto = "oactauto-\(seed).example"
+                let domKeep = "oactkeep-\(seed).example"
+                let serverX = MemoryItemServer()
+                let serverY = MemoryItemServer()
+
+                let dbA = try AppDatabase(url: otherAcctURL, syncClock: { baseTime }, itemSyncEnabled: true)
+                let storeAX = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: true)
+                try storeAX.activateAccount()
+
+                let fromCo = try dbA.createCompany(name: "OA From \(seed)", domains: [dom1], at: baseTime)
+                let intoCo = try dbA.createCompany(name: "OA Into \(seed)", at: baseTime)
+                let keepCo = try dbA.createCompany(name: "OA Keep \(seed)", domains: [domKeep], at: baseTime)
+                let empFrom = try dbA.savePerson(email: "oafrom-\(seed)@\(dom1)", PersonChanges(name: "OA From Emp"), at: baseTime).person
+                let empKeep = try dbA.savePerson(email: "oakeep-\(seed)@\(domKeep)", PersonChanges(name: "OA Keep Emp"), at: baseTime).person
+                let empAuto = try dbA.savePerson(email: "oaauto-\(seed)@\(domAuto)", PersonChanges(name: "OA Auto Emp"), at: baseTime).person
+                let autoCoID = try XCTUnwrap(empAuto.companyID)
+                try serverX.push(from: storeAX)
+
+                func snapshotUntouchedX(_ db: AppDatabase) throws -> (String?, String?, String?) {
+                    try db.writer.read { rawDB in
+                        let c = try Row.fetchOne(rawDB, sql: "SELECT id, name, description, auto, updatedAt FROM companies WHERE id = ?", arguments: [keepCo.id.uuidString])
+                            .map { "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["updatedAt"] as String)" }
+                        let p = try Row.fetchOne(rawDB, sql: "SELECT id, email, name, companyID, companyManual, updatedAt FROM people WHERE id = ?", arguments: [empKeep.id.uuidString])
+                            .map { "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["updatedAt"] as String)" }
+                        let s = try Row.fetchAll(rawDB, sql: "SELECT kind, id, accountHash, serverRevision, dirty, pendingDelete FROM syncItems WHERE id IN (?, ?) ORDER BY kind, id", arguments: [keepCo.id.uuidString, empKeep.id.uuidString])
+                            .map { "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["dirty"] as Int)|\($0["pendingDelete"] as Int)" }
+                            .joined(separator: ";")
+                        return (c, p, s)
+                    }
+                }
+                let keepBefore = try snapshotUntouchedX(dbA)
+
+                let dbBY = try AppDatabase(url: nil, syncClock: { baseTime }, itemSyncEnabled: true)
+                let storeBY = ItemSyncStore(database: dbBY, writer: "mac-by", accountHash: "acct-y", enabled: true)
+                try storeBY.activateAccount()
+
+                let storeAY = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-y", enabled: true)
+                try storeAY.activateAccount()
+
+                let actionTime = baseTime.addingTimeInterval(5)
+                let actionKind = (seedIndex / 10) % 5
+                var createdPersonID: UUID?
+                switch actionKind {
+                case 0:
+                    _ = try dbA.mergeCompanies(into: intoCo.id, from: fromCo.id, at: actionTime)
+                    XCTAssertNil(try dbA.company(fromCo.id))
+                    XCTAssertEqual(try dbA.person(empFrom.id)?.companyID, intoCo.id)
+                case 1:
+                    _ = try dbA.updateCompany(fromCo.id, CompanyChanges(removeDomains: [dom1]), at: actionTime)
+                    XCTAssertNil(try dbA.person(empFrom.id)?.companyID)
+                case 2:
+                    try dbA.deleteCompany(intoCo.id)
+                    XCTAssertNil(try dbA.company(intoCo.id))
+                case 3:
+                    let np = try dbA.savePerson(email: "oanew-\(seed)@\(dom1)", PersonChanges(name: "OA New"), at: actionTime).person
+                    createdPersonID = np.id
+                    XCTAssertEqual(np.companyID, fromCo.id)
+                default:
+                    try dbA.deletePerson(empAuto.id)
+                    XCTAssertNil(try dbA.company(autoCoID))
+                }
+
+                // Zero dangling companyIDs on Mac A immediately after the action.
+                let liveCIDs = Set((try dbA.companies()).map(\.id))
+                for p in try dbA.people(now: baseTime).map(\.person) {
+                    if let cid = p.companyID {
+                        XCTAssertTrue(liveCIDs.contains(cid), "seed=\(seed) action=\(actionKind): dangling companyID \(cid) on Mac A")
+                    }
+                }
+
+                try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+
+                // No uploaded person in serverY may reference a company absent from serverY.
+                for (key, rec) in serverY.records where key.kind == ItemSyncKind.person && !rec.isDeleted {
+                    if let cidField = rec.content.fields["companyID"],
+                       case .string(let cidStr) = cidField.value, !cidStr.isEmpty {
+                        let coKey = ItemSyncKey(kind: ItemSyncKind.company, id: cidStr)
+                        XCTAssertNotNil(serverY.records[coKey], "seed=\(seed) action=\(actionKind): person \(key.id) uploaded to Y referencing absent company \(cidStr)")
+                    }
+                }
+
+                switch actionKind {
+                case 0:
+                    XCTAssertEqual(try dbBY.person(empFrom.id)?.companyID, intoCo.id)
+                    XCTAssertEqual(try dbBY.company(intoCo.id)?.domains, [dom1])
+                case 1:
+                    XCTAssertNil(try dbBY.person(empFrom.id)?.companyID)
+                    XCTAssertEqual(try dbBY.company(fromCo.id)?.domains, [])
+                case 2:
+                    XCTAssertNil(try dbBY.company(intoCo.id))
+                case 3:
+                    XCTAssertNotNil(try dbBY.person(try XCTUnwrap(createdPersonID)))
+                    XCTAssertNil(try dbBY.company(fromCo.id), "untouched X company must not leak into Y")
+                default:
+                    XCTAssertNil(try dbBY.company(autoCoID))
+                }
+
+                // Untouched X sentinel cards remain bit-for-bit unchanged and absent from Y.
+                let keepAfter = try snapshotUntouchedX(dbA)
+                XCTAssertEqual(keepAfter.0, keepBefore.0, "seed=\(seed): untouched X company mutated")
+                XCTAssertEqual(keepAfter.1, keepBefore.1, "seed=\(seed): untouched X person mutated")
+                XCTAssertEqual(keepAfter.2, keepBefore.2, "seed=\(seed): untouched X syncItems mutated")
+                XCTAssertNil(try dbBY.company(keepCo.id))
+                XCTAssertNil(try dbBY.person(empKeep.id))
+                XCTAssertEqual(try serverY.converge([storeAY, storeBY], reversePullOrder: true), 0)
+                otherAccountLocalActionsTrialsCount += 1
             }
 
             // Account switch X -> Y before first push, then return to X: verify Y cards stay
@@ -4917,6 +5075,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "lateStartWithStaleLinks=\(lateStartWithStaleLinksCount) "
                 + "accountSwitchTrials=\(accountSwitchTrialsCount) "
                 + "signOutUnboundReturnTrials=\(signOutUnboundReturnTrialsCount) "
+                + "otherAccountLocalActionsTrials=\(otherAccountLocalActionsTrialsCount) "
                 + "accountSwitchBeforeFirstPushTrials=\(accountSwitchBeforeFirstPushTrialsCount) "
                 + "sharedCrossAccountDomainTrials=\(sharedCrossAccountDomainTrialsCount) "
                 + "sharedCrossAccountDomainRemovals=\(sharedCrossAccountDomainRemovalsCount) "
@@ -4941,6 +5100,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(lateStartWithStaleLinksCount, 0)
         XCTAssertGreaterThan(accountSwitchTrialsCount, 0)
         XCTAssertGreaterThan(signOutUnboundReturnTrialsCount, 0)
+        XCTAssertGreaterThan(otherAccountLocalActionsTrialsCount, 0)
         XCTAssertGreaterThan(accountSwitchBeforeFirstPushTrialsCount, 0)
         XCTAssertGreaterThan(sharedCrossAccountDomainTrialsCount, 0)
         XCTAssertGreaterThan(sharedCrossAccountDomainRemovalsCount, 0)
@@ -7008,22 +7168,41 @@ final class ItemSyncDatabaseTests: XCTestCase {
             try dbA.setActiveItemSyncAccount(nil)
             XCTAssertNil(try storedMarker(dbA), "sign-out must invalidate reconcile marker")
 
-            // Create unbound person while signed out (remains unlinked because coX belongs to X).
+            // Create unbound person while signed out: under Rules 1 & 2, new contact links immediately
+            // to last active account's company `coX`, and an unlinked person created before re-sign-in
+            // is reconciled once X activates again.
             let bob = try dbA.savePerson(email: "bob@reed.example", PersonChanges(name: "Bob SignedOut"), at: t1).person
-            XCTAssertNil(bob.companyID)
+            XCTAssertEqual(bob.companyID, coX.id, "signed-out new contact must immediately link to last active account's company")
 
-            // Restart Mac A before re-activating X (verifies invalidation persists across restart).
+            // Plant an unlinked unbound person (simulating e.g. pre-existing unlinked row while signed out)
+            // so we also prove sign-out marker invalidation forces full reconcile on return to X.
+            let carolID = AppDatabase.personID(for: "carol@reed.example")
+            try dbA.writer.write { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                try rawDB.execute(
+                    sql: "INSERT INTO people(id, email, name, companyID, companyManual, createdAt, updatedAt) VALUES (?, 'carol@reed.example', 'Carol SignedOut', NULL, 0, ?, ?)",
+                    arguments: [carolID.uuidString, AppDatabase.timestamp(t1), AppDatabase.timestamp(t1)]
+                )
+            }
+
+            // Restart Mac A before re-activating X (verifies signed-out restart preserves bob's link
+            // without touching account-X cards, and marker invalidation persists across restart).
             let dbAReopen = try AppDatabase(url: macAURL, syncClock: { t2 }, itemSyncEnabled: true)
-            XCTAssertNil(try dbAReopen.person(bob.id)?.companyID, "signed-out restart must not link into account X")
+            XCTAssertEqual(try dbAReopen.person(bob.id)?.companyID, coX.id, "signed-out restart must preserve bob's valid link to coX")
+            XCTAssertNil(try dbAReopen.person(carolID)?.companyID, "signed-out background reconcile must not link unlinked carol into account X yet")
 
             let storeAX2 = ItemSyncStore(database: dbAReopen, writer: "mac-a", accountHash: "acct-x", enabled: true)
             try storeAX2.activateAccount()
             XCTAssertEqual(try storedMarker(dbAReopen), "acct:acct-x")
-            XCTAssertEqual(try dbAReopen.person(bob.id)?.companyID, coX.id, "order=\(reverseOrder): re-activating X must link signed-out person")
+            XCTAssertEqual(try dbAReopen.person(bob.id)?.companyID, coX.id, "order=\(reverseOrder): re-activating X must keep bob linked")
+            XCTAssertEqual(try dbAReopen.person(carolID)?.companyID, coX.id, "order=\(reverseOrder): re-activating X must reconcile unlinked carol")
 
             try serverX.converge([storeAX2, storeBX], reversePullOrder: reverseOrder)
             XCTAssertEqual(try dbAReopen.person(bob.id)?.companyID, coX.id)
             XCTAssertEqual(try dbB.person(bob.id)?.companyID, coX.id)
+            XCTAssertEqual(try dbAReopen.person(carolID)?.companyID, coX.id)
+            XCTAssertEqual(try dbB.person(carolID)?.companyID, coX.id)
             XCTAssertEqual(try serverX.converge([storeAX2, storeBX], reversePullOrder: reverseOrder), 0)
         }
 
@@ -7102,6 +7281,298 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 (try Bool.fetchOne(rawDB, sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE domain = 'same-acct-canary.example')")) == true
             }
             XCTAssertTrue(canaryNormalized, "X -> Y -> X must invalidate marker and run full reconcile on return to X")
+        }
+
+        // 3. `activateItemSyncAccountAndReconcile` must verify `sync_items_account` and marker
+        //    against disk rather than trusting an in-memory cache (e.g. another handle switched disk state).
+        do {
+            let sharedURL = dir.appendingPathComponent("disk-verify.sqlite")
+            let dbHandle1 = try AppDatabase(url: sharedURL, syncClock: { t0 }, itemSyncEnabled: true)
+            let store1X = ItemSyncStore(database: dbHandle1, writer: "mac-a", accountHash: "acct-x", enabled: true)
+            try store1X.activateAccount()
+            let coX = try dbHandle1.createCompany(name: "Disk Verify X", domains: ["diskverify.example"], at: t0)
+
+            // Second handle on the same SQLite file switches disk account to Y and writes a raw canary.
+            let dbHandle2 = try AppDatabase(url: sharedURL, syncClock: { t1 }, itemSyncEnabled: true)
+            let store2Y = ItemSyncStore(database: dbHandle2, writer: "mac-a", accountHash: "acct-y", enabled: true)
+            try store2Y.activateAccount()
+            try dbHandle2.writer.write { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                try rawDB.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES ('www.disk-handle-canary.example', ?)", arguments: [coX.id.uuidString])
+            }
+
+            // Calling `activateAccount()` on `store1X` (whose `dbHandle1` still has `"acct-x"` cached in memory!)
+            // MUST check disk, see `"acct-y"`, re-activate `"acct-x"`, and run full reconcile.
+            try store1X.activateAccount()
+            XCTAssertEqual(try storedMarker(dbHandle1), "acct:acct-x")
+            let normalized = try dbHandle1.writer.read { rawDB in
+                (try Bool.fetchOne(rawDB, sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE domain = 'disk-handle-canary.example')")) == true
+            }
+            XCTAssertTrue(normalized, "activateAccount() must verify account/marker on disk even when memory cache matches")
+        }
+    }
+
+    func testUserActionAccountStateMatrixMatchesMainAndConverges() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        enum AccountMode: String, CaseIterable {
+            case signedInX
+            case signedOut
+            case signedInY
+        }
+        enum UserAction: String, CaseIterable {
+            case mergeCompanies
+            case deleteCompany
+            case removeDomain
+            case saveNewPerson
+            case deleteLastAutoPerson
+        }
+
+        func assertNoDanglingCompanyIDs(_ db: AppDatabase, context: String) throws {
+            let liveCompanyIDs = Set((try db.companies()).map(\.id))
+            for person in try db.people(now: t0).map(\.person) {
+                if let cid = person.companyID {
+                    XCTAssertTrue(liveCompanyIDs.contains(cid), "\(context): dangling companyID \(cid) on \(person.email)")
+                }
+            }
+        }
+
+        func assertNoDanglingCompanyReferencesOnServer(_ server: MemoryItemServer, context: String) {
+            for (key, rec) in server.records where key.kind == ItemSyncKind.person && !rec.isDeleted {
+                if let field = rec.content.fields["companyID"],
+                   case .string(let cidStr) = field.value, !cidStr.isEmpty {
+                    XCTAssertNotNil(
+                        server.records[ItemSyncKey(kind: ItemSyncKind.company, id: cidStr)],
+                        "\(context): person \(key.id) uploaded referencing company \(cidStr) absent from account"
+                    )
+                }
+            }
+        }
+
+        for action in UserAction.allCases {
+            for mode in AccountMode.allCases {
+                let ctx = "action=\(action.rawValue) mode=\(mode.rawValue)"
+
+                // Build a parallel sync-OFF (`main`) reference database with the exact same initial data.
+                let refDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+                let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                let serverX = MemoryItemServer()
+                let serverY = MemoryItemServer()
+
+                let storeAX = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: true)
+                let storeBX = ItemSyncStore(database: dbBX, writer: "mac-bx", accountHash: "acct-x", enabled: true)
+                let storeBY = ItemSyncStore(database: dbBY, writer: "mac-by", accountHash: "acct-y", enabled: true)
+                try storeAX.activateAccount()
+                try storeBX.activateAccount()
+                try storeBY.activateAccount()
+
+                // Deterministic shared UUIDs so refDB and dbA can be compared directly.
+                let fromID = UUID(uuidString: "00000000-0000-0000-0000-000000000101")!
+                let intoID = UUID(uuidString: "00000000-0000-0000-0000-000000000102")!
+                let emptyID = UUID(uuidString: "00000000-0000-0000-0000-000000000103")!
+                let keepID = UUID(uuidString: "00000000-0000-0000-0000-000000000104")!
+
+                func seedBase(_ db: AppDatabase) throws -> (empFromID: UUID, empAutoID: UUID, autoCoID: UUID, empKeepID: UUID) {
+                    _ = try db.createCompany(name: "From Co", domains: ["from.example"], at: t0, id: fromID)
+                    _ = try db.createCompany(name: "Into Co", at: t0, id: intoID)
+                    _ = try db.createCompany(name: "Empty Co", domains: ["empty.example"], at: t0, id: emptyID)
+                    _ = try db.createCompany(name: "Keep Co", domains: ["keep.example"], at: t0, id: keepID)
+                    let empFrom = try db.savePerson(email: "emp@from.example", PersonChanges(name: "From Emp"), at: t0).person
+                    let empAuto = try db.savePerson(email: "solo@auto.example", PersonChanges(name: "Auto Emp"), at: t0).person
+                    let autoCoID = try XCTUnwrap(empAuto.companyID)
+                    let empKeep = try db.savePerson(email: "untouched@keep.example", PersonChanges(name: "Keep Emp"), at: t0).person
+                    return (empFrom.id, empAuto.id, autoCoID, empKeep.id)
+                }
+
+                let refSeed = try seedBase(refDB)
+                let aSeed = try seedBase(dbA)
+                try serverX.converge([storeAX, storeBX])
+
+                func snapshotUntouchedX(_ db: AppDatabase) throws -> (String?, String?, String?) {
+                    try db.writer.read { rawDB in
+                        let c = try Row.fetchOne(rawDB, sql: "SELECT id, name, description, auto, updatedAt FROM companies WHERE id = ?", arguments: [keepID.uuidString])
+                            .map { "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["updatedAt"] as String)" }
+                        let p = try Row.fetchOne(rawDB, sql: "SELECT id, email, name, companyID, companyManual, updatedAt FROM people WHERE id = ?", arguments: [aSeed.empKeepID.uuidString])
+                            .map { "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["updatedAt"] as String)" }
+                        let s = try Row.fetchAll(rawDB, sql: "SELECT kind, id, accountHash, serverRevision, dirty, pendingDelete, fieldStamps FROM syncItems WHERE id IN (?, ?) ORDER BY kind, id", arguments: [keepID.uuidString, aSeed.empKeepID.uuidString])
+                            .map { "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["dirty"] as Int)|\($0["pendingDelete"] as Int)|\($0["fieldStamps"] as String)" }
+                            .joined(separator: ";")
+                        return (c, p, s)
+                    }
+                }
+                let keepBefore = try snapshotUntouchedX(dbA)
+
+                // Transition Mac A into the target account state.
+                let storeAY = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-y", enabled: true)
+                switch mode {
+                case .signedInX:
+                    break
+                case .signedOut:
+                    try dbA.setActiveItemSyncAccount(nil)
+                case .signedInY:
+                    try storeAY.activateAccount()
+                }
+
+                // Perform the user action on both `refDB` (sync OFF) and `dbA`.
+                var newPersonID: UUID?
+                switch action {
+                case .mergeCompanies:
+                    _ = try refDB.mergeCompanies(into: intoID, from: fromID, at: t1)
+                    _ = try dbA.mergeCompanies(into: intoID, from: fromID, at: t1)
+                    XCTAssertNil(try dbA.company(fromID), "\(ctx): From must be deleted")
+                    XCTAssertEqual(try dbA.company(intoID)?.domains, try refDB.company(intoID)?.domains, "\(ctx): Into domains must match main")
+                    XCTAssertEqual(try dbA.person(aSeed.empFromID)?.companyID, try refDB.person(refSeed.empFromID)?.companyID, "\(ctx): emp must move to Into just like main")
+                    XCTAssertEqual(try dbA.person(aSeed.empFromID)?.companyID, intoID)
+                case .deleteCompany:
+                    try refDB.deleteCompany(emptyID)
+                    try dbA.deleteCompany(emptyID)
+                    XCTAssertNil(try dbA.company(emptyID), "\(ctx): Empty Co must be deleted")
+                    XCTAssertNil(try refDB.company(emptyID))
+                case .removeDomain:
+                    _ = try refDB.updateCompany(fromID, CompanyChanges(removeDomains: ["from.example"]), at: t1)
+                    _ = try dbA.updateCompany(fromID, CompanyChanges(removeDomains: ["from.example"]), at: t1)
+                    XCTAssertEqual(try dbA.company(fromID)?.domains, [], "\(ctx): domain must be removed")
+                    XCTAssertNil(try dbA.person(aSeed.empFromID)?.companyID, "\(ctx): non-manual employee must unlink on domain removal across all account states")
+                case .saveNewPerson:
+                    let refNew = try refDB.savePerson(email: "newcomer@from.example", PersonChanges(name: "Newcomer"), at: t1).person
+                    let aNew = try dbA.savePerson(email: "newcomer@from.example", PersonChanges(name: "Newcomer"), at: t1).person
+                    newPersonID = aNew.id
+                    XCTAssertEqual(aNew.companyID, refNew.companyID, "\(ctx): new contact must link to existing company just like main")
+                    XCTAssertEqual(aNew.companyID, fromID)
+                case .deleteLastAutoPerson:
+                    try refDB.deletePerson(refSeed.empAutoID)
+                    try dbA.deletePerson(aSeed.empAutoID)
+                    XCTAssertNil(try refDB.company(refSeed.autoCoID))
+                    XCTAssertNil(try dbA.company(aSeed.autoCoID), "\(ctx): empty auto company must disappear immediately just like main")
+                }
+
+                try assertNoDanglingCompanyIDs(dbA, context: ctx)
+
+                // Verify post-action sync convergence and cross-account isolation.
+                switch mode {
+                case .signedInX:
+                    try serverX.converge([storeAX, storeBX])
+                    assertNoDanglingCompanyReferencesOnServer(serverX, context: ctx)
+                    if action != .deleteLastAutoPerson {
+                        XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbBX), "\(ctx): Mac A & Mac B companies diverged in X")
+                        XCTAssertEqual(try canonicalPeople(dbA, now: t0), try canonicalPeople(dbBX, now: t0), "\(ctx): Mac A & Mac B people diverged in X")
+                    }
+                    XCTAssertEqual(try serverX.converge([storeAX, storeBX], reversePullOrder: true), 0)
+
+                case .signedOut:
+                    // Edited X items wait in X and never enter Y's dirty queue (except new unbound contact).
+                    let yDirtyKeys = try dbA.writer.read { rawDB in
+                        try String.fetchAll(rawDB, sql: "SELECT kind || ':' || id FROM syncItems WHERE accountHash = 'acct-y'")
+                    }
+                    XCTAssertTrue(yDirtyKeys.isEmpty, "\(ctx): signed-out edits must never bind to acct-y")
+
+                    // Return to X and converge with Mac B.
+                    try storeAX.activateAccount()
+                    try serverX.converge([storeAX, storeBX])
+                    assertNoDanglingCompanyReferencesOnServer(serverX, context: ctx)
+                    if action != .deleteLastAutoPerson {
+                        XCTAssertEqual(try canonicalCompanies(dbA), try canonicalCompanies(dbBX), "\(ctx): return-to-X companies diverged")
+                        XCTAssertEqual(try canonicalPeople(dbA, now: t0), try canonicalPeople(dbBX, now: t0), "\(ctx): return-to-X people diverged")
+                    }
+                    XCTAssertEqual(try serverX.converge([storeAX, storeBX], reversePullOrder: true), 0)
+
+                case .signedInY:
+                    try serverY.converge([storeAY, storeBY])
+                    assertNoDanglingCompanyReferencesOnServer(serverY, context: ctx)
+                    switch action {
+                    case .mergeCompanies:
+                        // Both Into and the moved employee rebind per U13 and converge in Y.
+                        XCTAssertEqual(try dbBY.company(intoID)?.domains, ["from.example"], "\(ctx): Into must sync to Y")
+                        XCTAssertEqual(try dbBY.person(aSeed.empFromID)?.companyID, intoID, "\(ctx): moved employee must sync to Y linked to Into")
+                    case .deleteCompany:
+                        XCTAssertNil(try dbBY.company(emptyID))
+                    case .removeDomain:
+                        XCTAssertEqual(try dbBY.company(fromID)?.domains, [], "\(ctx): updated company must sync to Y")
+                        XCTAssertNil(try dbBY.person(aSeed.empFromID)?.companyID, "\(ctx): unlinked employee must sync to Y")
+                    case .saveNewPerson:
+                        let pid = try XCTUnwrap(newPersonID)
+                        XCTAssertNotNil(try dbBY.person(pid), "\(ctx): new contact must sync to Y")
+                        XCTAssertNil(try dbBY.person(pid)?.companyID, "\(ctx): new contact must not carry dangling foreign companyID to Y")
+                        XCTAssertNil(try dbBY.company(fromID), "\(ctx): untouched X company must not leak into Y")
+                    case .deleteLastAutoPerson:
+                        XCTAssertNil(try dbBY.company(aSeed.autoCoID))
+                    }
+                    // Untouched X cards must remain bit-for-bit identical and never leak to Y.
+                    let keepAfter = try snapshotUntouchedX(dbA)
+                    XCTAssertEqual(keepAfter.0, keepBefore.0, "\(ctx): untouched X company mutated")
+                    XCTAssertEqual(keepAfter.1, keepBefore.1, "\(ctx): untouched X person mutated")
+                    XCTAssertEqual(keepAfter.2, keepBefore.2, "\(ctx): untouched X syncItems mutated")
+                    XCTAssertNil(try dbBY.company(keepID), "\(ctx): untouched X company leaked into Y")
+                    XCTAssertNil(try dbBY.person(aSeed.empKeepID), "\(ctx): untouched X person leaked into Y")
+                    XCTAssertEqual(try serverY.converge([storeAY, storeBY], reversePullOrder: true), 0)
+                }
+            }
+        }
+    }
+
+    func testDeleteCompanyLeavesNoOrphanedDomainsOrClaims() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        for syncEnabled in [false, true] {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: syncEnabled)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: syncEnabled)
+            let server = MemoryItemServer()
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: syncEnabled)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-x", enabled: syncEnabled)
+            if syncEnabled {
+                try storeA.activateAccount()
+                try storeB.activateAccount()
+            }
+
+            let dom = "deleted-clean-\(syncEnabled ? "on" : "off").example"
+            let co = try dbA.createCompany(name: "Gone Co", domains: [dom], at: t0)
+            if syncEnabled {
+                try server.converge([storeA, storeB])
+                XCTAssertEqual(try dbB.company(co.id)?.domains, [dom])
+            }
+
+            try dbA.deleteCompany(co.id)
+            if syncEnabled {
+                try server.converge([storeA, storeB])
+            }
+
+            let dbsToCheck: [(String, AppDatabase)] = syncEnabled ? [("macA", dbA), ("macB", dbB)] : [("macA", dbA)]
+            for (label, db) in dbsToCheck {
+                XCTAssertNil(try db.company(co.id), "\(label) sync=\(syncEnabled): deleted company must be gone")
+                let remainingActive = try db.writer.read { rawDB in
+                    try Int.fetchOne(
+                        rawDB,
+                        sql: "SELECT count(*) FROM companyDomains WHERE companyID = ? OR domain = ?",
+                        arguments: [co.id.uuidString, dom]
+                    ) ?? -1
+                }
+                XCTAssertEqual(remainingActive, 0, "\(label) sync=\(syncEnabled): companyDomains must have zero rows for deleted company or its domain")
+
+                if syncEnabled {
+                    let remainingClaims = try db.writer.read { rawDB in
+                        try Int.fetchOne(
+                            rawDB,
+                            sql: "SELECT count(*) FROM syncCompanyDomainClaims WHERE companyID = ? OR domain = ?",
+                            arguments: [co.id.uuidString, dom]
+                        ) ?? -1
+                    }
+                    XCTAssertEqual(remainingClaims, 0, "\(label): syncCompanyDomainClaims must have zero rows for deleted company or its domain")
+                }
+
+                // Reusing the domain for a new person or company must succeed without referencing the deleted company.
+                let freshPerson = try db.savePerson(email: "fresh@\(dom)", PersonChanges(name: "Fresh"), at: t1).person
+                XCTAssertNotNil(freshPerson.companyID, "\(label) sync=\(syncEnabled): new person on freed domain must get a fresh auto company")
+                XCTAssertNotEqual(freshPerson.companyID, co.id, "\(label) sync=\(syncEnabled): new person must never link to deleted company")
+                try db.deletePerson(freshPerson.id)
+                let replacement = try db.createCompany(name: "Replacement Co", domains: [dom], at: t2)
+                XCTAssertEqual(replacement.domains, [dom])
+            }
         }
     }
 }

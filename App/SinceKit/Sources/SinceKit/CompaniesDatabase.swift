@@ -692,8 +692,8 @@ extension AppDatabase {
             effectiveScope.createMissingAutoCompanies = createMissingAutoCompanies
             try ItemSyncStore.reconcileCompaniesAndPeople(
                 scope: effectiveScope,
+                mode: .localUserAction,
                 in: db,
-                accountHash: nil,
                 at: date
             )
             return

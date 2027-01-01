@@ -84,10 +84,13 @@ public struct ItemApplyResult: Equatable, Sendable {
 extension AppDatabase {
     static let syncItemsApplyingKey = "sync_items_applying"
     public static let syncItemsAccountKey = "sync_items_account"
+    static let syncItemsLastAccountKey = "sync_items_last_account"
 
     /// Records the active iCloud account hash for `syncItems` dirty tracking (U13).
-    /// Pass `nil` on sign-out. Invalidates the company-reconcile marker whenever the account
-    /// changes or signs out, without deleting or modifying local data or existing `syncItems` baselines.
+    /// Pass `nil` on sign-out. Preserves `sync_items_last_account` across sign-out so local user
+    /// actions still treat the last active account's local cards as own while signed out, and
+    /// invalidates the company-reconcile marker whenever the account changes or signs out.
+    /// Never deletes or modifies local data or existing `syncItems` baselines.
     public func setActiveItemSyncAccount(_ accountHash: String?) throws {
         let normalized = (accountHash?.isEmpty == false) ? accountHash! : nil
         let invalidated = try writer.write { db -> Bool in
@@ -101,11 +104,22 @@ extension AppDatabase {
                 .flatMap { $0.isEmpty ? nil : $0 }
             let changed = existing != normalized
             if let normalized {
+                let data = Data(normalized.utf8)
                 try db.execute(
                     sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-                    arguments: [Self.syncItemsAccountKey, Data(normalized.utf8)]
+                    arguments: [Self.syncItemsAccountKey, data]
+                )
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                    arguments: [Self.syncItemsLastAccountKey, data]
                 )
             } else {
+                if let existing {
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                        arguments: [Self.syncItemsLastAccountKey, Data(existing.utf8)]
+                    )
+                }
                 try db.execute(
                     sql: "DELETE FROM syncState WHERE key = ?",
                     arguments: [Self.syncItemsAccountKey]
@@ -243,12 +257,12 @@ extension AppDatabase {
     }
 
     /// Atomically activates `accountHash`, ensures sync triggers/indexes/claims exist, runs a
-    /// one-time full reconcile for `accountHash` if the stored marker does not match `accountHash`,
-    /// and writes the account-keyed reconcile marker — all in a single SQLite transaction.
-    /// A normal startup or repeated activation for the same account performs zero reconciliation.
+    /// one-time full reconcile for `accountHash` if the stored marker on disk does not match
+    /// `accountHash`, and writes the account-keyed reconcile marker — all in a single SQLite
+    /// transaction. Always verifies `sync_items_account` and `sync_items_companies_reconciled`
+    /// on disk rather than trusting in-memory state.
     func activateItemSyncAccountAndReconcile(_ accountHash: String) throws {
         guard !accountHash.isEmpty else { return }
-        if isItemSyncReady(for: accountHash) { return }
         let expectedMarker = Self.syncItemsReconciledMarkerValue(for: accountHash)
         let (reconciledAccount, schemaVersion): (String?, Int64?) = try writer.writeWithoutTransaction { db in
             var initialVersion: Int64?
@@ -328,9 +342,19 @@ extension AppDatabase {
                     arguments: [Self.syncItemsCompaniesReconciledKey]
                 )
                 if accountNow != accountHash {
+                    let acctData = Data(accountHash.utf8)
                     try db.execute(
                         sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-                        arguments: [Self.syncItemsAccountKey, Data(accountHash.utf8)]
+                        arguments: [Self.syncItemsAccountKey, acctData]
+                    )
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                        arguments: [Self.syncItemsLastAccountKey, acctData]
+                    )
+                } else {
+                    try db.execute(
+                        sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                        arguments: [Self.syncItemsLastAccountKey, Data(accountHash.utf8)]
                     )
                 }
                 if accountNow != accountHash || markerNow != expectedMarker {
@@ -1632,10 +1656,10 @@ public struct ItemSyncStore: Sendable {
             if !handledByFastPath && !reconcileScope.isEmpty {
                 try Self.reconcileCompaniesAndPeople(
                     scope: reconcileScope,
+                    mode: .backgroundSync(activeAccount: accountHash),
                     overrideClaimedDomains: overrideClaimedDomains,
                     alreadyInApplyGuard: true,
                     in: db,
-                    accountHash: accountHash,
                     at: database.syncClock()
                 )
             }
@@ -1751,6 +1775,7 @@ public struct ItemSyncStore: Sendable {
             baseline: baseline,
             fieldStamps: fieldStamps,
             writer: writer,
+            accountHash: accountHash,
             pendingDelete: pendingDelete,
             dirty: dirty,
             stateUpdatedAt: stateUpdatedAt,
@@ -1764,6 +1789,7 @@ public struct ItemSyncStore: Sendable {
         baseline: ItemSyncBaseline?,
         fieldStamps: [String: ItemFieldStamp],
         writer: String,
+        accountHash: String = "",
         pendingDelete: Bool = false,
         dirty: Bool = false,
         stateUpdatedAt: String = "",
@@ -1771,7 +1797,14 @@ public struct ItemSyncStore: Sendable {
     ) throws -> ItemRecord? {
         switch kind {
         case ItemSyncKind.person:
-            return try buildPersonRecord(id: id, baseline: baseline, fieldStamps: fieldStamps, writer: writer, in: db)
+            return try buildPersonRecord(
+                id: id,
+                baseline: baseline,
+                fieldStamps: fieldStamps,
+                writer: writer,
+                accountHash: accountHash,
+                in: db
+            )
         case ItemSyncKind.company:
             return try buildCompanyRecord(
                 id: id,
@@ -1807,6 +1840,7 @@ public struct ItemSyncStore: Sendable {
         baseline: ItemSyncBaseline?,
         fieldStamps: [String: ItemFieldStamp],
         writer: String,
+        accountHash: String = "",
         in db: Database
     ) throws -> ItemRecord? {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id]) else {
@@ -1903,22 +1937,36 @@ public struct ItemSyncStore: Sendable {
         set("role", .string(role), fallback: emptyOrOwnerFallback(.string(role)))
         set("about", .string(about), fallback: emptyOrOwnerFallback(.string(about)))
         set("labelID", labelID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: emptyOrOwnerFallback(labelID.map(ItemSyncValue.string) ?? .null))
+        var serializedCompanyID = companyID
+        var serializedCompanyManual = companyManual
+        if let cid = companyID, !accountHash.isEmpty {
+            let companyAccount = try String.fetchOne(
+                db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                arguments: [ItemSyncKind.company, cid]
+            ) ?? ""
+            if !companyAccount.isEmpty && companyAccount != accountHash {
+                // Never upload a person carrying a `companyID` belonging exclusively to another
+                // account that will not upload into `accountHash` (U13).
+                serializedCompanyID = nil
+                serializedCompanyManual = false
+            }
+        }
         let syncedCompanyID = baseline?.pendingUpload?.snapshot.content.fields["companyID"]
             ?? accepted?.content.fields["companyID"]
         let boundCompanyStamp = fieldStamps["companyID"].map { Self.bindWriter($0, writer: writer) }
-        let deferredManualCompanyID = (companyManual && companyID == nil)
+        let deferredManualCompanyID = (serializedCompanyManual && serializedCompanyID == nil)
             ? try Self.loadDeferredManualCompanyID(for: id, in: db)
             : nil
-        if !companyManual, fieldStamps["companyID"] == nil {
+        if !serializedCompanyManual, fieldStamps["companyID"] == nil {
             if let syncedCompanyID {
                 content.fields["companyID"] = syncedCompanyID
             } else if accepted != nil {
                 // Keep omitted `companyID` for an accepted non-manual person so derived
                 // domain-based linking never triggers echo uploads (AC2, AC12).
             } else {
-                set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: autoFallback)
+                set("companyID", serializedCompanyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: autoFallback)
             }
-        } else if companyManual, companyID == nil, let deferredManualCompanyID {
+        } else if serializedCompanyManual, serializedCompanyID == nil, let deferredManualCompanyID {
             // Preserve the user's manual company selection while that company is tombstoned,
             // both for already-synced links (no echo uploads) and for unsent local edits.
             if let syncedCompanyID,
@@ -1928,7 +1976,7 @@ public struct ItemSyncStore: Sendable {
             } else {
                 set("companyID", .string(deferredManualCompanyID), matchesAccepted: Self.normalizedUUIDMatches, fallback: ownerFallback)
             }
-        } else if companyManual, companyID == nil,
+        } else if serializedCompanyManual, serializedCompanyID == nil,
                   let syncedCompanyID,
                   boundCompanyStamp == nil || boundCompanyStamp == syncedCompanyID.stamp,
                   let syncedCID = Self.uuidStringValue(syncedCompanyID),
@@ -1936,9 +1984,9 @@ public struct ItemSyncStore: Sendable {
             // Legacy fallback when a synced dangling pointer was cleared before deferred storage existed.
             content.fields["companyID"] = syncedCompanyID
         } else {
-            set("companyID", companyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: companyManual ? ownerFallback : autoFallback)
+            set("companyID", serializedCompanyID.map(ItemSyncValue.string) ?? .null, matchesAccepted: Self.normalizedUUIDMatches, fallback: serializedCompanyManual ? ownerFallback : autoFallback)
         }
-        set("companyManual", .bool(companyManual), fallback: companyManual ? ownerFallback : autoFallback)
+        set("companyManual", .bool(serializedCompanyManual), fallback: serializedCompanyManual ? ownerFallback : autoFallback)
         set("photo", photoData.map(ItemSyncValue.blob) ?? .null, fallback: {
             if photoData == nil {
                 return .preSync(source: .automaticOrFactory, updatedAt: nil, writer: writer)
@@ -3479,6 +3527,25 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
+    /// Rebinds a person whose `companyID` was changed by a local user action while signed into
+    /// a different account (U13), queuing the person for upload under `activeAccount` without
+    /// stamping `companyID` for non-manual links.
+    private static func rebindPersonToActiveAccountAfterLocalAction(
+        id personID: String,
+        activeAccount: String,
+        at date: Date,
+        in db: Database
+    ) throws {
+        let iso = AppDatabase.timestamp(date)
+        try db.cachedStatement(sql: """
+            UPDATE syncItems
+            SET accountHash = ?, serverRevision = 0, serverWriter = '',
+                acceptedSnapshot = NULL, lastLiveContent = NULL, pendingUpload = NULL,
+                pendingDelete = 0, dirty = 1, dirtyAt = ?, fieldStamps = '{}', updatedAt = ?
+            WHERE kind = ? AND id = ?
+            """).execute(arguments: [activeAccount, iso, iso, ItemSyncKind.person, personID])
+    }
+
     private static func normalizedCompanyDomains(from record: ItemRecord) -> [String] {
         let domainRows: [String: ItemChildRow] = record.content.children["domains"]?.rows ?? [:]
         var domainEntries: [CompanyDomainEntry] = []
@@ -3724,35 +3791,60 @@ public struct ItemSyncStore: Sendable {
         }
         try Self.reconcileCompaniesAndPeople(
             scope: CompanyReconcileScope(allExisting: true),
+            mode: .backgroundSync(activeAccount: activeAccount),
             in: db,
-            accountHash: activeAccount,
             at: date
         )
+    }
+
+    /// Distinguishes background sync/enablement reconciliation (strictly isolated to `activeAccount`
+    /// and unbound records) from local user actions in the app (which immediately match sync-OFF
+    /// visible behavior across signed-in, signed-out, and other-account states).
+    enum ReconcileMode {
+        case backgroundSync(activeAccount: String)
+        case localUserAction
     }
 
     /// Incremental deterministic reconciliation pass for affected company domains, non-manual
     /// person links, and empty auto-company cleanup (AC1, AC6, AC12).
     static func reconcileCompaniesAndPeople(
         scope: CompanyReconcileScope,
+        mode: ReconcileMode,
         overrideClaimedDomains: [String: [String]] = [:],
         alreadyInApplyGuard: Bool = false,
         in db: Database,
-        accountHash explicitAccount: String?,
         at date: Date
     ) throws {
         guard !scope.isEmpty else { return }
 
         let activeAccount: String
-        if let explicitAccount {
+        let preferredAccount: String
+        let includeAllLocalRecords: Bool
+        switch mode {
+        case .backgroundSync(let explicitAccount):
             activeAccount = explicitAccount
-        } else if let data = try Data.fetchOne(
-            db.cachedStatement(sql: "SELECT value FROM syncState WHERE key = ?"),
-            arguments: [AppDatabase.syncItemsAccountKey]
-        ) {
-            activeAccount = String(data: data, encoding: .utf8) ?? ""
-        } else {
-            activeAccount = ""
+            preferredAccount = explicitAccount
+            includeAllLocalRecords = false
+        case .localUserAction:
+            var currentAccount = ""
+            var lastAccount = ""
+            let stateStmt = try db.cachedStatement(
+                sql: "SELECT key, value FROM syncState WHERE key IN (?, ?)"
+            )
+            for row in try Row.fetchAll(stateStmt, arguments: [AppDatabase.syncItemsAccountKey, AppDatabase.syncItemsLastAccountKey]) {
+                let key: String = row["key"]
+                guard let data: Data = row["value"], let str = String(data: data, encoding: .utf8) else { continue }
+                if key == AppDatabase.syncItemsAccountKey {
+                    currentAccount = str
+                } else if key == AppDatabase.syncItemsLastAccountKey {
+                    lastAccount = str
+                }
+            }
+            activeAccount = currentAccount
+            preferredAccount = !currentAccount.isEmpty ? currentAccount : lastAccount
+            includeAllLocalRecords = true
         }
+        let includeAllFlag = includeAllLocalRecords ? 1 : 0
 
         struct LiveCompanyInfo {
             let id: String
@@ -3760,6 +3852,7 @@ public struct ItemSyncStore: Sendable {
             let description: String
             let auto: Bool
             let hasLogo: Bool
+            let accountHash: String
             var hasOwnContent: Bool { !name.isEmpty || !description.isEmpty || hasLogo }
         }
         struct ShadowCompanyInfo {
@@ -3772,6 +3865,7 @@ public struct ItemSyncStore: Sendable {
             let email: String
             let companyID: String?
             let companyManual: Bool
+            let accountHash: String
         }
         /// Deterministic 3-tier domain ownership precedence (pure function of synced state):
         /// 1. Manual or own-content company (`!auto || hasOwnContent`) — always survives.
@@ -3826,19 +3920,23 @@ public struct ItemSyncStore: Sendable {
                 SELECT 1 FROM people p
                 LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                 WHERE p.companyID = ? AND p.companyManual = 1
-                  AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                  AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
             )
             """)
         func hasManualPeople(inCompany cid: String) throws -> Bool {
             if allExistingPreloaded { return manualPeopleCompanyIDs.contains(cid) }
             if let cached = manualPeopleExistsCache[cid] { return cached }
-            let exists = (try Bool.fetchOne(hasManualPeopleStmt, arguments: [cid, activeAccount, activeAccount])) == true
+            let exists = (try Bool.fetchOne(hasManualPeopleStmt, arguments: [cid, includeAllFlag, activeAccount, activeAccount])) == true
             manualPeopleExistsCache[cid] = exists
             return exists
         }
         func isExplicitlyDeletedCompany(_ cid: String) throws -> Bool {
             if let cached = tombstonedCompanyCache[cid] { return cached }
-            let deleted = try Self.isCompanyExplicitlyDeleted(id: cid, activeAccount: activeAccount, in: db)
+            let deleted = try Self.isCompanyExplicitlyDeleted(
+                id: cid,
+                activeAccount: includeAllLocalRecords ? nil : activeAccount,
+                in: db
+            )
             tombstonedCompanyCache[cid] = deleted
             return deleted
         }
@@ -3866,7 +3964,7 @@ public struct ItemSyncStore: Sendable {
                 return nil
             }
             let rowAccount: String = row["accountHash"]
-            guard Self.itemBelongsToActiveAccount(rowAccount, activeAccount: activeAccount) else {
+            if !includeAllLocalRecords, !Self.itemBelongsToActiveAccount(rowAccount, activeAccount: activeAccount) {
                 missingLiveCompanyIDs.insert(cid)
                 return nil
             }
@@ -3879,7 +3977,8 @@ public struct ItemSyncStore: Sendable {
                 name: row["name"],
                 description: row["description"],
                 auto: (row["auto"] as Int) != 0,
-                hasLogo: hasLogo
+                hasLogo: hasLogo,
+                accountHash: rowAccount
             )
             liveCompanies[cid] = info
 
@@ -3924,7 +4023,7 @@ public struct ItemSyncStore: Sendable {
                 return nil
             }
             let rowAccount: String = row["accountHash"]
-            if !Self.itemBelongsToActiveAccount(rowAccount, activeAccount: activeAccount) {
+            if !Self.itemBelongsToActiveAccount(rowAccount, activeAccount: preferredAccount) {
                 missingShadowCompanyIDs.insert(cid)
                 return nil
             }
@@ -3974,7 +4073,8 @@ public struct ItemSyncStore: Sendable {
                 id: pid,
                 email: row["email"],
                 companyID: row["companyID"],
-                companyManual: (row["companyManual"] as Int) != 0
+                companyManual: (row["companyManual"] as Int) != 0,
+                accountHash: row["accountHash"]
             )
             affectedPeopleByID[pid] = info
             if info.companyManual {
@@ -3993,7 +4093,7 @@ public struct ItemSyncStore: Sendable {
             for row in try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT c.id, c.name, c.description, c.auto
+                    SELECT c.id, c.name, c.description, c.auto, COALESCE(s.accountHash, '') AS accountHash
                     FROM companies c
                     LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
                     WHERE COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?)
@@ -4006,7 +4106,8 @@ public struct ItemSyncStore: Sendable {
                     name: row["name"],
                     description: row["description"],
                     auto: (row["auto"] as Int) != 0,
-                    hasLogo: logoCompanyIDs.contains(cid)
+                    hasLogo: logoCompanyIDs.contains(cid),
+                    accountHash: row["accountHash"]
                 )
                 touchedCompanyIDs.insert(cid)
             }
@@ -4060,7 +4161,7 @@ public struct ItemSyncStore: Sendable {
             for row in try Row.fetchAll(
                 db,
                 sql: """
-                    SELECT p.id, p.email, p.companyID, p.companyManual
+                    SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
                     FROM people p
                     LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                     WHERE COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?)
@@ -4077,13 +4178,13 @@ public struct ItemSyncStore: Sendable {
             if case .allUnlinked = scope.createMissingAutoCompanies {
                 let unlinkedRows = try Row.fetchAll(
                     db.cachedStatement(sql: """
-                        SELECT p.id, p.email, p.companyID, p.companyManual
+                        SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
                         FROM people p
                         LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                         WHERE p.companyID IS NULL AND p.companyManual = 0
-                          AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                          AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
                         """),
-                    arguments: [activeAccount, activeAccount]
+                    arguments: [includeAllFlag, activeAccount, activeAccount]
                 )
                 for row in unlinkedRows {
                     loadPersonRow(row)
@@ -4101,7 +4202,7 @@ public struct ItemSyncStore: Sendable {
                     """)
                 for pid in scope.personIDs {
                     if let row = try Row.fetchOne(personStmt, arguments: [pid]),
-                       Self.itemBelongsToActiveAccount(row["accountHash"], activeAccount: activeAccount) {
+                       includeAllLocalRecords || Self.itemBelongsToActiveAccount(row["accountHash"], activeAccount: activeAccount) {
                         loadPersonRow(row)
                         if let domain = Self.syncWorkDomain(email: row["email"]) {
                             resolvedDomains.insert(domain)
@@ -4136,13 +4237,13 @@ public struct ItemSyncStore: Sendable {
             SELECT cd.companyID FROM companyDomains cd
             LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
             WHERE (cd.domain = ? OR cd.domain = ?)
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+              AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
             ORDER BY cd.domain LIMIT 1
             """)
         func loadOldOwner(for domain: String) throws -> String? {
             if let existing = oldOwnerByDomain[domain] { return existing }
             if allExistingPreloaded { return nil }
-            if let ownerID = try String.fetchOne(domainOwnerLookupStmt, arguments: [domain, "www." + domain, activeAccount, activeAccount]) {
+            if let ownerID = try String.fetchOne(domainOwnerLookupStmt, arguments: [domain, "www." + domain, includeAllFlag, activeAccount, activeAccount]) {
                 oldOwnerByDomain[domain] = ownerID
                 touchedCompanyIDs.insert(ownerID)
                 _ = try loadLiveCompany(ownerID)
@@ -4161,14 +4262,14 @@ public struct ItemSyncStore: Sendable {
             LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
             WHERE p.companyID = ? AND p.companyManual = 0
               AND substr(p.email, instr(p.email, '@') + 1) IN (?, ?)
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+              AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
             """)
         let unlinkedNonManualEmailsStmt = try db.cachedStatement(sql: """
             SELECT p.email FROM people p
             LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
             WHERE p.companyID IS NULL AND p.companyManual = 0
               AND substr(p.email, instr(p.email, '@') + 1) IN (?, ?)
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+              AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
             """)
         func anyEmailMatchesWorkDomain(_ stmt: Statement, arguments: StatementArguments, domain: String) throws -> Bool {
             let cursor = try String.fetchCursor(stmt, arguments: arguments)
@@ -4187,30 +4288,30 @@ public struct ItemSyncStore: Sendable {
             let wwwDomain = "www." + domain
             var checkedCompanyIDs: Set<String> = []
             if let oldID = oldOwnerByDomain[domain], checkedCompanyIDs.insert(oldID).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [oldID, domain, wwwDomain, activeAccount, activeAccount], domain: domain) {
+                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [oldID, domain, wwwDomain, includeAllFlag, activeAccount, activeAccount], domain: domain) {
                     nonManualPersonExistsByDomain[domain] = true
                     return true
                 }
             }
             for cid in candidateCompanyIDs where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, activeAccount, activeAccount], domain: domain) {
+                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, includeAllFlag, activeAccount, activeAccount], domain: domain) {
                     nonManualPersonExistsByDomain[domain] = true
                     return true
                 }
             }
             for cid in scope.companiesWithDroppedDomains where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, activeAccount, activeAccount], domain: domain) {
+                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, includeAllFlag, activeAccount, activeAccount], domain: domain) {
                     nonManualPersonExistsByDomain[domain] = true
                     return true
                 }
             }
             for cid in scope.companyIDs where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, activeAccount, activeAccount], domain: domain) {
+                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, includeAllFlag, activeAccount, activeAccount], domain: domain) {
                     nonManualPersonExistsByDomain[domain] = true
                     return true
                 }
             }
-            if try anyEmailMatchesWorkDomain(unlinkedNonManualEmailsStmt, arguments: [domain, wwwDomain, activeAccount, activeAccount], domain: domain) {
+            if try anyEmailMatchesWorkDomain(unlinkedNonManualEmailsStmt, arguments: [domain, wwwDomain, includeAllFlag, activeAccount, activeAccount], domain: domain) {
                 nonManualPersonExistsByDomain[domain] = true
                 return true
             }
@@ -4225,18 +4326,27 @@ public struct ItemSyncStore: Sendable {
             SELECT cl.companyID FROM syncCompanyDomainClaims cl
             LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cl.companyID
             WHERE cl.domain = ?
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+              AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
             """)
 
         func resolveDomain(_ domain: String) throws {
-            var winner: DomainOwnerCandidate?
+            var preferredWinner: DomainOwnerCandidate?
+            var fallbackWinner: DomainOwnerCandidate?
             var candidateLiveIDs: [String] = []
             var seenCandidates: Set<String> = []
-            func consider(_ candidate: DomainOwnerCandidate) {
-                if let current = winner {
-                    if beats(candidate, current) { winner = candidate }
+            func consider(_ candidate: DomainOwnerCandidate, isPreferred: Bool) {
+                if isPreferred {
+                    if let current = preferredWinner {
+                        if beats(candidate, current) { preferredWinner = candidate }
+                    } else {
+                        preferredWinner = candidate
+                    }
                 } else {
-                    winner = candidate
+                    if let current = fallbackWinner {
+                        if beats(candidate, current) { fallbackWinner = candidate }
+                    } else {
+                        fallbackWinner = candidate
+                    }
                 }
             }
 
@@ -4244,29 +4354,31 @@ public struct ItemSyncStore: Sendable {
             for cid in liveCompanyIDsByClaimedDomain[domain] ?? [] {
                 if let info = liveCompanies[cid], seenCandidates.insert(cid).inserted {
                     candidateLiveIDs.append(cid)
-                    consider(DomainOwnerCandidate(companyID: cid, tier: try liveCompanyTier(cid, info: info)))
+                    let isPreferred = !includeAllLocalRecords || Self.itemBelongsToActiveAccount(info.accountHash, activeAccount: preferredAccount)
+                    consider(DomainOwnerCandidate(companyID: cid, tier: try liveCompanyTier(cid, info: info)), isPreferred: isPreferred)
                 }
             }
             for (cid, shadow) in shadowCompanies where shadow.claimedDomains.contains(domain) {
                 if seenCandidates.insert(cid).inserted {
-                    consider(DomainOwnerCandidate(companyID: cid, tier: try shadowCompanyTier(cid)))
+                    consider(DomainOwnerCandidate(companyID: cid, tier: try shadowCompanyTier(cid)), isPreferred: true)
                 }
             }
 
             // O(log N) indexed lookup (or preloaded map) of every live, displaced, or shadow company claiming `domain`.
             let indexedClaimants = allExistingPreloaded
                 ? (allIndexedClaimantsByDomain[domain] ?? [])
-                : try String.fetchAll(indexedClaimantsStmt, arguments: [domain, activeAccount, activeAccount])
+                : try String.fetchAll(indexedClaimantsStmt, arguments: [domain, includeAllFlag, activeAccount, activeAccount])
             for cid in indexedClaimants {
                 guard seenCandidates.insert(cid).inserted else { continue }
                 if let info = try loadLiveCompany(cid) {
                     if (claimedDomainsByCompany[cid] ?? []).contains(domain) {
                         candidateLiveIDs.append(cid)
-                        consider(DomainOwnerCandidate(companyID: cid, tier: try liveCompanyTier(cid, info: info)))
+                        let isPreferred = !includeAllLocalRecords || Self.itemBelongsToActiveAccount(info.accountHash, activeAccount: preferredAccount)
+                        consider(DomainOwnerCandidate(companyID: cid, tier: try liveCompanyTier(cid, info: info)), isPreferred: isPreferred)
                     }
                 } else if let shadow = try loadEligibleShadowCompany(cid),
                           shadow.claimedDomains.contains(domain) {
-                    consider(DomainOwnerCandidate(companyID: cid, tier: try shadowCompanyTier(cid)))
+                    consider(DomainOwnerCandidate(companyID: cid, tier: try shadowCompanyTier(cid)), isPreferred: true)
                 }
             }
             claimantCompanyIDsByDomain[domain] = candidateLiveIDs
@@ -4274,14 +4386,17 @@ public struct ItemSyncStore: Sendable {
             // Only a company that survives reconciliation may own `domain`: an automatic company
             // without own content and without manual people survives only if `domain` has >= 1
             // non-manual person.
-            if let resolved = winner {
-                if resolved.tier == .autoEmptyOfManualPeople,
+            func surviving(_ candidate: DomainOwnerCandidate?) throws -> DomainOwnerCandidate? {
+                guard let candidate else { return nil }
+                if candidate.tier == .autoEmptyOfManualPeople,
                    !(try hasNonManualPerson(for: domain, candidateCompanyIDs: candidateLiveIDs)) {
-                    domainOwner.removeValue(forKey: domain)
-                } else {
-                    domainOwner[domain] = resolved
-                    touchedCompanyIDs.insert(resolved.companyID)
+                    return nil
                 }
+                return candidate
+            }
+            if let resolved = try surviving(preferredWinner) ?? surviving(fallbackWinner) {
+                domainOwner[domain] = resolved
+                touchedCompanyIDs.insert(resolved.companyID)
             } else {
                 domainOwner.removeValue(forKey: domain)
             }
@@ -4334,7 +4449,7 @@ public struct ItemSyncStore: Sendable {
                 try insertCompanyStmt.execute(arguments: [newID, stamp, stamp])
                 try insertDomainStmt.execute(arguments: [domain, newID])
                 try insertClaimStmt.execute(arguments: [domain, newID])
-                liveCompanies[newID] = LiveCompanyInfo(id: newID, name: "", description: "", auto: true, hasLogo: false)
+                liveCompanies[newID] = LiveCompanyInfo(id: newID, name: "", description: "", auto: true, hasLogo: false, accountHash: activeAccount)
                 rawActiveDomainsByCompany[newID] = [domain]
                 activeDomainsByCompany[newID] = [domain]
                 indexLiveClaims(newID, domains: [domain])
@@ -4347,12 +4462,12 @@ public struct ItemSyncStore: Sendable {
         if !allExistingPreloaded {
             var companiesNeedingPeopleRefresh = scope.companiesWithDroppedDomains
             let unlinkedDomainPeopleStmt = try db.cachedStatement(sql: """
-                SELECT p.id, p.email, p.companyID, p.companyManual
+                SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
                 FROM people p
                 LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                 WHERE p.companyID IS NULL AND p.companyManual = 0
                   AND substr(p.email, instr(p.email, '@') + 1) IN (?, ?)
-                  AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                  AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
                 """)
             for domain in resolvedDomains {
                 let prev = oldOwnerByDomain[domain]
@@ -4363,7 +4478,7 @@ public struct ItemSyncStore: Sendable {
                         companiesNeedingPeopleRefresh.insert(claimantID)
                     }
                     if next != nil {
-                        for row in try Row.fetchAll(unlinkedDomainPeopleStmt, arguments: [domain, "www." + domain, activeAccount, activeAccount]) {
+                        for row in try Row.fetchAll(unlinkedDomainPeopleStmt, arguments: [domain, "www." + domain, includeAllFlag, activeAccount, activeAccount]) {
                             loadPersonRow(row)
                         }
                     }
@@ -4371,25 +4486,25 @@ public struct ItemSyncStore: Sendable {
             }
             if !companiesNeedingPeopleRefresh.isEmpty {
                 let nonManualCompanyPeopleStmt = try db.cachedStatement(sql: """
-                    SELECT p.id, p.email, p.companyID, p.companyManual
+                    SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
                     FROM people p
                     LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                     WHERE p.companyID = ? AND p.companyManual = 0
-                      AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                      AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
                     """)
                 let allCompanyPeopleStmt = try db.cachedStatement(sql: """
-                    SELECT p.id, p.email, p.companyID, p.companyManual
+                    SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
                     FROM people p
                     LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
                     WHERE p.companyID = ?
-                      AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                      AND (? = 1 OR COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
                     """)
                 for cid in companiesNeedingPeopleRefresh {
                     // If `cid` was explicitly deleted/tombstoned, also load manual people pointing to
                     // it so dangling links into a deleted company are cleared.
                     let isDeleted = liveCompanies[cid] == nil ? try isExplicitlyDeletedCompany(cid) : false
                     let stmt = isDeleted ? allCompanyPeopleStmt : nonManualCompanyPeopleStmt
-                    for row in try Row.fetchAll(stmt, arguments: [cid, activeAccount, activeAccount]) {
+                    for row in try Row.fetchAll(stmt, arguments: [cid, includeAllFlag, activeAccount, activeAccount]) {
                         loadPersonRow(row)
                     }
                 }
@@ -4417,6 +4532,15 @@ public struct ItemSyncStore: Sendable {
         var deferredManualCompanyByPerson: [String: String] = [:]
         var referencedCompanyIDs: Set<String> = []
         var candidateOrphanIDs: Set<String> = touchedCompanyIDs
+        let liveBoundCompanyMatchesDomainStmt = try db.cachedStatement(sql: """
+            SELECT EXISTS(
+                SELECT 1 FROM companies c
+                JOIN syncItems s ON s.kind = 'company' AND s.id = c.id AND s.accountHash <> ''
+                WHERE c.id = ?
+                  AND (EXISTS(SELECT 1 FROM syncCompanyDomainClaims cl WHERE cl.companyID = c.id AND cl.domain = ?)
+                       OR EXISTS(SELECT 1 FROM companyDomains cd WHERE cd.companyID = c.id AND (cd.domain = ? OR cd.domain = ?)))
+            )
+            """)
         for person in affectedPeopleByID.values {
             let target: String?
             if person.companyManual {
@@ -4432,7 +4556,22 @@ public struct ItemSyncStore: Sendable {
                     target = person.companyID
                 }
             } else if let domain = Self.syncWorkDomain(email: person.email) {
-                target = domainOwner[domain]?.companyID
+                if let ownerID = domainOwner[domain]?.companyID {
+                    target = ownerID
+                } else if !includeAllLocalRecords,
+                          activeAccount.isEmpty,
+                          let existingCID = person.companyID,
+                          (try Bool.fetchOne(
+                              liveBoundCompanyMatchesDomainStmt,
+                              arguments: [existingCID, domain, domain, "www." + domain]
+                          )) == true {
+                    // Background reconcile while signed out (no active account yet): preserve an
+                    // unbound person's valid link into a live account-bound company until an
+                    // account activates and reconciles definitively for that account.
+                    target = existingCID
+                } else {
+                    target = nil
+                }
             } else {
                 target = nil
             }
@@ -4484,7 +4623,8 @@ public struct ItemSyncStore: Sendable {
                     name: name,
                     description: description,
                     auto: auto,
-                    hasLogo: logoData != nil
+                    hasLogo: logoData != nil,
+                    accountHash: preferredAccount
                 )
                 rawActiveDomainsByCompany[cid] = []
                 activeDomainsByCompany[cid] = []
@@ -4494,13 +4634,26 @@ public struct ItemSyncStore: Sendable {
 
             // 6b. Update people whose linked company changed (non-manual people following domain
             //     ownership, plus manual people whose link pointed to an explicitly deleted company).
-            //     Queue any person never seen by the server so their updated card still uploads.
+            //     In a local user action while signed into a different account, rebind the changed
+            //     person per U13; otherwise queue any person never seen by the server.
             let updatePersonStmt = try db.cachedStatement(sql: "UPDATE people SET companyID = ? WHERE id = ?")
             for person in affectedPeopleByID.values {
                 let target = targetCompanyByPerson[person.id] ?? nil
                 if person.companyID != target {
                     try updatePersonStmt.execute(arguments: [target, person.id])
-                    try Self.queueUnsyncedItemForUpload(kind: ItemSyncKind.person, id: person.id, activeAccount: activeAccount, at: date, in: db)
+                    if includeAllLocalRecords,
+                       !activeAccount.isEmpty,
+                       !person.accountHash.isEmpty,
+                       person.accountHash != activeAccount {
+                        try Self.rebindPersonToActiveAccountAfterLocalAction(
+                            id: person.id,
+                            activeAccount: activeAccount,
+                            at: date,
+                            in: db
+                        )
+                    } else {
+                        try Self.queueUnsyncedItemForUpload(kind: ItemSyncKind.person, id: person.id, activeAccount: activeAccount, at: date, in: db)
+                    }
                 }
                 if let deferredCID = deferredManualCompanyByPerson[person.id] {
                     try Self.saveDeferredManualCompanyID(deferredCID, for: person.id, in: db)
@@ -4559,23 +4712,27 @@ public struct ItemSyncStore: Sendable {
                 SELECT cd.companyID FROM companyDomains cd
                 JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
                 WHERE (cd.domain = ? OR cd.domain = ?)
+                  AND cd.companyID <> ?
                   AND s.accountHash <> '' AND (? = '' OR s.accountHash <> ?)
                 LIMIT 1
                 """)
             var foreignDomainCache: [String: Bool] = [:]
-            func isForeignOccupiedDomain(_ domain: String) throws -> Bool {
+            func isForeignOccupiedDomain(_ domain: String, forCompany cid: String, companyAccount: String) throws -> Bool {
                 if allExistingPreloaded { return foreignActiveDomains.contains(domain) }
-                if let cached = foreignDomainCache[domain] { return cached }
+                let ownerAccount = !companyAccount.isEmpty ? companyAccount : preferredAccount
+                let cacheKey = "\(domain)|\(ownerAccount)|\(cid)"
+                if let cached = foreignDomainCache[cacheKey] { return cached }
                 let occupied = try String.fetchOne(
                     foreignDomainOwnerStmt,
-                    arguments: [domain, "www." + domain, activeAccount, activeAccount]
+                    arguments: [domain, "www." + domain, cid, ownerAccount, ownerAccount]
                 ) != nil
-                foreignDomainCache[domain] = occupied
+                foreignDomainCache[cacheKey] = occupied
                 return occupied
             }
             var desiredActiveByCompany: [String: [String]] = [:]
             var companiesNeedingDomainRewrite: [String] = []
-            for cid in touchedCompanyIDs.sorted() where liveCompanies[cid] != nil {
+            for cid in touchedCompanyIDs.sorted() {
+                guard let info = liveCompanies[cid] else { continue }
                 let claimed = claimedDomainsByCompany[cid] ?? []
                 let currentActiveSet = Set(activeDomainsByCompany[cid] ?? [])
                 var desiredActive: [String] = []
@@ -4583,7 +4740,7 @@ public struct ItemSyncStore: Sendable {
                     let shouldOwn = resolvedDomains.contains(domain)
                         ? (domainOwner[domain]?.companyID == cid)
                         : currentActiveSet.contains(domain)
-                    if shouldOwn, !(try isForeignOccupiedDomain(domain)) {
+                    if shouldOwn, !(try isForeignOccupiedDomain(domain, forCompany: cid, companyAccount: info.accountHash)) {
                         desiredActive.append(domain)
                     }
                 }
