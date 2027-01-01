@@ -1835,10 +1835,22 @@ public actor CloudSyncService {
     ) async {
         // U14: When the owner deletes app data in iCloud Settings, turn sync OFF
         // without touching any local meetings, words, or audio files.
+        let targetAccount = activeAccountHash ?? loadLastAccountHash()
         generation &+= 1
         isEnabled = false
         disabledByRemoteDeletion = true
         cancelBackgroundTasks(includeActivePass: false)
+        if itemSyncEnabled, let targetAccount, !targetAccount.isEmpty {
+            // Clear stale item naming key and server baselines/archives while keeping untouched
+            // items clean (`markAllDirty: false`) so edits after re-enabling sync negotiate a
+            // fresh insert-only naming key cleanly without hitting stale server change tags.
+            try? database.requeueSyncItemsAfterKeyReset(
+                accountHash: targetAccount,
+                markAllDirty: false,
+                preserveDeferredItems: false,
+                now: now()
+            )
+        }
         clearItemSyncAccount()
         accountState = nil
         activeAccountHash = nil
@@ -5464,10 +5476,17 @@ public actor CloudSyncService {
                 if existingKey != keyData {
                     if existingKey != nil {
                         // Server naming key rotated (e.g. peer Mac recovered from encryptedDataReset
-                        // and recreated the zone): reset stale per-account item baselines and cached
-                        // archives before adopting the new key and processing the rest of this batch.
+                        // and recreated the zone): atomically reset stale per-account item baselines
+                        // and persist the new key while preserving any remaining durably deferred
+                        // items in `sync_deferred_item` so crash or write failure mid-drain never loses them.
                         do {
-                            try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
+                            try database.requeueSyncItemsAfterKeyReset(
+                                accountHash: accountHash,
+                                markAllDirty: true,
+                                preserveDeferredItems: true,
+                                newNamingKey: keyData,
+                                now: now()
+                            )
                         } catch {
                             let classified = CloudSyncTransportError.classify(error)
                             emitLog(.init(
@@ -5479,8 +5498,9 @@ public actor CloudSyncService {
                             ))
                             return .localWriteFailure
                         }
+                    } else {
+                        persistItemNamingKey(keyData, for: accountHash)
                     }
-                    persistItemNamingKey(keyData, for: accountHash)
                     emitLog(.init(kind: .itemKeyAdopted, triggerCode: trigger.rawValue))
                 }
                 if let archive = record.serverRecordArchive {
@@ -5916,7 +5936,7 @@ public actor CloudSyncService {
                     throw CancellationError()
                 }
                 // Cached server record vanished (for example, another Mac recreated the zone after
-                // an encrypted data key reset while this Mac only triggered `.localChange`).
+                // an encrypted data key reset or iCloud data deletion).
                 // Verify `item-key` on the server BEFORE clearing `item_server_record` so any
                 // transient fetch error propagates cleanly and never permits a duplicate insert
                 // under the stale key (even after an app restart).
@@ -5924,8 +5944,20 @@ public actor CloudSyncService {
                 guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
                     throw CancellationError()
                 }
-                guard let serverKeyRecord,
-                      let serverKeyItem = serverKeyRecord.item,
+                guard let serverKeyRecord else {
+                    // Server explicitly confirmed `item-key` is absent (`CKError.unknownItem`) alongside
+                    // this previously synced item (e.g. after iCloud data deletion and re-enable):
+                    // reset stale baselines/archives while keeping pending/dirty items queued, then
+                    // restart the upload pass to recreate `item-key` insert-only (first saved wins).
+                    try database.requeueSyncItemsAfterKeyReset(
+                        accountHash: accountHash,
+                        markAllDirty: false,
+                        preserveDeferredItems: true,
+                        now: now()
+                    )
+                    return .keyRotated
+                }
+                guard let serverKeyItem = serverKeyRecord.item,
                       case .payload(let keyPayload) = CloudSyncSchema.resolveItemPayload(from: serverKeyItem, maxSupportedFormat: supportedItemFormat),
                       let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: keyPayload),
                       let keyData = decoded.keyData else {
@@ -5937,8 +5969,13 @@ public actor CloudSyncService {
                     )
                 }
                 if loadItemNamingKey(for: accountHash) != keyData {
-                    try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
-                    persistItemNamingKey(keyData, for: accountHash)
+                    try database.requeueSyncItemsAfterKeyReset(
+                        accountHash: accountHash,
+                        markAllDirty: true,
+                        preserveDeferredItems: true,
+                        newNamingKey: keyData,
+                        now: now()
+                    )
                     if let archive = serverKeyRecord.serverRecordArchive {
                         persistItemServerRecordArchive(
                             archive,

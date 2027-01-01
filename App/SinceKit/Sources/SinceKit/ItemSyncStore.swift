@@ -374,10 +374,21 @@ extension AppDatabase {
 
     /// Resets `syncItems` server baselines and cached `Item` record archives/naming key for
     /// `accountHash` after an iCloud encrypted data key reset (`CKErrorUserDidResetEncryptedDataKey`),
-    /// re-queueing supported items for upload into the recreated zone without touching local data (U14).
+    /// zone deletion, or rotated naming key from a peer.
     /// Preserves per-field timestamps from `acceptedSnapshot` into `fieldStamps` so untouched fields
     /// keep their true pre-reset timestamps when merging against a peer's recreated-zone upload.
-    public func requeueSyncItemsAfterKeyReset(accountHash: String, now: Date = Date()) throws {
+    /// When `markAllDirty` is `false`, only items that already had local changes (`dirty = 1` or
+    /// `pendingUpload IS NOT NULL`) remain queued for upload.
+    /// When `preserveDeferredItems` is `true`, durably held `sync_deferred_item` rows are preserved
+    /// so adopting a rotated key from the deferred queue cannot lose remaining deferred records.
+    /// When `newNamingKey` is provided (32 bytes), it is persisted atomically in the same transaction.
+    public func requeueSyncItemsAfterKeyReset(
+        accountHash: String,
+        markAllDirty: Bool = true,
+        preserveDeferredItems: Bool = false,
+        newNamingKey: Data? = nil,
+        now: Date = Date()
+    ) throws {
         guard !accountHash.isEmpty else { return }
         let stamp = Self.timestamp(now)
         let supported = ItemSyncKind.supportedKinds.sorted()
@@ -414,6 +425,8 @@ extension AppDatabase {
                     }
                 }
                 let encodedStamps = (try? Self.encodeSyncJSON(mergedStamps)) ?? "{}"
+                let keepDirty = markAllDirty || state.dirty || state.baseline?.pendingUpload != nil
+                let dirtyAtValue = keepDirty ? (state.dirtyAt.isEmpty ? stamp : state.dirtyAt) : ""
                 try db.execute(
                     sql: """
                         UPDATE syncItems
@@ -422,13 +435,13 @@ extension AppDatabase {
                             acceptedSnapshot = NULL,
                             lastLiveContent = NULL,
                             pendingUpload = NULL,
-                            dirty = 1,
+                            dirty = ?,
                             dirtyAt = ?,
                             fieldStamps = ?,
                             updatedAt = ?
                         WHERE kind = ? AND id = ?
                         """,
-                    arguments: [stamp, encodedStamps, stamp, state.kind, state.id]
+                    arguments: [keepDirty ? 1 : 0, dirtyAtValue, encodedStamps, stamp, state.kind, state.id]
                 )
             }
             var unknownArgs: [any DatabaseValueConvertible] = [stamp, accountHash]
@@ -448,27 +461,55 @@ extension AppDatabase {
                     """,
                 arguments: StatementArguments(unknownArgs)
             )
-            try db.execute(
-                sql: """
-                    DELETE FROM syncState
-                    WHERE key = ?
-                       OR key = ?
-                       OR key = ?
-                       OR key LIKE ?
-                       OR key LIKE ?
-                       OR key LIKE ?
-                       OR key LIKE ?
-                    """,
-                arguments: [
-                    "sync_item_naming_key:\(accountHash)",
-                    "sync_item_refetch_queue:\(accountHash)",
-                    Self.syncItemsStashKey(for: accountHash),
-                    "item_server_record:\(accountHash):%",
-                    "sync_unknown_item:\(accountHash):%",
-                    "sync_deferred_item:\(accountHash):%",
-                    "sync_item_frozen_local:\(accountHash):%"
-                ]
-            )
+            if preserveDeferredItems {
+                try db.execute(
+                    sql: """
+                        DELETE FROM syncState
+                        WHERE key = ?
+                           OR key = ?
+                           OR key = ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                        """,
+                    arguments: [
+                        "sync_item_naming_key:\(accountHash)",
+                        "sync_item_refetch_queue:\(accountHash)",
+                        Self.syncItemsStashKey(for: accountHash),
+                        "item_server_record:\(accountHash):%",
+                        "sync_unknown_item:\(accountHash):%",
+                        "sync_item_frozen_local:\(accountHash):%"
+                    ]
+                )
+            } else {
+                try db.execute(
+                    sql: """
+                        DELETE FROM syncState
+                        WHERE key = ?
+                           OR key = ?
+                           OR key = ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                        """,
+                    arguments: [
+                        "sync_item_naming_key:\(accountHash)",
+                        "sync_item_refetch_queue:\(accountHash)",
+                        Self.syncItemsStashKey(for: accountHash),
+                        "item_server_record:\(accountHash):%",
+                        "sync_unknown_item:\(accountHash):%",
+                        "sync_deferred_item:\(accountHash):%",
+                        "sync_item_frozen_local:\(accountHash):%"
+                    ]
+                )
+            }
+            if let newNamingKey, newNamingKey.count == 32 {
+                try db.execute(
+                    sql: "INSERT INTO syncState(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    arguments: ["sync_item_naming_key:\(accountHash)", newNamingKey]
+                )
+            }
         }
     }
 

@@ -1723,35 +1723,43 @@ import SinceCore
         let rawKey = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
         let key = try XCTUnwrap(rawKey)
 
-        // Create two dirty people; reject the first (by sorted recordName/ID) with a per-item error.
-        let p1 = try mac.db.savePerson(
-            email: "alpha.reject@example.com",
-            PersonChanges(name: "Alpha Reject"),
-            at: clock.now
-        ).person
-        let p2 = try mac.db.savePerson(
-            email: "beta.healthy@example.com",
-            PersonChanges(name: "Beta Healthy"),
-            at: clock.now
-        ).person
+        // Create three dirty people, sort by UUID string (matching `dirtyItemKeys()` order), and
+        // reject the FIRST one so two healthy sibling people strictly follow it in the same pass.
+        let rawPeople = [
+            try mac.db.savePerson(email: "alpha.reject@example.com", PersonChanges(name: "Alpha Reject"), at: clock.now).person,
+            try mac.db.savePerson(email: "beta.healthy@example.com", PersonChanges(name: "Beta Healthy"), at: clock.now).person,
+            try mac.db.savePerson(email: "charlie.healthy@example.com", PersonChanges(name: "Charlie Healthy"), at: clock.now).person
+        ].sorted { $0.id.uuidString < $1.id.uuidString }
+        let rejectedPerson = rawPeople[0]
+        let sibling1 = rawPeople[1]
+        let sibling2 = rawPeople[2]
 
-        let p1RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: p1.id.uuidString, key: key)
-        let p2RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: p2.id.uuidString, key: key)
+        let rejectedRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: rejectedPerson.id.uuidString, key: key)
+        let sibling1RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: sibling1.id.uuidString, key: key)
+        let sibling2RecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: sibling2.id.uuidString, key: key)
 
         await transport.setSaveItemHook { outgoing in
-            if outgoing.metadata.recordName == p1RecordName {
+            if outgoing.metadata.recordName == rejectedRecordName {
                 throw CloudSyncTransportError(domain: "ck", code: CKError.invalidArguments.rawValue, category: .other)
             }
         }
 
+        let savesBeforeRejectPass = await transport.saveItemCalls.count
         await service.localItemsChanged()
         await service.waitForIdle()
 
-        // Item 5: Rejecting p1 must NOT stop p2 from uploading in the same pass!
-        let serverP1 = await server.itemRecord(named: p1RecordName)
-        let serverP2 = await server.itemRecord(named: p2RecordName)
-        XCTAssertNil(serverP1, "Rejected item should remain unsent")
-        XCTAssertNotNil(serverP2, "Healthy sibling item must still upload when another item is rejected")
+        // Item 5: The rejected person MUST be attempted FIRST, and BOTH following siblings MUST still upload!
+        let personSavesInPass = await transport.saveItemCalls
+            .dropFirst(savesBeforeRejectPass)
+            .filter { $0.metadata.kind == ItemSyncKind.person }
+        XCTAssertEqual(personSavesInPass.first?.metadata.recordName, rejectedRecordName,
+                       "Rejected person must precede the healthy sibling people in the upload queue")
+        let serverRejected = await server.itemRecord(named: rejectedRecordName)
+        let serverSibling1 = await server.itemRecord(named: sibling1RecordName)
+        let serverSibling2 = await server.itemRecord(named: sibling2RecordName)
+        XCTAssertNil(serverRejected, "Rejected item should remain unsent")
+        XCTAssertNotNil(serverSibling1, "First sibling following rejected item must still upload in the same pass")
+        XCTAssertNotNil(serverSibling2, "Second sibling following rejected item must still upload in the same pass")
 
         // Now clear the per-item hook, create two more dirty people, and inject a pass-wide error
         // (networkTransient) on the very first item save: the pass MUST stop immediately.
@@ -2217,6 +2225,433 @@ import SinceCore
 
         await serviceA.setEnabled(false)
         await serviceC.setEnabled(false)
+    }
+
+    // MARK: - QA Blocking Regression Tests (Deferred Key Rotation & Post-Deletion Re-Enable)
+
+    func testDeferredItemsWithRotatedKeySurviveRestartAtKeyAdoptionFor300People() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("deferred-keyrot-300-a", clock: clock)
+        let macB = try makeMac("deferred-keyrot-300-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+
+        // Capture an atomic SQLite snapshot of Mac B's database at the exact instant the rotated
+        // naming key is adopted from the deferred queue (before any of the 300 deferred people apply).
+        let crashSnapshotURL = root.appending(path: "deferred-keyrot-300-b-crash.sqlite")
+        let capturedCrashCopy = LockedFlag()
+        let armCrashCapture = LockedFlag()
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { nil },
+            expectsRecordingStore: false,
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            retryBaseSeconds: 0.02,
+            retryMaxSeconds: 0.1,
+            itemSyncEnabled: true,
+            itemTypingPauseSeconds: 10.0,
+            now: { clock.now },
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) },
+            log: { event in
+                guard event.kind == .itemKeyAdopted else { return }
+                // Second key adoption is key2 during deferred drain; snapshot DB immediately!
+                if !armCrashCapture.claim() && capturedCrashCopy.claim() {
+                    if let copyQueue = try? DatabaseQueue(path: crashSnapshotURL.path) {
+                        try? macB.db.writer.backup(to: copyQueue)
+                    }
+                }
+            }
+        )
+
+        // Converge both Macs on key1 with an initial person.
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        _ = try macA.db.savePerson(
+            email: "seed.person@example.com",
+            PersonChanges(name: "Seed Person"),
+            at: clock.now
+        )
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        let rawKey1 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Encrypted data key reset on Mac A creates key2.
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+        let rawKey2 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+        XCTAssertNotEqual(key1, key2)
+
+        // Populate 300 distinct people on the server under key2.
+        var expectedPersonIDs: [UUID] = []
+        expectedPersonIDs.reserveCapacity(300)
+        for index in 0..<300 {
+            let email = String(format: "batch.person.%03d@example.com", index)
+            let personID = AppDatabase.personID(for: email)
+            expectedPersonIDs.append(personID)
+            var record = ItemRecord(
+                kind: ItemSyncKind.person,
+                id: personID.uuidString,
+                version: ItemSyncVersion(revision: 1, writer: "mac-a")
+            )
+            record.setField("email", value: .string(email), at: 2_000_000 + Int64(index), writer: "mac-a")
+            record.setField("name", value: .string("Person \(index)"), at: 2_000_000 + Int64(index), writer: "mac-a")
+            let recordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: personID.uuidString, key: key2)
+            await server.put(CloudSyncIncomingRecord(
+                recordName: recordName,
+                recordType: CloudSyncSchema.itemRecordType,
+                item: CloudSyncIncomingItem(
+                    metadata: SyncItemMetadata(
+                        recordName: recordName,
+                        revision: 1,
+                        writer: "mac-a",
+                        kind: ItemSyncKind.person
+                    ),
+                    inlinePayload: try JSONEncoder().encode(record)
+                ),
+                serverRecordArchive: Data("etag-300-\(index)".utf8)
+            ))
+        }
+
+        // Mac B polls while actively typing: `[item-key(key2), 300 people]` are durably held in
+        // `sync_deferred_item` and the fetch cursor advances past all of them.
+        await serviceB.setTypingActive(true)
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        XCTAssertNil(try macB.db.person(expectedPersonIDs[0]), "Held items must not apply during typing")
+
+        // Typing stops and quiet period elapses -> Mac B starts draining, adopts key2, and our
+        // log hook snapshots the database right at key adoption.
+        await serviceB.setTypingActive(false)
+        clock.advance(by: 11.0)
+        await serviceB.syncNow(trigger: .itemTypingSettled)
+        await serviceB.waitForIdle()
+
+        XCTAssertTrue(FileManager.default.fileExists(atPath: crashSnapshotURL.path),
+                      "Database snapshot must be captured right at rotated key adoption")
+
+        // Reopen the crashed snapshot DB on a fresh service whose transport cursor is ALREADY past
+        // all 300 server records (server returns 0 changes on fetch): all 300 people must still arrive!
+        let recoveredDB = try AppDatabase(url: crashSnapshotURL, syncClock: { clock.now }, itemSyncEnabled: true)
+        let recoveredTransport = FakeCloudTransport(server: server, clientID: "mac-b-recovered")
+        await recoveredTransport.seedCursorToLatest()
+        let recoveredService = makeService(db: recoveredDB, transport: recoveredTransport, clock: clock)
+
+        await recoveredService.setEnabled(true, trigger: .startup)
+        await recoveredService.waitForIdle()
+
+        var arrivedCount = 0
+        for personID in expectedPersonIDs {
+            if try recoveredDB.person(personID) != nil {
+                arrivedCount += 1
+            }
+        }
+        XCTAssertEqual(arrivedCount, 300,
+                       "All 300 deferred people must arrive after restarting right at rotated key adoption")
+        let remainingDeferred = try recoveredDB.syncStateValues(
+            withPrefix: "sync_deferred_item:\(FakeCloudTransport.defaultAccountHash):"
+        )
+        XCTAssertTrue(remainingDeferred.isEmpty)
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+        await recoveredService.setEnabled(false)
+    }
+
+    func testDeferredItemsWithRotatedKeyRecoverAfterMidQueueDatabaseWriteFailure() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("deferred-midfail-a", clock: clock)
+        let macB = try makeMac("deferred-midfail-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceB = makeService(
+            db: macB.db,
+            transport: transportB,
+            clock: clock,
+            itemTypingPauseSeconds: 10.0,
+            sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+        )
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        // Key reset on Mac A establishes key2.
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+        ])
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+        let rawKey2 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+
+        // Put 6 people under key2 and identify the 3rd one in `orderedIncomingItems` (sorted by recordName).
+        var entries: [(id: UUID, recordName: String)] = []
+        for index in 0..<6 {
+            let email = "midfail.person.\(index)@example.com"
+            let personID = AppDatabase.personID(for: email)
+            var record = ItemRecord(
+                kind: ItemSyncKind.person,
+                id: personID.uuidString,
+                version: ItemSyncVersion(revision: 1, writer: "mac-a")
+            )
+            record.setField("email", value: .string(email), at: 2_000_000 + Int64(index), writer: "mac-a")
+            record.setField("name", value: .string("MidFail \(index)"), at: 2_000_000 + Int64(index), writer: "mac-a")
+            let recordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: personID.uuidString, key: key2)
+            entries.append((id: personID, recordName: recordName))
+            await server.put(CloudSyncIncomingRecord(
+                recordName: recordName,
+                recordType: CloudSyncSchema.itemRecordType,
+                item: CloudSyncIncomingItem(
+                    metadata: SyncItemMetadata(
+                        recordName: recordName,
+                        revision: 1,
+                        writer: "mac-a",
+                        kind: ItemSyncKind.person
+                    ),
+                    inlinePayload: try JSONEncoder().encode(record)
+                ),
+                serverRecordArchive: Data("etag-midfail-\(index)".utf8)
+            ))
+        }
+        let orderedEntries = entries.sorted { $0.recordName < $1.recordName }
+        let failingPersonID = orderedEntries[2].id
+
+        // Mac B polls while typing -> `[item-key(key2), 6 people]` persisted to `sync_deferred_item`,
+        // fetch cursor advances past all of them.
+        await serviceB.setTypingActive(true)
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        // Inject a SQLite write failure specifically on the 3rd person in the deferred queue.
+        try await macB.db.writer.write { db in
+            try db.execute(sql: """
+                CREATE TRIGGER fail_third_deferred_person
+                BEFORE INSERT ON people
+                WHEN new.id = '\(failingPersonID.uuidString)'
+                BEGIN
+                    SELECT RAISE(ABORT, 'simulated mid-queue db failure');
+                END;
+                """)
+        }
+
+        // Stop typing and drain: key2 is adopted, first 2 people apply, 3rd person fails mid-queue.
+        await serviceB.setTypingActive(false)
+        clock.advance(by: 11.0)
+        await serviceB.syncNow(trigger: .itemTypingSettled)
+        await serviceB.waitForIdle()
+
+        XCTAssertNotNil(try macB.db.person(orderedEntries[0].id))
+        XCTAssertNotNil(try macB.db.person(orderedEntries[1].id))
+        XCTAssertNil(try macB.db.person(failingPersonID))
+
+        // Remove the injected write failure and run another pass (server cursor already past all 6):
+        // remaining 4 deferred people MUST still be on disk and ALL 6 must arrive!
+        try await macB.db.writer.write { db in
+            try db.execute(sql: "DROP TRIGGER IF EXISTS fail_third_deferred_person")
+        }
+        clock.advance(by: 1.0)
+        await serviceB.syncNow(trigger: .manual)
+        await serviceB.waitForIdle()
+
+        var arrived = 0
+        for entry in orderedEntries {
+            if try macB.db.person(entry.id) != nil {
+                arrived += 1
+            }
+        }
+        XCTAssertEqual(arrived, 6, "All 6 deferred people must arrive once mid-queue DB write failure clears")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testEditsAfterUserDeletedZoneAndReEnableUploadOnSingleMac() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("post-delete-single", clock: clock)
+        let server = FakeCloudServer()
+        let transport = FakeCloudTransport(server: server, clientID: "mac-a")
+        let service = makeService(db: mac.db, transport: transport, clock: clock)
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+
+        // Sync a person under key1.
+        let person = try mac.db.savePerson(
+            email: "recreate.single@example.com",
+            PersonChanges(name: "Single Recreate", role: "v1"),
+            at: clock.now
+        ).person
+        await service.localItemsChanged()
+        await service.waitForIdle()
+        let rawKey1 = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Path A: iCloud data deleted -> Mac receives `userDeletedZone` (sync turns OFF) -> user re-enables sync -> edits person.
+        await server.clear()
+        await transport.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.userDeletedZone.rawValue, category: .userDeletedZone)
+        ])
+        await service.syncNow(trigger: .poll)
+        await service.waitForIdle()
+        let disabledStatus = await service.currentStatus()
+        XCTAssertTrue(disabledStatus.disabledByRemoteDeletion)
+
+        await service.setEnabled(true, trigger: .toggleOn)
+        await service.waitForIdle()
+        clock.advance(by: 5)
+        try mac.db.updatePerson(person.id, PersonChanges(role: "v2-after-delete"), at: clock.now)
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        let rawKey2 = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key2 = try XCTUnwrap(rawKey2)
+        XCTAssertNotEqual(key1, key2)
+        let expectedName2 = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key2)
+        let serverRecord2 = await server.itemRecord(named: expectedName2)
+        XCTAssertNotNil(serverRecord2, "Edited person must upload under newly created key after userDeletedZone + re-enable")
+        let statusAfterPathA = await service.currentStatus()
+        XCTAssertNil(statusAfterPathA.waitReason)
+
+        // Path B: Zone deleted & recreated empty while sync did NOT receive `userDeletedZone`
+        // (Mac still holds cached key2 + stale serverArchive -> upload hits `.unknownItem` and confirms `item-key` is absent!).
+        await server.clear()
+        clock.advance(by: 5)
+        try mac.db.updatePerson(person.id, PersonChanges(role: "v3-after-silent-clear"), at: clock.now)
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        let rawKey3 = await service.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key3 = try XCTUnwrap(rawKey3)
+        XCTAssertNotEqual(key2, key3, "Confirmed missing item-key after unknownItem must trigger fresh insert-only key creation")
+        let expectedName3 = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: key3)
+        let serverRecord3 = await server.itemRecord(named: expectedName3)
+        XCTAssertNotNil(serverRecord3, "Edited person must upload under key3 when server confirms item-key is absent")
+        let statusAfterPathB = await service.currentStatus()
+        XCTAssertNil(statusAfterPathB.waitReason)
+
+        await service.setEnabled(false)
+    }
+
+    func testEditsAfterUserDeletedZoneAndReEnableConvergeAcrossTwoMacsWithInsertOnlyKeyRace() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("post-delete-two-a", clock: clock)
+        let macB = try makeMac("post-delete-two-b", clock: clock)
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+        let serviceB = makeService(db: macB.db, transport: transportB, clock: clock)
+
+        // Both Macs sync the same person under key1.
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        let person = try macA.db.savePerson(
+            email: "two.mac.recreate@example.com",
+            PersonChanges(name: "Two Mac Recreate", role: "v1", about: "orig"),
+            at: clock.now
+        ).person
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "v1")
+
+        let rawKey1 = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let key1 = try XCTUnwrap(rawKey1)
+
+        // Delete all iCloud data on server. Mac A receives `userDeletedZone` (sync turns OFF);
+        // Mac B is turned OFF manually without ever receiving `userDeletedZone` (still holds stale key1 + serverArchive).
+        await serviceB.setEnabled(false)
+        await serviceB.waitForIdle()
+        await server.clear()
+        await transportA.queueFetchErrors([
+            CloudSyncTransportError(domain: "ck", code: CKError.userDeletedZone.rawValue, category: .userDeletedZone)
+        ])
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        // Both Macs re-enable sync and edit DIFFERENT fields on the previously synced person,
+        // then sync concurrently so both race to recreate `item-key` insert-only.
+        clock.advance(by: 10)
+        try macA.db.updatePerson(person.id, PersonChanges(role: "edited-on-A"), at: clock.now)
+        clock.advance(by: 10)
+        try macB.db.updatePerson(person.id, PersonChanges(about: "edited-on-B"), at: clock.now)
+
+        await withTaskGroup(of: Void.self) { group in
+            group.addTask {
+                await serviceA.setEnabled(true, trigger: .toggleOn)
+                await serviceA.waitForIdle()
+            }
+            group.addTask {
+                await serviceB.setEnabled(true, trigger: .toggleOn)
+                await serviceB.waitForIdle()
+            }
+        }
+
+        // One convergence poll on each Mac.
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        await serviceA.syncNow(trigger: .poll)
+        await serviceA.waitForIdle()
+
+        let rawKeyA = await serviceA.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let rawKeyB = await serviceB.itemNamingKey(forAccountHash: FakeCloudTransport.defaultAccountHash)
+        let finalKeyA = try XCTUnwrap(rawKeyA)
+        let finalKeyB = try XCTUnwrap(rawKeyB)
+        XCTAssertNotEqual(finalKeyA, key1)
+        XCTAssertEqual(finalKeyA, finalKeyB, "Both Macs racing after iCloud data deletion must adopt the first saved naming key")
+
+        let serverKeys = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.namingKey }
+        XCTAssertEqual(serverKeys.count, 1)
+        let serverPeople = await server.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        let expectedRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: person.id.uuidString, key: finalKeyA)
+        XCTAssertEqual(serverPeople.map(\.recordName), [expectedRecordName], "Server must hold exactly one person record with zero duplicates")
+
+        // Both edits must survive on both Macs with clean status!
+        XCTAssertEqual(try macA.db.person(person.id)?.role, "edited-on-A")
+        XCTAssertEqual(try macA.db.person(person.id)?.about, "edited-on-B")
+        XCTAssertEqual(try macB.db.person(person.id)?.role, "edited-on-A")
+        XCTAssertEqual(try macB.db.person(person.id)?.about, "edited-on-B")
+        XCTAssertEqual(try macA.db.people().count, 1)
+        XCTAssertEqual(try macB.db.people().count, 1)
+        let statusA = await serviceA.currentStatus()
+        let statusB = await serviceB.currentStatus()
+        XCTAssertNil(statusA.waitReason)
+        XCTAssertNil(statusB.waitReason)
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
     }
 
     // MARK: - Meeting Test Helpers
