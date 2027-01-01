@@ -31,7 +31,7 @@ private func hostUS(_ ticks: UInt64 = AudioGetCurrentHostTime()) -> Int64 {
 /// The journal queue owns the file and pending error. Permission IPC for a
 /// window runs here so it cannot stall either the HAL callback or the WAV writer.
 final class ProbeJournal: @unchecked Sendable {
-    private let queue = DispatchQueue(label: "Whispr.probe.journal")
+    private let queue = DispatchQueue(label: "Since.probe.journal")
     let permissionClock: OSAllocatedUnfairLock<CaptureClock>
     private var pendingError: Error?
     private let readPermission: @Sendable () -> ProbeAudioPermission

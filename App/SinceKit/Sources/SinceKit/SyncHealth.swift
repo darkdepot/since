@@ -63,23 +63,17 @@ extension PlaudError {
         default: false
         }
     }
-    /// Localized descriptions of `isUnconnectedSetupError`, including legacy strings from earlier
-    /// builds, used to clear stale failures persisted before Plaud was ever connected.
+    /// Localized descriptions of `isUnconnectedSetupError`, used to clear stale failures
+    /// persisted before Plaud was ever connected.
     static let unconnectedDescriptions: Set<String> = Set([
         PlaudError.notSignedIn.localizedDescription,
         PlaudError.toolMissing.localizedDescription,
         PlaudError.nodeMissing.localizedDescription,
         PlaudError.versionMismatch(expected: PlaudRuntime.mcpVersion).localizedDescription,
-        PlaudError.legacyToolSyncFailureMessage,
-        PlaudError.legacySinceToolSyncFailureMessage,
-        PlaudError.legacyToolSetupMessage,
-        "Node.js was not found. Install Node.js 20 or later, then reopen Meet.",
-        "The Plaud MCP tool was not found. Install @plaud-ai/mcp@\(PlaudRuntime.mcpVersion) globally, then reopen Meet.",
-        "Meet requires @plaud-ai/mcp@\(PlaudRuntime.mcpVersion). Ask the owner to install that version globally."
+        PlaudError.legacySinceToolSyncFailureMessage
     ])
     static func isUnconnectedFailureMessage(_ message: String) -> Bool {
         unconnectedDescriptions.contains(message)
-            || message.hasPrefix("Meet requires @plaud-ai/mcp@")
             || message.hasPrefix("Since requires @plaud-ai/mcp@")
     }
 }

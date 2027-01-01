@@ -373,7 +373,7 @@ import SinceMeetings
                 }
                 XCTAssertEqual(underBarPixels, 0, "Scrolled text must not show through the pinned controls row")
             }
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
                 let directory = FileManager.default.temporaryDirectory.appendingPathComponent("screen-renders")
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
@@ -427,7 +427,7 @@ extension ScreenRenderTests {
     func testCallPropertiesShowAppOnlyWhenKnownAfterReopening() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let file = root.appending(path: "meet.sqlite")
+        let file = root.appending(path: "since.sqlite")
         let db = try AppDatabase(url: file)
         let date = calendarDate("2026-11-10T14:50:00Z")
         for app in ["Telegram", "  ", "Signal"] {

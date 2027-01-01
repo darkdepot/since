@@ -173,7 +173,7 @@ import GRDB
     func testExistingV2DatabaseMigratesWithoutChangingNotesTombstonesOrSearch() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("meet.sqlite")
+        let url = directory.appendingPathComponent("since.sqlite")
         let record = try PlaudRecording(id: "existing-v2", name: "Original searchable title", start: Date(timeIntervalSince1970: 1_793_000_000), duration: 1200)
         let before: [Row] = try {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

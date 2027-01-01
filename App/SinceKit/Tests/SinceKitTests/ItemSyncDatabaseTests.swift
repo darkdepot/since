@@ -963,7 +963,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-migration-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("meet.sqlite")
+        let url = dir.appendingPathComponent("since.sqlite")
 
         let t0 = calendarDate("2026-11-10T10:00:00Z")
         let t1 = calendarDate("2026-11-18T14:00:00Z")
@@ -1252,7 +1252,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-disabled-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("meet.sqlite")
+        let url = dir.appendingPathComponent("since.sqlite")
 
         let t0 = calendarDate("2026-11-18T14:00:00Z")
         let t1 = calendarDate("2026-11-18T14:05:00Z")
@@ -1375,7 +1375,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-toggle-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("meet.sqlite")
+        let url = dir.appendingPathComponent("since.sqlite")
 
         let t0 = calendarDate("2026-11-18T14:00:00Z")
         let t1 = calendarDate("2026-11-18T14:05:00Z")
@@ -1470,7 +1470,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("sync-items-repair-triggers-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("meet.sqlite")
+        let url = dir.appendingPathComponent("since.sqlite")
 
         let t0 = calendarDate("2026-11-18T14:00:00Z")
         let t1 = calendarDate("2026-11-18T14:05:00Z")

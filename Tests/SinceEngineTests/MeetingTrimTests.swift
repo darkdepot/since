@@ -154,7 +154,7 @@ struct MeetingTrimTests {
         try await store.close()
         var contents: [String: Data] = [:]
         for path in try files.subpathsOfDirectory(atPath: source.root.path)
-            where path == "localcalls.sqlite" || path.hasSuffix(".wav") {
+            where path == "recordings.sqlite" || path.hasSuffix(".wav") {
             contents[path] = try Data(contentsOf: source.root.appending(path: path))
         }
         return (key, contents)
@@ -1173,7 +1173,7 @@ extension MeetingTrimTests {
         try await store.disk.db.write { db in
             try db.execute(sql: """
                 INSERT INTO splitJournal(id,source,target,cutUS,outcome,files,state,kind)
-                VALUES (?,?,?,0,'',?,'pending-meet','split')
+                VALUES (?,?,?,0,'',?,'pending-app','split')
                 """, arguments: [pendingOp, id.uuidString, UUID().uuidString, Data("[]".utf8)])
         }
         await #expect(throws: MeetingAudioError.busy) {

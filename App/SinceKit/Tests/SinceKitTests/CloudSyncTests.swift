@@ -36,8 +36,8 @@ import SinceCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         let suite = "cloud-sync-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -630,7 +630,7 @@ import SinceCore
         ))
         XCTAssertNil(CloudSyncConfiguration.resolve(
             infoDictionary: [CloudSyncConfiguration.containerIdentifierKey: "iCloud.com.example.since"],
-            bundleIdentifier: "io.darkdepot.meet.dev",
+            bundleIdentifier: "io.darkdepot.since.dev",
             isDebug: false,
             isUnitTesting: false
         ))
@@ -2517,7 +2517,7 @@ import SinceCore
         await serviceA.setEnabled(true)
         await serviceA.waitForIdle()
 
-        // Insert 101 newer placeholder received rows in Mac B's meet.sqlite (with empty local recordings)
+        // Insert 101 newer placeholder received rows in Mac B's since.sqlite (with empty local recordings)
         // so the oldest synced meeting sits at position 102 in `ORDER BY sortTime DESC`.
         let dummyRef = SyncAudioRef(channel: "mic", recordName: "dummy-mic", sha256: String(repeating: "f", count: 64), bytes: 10, frames: 0)
         try await macB.db.writer.write { db in
@@ -2576,8 +2576,8 @@ import SinceCore
     private func makeClockedMac(_ name: String, clock: LockedBox<Date>) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"), syncClock: { clock.value })
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"), syncClock: { clock.value })
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         let suite = "cloud-sync-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         return MacRig(dir: dir, db: db, store: store, defaults: defaults, suiteName: suite)
@@ -2885,7 +2885,7 @@ import SinceCore
 
         let maya = try macA.db.savePerson(email: "maya.sato@example.test", PersonChanges(name: "Maya")).person
 
-        // Meeting 1: synced, Maya is assigned ONLY as a voice speaker in localcalls.sqlite (no calendar event).
+        // Meeting 1: synced, Maya is assigned ONLY as a voice speaker in recordings.sqlite (no calendar event).
         let (rec1, note1) = try await recordAndProcessToneLines(
             in: macA,
             startedAt: clock.value,
@@ -2919,7 +2919,7 @@ import SinceCore
             lines: [(nil, 0, 2, "Calendar meeting audio")]
         )
 
-        // Meeting 3: pre-sync `whispr:*` recording, also mentions Maya — migrates automatically as archive
+        // Meeting 3: pre-sync `local:*` recording, also mentions Maya — migrates automatically as archive
         // and updates when Maya is renamed.
         let (rec3, note3) = try await recordAndProcessToneLines(
             in: macA,
@@ -4386,8 +4386,8 @@ import SinceCore
         try macA.db.rename(editedNoteID, to: "Edited Before Quit")
         _ = try await macA.db.setSummary(id: editedNoteID, markdown: "Summary saved before close")
 
-        // 3. Simulate a crash right after writing a speaker assignment to `localcalls.sqlite`
-        //    (before `markOwnSyncMeetingDirty` ran in `meet.sqlite`), so `stage` is still `.synced`.
+        // 3. Simulate a crash right after writing a speaker assignment to `recordings.sqlite`
+        //    (before `markOwnSyncMeetingDirty` ran in `since.sqlite`), so `stage` is still `.synced`.
         let speakerPerson = try macA.db.savePerson(
             email: "liam.launch@example.test",
             PersonChanges(name: "Liam Launch")
@@ -4437,7 +4437,7 @@ import SinceCore
         XCTAssertEqual(try macA.db.syncMeeting(unchangedNote)?.revision, 2)
         XCTAssertEqual(try macA.db.syncMeeting(unchangedNote)?.stage, .synced)
 
-        // AC5: All unsent edits (meet.sqlite edit, localcalls.sqlite edit, AND pre-upgrade edit without digest) uploaded!
+        // AC5: All unsent edits (since.sqlite edit, recordings.sqlite edit, AND pre-upgrade edit without digest) uploaded!
         XCTAssertTrue(savesOnLaunch.contains { $0.metadata.noteID == editedNoteID },
                       "Unsaved title/summary edit made before close must upload on launch")
         XCTAssertTrue(savesOnLaunch.contains { $0.metadata.noteID == speakerNoteID },

@@ -4,7 +4,7 @@ import AppKit
 @testable import SinceKit
 
 /// Document page render fixtures at 1x and 1440×900 for visual
-/// «Documents ✓» PNGs 01–09 and 12–15. Set MEET_CAPTURE_SCREENSHOTS=1; files go
+/// «Documents ✓» PNGs 01–09 and 12–15. Set SINCE_CAPTURE_SCREENSHOTS=1; files go
 /// to the temporary render directory. Menus and the icon picker are
 /// popover windows in the app, so these fixtures draw the same SwiftUI content at
 /// the trigger's measured frame. The document page keeps no «…» button.
@@ -52,7 +52,7 @@ import AppKit
             for (url, title) in [("https://linear.app/acme/project/offsite-budget", "Смета выезда"),
                                  ("https://linear.app/acme/issue/I-301", "CSV export spec"), ("https://github.com/acme/quarry", ""),
                                  ("https://figma.com/design/export-settings", "Export settings"), ("https://miro.com/app/board/export-flow", "Export flow"),
-                                 ("https://granola.ai/notes/meet", "Meet - Notes"), ("https://notion.so/offsite-plan", "План выезда команды")] {
+                                 ("https://granola.ai/notes/since", "Since - Notes"), ("https://notion.so/offsite-plan", "План выезда команды")] {
                 try await db.addLink(meeting: note.id.uuidString, url: url, title: title, timeZone: .gmt)
             }
         } else {
@@ -67,7 +67,7 @@ import AppKit
     }
 
     func testDocumentScreensAtOneXForApprovedPNGs() async throws {
-        guard ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" else {
+        guard ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" else {
             throw XCTSkip("Pixel comparison runs on host")
         }
         _ = NSApplication.shared
@@ -105,7 +105,7 @@ import AppKit
 
     /// In-text document link renders (document dark/light, Notes dark).
     func testDocumentLinkScreensAtOneXForApprovedPNGs() async throws {
-        guard ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" else {
+        guard ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" else {
             throw XCTSkip("Pixel comparison runs on host")
         }
         _ = NSApplication.shared

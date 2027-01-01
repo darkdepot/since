@@ -3,7 +3,7 @@ import SwiftUI
 import MarkdownEngine
 
 /// Uses the Links row's brand view and favicon store for the TextKit renderer.
-/// A `meet://document/<uuid>` link shows its document's icon.
+/// A `since://document/<uuid>` link shows its document's icon.
 struct DSMarkdownLinkIcons: InlineLinkIconProvider {
     var store: FaviconStore = .shared
     var documents: DocumentLinks? = nil

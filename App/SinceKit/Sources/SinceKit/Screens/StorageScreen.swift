@@ -86,7 +86,7 @@ enum StorageUsage {
     static func text(_ bytes: Int64) -> String {
         bytes == 0 ? "0 KB" : ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
     }
-    /// «~/Library/Application Support/Meet/meet.sqlite».
+    /// «~/Library/Application Support/Since/since.sqlite».
     static func displayPath(_ url: URL) -> String { (url.path as NSString).abbreviatingWithTildeInPath }
     /// Selects the file in Finder, or opens its folder while the file does not exist yet.
     @MainActor static func reveal(_ url: URL) {

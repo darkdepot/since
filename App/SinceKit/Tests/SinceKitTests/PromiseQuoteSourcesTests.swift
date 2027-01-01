@@ -83,14 +83,14 @@ import SinceCore
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: "w269-" + UUID().uuidString)
         addTeardownBlock { try? fm.removeItem(at: root) }
-        let engineDir = root.appending(path: "Whispr")
+        let engineDir = root.appending(path: "Recordings")
         let store = try await MeetingStore.open(in: EngineDirectory(root: engineDir))
         let recorder = try await store.createRecording()
         let id = recorder.id
         try await writeSyntheticAudio(to: recorder, durationUS: durationUS, in: store, id: id)
         try populateWords(words, durationUS: durationUS, voiceNames: voiceNames, in: store, meetingID: id)
 
-        let dbFile = root.appending(path: "meet.sqlite")
+        let dbFile = root.appending(path: "since.sqlite")
         let db = try AppDatabase(url: dbFile)
         try await db.beginRecording(id, for: nil, at: start)
         try await db.attachRecording(id)
@@ -422,7 +422,7 @@ import SinceCore
                                                cardID: rig.cardID, quote: secretPhrase, quoteAt: 2)).promise
 
         // Make a standalone backup BEFORE trimming (simulating a pre-migration copy that still has the quote in `promises`).
-        let preTrimBackup = rig.root.appending(path: "meet.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
+        let preTrimBackup = rig.root.appending(path: "since.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
         let copy1 = try DatabaseQueue(path: preTrimBackup.path)
         try rig.db.writer.backup(to: copy1)
         try copy1.close()
@@ -430,7 +430,7 @@ import SinceCore
         _ = try await rig.controller.editRecording(rig.recordingID, .trim(.before, at: 6_000_000), now: Self.clock)
 
         // Make a second backup WHILE cut (quote sits inside `recordingCutQuotes`).
-        let whileCutBackup = rig.root.appending(path: "meet.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
+        let whileCutBackup = rig.root.appending(path: "since.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
         let copy2 = try DatabaseQueue(path: whileCutBackup.path)
         try rig.db.writer.backup(to: copy2)
         try copy2.close()
@@ -731,7 +731,7 @@ import SinceCore
         addTeardownBlock { try? fm.removeItem(at: root) }
         try fm.createDirectory(at: root, withIntermediateDirectories: true)
 
-        let engineDir = root.appending(path: "Whispr")
+        let engineDir = root.appending(path: "Recordings")
         let store = try await MeetingStore.open(in: EngineDirectory(root: engineDir))
         let recorder = try await store.createRecording()
         let recID = recorder.id
@@ -744,7 +744,7 @@ import SinceCore
                           + phrase("repeat text", startingAtUS: 800_000, stepUS: 60_000),
                           durationUS: 1_000_000, voiceNames: [7: "Robin Dale"], in: store, meetingID: recID)
 
-        let dbFile = root.appending(path: "meet.sqlite")
+        let dbFile = root.appending(path: "since.sqlite")
         let oldPool = try DatabasePool(path: dbFile.path)
         try AppDatabase.migrator.migrate(oldPool, upTo: "v25-recording-edits")
         let noteID = RecordingNote.id(recID)
@@ -1013,7 +1013,7 @@ import SinceCore
         defer { task.cancel() }
         let p = try rig.db.createPromise(.init(title: "Soon deleted", direction: .owe, personName: "Clara Bell",
                                                cardID: rig.cardID, quote: secret, quoteAt: 2)).promise
-        let backup = rig.root.appending(path: "meet.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
+        let backup = rig.root.appending(path: "since.sqlite.before-v26-promise-quote-sources-" + UUID().uuidString)
         let copy = try DatabaseQueue(path: backup.path)
         try rig.db.writer.backup(to: copy)
         try copy.close()

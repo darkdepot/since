@@ -413,7 +413,7 @@ private func recordVoiceMeeting(
     let restoredDir = f.root.deletingLastPathComponent().appending(path: "restored-v20-\(UUID().uuidString)")
     defer { try? FileManager.default.removeItem(at: restoredDir) }
     try FileManager.default.createDirectory(at: restoredDir, withIntermediateDirectories: true)
-    try FileManager.default.copyItem(at: backupFile, to: restoredDir.appending(path: "localcalls.sqlite"))
+    try FileManager.default.copyItem(at: backupFile, to: restoredDir.appending(path: "recordings.sqlite"))
     let restoredStore = try await MeetingStore.open(in: TestCatalog.directory(at: restoredDir))
     #expect(try await restoredStore.storedVoiceFingerprints().isEmpty)
     try await restoredStore.close()
@@ -573,7 +573,7 @@ private func recordVoiceMeeting(
     try await store.finishSplit(op, appCommitted: true)
     try await queue.syncVoiceFingerprints()
     _ = try await store.forget(externalID: "aglaya")
-    // Verify BOTH localcalls.sqlite and localcalls.sqlite-wal are completely free of marker bytes while still open.
+    // Verify BOTH recordings.sqlite and recordings.sqlite-wal are completely free of marker bytes while still open.
     try verifyNoMarkerBytes(in: f.root)
     try await store.close()
 }

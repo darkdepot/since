@@ -158,7 +158,7 @@ final class NativeTextView: NSTextView {
     var isApplyingManagedFrameSize = false
     /// Set on switch/resize to force full-layout height measurement until the cascade settles.
     var pendingFullLayoutMeasure = false
-    /// Meet: the latest reading-width change; an older deferred full measure is skipped.
+    /// Since: the latest reading-width change; an older deferred full measure is skipped.
     var readingWidthMeasureGeneration = 0
     /// UTF-16 offset up to which a large document is laid out; nil when
     /// the whole document is laid out. See `NativeTextView+ProgressiveLayout.swift`.

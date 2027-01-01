@@ -164,7 +164,7 @@ extension AppModelTests {
         let first = Date(timeIntervalSince1970: 1_700_000_000)
         let preferences = MemoryFeedPreferences(first)
         preferences.lastSync = first; preferences.lastFullScan = first
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let model = AppModel(source: ImportSource([[]]), database: try AppDatabase(url: url), preferences: preferences)
         XCTAssertNil(model.lastSync)
         XCTAssertNil(preferences.lastSync); XCTAssertNil(preferences.lastFullScan)

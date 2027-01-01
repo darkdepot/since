@@ -113,6 +113,25 @@ jobs:
             --build-number "${GITHUB_RUN_NUMBER:-1}" \
             --output-dir "${RUNNER_TEMP}/since-ci-out"
 
+  no-old-names:
+    name: Check no old names
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check no old names
+        run: python3 script/check_old_names.py
+
+      - name: Verify repository scripts and checks
+        run: |
+          python3 -m unittest discover -s script -p 'test_old_names.py' -v
+          python3 -m unittest discover -s script -p 'test_fluid_audio_sources.py' -v
+          python3 -m unittest discover -s script -p 'test_release_pipeline.py' -v
+
   ci:
     name: CI
     runs-on: ubuntu-latest
@@ -123,6 +142,7 @@ jobs:
       - sincekit-n-r
       - sincekit-rest
       - build-unsigned
+      - no-old-names
     if: ${{ always() }}
     steps:
       - name: Verify all CI jobs succeeded
@@ -133,7 +153,7 @@ jobs:
           import json, os, sys
 
           needs = json.loads(os.environ["NEEDS_JSON"])
-          expected = {"since-engine", "sincekit-a-m", "sincekit-n-r", "sincekit-rest", "build-unsigned"}
+          expected = {"since-engine", "sincekit-a-m", "sincekit-n-r", "sincekit-rest", "build-unsigned", "no-old-names"}
           missing = sorted(expected - set(needs))
           failed = {
               name: info.get("result")

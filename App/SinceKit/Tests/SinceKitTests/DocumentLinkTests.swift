@@ -5,7 +5,7 @@ import ObjectiveC
 @testable import MarkdownEngine
 @testable import SinceKit
 
-/// `[Title](meet://document/<uuid>)` links in a document, Notes and
+/// `[Title](since://document/<uuid>)` links in a document, Notes and
 /// Summary draws the link chip with the document's icon and opens the document
 /// inside Since. Clicks are real mouse events on the engine NSTextView of AppView.
 @MainActor final class DocumentLinkTests: XCTestCase {
@@ -127,14 +127,14 @@ import ObjectiveC
 
     func testLinkFormatParsesOnlyAppDocumentURLs() throws {
         let id = UUID()
-        XCTAssertEqual(DocumentLinks.url(for: id).absoluteString, "meet://document/" + id.uuidString.lowercased())
+        XCTAssertEqual(DocumentLinks.url(for: id).absoluteString, "since://document/" + id.uuidString.lowercased())
         XCTAssertEqual(DocumentLinks.documentID(DocumentLinks.url(for: id)), id)
-        XCTAssertEqual(DocumentLinks.documentID(try XCTUnwrap(URL(string: "MEET://Document/" + id.uuidString))), id)
-        for bad in ["https://document/\(id)", "meet://note/\(id)", "meet://document/\(id)/x", "meet://document/nope", "meet://document"] {
+        XCTAssertEqual(DocumentLinks.documentID(try XCTUnwrap(URL(string: "SINCE://Document/" + id.uuidString))), id)
+        for bad in ["https://document/\(id)", "since://note/\(id)", "since://document/\(id)/x", "since://document/nope", "since://document"] {
             XCTAssertNil(DocumentLinks.documentID(try XCTUnwrap(URL(string: bad))), bad)
         }
         let links = DocumentLinks()
-        XCTAssertTrue(links.claims(try XCTUnwrap(URL(string: "meet://document/nope"))), "Every meet: link stays in Since")
+        XCTAssertTrue(links.claims(try XCTUnwrap(URL(string: "since://document/nope"))), "Every since: link stays in Since")
         XCTAssertFalse(links.claims(try XCTUnwrap(URL(string: "https://linear.app"))))
     }
 
@@ -190,9 +190,9 @@ import ObjectiveC
         XCTAssertTrue(opens.isEmpty, "In-app links never reach NSWorkspace")
         XCTAssertEqual(f.model.documentPage?.id, f.prep.id)
         XCTAssertEqual(f.model.documentPage?.context, f.note.id, "Prep is on the current meeting: the breadcrumb stays")
-        XCTAssertEqual(try f.db.document(f.reflection.id)?.body.contains("](meet://document/\(f.prep.id.uuidString.lowercased()))"), true,
+        XCTAssertEqual(try f.db.document(f.reflection.id)?.body.contains("](since://document/\(f.prep.id.uuidString.lowercased()))"), true,
                        "The link stays plain markdown")
-        XCTAssertTrue(source.contains("[Prep: Встреча Quarry](meet://document/"), "The editor keeps the markdown source")
+        XCTAssertTrue(source.contains("[Prep: Встреча Quarry](since://document/"), "The editor keeps the markdown source")
 
         f.model.openDocument(f.reflection.id)
         editor = try await waitForEditor(in: window, containing: "Follow-up in")

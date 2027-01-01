@@ -203,7 +203,7 @@ import SinceCore
         let restoredNames = try await controller.transcript(for: m2ID).lines.map(\.name)
         XCTAssertEqual(restoredNames, ["Аглая Переименованная", "Speaker 2", "Аглая Переименованная"])
 
-        // 4) Delete Meeting 1 so Aglaya has NO owner signatures anywhere, then delete Aglaya in Meet:
+        // 4) Delete Meeting 1 so Aglaya has NO owner signatures anywhere, then delete Aglaya in Since:
         // Meeting 2's voice name must be erased from engine, screen, search, and MCP.
         try await controller.delete(m1ID)
         try db.deletePerson(aglaya.id)

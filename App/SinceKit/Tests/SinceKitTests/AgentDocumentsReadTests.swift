@@ -16,7 +16,7 @@ import GRDB
 
     private func fixture() throws -> Fixture {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("docs-" + UUID().uuidString)
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let now = Date()
         let app = try AppDatabase(url: url)
         let recording = try XCTUnwrap(app.save(recording: PlaudRecording(id: "docs-recording", name: "Weekly sync", start: now.addingTimeInterval(-7200), duration: 60), transcript: "transcript"))

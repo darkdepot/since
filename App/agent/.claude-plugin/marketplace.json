@@ -1,0 +1,11 @@
+{
+  "name": "since-local",
+  "owner": { "name": "Since" },
+  "plugins": [
+    {
+      "name": "since",
+      "source": "./claude-plugin",
+      "description": "Read local Since meetings and transcripts."
+    }
+  ]
+}

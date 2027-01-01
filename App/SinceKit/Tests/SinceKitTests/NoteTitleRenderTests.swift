@@ -73,7 +73,7 @@ import AppKit
         XCTAssertGreaterThan(maxX, minX, "Title glyphs must actually render: \(scheme)/\(name)")
         let rect = CGRect(x: minX, y: minY, width: maxX - minX + 1, height: maxY - minY + 1)
         print("title ink 2x \(scheme)/\(name): \(rect)")
-        if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
+        if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent("note-title-baseline")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             try XCTUnwrap(bitmap.representation(using: .png, properties: [:])).write(to: root.appendingPathComponent("\(scheme)-\(name).png"))

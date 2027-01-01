@@ -51,7 +51,7 @@ private func constantFile(in dir: URL, frames: Int, sample: Float) throws -> URL
     #expect(try mac.read(70 * rate..<70 * rate + 2) == [0, 0])
 }
 
-private let echoModelRoot = ProcessInfo.processInfo.environment["WHISPR_ECHO_TEST_KIT"].map { URL(filePath: $0) }
+private let echoModelRoot = ProcessInfo.processInfo.environment["SINCE_ECHO_TEST_KIT"].map { URL(filePath: $0) }
 
 @Test(.enabled(if: echoModelRoot.map { (try? ModelKit(root: $0).echoModelDirectory()) != nil } ?? false))
 func echoCleanerRunsPinnedLocalModelOnGeneratedAudio() async throws {

@@ -5,12 +5,12 @@ import GRDB
 @testable import SinceKit
 
 /// Measurement probe for the Meetings feed on real database copies.
-/// Runs only with MEET_FEED_PERF_DBS=/path/a.sqlite,/path/b.sqlite; each file is
+/// Runs only with SINCE_FEED_PERF_DBS=/path/a.sqlite,/path/b.sqlite; each file is
 /// copied first, so the given databases are never opened for writing.
 @MainActor final class FeedPerformanceProbeTests: XCTestCase {
     func testProbeFeedOnDatabaseCopies() async throws {
-        guard let list = ProcessInfo.processInfo.environment["MEET_FEED_PERF_DBS"], !list.isEmpty else {
-            throw XCTSkip("Set MEET_FEED_PERF_DBS to database copies")
+        guard let list = ProcessInfo.processInfo.environment["SINCE_FEED_PERF_DBS"], !list.isEmpty else {
+            throw XCTSkip("Set SINCE_FEED_PERF_DBS to database copies")
         }
         for path in list.split(separator: ",").map(String.init) { try await probe(path) }
     }
@@ -129,7 +129,7 @@ import GRDB
         let peopleChange = median(7) { people.storeChanged(); host.layoutSubtreeIfNeeded() }
         line(String(format: "peopleModelChange layout median=%.2fms", peopleChange))
         // For `sample`: spin unrelated changes long enough to profile.
-        if ProcessInfo.processInfo.environment["MEET_FEED_PERF_SPIN"] != nil {
+        if ProcessInfo.processInfo.environment["SINCE_FEED_PERF_SPIN"] != nil {
             print("FEEDPROBE-SPIN pid=\(ProcessInfo.processInfo.processIdentifier)")
             let end = CFAbsoluteTimeGetCurrent() + 12
             while CFAbsoluteTimeGetCurrent() < end { step += 1; model.setProgress(ImportProgress(completed: step, total: 1_000)); host.layoutSubtreeIfNeeded() }
@@ -158,7 +158,7 @@ import GRDB
                 host.layoutSubtreeIfNeeded()
             })
         }
-        if ProcessInfo.processInfo.environment["MEET_FEED_PERF_SPIN_SCROLL"] != nil {
+        if ProcessInfo.processInfo.environment["SINCE_FEED_PERF_SPIN_SCROLL"] != nil {
             let end = CFAbsoluteTimeGetCurrent() + 12
             var position: CGFloat = 0, direction: CGFloat = 120
             while CFAbsoluteTimeGetCurrent() < end {
@@ -197,7 +197,7 @@ import GRDB
         let start = CFAbsoluteTimeGetCurrent(); body(); return (CFAbsoluteTimeGetCurrent() - start) * 1000
     }
     private func median(_ runs: Int, _ body: () -> Void) -> Double {
-        let limit = Int(ProcessInfo.processInfo.environment["MEET_FEED_PERF_RUNS"] ?? "") ?? runs
+        let limit = Int(ProcessInfo.processInfo.environment["SINCE_FEED_PERF_RUNS"] ?? "") ?? runs
         let values = (0..<min(runs, limit)).map { _ in time(body) }.sorted()
         return values[values.count / 2]
     }

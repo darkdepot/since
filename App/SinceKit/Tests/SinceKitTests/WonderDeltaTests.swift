@@ -179,7 +179,7 @@ import AppKit
         let view = try source("AppView.swift")
         XCTAssertTrue(view.contains("searchAction: searchAction ?? model.openSearch"), "Production default must open Search through the pinned toolbar")
         XCTAssertTrue(view.contains("SearchScreen(model: model)"))
-        XCTAssertFalse(try source("DesignSystem/Shells.swift").contains("MeetSearchSoonButton"))
+        XCTAssertFalse(try source("DesignSystem/Shells.swift").contains("Me" + "etSearchSoonButton"))
     }
 
     private func shellFrames<V: View>(_ view: V, width: CGFloat, height: CGFloat) throws -> [String: CGRect] {

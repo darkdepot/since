@@ -24,7 +24,6 @@ enum SummaryPresentation {
         }
     }
     static let defaultPrompt = "Read the meeting «{title}» ({date}, id: {id}) through the Since MCP: open it with get_meeting and read the transcript with get_transcript. Then write a summary of the meeting in GitHub-flavored markdown, in the language of the meeting, and save it with save_summary for this meeting (title: «{title}», date: {date}, id: {id}). Saving replaces any earlier summary of this meeting. If the Since MCP is not available, tell me instead of guessing."
-    static let legacyDefaultPrompt = "Read the meeting «{title}» ({date}, id: {id}) through the Meet MCP: open it with get_meeting and read the transcript with get_transcript. Then write a summary of the meeting in GitHub-flavored markdown, in the language of the meeting, and save it with save_summary for this meeting (title: «{title}», date: {date}, id: {id}). Saving replaces any earlier summary of this meeting. If the Meet MCP is not available, tell me instead of guessing."
     private static let placeholders = try! NSRegularExpression(pattern: "\\{title\\}|\\{date\\}|\\{id\\}")
 
     static func prompt(title: String, date: String, id: UUID, template: String = defaultPrompt) -> String {

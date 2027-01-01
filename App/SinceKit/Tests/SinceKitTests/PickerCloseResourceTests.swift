@@ -87,10 +87,10 @@ import ImageIO
 
     /// Each scenario runs in a separate process, including its own unchanged note baseline.
     func testOffscreenFullCollectionRSSAfterClose() async throws {
-        guard let mode = ProcessInfo.processInfo.environment["MEET_PICKER_CLOSE_PROBE"] else {
+        guard let mode = ProcessInfo.processInfo.environment["SINCE_PICKER_CLOSE_PROBE"] else {
             throw XCTSkip("Opt in to a fresh-process close/resource RSS probe")
         }
-        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SINCE_PICKER_ATLAS_DIRECTORY"]
             ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let note = NSHostingView(rootView: Text("Meeting notes").frame(width: 700, height: 640))
         note.frame.size = NSSize(width: 700, height: 640)

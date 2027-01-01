@@ -3,7 +3,7 @@ import Foundation
 
 /// One attempt owns the temporary audio used during processing.
 final class RecognitionWorkspace: Sendable {
-    static let prefix = "WhisprRecognition-"
+    static let prefix = "SinceRecognition-"
     let directory: URL
     private let lease: FileHandle
 

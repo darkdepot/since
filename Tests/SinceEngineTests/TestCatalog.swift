@@ -9,7 +9,7 @@ private nonisolated(unsafe) var testCatalogTemplatePath: String?
 /// Seeds a fresh test directory from one real migrated v19 catalog so parallel
 /// tests do not launch hundreds of simultaneous 19-step F_FULLFSYNC migrations
 /// on DispatchQueue.global(qos: .utility). Migration tests that pre-create an
-/// older localcalls.sqlite bypass seeding automatically.
+/// older recordings.sqlite bypass seeding automatically.
 enum TestCatalog {
     private static let lock = NSLock()
     private nonisolated(unsafe) static var cachedTemplate: URL?
@@ -42,11 +42,11 @@ enum TestCatalog {
 
     static func directory(at root: URL) throws -> EngineDirectory {
         let fm = FileManager.default
-        let db = root.appending(path: "localcalls.sqlite")
+        let db = root.appending(path: "recordings.sqlite")
         if !fm.fileExists(atPath: db.path) {
             let template = try templateRoot()
             try fm.createDirectory(at: root, withIntermediateDirectories: true)
-            try fm.copyItem(at: template.appending(path: "localcalls.sqlite"), to: db)
+            try fm.copyItem(at: template.appending(path: "recordings.sqlite"), to: db)
             let backups = root.appending(path: "Backups")
             let templateBackups = template.appending(path: "Backups")
             if !fm.fileExists(atPath: backups.path), fm.fileExists(atPath: templateBackups.path) {

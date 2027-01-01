@@ -12,7 +12,6 @@ final class ButtonAccessibilitySourceTests: XCTestCase {
         let button = try String(contentsOf: design.appendingPathComponent("Buttons.swift"))
             .components(separatedBy: "struct DSButtonStyle:")[0]
         let menu = try String(contentsOf: design.appendingPathComponent("DSMenuButton.swift"))
-            .components(separatedBy: "private struct DSMenuTriggerAnchor:")[0]
         let fixedLabel = try NSRegularExpression(pattern: #"\.accessibilityLabel\s*\(\s*""#)
         for (name, source) in [("DSButton", button), ("DSMenuButton", menu)] {
             XCTAssertEqual(fixedLabel.numberOfMatches(in: source, range: NSRange(source.startIndex..., in: source)), 0, name)

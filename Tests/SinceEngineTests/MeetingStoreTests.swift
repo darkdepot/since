@@ -16,7 +16,7 @@ private struct Fixture {
     let f = Fixture()
     defer { f.remove() }
     try FileManager.default.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let original = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+    let original = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
     try await original.write { try $0.execute(sql: "CREATE TABLE sentinel(n); INSERT INTO sentinel VALUES (46)") }
     try original.close()
     let store = try await MeetingStore.open(in: f.dir)
@@ -739,7 +739,7 @@ func diskStallUpToTenSecondsKeepsEverySample(seconds: Int, stalled: [Channel]) a
 
     let fm = FileManager.default
     try fm.createDirectory(at: recoveredFixture.root, withIntermediateDirectories: true)
-    let crashDB = try DatabaseQueue(path: recoveredFixture.root.appending(path: "localcalls.sqlite").path)
+    let crashDB = try DatabaseQueue(path: recoveredFixture.root.appending(path: "recordings.sqlite").path)
     try store.disk.db.backup(to: crashDB)
     try crashDB.close()
     try fm.copyItem(at: f.root.appending(path: "Meetings"),
@@ -863,7 +863,7 @@ func diskStallUpToTenSecondsKeepsEverySample(seconds: Int, stalled: [Channel]) a
     let id = UUID()
     let folder = f.root.appending(path: "Meetings").appending(path: id.uuidString)
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-    let old = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+    let old = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
     try await old.write { db in
         try db.execute(sql: MeetingDatabase.recordingSchema)
         try db.execute(sql: MeetingDatabase.analysisSchema)
@@ -977,7 +977,7 @@ func writerSurvivesSQLiteContention(timeout: Bool) async throws {
         if ch == .mic && point == .afterRename { sealed.signal() }
     }
     let writer = try await store.createRecording()
-    let lock = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+    let lock = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
     let (locked, acquired) = AsyncStream<Void>.makeStream()
     let unlock = DispatchSemaphore(value: 0)
     defer { unlock.signal() }
@@ -1032,7 +1032,7 @@ func writerSurvivesSQLiteContention(timeout: Bool) async throws {
     let backups = try fm.contentsOfDirectory(at: seed.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
     let v5 = try #require(backups.first { $0.lastPathComponent.hasPrefix("before-6-") })
     try fm.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let dbURL = f.root.appending(path: "localcalls.sqlite")
+    let dbURL = f.root.appending(path: "recordings.sqlite")
     try fm.copyItem(at: v5, to: dbURL)
     let id = UUID()
     let kinds: [AudioGap.Kind] = [.loss, .startEdge, .stopEdge, .macAccessDenied, .macNoData]
@@ -1167,7 +1167,7 @@ func interruptedUnreadableQuarantineRecoversNextOrphan(removed: Int) async throw
     // Open exactly the pre-Stop disk state, independently of the live process lease.
     let fm = FileManager.default
     try fm.createDirectory(at: afterCrash.root, withIntermediateDirectories: true)
-    let crashDB = try DatabaseQueue(path: afterCrash.root.appending(path: "localcalls.sqlite").path)
+    let crashDB = try DatabaseQueue(path: afterCrash.root.appending(path: "recordings.sqlite").path)
     try store.disk.db.backup(to: crashDB)
     try crashDB.close()
     // Copying a fixture with mode 000 would itself try to read the quarantined PCM.
@@ -1234,7 +1234,7 @@ func interruptedUnreadableQuarantineRecoversNextOrphan(removed: Int) async throw
 private func lockCatalog(_ fixture: Fixture) async throws -> DatabaseQueue {
     var config = Configuration()
     config.allowsUnsafeTransactions = true
-    let holder = try DatabaseQueue(path: fixture.root.appending(path: "localcalls.sqlite").path,
+    let holder = try DatabaseQueue(path: fixture.root.appending(path: "recordings.sqlite").path,
                                    configuration: config)
     try await holder.writeWithoutTransaction { try $0.execute(sql: "BEGIN IMMEDIATE") }
     return holder
@@ -1425,7 +1425,7 @@ func sourceRetirementOrdersBusyPartPublication(fileFirst: Bool, busyRetirement: 
         }
     }
     let writer = try await store.createRecording()
-    let other = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+    let other = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
     let second = [Int16](repeating: 21, count: 24_000)
     #expect(try await writer.accept(second, channel: .mic, startUS: 0) == .accepted)
     try await withTestWatchdog("sealed microphone part to reach registration") {
@@ -1536,7 +1536,7 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
         _ = try await writer.accept([11,12,13,14,15,16], channel: .remote, startUS: 0)
         #expect(try await writer.waitForCheckpoint(.remote) == 250)
         id = writer.id
-        let other = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+        let other = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
         let locked = AsyncStream<Void>.makeStream()
         let unlock = DispatchSemaphore(value: 0)
         let transaction = Task {
@@ -1675,7 +1675,7 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
     let stop = try await recorder.sourceLost(.mic, atUS: 375)
     var config = Configuration()
     config.allowsUnsafeTransactions = true
-    let holder = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path, configuration: config)
+    let holder = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path, configuration: config)
     try await holder.writeWithoutTransaction { try $0.execute(sql: "BEGIN IMMEDIATE") }
     release.signal()
     try await clock.waitForArm(.database(.mic))
@@ -1758,7 +1758,7 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
     let backups = try fm.contentsOfDirectory(at: seed.root.appending(path: "Backups"), includingPropertiesForKeys: nil)
     let v11 = try #require(backups.first { $0.lastPathComponent.hasPrefix("before-12-") })
     try fm.createDirectory(at: f.root, withIntermediateDirectories: true)
-    let path = f.root.appending(path: "localcalls.sqlite")
+    let path = f.root.appending(path: "recordings.sqlite")
     try fm.copyItem(at: v11, to: path)
     let meeting = UUID().uuidString
     let previous = try DatabaseQueue(path: path.path)
@@ -1909,7 +1909,7 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
     let f = Fixture()
     defer { f.remove() }
     let (intact, damaged) = try await interruptTwoRecordings(f)
-    let path = f.root.appending(path: "localcalls.sqlite").path
+    let path = f.root.appending(path: "recordings.sqlite").path
     do {
         let queue = try DatabaseQueue(path: path)
         try await queue.write { db in
@@ -1940,7 +1940,7 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
         let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
         id = try await store.createRecording().id
     }
-    let queue = try DatabaseQueue(path: f.root.appending(path: "localcalls.sqlite").path)
+    let queue = try DatabaseQueue(path: f.root.appending(path: "recordings.sqlite").path)
     try await queue.write { try $0.execute(sql: "DELETE FROM tracks WHERE meeting=? AND channel='remote'", arguments: [id.uuidString]) }
     try queue.close()
     await #expect(throws: MeetingAudioError.unavailable) { try await MeetingStore.open(in: f.dir) }

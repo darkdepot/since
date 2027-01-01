@@ -124,12 +124,12 @@ import Combine
         let db = try AppDatabase(url: nil)
         let first = try XCTUnwrap(db.save(recording: syntheticRecord("first-notes", "2026-11-03T08:00:00"), transcript: "first"))
         let second = try XCTUnwrap(db.save(recording: syntheticRecord("second-notes", "2026-11-03T09:00:00"), transcript: "second"))
-        let meet = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
-        meet.selectedID = first.id
-        let notes = try XCTUnwrap(meet.notesModel), editor = NSTextView()
+        let app = AppModel(source: ImportSource([[]]), database: db, preferences: MemoryFeedPreferences(Date()))
+        app.selectedID = first.id
+        let notes = try XCTUnwrap(app.notesModel), editor = NSTextView()
         try notes.mountTestEditor(editor, to: first.id)
         editor.insertText("Pending card text", replacementRange: NSRange(location: 0, length: 0))
-        meet.selectedID = second.id
+        app.selectedID = second.id
         XCTAssertEqual(try stored(db, first.id), "Pending card text")
         XCTAssertNil(notes.cardID)
     }
@@ -199,7 +199,7 @@ final class NotesDatabaseTests: XCTestCase {
             let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: folder) }
-            let path = folder.appendingPathComponent("meet.sqlite")
+            let path = folder.appendingPathComponent("since.sqlite")
             do {
                 let writer = try DatabaseQueue(path: path.path)
                 try AppDatabase.migrator.migrate(writer, upTo: version)

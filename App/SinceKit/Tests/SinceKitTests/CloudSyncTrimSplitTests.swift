@@ -29,8 +29,8 @@ import SinceCore
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
-        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "LocalCalls")))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: dir.appending(path: "Recordings")))
         return MacRig(dir: dir, db: db, store: store)
     }
 
@@ -135,7 +135,7 @@ import SinceCore
 
     private func makeController(for rig: MacRig, receivedEdits: Bool = true) async throws -> (controller: MeetingRecording, task: Task<Void, Never>) {
         let settings = RecordingSettings(
-            root: rig.dir.appending(path: "LocalCalls"),
+            root: rig.dir.appending(path: "Recordings"),
             preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
             models: SpeechModels(inspect: { [] }, prepare: { _ in })
         )
@@ -211,7 +211,7 @@ import SinceCore
         let tagBytes = withUnsafeBytes(of: &bigEndianTag) { Array($0) }
         // 12-byte ISO BMFF `free` box: [size=12 (4B), "free" (4B), payload tag (4B)].
         let freeAtom = Data([0x00, 0x00, 0x00, 0x0C, 0x66, 0x72, 0x65, 0x65] + tagBytes)
-        let dbQueue = try DatabaseQueue(path: rig.dir.appending(path: "LocalCalls/localcalls.sqlite").path)
+        let dbQueue = try DatabaseQueue(path: rig.dir.appending(path: "Recordings/recordings.sqlite").path)
         for ch in channels {
             guard let packed = try await rig.store.packedAudio(for: recordingID, channel: ch) else {
                 XCTFail("Expected packed audio for \(recordingID) \(ch.rawValue)")
@@ -1128,7 +1128,7 @@ import SinceCore
         _ = try await controllerB.editRecording(recID, .trim(.after, at: 3 * sec), editedAt: 2000, writer: "mac-b")
         let winningPkg = try await transferB.exportPackage(noteID: noteID, writer: "mac-b", revision: 2, baseRevision: 1, baseWriter: "mac-a")
 
-        // P1 #5: Crash Mac A right after Step 1 (`localcalls.sqlite` replaced) before Step 2 (`meet.sqlite`).
+        // P1 #5: Crash Mac A right after Step 1 (`recordings.sqlite` replaced) before Step 2 (`since.sqlite`).
         do {
             _ = try await transferA.importPackage(
                 winningPkg,
@@ -1148,7 +1148,7 @@ import SinceCore
         XCTAssertEqual(closedA, [recID])
         XCTAssertEqual(try macA.db.note(noteID)?.durationSeconds, 3)
 
-        // P1 #6: Simulate a crash right after `meet.sqlite` retired a split child (leaving it orphaned in `localcalls.sqlite`).
+        // P1 #6: Simulate a crash right after `since.sqlite` retired a split child (leaving it orphaned in `recordings.sqlite`).
         let secondB = try await controllerB.editRecording(recID, .split(at: 1_500_000), editedAt: 3000, writer: "mac-b")
         let secondNoteB = RecordingNote.id(secondB)
         try await macB.db.writer.write { db in

@@ -50,7 +50,7 @@ import AppKit
                     }
                     XCTAssertGreaterThan(rowInk, 100, "Missing failure row \(index), count=\(count), theme=\(scheme)")
                 }
-                if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
+                if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
                     let directory = FileManager.default.temporaryDirectory.appendingPathComponent("plaud-failure-renders")
                     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                     let data = try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))

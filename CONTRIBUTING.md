@@ -15,7 +15,7 @@ Thanks for helping improve Since.
 
 ## Build and test
 
-Debug builds produce `Since Dev.app`, which uses an isolated data directory (`~/Library/Application Support/Meet Dev/`) so local development does not touch your release library.
+Debug builds produce `Since Dev.app`, which uses an isolated data directory (`~/Library/Application Support/Since Dev/`) and shares only the Mac-wide recording lock in `~/Library/Application Support/Since Shared/recording.lock`, so local development never creates or touches `~/Library/Application Support/Since/`.
 
 From the repository root:
 

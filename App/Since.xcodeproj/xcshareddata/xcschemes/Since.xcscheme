@@ -9,7 +9,7 @@
   </BuildAction>
   <TestAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.IDEFoundation.Launcher.LLDB" shouldUseLaunchSchemeArgsEnv="NO">
     <EnvironmentVariables>
-      <EnvironmentVariable key="MEET_UNIT_TESTING" value="1" isEnabled="YES"/>
+      <EnvironmentVariable key="SINCE_UNIT_TESTING" value="1" isEnabled="YES"/>
     </EnvironmentVariables>
     <Testables>
       <TestableReference skipped="NO" parallelizable="NO">

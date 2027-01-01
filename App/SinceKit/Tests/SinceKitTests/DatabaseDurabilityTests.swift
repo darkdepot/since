@@ -6,7 +6,7 @@ final class DatabaseDurabilityTests: XCTestCase {
     func testFileWriterUsesFullDiskSyncInWALAfterOpeningAndReopening() throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-durability-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("meet.sqlite")
+        let url = directory.appendingPathComponent("since.sqlite")
 
         for opening in 0..<2 {
             let database = try AppDatabase(url: url)
@@ -41,7 +41,7 @@ final class DatabaseDurabilityTests: XCTestCase {
 
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Since-readonly-durability-" + UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("meet.sqlite")
+        let url = directory.appendingPathComponent("since.sqlite")
         let writable = try AppDatabase(url: url)
         let readOnly = try AppDatabase(readOnlyAt: url)
         try readOnly.writer.writeWithoutTransaction { db in

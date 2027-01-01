@@ -171,7 +171,7 @@ extension MeetingStore {
         }
     }
 
-    /// Returns the IDs of `cutPieces` currently retained in `localcalls.sqlite` for `meeting`.
+    /// Returns the IDs of `cutPieces` currently retained in `recordings.sqlite` for `meeting`.
     public func cutPieceIDs(for meeting: UUID) async throws -> Set<String> {
         try await Self.io {
             try disk.db.read { db in

@@ -102,7 +102,7 @@ extension AppDatabaseTests {
     func testFileDatabaseUsesWALAndPersistsRowsAcrossReopen() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         do {
             let database = try AppDatabase(url: url)
             XCTAssertTrue(database.wasCreated)
@@ -113,8 +113,8 @@ extension AppDatabaseTests {
         XCTAssertFalse(reopened.wasCreated)
         XCTAssertEqual(try reopened.notes().map(\.plaudID), ["persist"])
         XCTAssertEqual(try reopened.notes().first?.transcript, "Saved")
-        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").appendingPathComponent("meet.sqlite").path,
-                       FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet/meet.sqlite").path)
-        XCTAssertEqual(AppDatabase.defaultURL.path, FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Meet Dev/meet.sqlite").path)
+        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since").appendingPathComponent("since.sqlite").path,
+                       FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Since/since.sqlite").path)
+        XCTAssertEqual(AppDatabase.defaultURL.path, FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/Since Dev/since.sqlite").path)
     }
 }

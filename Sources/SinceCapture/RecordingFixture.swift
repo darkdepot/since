@@ -17,7 +17,7 @@ package enum RecordingFixture {
               let root,
               root.resolvingSymlinksInPath().deletingLastPathComponent().standardizedFileURL.path ==
                 FileManager.default.temporaryDirectory.resolvingSymlinksInPath().standardizedFileURL.path,
-              root.lastPathComponent.hasPrefix("Whispr-Synthetic-") else { return nil }
+              root.lastPathComponent.hasPrefix("Since-Synthetic-") else { return nil }
         return Scenario(rawValue: args[1])
     }
 

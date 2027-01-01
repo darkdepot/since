@@ -4,9 +4,9 @@ import Observation
 import AppKit
 
 @MainActor public final class CalendarPreferences {
-    public static let disabledIDsKey = "meetDisabledCalendarIDs"
-    public static let lastReconcileKey = "meetLastReconcile"
-    public static let reconcileFailureKey = "meetReconcileFailure"
+    public static let disabledIDsKey = "disabledCalendarIDs"
+    public static let lastReconcileKey = "lastReconcile"
+    public static let reconcileFailureKey = "reconcileFailure"
     private let defaults: UserDefaults
     public init(defaults: UserDefaults) { self.defaults = defaults }
     public var disabledIDs: Set<String> {

@@ -1063,7 +1063,7 @@ extension AppDatabase {
         }
     }
 
-    /// Scrubs erased cut-quote texts from standalone pre-migration backup copies of `meet.sqlite`.
+    /// Scrubs erased cut-quote texts from standalone pre-migration backup copies of `since.sqlite`.
     static func cleanBackupCutQuotes(_ backup: Database, recording: String, piece: String,
                                      descendants: [String], live: Database) throws {
         guard try backup.tableExists("promises") else { return }

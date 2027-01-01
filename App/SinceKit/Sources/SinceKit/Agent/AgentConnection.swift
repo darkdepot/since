@@ -12,7 +12,7 @@ import OSLog
     @ObservationIgnored private let lease: AgentInstanceLock
     @ObservationIgnored private var server: AgentSocketServer?
     @ObservationIgnored private var responder: (@MainActor ([String: Any]) async throws -> [String: Any])?
-    private static let logger = Logger(subsystem: "MeetKit", category: "Agent")
+    private static let logger = Logger(subsystem: "SinceKit", category: "Agent")
 
     public init(lease: AgentInstanceLock) {
         self.lease = lease

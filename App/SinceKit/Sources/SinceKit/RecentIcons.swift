@@ -7,8 +7,8 @@ import Combine
     @Published private(set) var emojis: [String]
     private let defaults: UserDefaults
     private let isEmojiRenderable: (String) -> Bool
-    private static let iconsKey = "meetRecentLucideIcons"
-    private static let emojisKey = "meetRecentEmojis"
+    private static let iconsKey = "recentLucideIcons"
+    private static let emojisKey = "recentEmojis"
     init(defaults: UserDefaults = .standard, isEmojiRenderable: @escaping (String) -> Bool = EmojiGlyphs.isRenderable) {
         self.defaults = defaults
         self.isEmojiRenderable = isEmojiRenderable

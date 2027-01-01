@@ -24,7 +24,7 @@ enum DSNoteSidebarMetrics {
     /// Linear keeps the panel beside the page while the column stays at least
     /// 532 pt (content pane 1024 pt); narrower, the cards go under the content.
     static let inlineMinimumColumn: CGFloat = 532
-    static let storageKey = "meetNoteSidebarVisible"
+    static let storageKey = "noteSidebarVisible"
     /// Properties (4 rows) + gap + Participants (header + 2 people), card insets 4/6.
     static let gallerySampleHeight: CGFloat = 256
 }

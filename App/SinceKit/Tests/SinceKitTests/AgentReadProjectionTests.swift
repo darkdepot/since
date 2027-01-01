@@ -130,7 +130,7 @@ import GRDB
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appending(path: "meet.sqlite")
+        let file = dir.appending(path: "since.sqlite")
         let writerDB = try AppDatabase(url: file)
         let note = try XCTUnwrap(writerDB.save(recording: PlaudRecording(id: "snapshot-note", name: "Original Review",
                                                                          start: now.addingTimeInterval(-3600), duration: 60),
@@ -174,7 +174,7 @@ import GRDB
         let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
-        let file = dir.appending(path: "meet.sqlite")
+        let file = dir.appending(path: "since.sqlite")
         let writerDB = try AppDatabase(url: file)
         let northwind = try writerDB.createCompany(name: "Northwind", domains: ["northwind.example"])
         let southwind = try writerDB.createCompany(name: "Southwind", domains: ["southwind.example"])

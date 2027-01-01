@@ -35,13 +35,13 @@ final class SinceUITests: XCTestCase {
         continueAfterFailure = false
 
         let env = ProcessInfo.processInfo.environment
-        guard let qaRoot = env["MEET_QA_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let qaRoot = env["SINCE_QA_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !qaRoot.isEmpty, qaRoot.hasPrefix("/") else {
-            throw SetupError(message: "MEET_QA_ROOT must be set to an absolute temporary root outside ~/Library (pass TEST_RUNNER_MEET_QA_ROOT as an environment variable before xcodebuild).")
+            throw SetupError(message: "SINCE_QA_ROOT must be set to an absolute temporary root outside ~/Library (pass TEST_RUNNER_SINCE_QA_ROOT as an environment variable before xcodebuild).")
         }
-        guard let commit = env["MEET_QA_EXPECTED_COMMIT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+        guard let commit = env["SINCE_QA_EXPECTED_COMMIT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
               !commit.isEmpty else {
-            throw SetupError(message: "MEET_QA_EXPECTED_COMMIT must be set to the built commit SHA (pass TEST_RUNNER_MEET_QA_EXPECTED_COMMIT as an environment variable before xcodebuild).")
+            throw SetupError(message: "SINCE_QA_EXPECTED_COMMIT must be set to the built commit SHA (pass TEST_RUNNER_SINCE_QA_EXPECTED_COMMIT as an environment variable before xcodebuild).")
         }
         expectedCommit = commit
 
@@ -52,8 +52,8 @@ final class SinceUITests: XCTestCase {
             .appendingPathComponent("s-\(shortID)", isDirectory: true)
 
         app = XCUIApplication()
-        app.launchEnvironment["MEET_QA_MODE"] = "1"
-        app.launchEnvironment["MEET_QA_DIR"] = qaDirectory.path
+        app.launchEnvironment["SINCE_QA_MODE"] = "1"
+        app.launchEnvironment["SINCE_QA_DIR"] = qaDirectory.path
         app.launchArguments += ["-NSQuitAlwaysKeepsWindows", "NO"]
     }
 
@@ -68,7 +68,7 @@ final class SinceUITests: XCTestCase {
 
     func testFeedScenario() throws {
         let readiness = try launchAndVerifyReadiness()
-        XCTAssertEqual(readiness.bundleIdentifier, "io.darkdepot.meet.dev")
+        XCTAssertEqual(readiness.bundleIdentifier, "io.darkdepot.since.dev")
 
         let feed = app.descendants(matching: .any)["meetings-feed"].firstMatch
         XCTAssertTrue(feed.waitForExistence(timeout: 15), "Meetings feed should appear")
@@ -171,10 +171,10 @@ final class SinceUITests: XCTestCase {
         let record = try JSONDecoder().decode(ReadinessRecord.self, from: data)
         XCTAssertFalse(record.version.isEmpty, "Readiness version must not be empty")
         XCTAssertFalse(record.build.isEmpty, "Readiness build number must not be empty")
-        XCTAssertEqual(record.bundleIdentifier, "io.darkdepot.meet.dev")
+        XCTAssertEqual(record.bundleIdentifier, "io.darkdepot.since.dev")
         XCTAssertEqual(record.commit, expectedCommit, "Readiness commit must match the built commit")
 
-        XCTAssertTrue(FileManager.default.fileExists(atPath: qaDirectory.appendingPathComponent("meet.sqlite").path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: qaDirectory.appendingPathComponent("since.sqlite").path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: qaDirectory.appendingPathComponent("preferences.plist").path))
         return record
     }

@@ -47,7 +47,7 @@ extension RecordingEditTests {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? fm.removeItem(at: root) }
-        let directory = root.appending(path: "Whispr")
+        let directory = root.appending(path: "Recordings")
         let store = try await MeetingStore.open(in: EngineDirectory(root: directory))
         let recorder = try await store.createRecording()
         let id = recorder.id
@@ -70,7 +70,7 @@ extension RecordingEditTests {
             }
         }
         try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         try await db.beginRecording(id, for: nil, at: start)
         try await db.attachRecording(id)
         let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()
@@ -97,14 +97,14 @@ extension RecordingEditTests {
         @MainActor init(root: URL, id: UUID, failAt: WritePoint? = nil, probe: WriteProbe? = nil) async throws {
             self.root = root
             self.id = id
-            let file = root.appending(path: "meet.sqlite")
+            let file = root.appending(path: "since.sqlite")
             db = try AppDatabase(url: file)
             let effectiveProbe: WriteProbe = probe ?? { _, event in
                 if event == failAt { throw MeetingAudioError.unavailable }
             }
-            store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Whispr")),
+            store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Recordings")),
                                                  outputs: PlaybackOutputs(), probe: effectiveProbe)
-            let settings = RecordingSettings(root: root.appending(path: "Whispr"),
+            let settings = RecordingSettings(root: root.appending(path: "Recordings"),
                                              preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
                                              models: SpeechModels(inspect: { [] }, prepare: { _ in }))
             controller = MeetingRecording(database: db, settings: settings)
@@ -183,7 +183,7 @@ extension RecordingEditTests {
         XCTAssertTrue(detail.contains("First call") && detail.contains("Sketch") && detail.contains("Prepare a sketch"))
         let text = try f.read(2)
         XCTAssertTrue(text.contains("Blue Finch"))
-        XCTAssertFalse(text.contains(".wav") || text.contains("localcalls.sqlite"))
+        XCTAssertFalse(text.contains(".wav") || text.contains("recordings.sqlite"))
         XCTAssertEqual(try db.search("TealForest").map(\.id), [next])
         let firstRun = try await f.store.analysisRun(for: f.id)
         let secondRun = try await f.store.analysisRun(for: second)
@@ -469,7 +469,7 @@ extension RecordingEditTests {
 
 extension RecordingEditTests {
     private func backup(_ f: Fixture) throws -> URL {
-        let url = f.root.appending(path: "meet.sqlite.before-v25-recording-edits-" + UUID().uuidString)
+        let url = f.root.appending(path: "since.sqlite.before-v25-recording-edits-" + UUID().uuidString)
         let copy = try DatabaseQueue(path: url.path)
         try f.db.writer.backup(to: copy)
         try copy.close()
@@ -898,7 +898,7 @@ extension RecordingEditTests {
 extension RecordingEditTests {
     func testDeletingFirstPartCleansV24CopyAndRetainsTheSecondPart() async throws {
         let f = try await fixture()
-        let legacy = f.root.appending(path: "meet.sqlite.before-v25-recording-edits-" + UUID().uuidString)
+        let legacy = f.root.appending(path: "since.sqlite.before-v25-recording-edits-" + UUID().uuidString)
         let copy = try DatabaseQueue(path: legacy.path)
         try AppDatabase.migrator.migrate(copy, upTo: "v24-recording-continuations")
         let original = try XCTUnwrap(f.db.note(f.card))
@@ -1439,7 +1439,7 @@ extension RecordingEditTests {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appending(path: UUID().uuidString)
         addTeardownBlock { try? fm.removeItem(at: root) }
-        let store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Whispr")))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "Recordings")))
         let recorder = try await store.createRecording()
         let id = recorder.id
         for ch in [Channel.mic, .remote] {
@@ -1475,7 +1475,7 @@ extension RecordingEditTests {
             try db.execute(sql: "INSERT INTO turns VALUES (?,'remote-5','remote',2600000,2680000,7,'IvoryPeak',0,1)", arguments: [run])
         }
         try await store.assign(.new("Blue Finch"), to: .group(7), in: key)
-        let db = try AppDatabase(url: root.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: root.appending(path: "since.sqlite"))
         try await db.beginRecording(id, for: nil, at: Self.start)
         try await db.attachRecording(id)
         let text = try await RecordingTranscript(review: store.review(key), names: [:]).text()

@@ -145,7 +145,7 @@ import MarkdownEngine
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let model = try retainedModel(database: AppDatabase(url: directory.appendingPathComponent("meet.sqlite"))), id = UUID()
+        let model = try retainedModel(database: AppDatabase(url: directory.appendingPathComponent("since.sqlite"))), id = UUID()
         let text = String(repeating: "Meeting notes and decisions.\n", count: 370)
         XCTAssertGreaterThanOrEqual(text.utf8.count, 10_000)
         let (window, editor) = try await mount(model, id: id, text: text)

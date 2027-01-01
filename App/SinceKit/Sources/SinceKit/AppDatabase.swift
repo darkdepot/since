@@ -82,7 +82,7 @@ public struct DeletedPlaudID: Identifiable, Sendable, Equatable {
 /// SQLite owns serialization, atomicity and observation. No filesystem note cache.
 public final class AppDatabase: Sendable {
     public static let defaultURL = AppIdentity.dataDirectory.appendingPathComponent(AppIdentity.databaseFileName)
-    private static let logger = Logger(subsystem: "MeetKit", category: "Database")
+    private static let logger = Logger(subsystem: "SinceKit", category: "Database")
     public let wasCreated: Bool
     let writer: any DatabaseWriter
     let profileColor: @Sendable () -> NoteTileColor
@@ -576,13 +576,24 @@ public final class AppDatabase: Sendable {
         }
     }
 
-    static let noteNamespaceName = "app.meetnotes"
-    public static let plaudNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b810-9dad-11d1-80b4-00c04fd430c8")!, name: noteNamespaceName)
-    public static func noteID(for plaudID: String) -> UUID { uuidV5(namespace: plaudNamespace, name: plaudID) }
+    private static let localRecordingSeed: [UInt8] = [0x77, 0x68, 0x69, 0x73, 0x70, 0x72, 0x3a]
+    public static let plaudNamespace = UUID(uuidString: "8C9276B7-72CB-5C03-9B2C-CC88DC1762A9")!
+    public static func noteID(for plaudID: String) -> UUID {
+        if plaudID.hasPrefix(RecordingNote.prefix) {
+            return uuidV5(
+                namespace: plaudNamespace,
+                name: localRecordingSeed + Array(plaudID.dropFirst(RecordingNote.prefix.count).utf8)
+            )
+        }
+        return uuidV5(namespace: plaudNamespace, name: plaudID)
+    }
     static func uuidV5(namespace: UUID, name: String) -> UUID {
+        uuidV5(namespace: namespace, name: Array(name.utf8))
+    }
+    static func uuidV5(namespace: UUID, name: [UInt8]) -> UUID {
         var uuid = namespace.uuid
         var bytes = withUnsafeBytes(of: &uuid) { Array($0) }
-        bytes.append(contentsOf: name.utf8)
+        bytes.append(contentsOf: name)
         var hash = Array(Insecure.SHA1.hash(data: Data(bytes)).prefix(16))
         hash[6] = (hash[6] & 0x0f) | 0x50
         hash[8] = (hash[8] & 0x3f) | 0x80

@@ -556,7 +556,7 @@ public struct NativeTextViewWrapper: NSViewRepresentable {
         }
         // The embedder may narrow the reading column at runtime (a side panel
         // opening). Re-wrap at the new fixed width and re-center the column.
-        // Meet: during a window drag the embedder's width changes every frame and each
+        // Since: during a window drag the embedder's width changes every frame and each
         // change re-laid out the whole document. Hold the wrap until the drag ends
         // (ClampedScrollView applies it), and outside a drag lay out only the visible
         // part now and the full height on the next run-loop turn.

@@ -8,7 +8,7 @@ final class RecordingDatabaseTests: XCTestCase {
     func testPlaudNeverRequestsReservedIDsFromHistoryOrRemotePages() async throws {
         let db = try AppDatabase(url: nil)
         let event = meetingEvent("Synthetic", Date())
-        let own = "whispr:" + UUID().uuidString
+        let own = "local:" + UUID().uuidString
         let id = AppDatabase.noteID(for: own)
         try await db.writer.write {
             try $0.execute(sql: "INSERT INTO notes(id,plaudID,start) VALUES (?,?,?)",
@@ -34,11 +34,11 @@ extension RecordingDatabaseTests {
     func testRollbackRejectsNewSchemaAndRestoresCommittedWALWithoutChangingEngineAudio() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let store = try await MeetingStore.open(in: EngineDirectory(root: directory.appending(path: "Whispr")))
+        let store = try await MeetingStore.open(in: EngineDirectory(root: directory.appending(path: "Recordings")))
         let recorder = try await store.createRecording()
         _ = try await recorder.accept([45, 67, 89], channel: .mic, startUS: 0)
         _ = try await recorder.close(endUS: 125)
-        let url = directory.appending(path: "meet.sqlite")
+        let url = directory.appending(path: "since.sqlite")
         try Self.checkRollback(url)
         let samples = try await store.samples(recorder.id, channel: .mic, range: .init(0, 125)!)
         XCTAssertEqual(samples, [45, 67, 89])
@@ -89,7 +89,7 @@ extension RecordingDatabaseTests {
         try reopened.writer.close()
         let folder = url.deletingLastPathComponent()
         let backups = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .filter { $0.lastPathComponent.hasPrefix("meet.sqlite.before-") }
+            .filter { $0.lastPathComponent.hasPrefix("since.sqlite.before-") }
         XCTAssertEqual(backups.count, 1)
         let restored = folder.appending(path: "restored.sqlite")
         try FileManager.default.copyItem(at: XCTUnwrap(backups.first), to: restored)
@@ -131,7 +131,7 @@ extension RecordingDatabaseTests {
         XCTAssertEqual(all.notes.count, 3)
         XCTAssertEqual(all.links.filter { $0.link == .manual && $0.meetingID == event.meetingID }.count, 3)
         XCTAssertEqual(try db.openMeeting(event), RecordingNote.id(later))
-        XCTAssertEqual(try db.note(note)?.plaudID, "whispr:" + id.uuidString)
+        XCTAssertEqual(try db.note(note)?.plaudID, "local:" + id.uuidString)
         let intents = try await db.writer.read { try Int.fetchOne($0, sql: "SELECT count(*) FROM recordingIntents") }
         XCTAssertEqual(intents, 0)
         let requested = await source.transcriptIDs
@@ -183,7 +183,7 @@ extension RecordingDatabaseTests {
         XCTAssertEqual(page["text"] as? String, text)
         let details = try server.call("get_meeting", args)
         let wire = String(decoding: try JSONSerialization.data(withJSONObject: [details, page]), as: UTF8.self)
-        for value in ["whispr:", "file://", "/Meetings/", ".wav", id.uuidString] { XCTAssertFalse(wire.contains(value)) }
+        for value in ["local:", "file://", "/Meetings/", ".wav", id.uuidString] { XCTAssertFalse(wire.contains(value)) }
         let body = try XCTUnwrap(TranscriptUtterance.parse(try XCTUnwrap(page["text"] as? String))?.first?.content)
         _ = try await Task.detached {
             try server.call("save_summary", ["meeting": note.uuidString, "content": "Decision — " + body])
@@ -309,7 +309,7 @@ extension RecordingDatabaseTests {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appending(path: "meet.sqlite")
+        let file = folder.appending(path: "since.sqlite")
         let meeting = CalendarMeeting(event: meetingEvent("Harbor", calendarDate("2026-11-10T14:00:00Z")))
         let prior = UUID(), pending = UUID()
         let old = try DatabasePool(path: file.path)
@@ -326,7 +326,7 @@ extension RecordingDatabaseTests {
 
         let db = try AppDatabase(url: file)
         let backup = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestAppMigrationID)-") })
+            .first { $0.lastPathComponent.hasPrefix("since.sqlite.before-\(expectedLatestAppMigrationID)-") })
         let copy = try DatabaseQueue(path: backup.path)
         try await copy.read {
             XCTAssertEqual(try String.fetchOne($0, sql: "SELECT identifier FROM grdb_migrations ORDER BY rowid DESC LIMIT 1"), "v22-recording-intents")
@@ -350,7 +350,7 @@ extension RecordingDatabaseTests {
     @MainActor func testCallAppAndTimeSurviveFailedAttachRecoveryAndReopen() async throws {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appending(path: "meet.sqlite")
+        let file = folder.appending(path: "since.sqlite")
         let id = UUID(), note = RecordingNote.id(id)
         let start = calendarDate("2026-11-10T14:50:00Z")
         let db = try AppDatabase(url: file)
@@ -424,7 +424,7 @@ extension RecordingDatabaseTests {
         let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
-        let file = folder.appending(path: "meet.sqlite")
+        let file = folder.appending(path: "since.sqlite")
         let old = try DatabasePool(path: file.path)
         try AppDatabase.migrator.migrate(old, upTo: "v23-call-notes")
         let first = UUID()
@@ -437,7 +437,7 @@ extension RecordingDatabaseTests {
         try old.close()
         let db = try AppDatabase(url: file)
         let copy = try XCTUnwrap(FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
-            .first { $0.lastPathComponent.hasPrefix("meet.sqlite.before-\(expectedLatestAppMigrationID)-") })
+            .first { $0.lastPathComponent.hasPrefix("since.sqlite.before-\(expectedLatestAppMigrationID)-") })
         let backup = try DatabaseQueue(path: copy.path)
         try await backup.read { db in
             XCTAssertFalse(try db.tableExists("recordingContinuations"))

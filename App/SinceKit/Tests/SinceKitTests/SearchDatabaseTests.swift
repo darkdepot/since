@@ -75,7 +75,7 @@ extension SearchDatabaseTests {
     func testMigrationRebuildsExistingV1Rows() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         do {
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             let writer = try DatabaseQueue(path: url.path)

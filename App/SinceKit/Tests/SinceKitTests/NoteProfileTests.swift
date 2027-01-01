@@ -275,7 +275,7 @@ import GRDB
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("profile-migration-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let url = directory.appendingPathComponent("meet.sqlite"), noteID = UUID(), meetingID = UUID()
+        let url = directory.appendingPathComponent("since.sqlite"), noteID = UUID(), meetingID = UUID()
         do {
             let writer = try DatabaseQueue(path: url.path)
             try AppDatabase.migrator.migrate(writer, upTo: "v7-note-links")

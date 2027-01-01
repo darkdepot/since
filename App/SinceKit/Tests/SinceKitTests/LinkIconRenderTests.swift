@@ -5,7 +5,7 @@ import AppKit
 
 @MainActor final class LinkIconRenderTests: XCTestCase {
     func testAllFourteenBrandsAndPlaceholderRenderAt1xOnMainAndHoverInBothThemes() throws {
-        let output = ProcessInfo.processInfo.environment["MEET_LINK_ICON_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
+        let output = ProcessInfo.processInfo.environment["SINCE_LINK_ICON_RENDER_DIR"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.temporaryDirectory.appendingPathComponent("Since-link-icon-renders", isDirectory: true)
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
         let rowCount = BuiltInLinkIcon.all.count + 1
@@ -56,7 +56,7 @@ import AppKit
         }
     }
 
-    func testAllMonochromeBrandContrastsAgainstActualThemeSurfaceMeetThreeToOne() throws {
+    func testAllMonochromeBrandContrastsAgainstActualThemeSurfaceSatisfyThreeToOne() throws {
         func luminance(_ hex: String) -> Double {
             let color = DSColor.nsColor(hex: hex)
             let linear = [color.redComponent, color.greenComponent, color.blueComponent].map { v in

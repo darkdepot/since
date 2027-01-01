@@ -10,11 +10,11 @@ package final class RecordingActivity: Sendable {
     }
 
     package static func begin() -> RecordingActivity {
-        begin(reason: "Whispr call recording")
+        begin(reason: "Since call recording")
     }
 
     package static func beginProcessing() -> RecordingActivity {
-        begin(reason: "Whispr meeting processing")
+        begin(reason: "Since meeting processing")
     }
 
     private static func begin(reason: String) -> RecordingActivity {

@@ -215,8 +215,8 @@ import GRDB
             peopleEvent("home", now.addingTimeInterval(-86_400), calendar: "b", title: "Home sync", participants: [person("vs@trellis.example")])])
         let suite = "people-feed-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite)); defer { defaults.removePersistentDomain(forName: suite) }
-        defaults.set(["b"], forKey: "meetDisabledCalendarIDs")
-        defaults.set(now.addingTimeInterval(-5 * 86_400), forKey: "meetFirstLaunch")
+        defaults.set(["b"], forKey: "disabledCalendarIDs")
+        defaults.set(now.addingTimeInterval(-5 * 86_400), forKey: "firstLaunch")
         XCTAssertEqual(PersonFeedSettings(defaults: defaults), PersonFeedSettings(disabledIDs: ["b"], firstLaunch: now.addingTimeInterval(-5 * 86_400)))
         let server = MCPServer(database: db, now: { self.now }, timeZone: .gmt, feed: { PersonFeedSettings(defaults: defaults) })
         let listed = try await Task.detached { try server.call("list_people", [:]) }.value

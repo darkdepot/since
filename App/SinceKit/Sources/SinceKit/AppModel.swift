@@ -29,14 +29,14 @@ extension FeedPreferences {
 }
 
 @MainActor public final class DefaultsFeedPreferences: FeedPreferences {
-    public static let firstLaunchKey = "meetFirstLaunch"
-    public static let lastSyncKey = "meetLastSync"
-    public static let lastFullScanKey = "meetLastFullScan"
-    public static let automaticSyncKey = "meetAutomaticSync"
+    public static let firstLaunchKey = "firstLaunch"
+    public static let lastSyncKey = "lastSync"
+    public static let lastFullScanKey = "lastFullScan"
+    public static let automaticSyncKey = "automaticSync"
     public static let hasConnectedKey = "plaudHasConnected"
-    public static let plaudEnabledKey = "meetPlaudEnabled"
-    public static let plaudFailureKey = "meetPlaudFailure"
-    public static let plaudUnreadableKey = "meetPlaudUnreadable"
+    public static let plaudEnabledKey = "plaudEnabled"
+    public static let plaudFailureKey = "plaudFailure"
+    public static let plaudUnreadableKey = "plaudUnreadable"
     private let defaults: UserDefaults
     public let firstLaunch: Date
     public init(defaults: UserDefaults = .standard, now: Date = Date()) {
@@ -136,8 +136,8 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
 
 @MainActor @Observable public final class AppModel {
     nonisolated public static let syncInterval: TimeInterval = 15 * 60
-    private static let agentLogger = Logger(subsystem: "MeetKit", category: "Agent")
-    private static let meetingLogger = Logger(subsystem: "MeetKit", category: "Meetings")
+    private static let agentLogger = Logger(subsystem: "SinceKit", category: "Agent")
+    private static let meetingLogger = Logger(subsystem: "SinceKit", category: "Meetings")
     public private(set) var notes: [NoteRow] = [] { didSet { syncRecordingHighlight() } }
     /// Metadata, clock and settings each invalidate the cached combined projection.
     public private(set) var days: [NoteDay] = []
@@ -2144,7 +2144,7 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
         documentLoaded = currentDocument != nil
         observeOpenDocument(id)
     }
-    /// A `meet://document/<uuid>` link in a document, Notes or Summary.
+    /// A `since://document/<uuid>` link in a document, Notes or Summary.
     /// The breadcrumb stays on the current meeting when the document is on it,
     /// otherwise moves to the document's first meeting. An unknown or deleted
     /// document does nothing.

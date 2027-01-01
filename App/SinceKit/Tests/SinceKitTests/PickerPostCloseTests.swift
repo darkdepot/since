@@ -7,13 +7,13 @@ import Darwin
 
 @MainActor final class PickerPostCloseTests: XCTestCase {
     func testRealHeaderPopoverKeepsTheParentMountedAfterClose() async throws {
-        guard ProcessInfo.processInfo.environment["MEET_POSTCLOSE_HEADER"] == "1" else {
+        guard ProcessInfo.processInfo.environment["SINCE_POSTCLOSE_HEADER"] == "1" else {
             throw XCTSkip("Opt in to the actual header/popover lifecycle timeline")
         }
         _ = NSApplication.shared
         let state = HeaderTimelineState()
         let calls = PostCloseCalls()
-        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SINCE_PICKER_ATLAS_DIRECTORY"]
             ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let suite = "test-picker-header-timeline-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -48,7 +48,7 @@ import Darwin
     /// Hidden windows attach real native controls and run their scheduled work,
     /// without bringing a test window in front of the user's application.
     func testMountedPickerTimelineWithNativeControls() async throws {
-        guard let mode = ProcessInfo.processInfo.environment["MEET_POSTCLOSE_MODE"] else {
+        guard let mode = ProcessInfo.processInfo.environment["SINCE_POSTCLOSE_MODE"] else {
             throw XCTSkip("Opt in to a mounted native picker post-close timeline")
         }
         _ = NSApplication.shared
@@ -57,7 +57,7 @@ import Darwin
         let literal = mode.contains("-literal")
         let kind = mode.replacingOccurrences(of: "-ordered", with: "").replacingOccurrences(of: "-literal", with: "")
             .replacingOccurrences(of: "-onscreen", with: "").replacingOccurrences(of: "-noanimation", with: "")
-        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["MEET_PICKER_ATLAS_DIRECTORY"]
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["SINCE_PICKER_ATLAS_DIRECTORY"]
             ?? "/private/tmp/I263AtlasBuild/Built Products/Since Dev.app/Contents/Resources/EmojiAtlas")
         let noteWindow = NSWindow(contentRect: NSRect(x: -10000, y: -10000, width: 700, height: 640),
             styleMask: [.titled], backing: .buffered, defer: true)

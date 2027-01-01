@@ -40,7 +40,7 @@ final class ClampedScrollView: NSScrollView {
     /// width-dependent rendering can finish before each frame-size callback
     /// returns instead of waiting for mouse-up.
     private(set) var isLiveResizeActive = false
-    /// Meet: a reading width that arrived during live resize, applied when it ends.
+    /// Since: a reading width that arrived during live resize, applied when it ends.
     var pendingReadingWidth: CGFloat?
     private var isAwaitingPostLiveResizeWidthUpdate = false
 

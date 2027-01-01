@@ -184,7 +184,7 @@ import GRDB
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("statuses-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let raw = ["new", "todo", "in_progress", "backlog", "done", "canceled", "unknown"]
         do {
             let writer = try DatabaseQueue(path: url.path)

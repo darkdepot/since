@@ -44,7 +44,7 @@ import AppKit
                     .environment(\.colorScheme, scheme))
                 XCTAssertEqual(menu.pixelsWide, 260)
                 XCTAssertEqual(menu.pixelsHigh, 120)
-                if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
+                if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
                     let file = FileManager.default.temporaryDirectory.appending(path: "recording-menu-\(scheme).png")
                     try XCTUnwrap(menu.representation(using: .png, properties: [:])).write(to: file)
                 }

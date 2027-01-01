@@ -5,27 +5,27 @@ final class AppIdentityTests: XCTestCase {
     private let home = FileManager.default.homeDirectoryForCurrentUser
 
     func testOnlyExactProductionIdentifierSelectsProductionData() {
-        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.meet").path,
-                       home.appendingPathComponent("Library/Application Support/Meet").path)
-        for identifier: String? in ["io.darkdepot.meet.dev", "com.other.app", "io.darkdepot.meet.extra", "", nil] {
+        XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: "io.darkdepot.since").path,
+                       home.appendingPathComponent("Library/Application Support/Since").path)
+        for identifier: String? in ["io.darkdepot.since.dev", "com.other.app", "io.darkdepot.since.extra", "", nil] {
             XCTAssertEqual(AppIdentity.dataDirectory(forBundleIdentifier: identifier).path,
-                           home.appendingPathComponent("Library/Application Support/Meet Dev").path)
+                           home.appendingPathComponent("Library/Application Support/Since Dev").path)
         }
     }
 
     func testVoiceNamingIsEnabledOnlyForSinceAndSinceDev() {
-        for identifier in ["io.darkdepot.meet", "io.darkdepot.meet.dev"] {
+        for identifier in ["io.darkdepot.since", "io.darkdepot.since.dev"] {
             XCTAssertTrue(AppIdentity.voiceNamingEnabled(forBundleIdentifier: identifier))
         }
-        for identifier: String? in ["com.other.app", "io.darkdepot.meet.extra", "", nil] {
+        for identifier: String? in ["com.other.app", "io.darkdepot.since.extra", "", nil] {
             XCTAssertFalse(AppIdentity.voiceNamingEnabled(forBundleIdentifier: identifier))
         }
     }
 
     func testUnbundledDatabaseAndChannelDefaultsUseSameDevDirectory() {
-        XCTAssertNotEqual(Bundle.main.bundleIdentifier, "io.darkdepot.meet")
+        XCTAssertNotEqual(Bundle.main.bundleIdentifier, "io.darkdepot.since")
         XCTAssertEqual(AppDatabase.defaultURL.path,
-                       home.appendingPathComponent("Library/Application Support/Meet Dev/meet.sqlite").path)
+                       home.appendingPathComponent("Library/Application Support/Since Dev/since.sqlite").path)
         XCTAssertEqual(AgentChannel.directory, AppDatabase.defaultURL.deletingLastPathComponent())
     }
 
@@ -33,11 +33,11 @@ final class AppIdentityTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         for (name, identifier, expected) in [
-            ("Since.app", "io.darkdepot.meet", "Meet"),
-            ("Since Dev.app", "io.darkdepot.meet.dev", "Meet Dev"),
+            ("Since.app", "io.darkdepot.since", "Since"),
+            ("Since Dev.app", "io.darkdepot.since.dev", "Since Dev"),
             // The plist identity, not the app's filename, chooses the directory.
-            ("Renamed.app", "io.darkdepot.meet", "Meet"),
-            ("Unknown.app", "com.other.app", "Meet Dev")
+            ("Renamed.app", "io.darkdepot.since", "Since"),
+            ("Unknown.app", "com.other.app", "Since Dev")
         ] {
             let helper = try makeHelper(in: root.appendingPathComponent(name), identifier: identifier)
             let expectedDirectory = home.appendingPathComponent("Library/Application Support/" + expected, isDirectory: true)
@@ -52,10 +52,10 @@ final class AppIdentityTests: XCTestCase {
         let root = try temporaryRoot()
         defer { try? FileManager.default.removeItem(at: root) }
         let production = root.appendingPathComponent("Since.app")
-        _ = try makeHelper(in: production, identifier: "io.darkdepot.meet")
+        _ = try makeHelper(in: production, identifier: "io.darkdepot.since")
         let nested = production.appendingPathComponent("Contents/Helpers/Nested.app")
         let helper = try makeHelper(in: nested, identifier: nil)
-        let dev = home.appendingPathComponent("Library/Application Support/Meet Dev", isDirectory: true)
+        let dev = home.appendingPathComponent("Library/Application Support/Since Dev", isDirectory: true)
         XCTAssertEqual(AppIdentity.dataDirectory(forExecutable: helper), dev)
         let plist = nested.appendingPathComponent("Contents/Info.plist")
         try Data("invalid plist".utf8).write(to: plist)

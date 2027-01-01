@@ -74,7 +74,7 @@ final class RangeLimitTests: XCTestCase {
             let preferences = MemoryFeedPreferences(date)
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            let url = root.appendingPathComponent("meet.sqlite")
+            let url = root.appendingPathComponent("since.sqlite")
             let database = try AppDatabase(url: url)
             do {
                 let model = AppModel(source: MCPPlaudSource(transport: transport), database: database, preferences: preferences)

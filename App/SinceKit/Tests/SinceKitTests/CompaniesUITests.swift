@@ -361,7 +361,7 @@ import PDFKit
     private func signedInModel() async throws -> AppModel { try await UITestHelpers.signedInModel() }
     private func capture<V: View>(_ view: V, name: String, width: CGFloat = 1440, height: CGFloat, checkContent: Bool = true) throws {
         try UITestHelpers.capture(view, name: name, width: width, height: height, checkContent: checkContent,
-                                      renderDirEnv: "MEET_COMPANIES_RENDER_DIR", defaultDirName: "companies-renders")
+                                      renderDirEnv: "SINCE_COMPANIES_RENDER_DIR", defaultDirName: "companies-renders")
     }
     private func renderedText<V: View>(_ view: V) throws -> String { try UITestHelpers.renderedText(view) }
     private func offlineFaviconStore(caching hosts: [String]) async throws -> FaviconStore {

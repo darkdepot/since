@@ -43,9 +43,9 @@ import SinceCore
 
     private func makeMac(_ name: String) async throws -> MacRig {
         let dir = root.appending(path: name)
-        let engineRoot = dir.appending(path: "LocalCalls")
+        let engineRoot = dir.appending(path: "Recordings")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let db = try AppDatabase(url: dir.appending(path: "meet.sqlite"))
+        let db = try AppDatabase(url: dir.appending(path: "since.sqlite"))
         let store = try await MeetingStore.open(in: EngineDirectory(root: engineRoot))
         let suite = "cloud-sync-u14-\(name)-\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
@@ -57,7 +57,7 @@ import SinceCore
             let ids = try String.fetchAll(db, sql: "SELECT id FROM notes")
             return (ids.count, Set(ids))
         }
-        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "localcalls.sqlite").path)
+        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "recordings.sqlite").path)
         let wordCount = try await callsDB.read { db in
             try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM words") ?? 0
         }
@@ -75,7 +75,7 @@ import SinceCore
     }
 
     private func setVerifiedAt(_ timestamp: TimeInterval, for recordingID: UUID, in rig: MacRig) throws {
-        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "localcalls.sqlite").path)
+        let callsDB = try DatabaseQueue(path: rig.engineRoot.appending(path: "recordings.sqlite").path)
         try callsDB.write { db in
             try db.execute(
                 sql: "UPDATE packedAudio SET verifiedAt = ? WHERE meeting = ?",
@@ -1880,7 +1880,7 @@ import SinceCore
         await service1.waitForIdle()
 
         // Session 2: App restarts (fresh database handle & service) after network returns -> claims and uploads once!
-        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "meet.sqlite"))
+        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "since.sqlite"))
         XCTAssertEqual(try reopenedDB.syncMeeting(noteID)?.accountHash, AppDatabase.pendingSyncAccountHash)
 
         let transport2 = FakeCloudTransport(server: serverA, clientID: "mac-s2", accountState: .available(accountHash: hashA))
@@ -1949,7 +1949,7 @@ import SinceCore
         // 2. While closed, user signs into Account B. App relaunches with toggle ON,
         //    but initial account check fails with a transient error.
         let clock = U14Box<Date>(Date(timeIntervalSince1970: 1_798_625_000))
-        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "meet.sqlite"))
+        let reopenedDB = try AppDatabase(url: mac.dir.appending(path: "since.sqlite"))
         let transportB = FakeCloudTransport(server: serverB, clientID: "mac-b", accountState: .available(accountHash: hashB))
         await transportB.queueAccountErrors([
             CloudSyncTransportError(domain: "ck", code: CKError.networkUnavailable.rawValue, category: .networkTransient)

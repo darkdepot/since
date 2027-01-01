@@ -160,7 +160,7 @@ import SwiftUI
             // avatar/self: dark circle with a light initial in light, inverted in dark.
             let centre = try XCTUnwrap(bitmap.colorAt(x: Int(avatar.minX + 6), y: Int(avatar.midY))?.usingColorSpace(.sRGB))
             XCTAssertEqual(centre.brightnessComponent, scheme == .dark ? 1 : 0.1, accuracy: 0.12, "\(scheme)")
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1", let directory = ProcessInfo.processInfo.environment["MEET_PROFILE_RENDER_DIR"] {
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1", let directory = ProcessInfo.processInfo.environment["SINCE_PROFILE_RENDER_DIR"] {
                 try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
                 try XCTUnwrap(bitmap.representation(using: .png, properties: [:]))
                     .write(to: URL(fileURLWithPath: directory).appendingPathComponent("settings-profile-\(scheme == .dark ? "dark" : "light").png"))

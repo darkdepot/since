@@ -6,8 +6,10 @@ enum RecordingNote {
         guard let name = app?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return "Call" }
         return name + " call"
     }
-    static let prefix = "whispr:"
+    static let prefix = "local:"
     static let globPattern = prefix + "*"
+    /// 1-based SQLite `substr` start index for the UUID following `prefix`.
+    static let uuidStartIndex = prefix.count + 1
     static func source(_ id: UUID) -> String { prefix + id.uuidString }
     static func id(_ recording: UUID) -> UUID { AppDatabase.noteID(for: source(recording)) }
     static func recordingID(_ source: String) -> UUID? {

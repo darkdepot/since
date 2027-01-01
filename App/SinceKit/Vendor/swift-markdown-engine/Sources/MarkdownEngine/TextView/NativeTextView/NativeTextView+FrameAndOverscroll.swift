@@ -198,7 +198,7 @@ extension NativeTextView {
         return max(ceil(rawHeight + (textContainerInset.height * 2)), minimumContentHeight)
     }
 
-    /// Meet: re-wraps at a new reading width. Only the visible part is laid out now;
+    /// Since: re-wraps at a new reading width. Only the visible part is laid out now;
     /// the full-document layout and height follow on the next run-loop turn, once per
     /// burst of width changes (a side panel or full-screen transition).
     func applyReadingWidth(_ width: CGFloat, in scrollView: NSScrollView) {

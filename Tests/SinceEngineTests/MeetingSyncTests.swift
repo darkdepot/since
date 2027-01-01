@@ -169,7 +169,7 @@ import SinceCore
     let remoteTrack = try #require(before.tracks.first { $0.channel == .remote })
     let damagedPart = try #require(remoteTrack.parts.first)
 
-    // Corrupt the part WAV on disk without touching localcalls.sqlite.
+    // Corrupt the part WAV on disk without touching recordings.sqlite.
     try Data("corrupted-audio-bytes".utf8).write(to: damagedPart.file)
 
     let unreadable = try await sourceStore.unreadableParts(for: key.meetingID)
@@ -1197,7 +1197,7 @@ import SinceCore
     }
     #expect(tableHits.isEmpty)
 
-    let dbFile = store.disk.root.appending(path: "localcalls.sqlite")
+    let dbFile = store.disk.root.appending(path: "recordings.sqlite")
     for path in [dbFile.path, dbFile.path + "-wal"] where FileManager.default.fileExists(atPath: path) {
         let data = try Data(contentsOf: URL(fileURLWithPath: path))
         for needle in secrets {

@@ -3,7 +3,7 @@
 Source: https://github.com/nodes-app/swift-markdown-engine, tag 0.15.0, revision f762ab7ec17472e6d3f3b652b97c747e507c66ec.
 The upstream import copied `Sources/MarkdownEngine` and `LICENSE` unchanged. `Package.swift` contains only the core target (no CodeBlocks, Latex, or SwiftMath).
 
-Why vendored: Meet needs public style settings for tables, document typography, inline chips, display extensions, programmatic edits, and progressive layout for large documents that 0.15.0 does not expose.
+Why vendored: Since needs public style settings for tables, document typography, inline chips, display extensions, programmatic edits, and progressive layout for large documents that 0.15.0 does not expose.
 
 ## Local changes
 

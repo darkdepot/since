@@ -67,8 +67,8 @@ import PDFKit
     }
 
     func testEmojiPickerScrollLayoutBenchmark() async throws {
-        try XCTSkipUnless(ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] == "1",
-                          "Host-only wheel-scroll layout/CPU benchmark; opt in with MEET_HOST_UI_TESTS=1")
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SINCE_HOST_UI_TESTS"] == "1",
+                          "Host-only wheel-scroll layout/CPU benchmark; opt in with SINCE_HOST_UI_TESTS=1")
         let suite = "test-picker-scroll-perf-" + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }

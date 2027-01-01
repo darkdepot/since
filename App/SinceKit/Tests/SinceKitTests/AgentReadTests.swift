@@ -6,7 +6,7 @@ final class AgentReadTests: XCTestCase {
     func testMissingDatabaseGivesActionWithoutCreatingAnything() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        XCTAssertThrowsError(try AppDatabase(readOnlyAt: root.appendingPathComponent("meet.sqlite"))) {
+        XCTAssertThrowsError(try AppDatabase(readOnlyAt: root.appendingPathComponent("since.sqlite"))) {
             XCTAssertTrue($0.localizedDescription.contains("Open Since"))
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
@@ -17,7 +17,7 @@ extension AgentReadTests {
     func testCompatibleFileIsReadOnlyAndDoesNotChangeStorage() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let id = try seedFile(url)
         let before = try storage(root)
         do {
@@ -37,7 +37,7 @@ extension AgentReadTests {
         for version in ["old", "new", "unversioned"] {
             let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: root) }
-            let url = root.appendingPathComponent("meet.sqlite")
+            let url = root.appendingPathComponent("since.sqlite")
             _ = try seedFile(url)
             do {
                 let db = try DatabaseQueue(path: url.path)
@@ -58,7 +58,7 @@ extension AgentReadTests {
     func testClosedAppWithoutSidecarsCanBeReadThenAppCanWrite() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let app = try AppDatabase(url: url)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("closed", "2026-11-03T08:00:00"), transcript: "Текст закрытого Since"))
         try app.writer.writeWithoutTransaction { try $0.checkpoint(.truncate) }
@@ -69,7 +69,7 @@ extension AgentReadTests {
             if FileManager.default.fileExists(atPath: sidecar.path) { try FileManager.default.removeItem(at: sidecar) }
         }
         let before = try storage(root)
-        XCTAssertEqual(Set(before.keys), ["meet.sqlite"])
+        XCTAssertEqual(Set(before.keys), ["since.sqlite"])
         let server = MCPServer(url: url)
         for name in ["list_meetings", "get_meeting", "get_transcript"] {
             let args: [String: Any] = name == "list_meetings" ? [:] : ["meeting": note.id.uuidString]
@@ -85,7 +85,7 @@ extension AgentReadTests {
     func testSurvivingWALWithoutSHMReadsCommittedTextWithoutChangingData() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("source/meet.sqlite")
+        let source = root.appendingPathComponent("source/since.sqlite")
         let app = try AppDatabase(url: source)
         let note = try XCTUnwrap(app.save(recording: syntheticRecord("surviving", "2026-11-03T08:00:00"), transcript: "Before WAL"))
         try app.writer.writeWithoutTransaction { try $0.checkpoint(.truncate) }
@@ -93,13 +93,13 @@ extension AgentReadTests {
         let copy = root.appendingPathComponent("copy")
         try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
         // App is idle while copying main + WAL; the copy has no live writer or SHM.
-        let url = copy.appendingPathComponent("meet.sqlite")
+        let url = copy.appendingPathComponent("since.sqlite")
         for suffix in ["", "-wal"] {
             try FileManager.default.copyItem(atPath: source.path + suffix, toPath: url.path + suffix)
         }
         let before = try storage(copy)
-        XCTAssertEqual(Set(before.keys), ["meet.sqlite", "meet.sqlite-wal"])
-        XCTAssertGreaterThan(try XCTUnwrap(before["meet.sqlite-wal"]).count, 0)
+        XCTAssertEqual(Set(before.keys), ["since.sqlite", "since.sqlite-wal"])
+        XCTAssertGreaterThan(try XCTUnwrap(before["since.sqlite-wal"]).count, 0)
         do {
             let reader = try AppDatabase(readOnlyAt: url)
             XCTAssertEqual(try reader.note(note.id)?.transcript, "Текст только в WAL")
@@ -111,7 +111,7 @@ extension AgentReadTests {
     func testTwentyFiveReadsDuringConcurrentWALWrites() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let url = root.appendingPathComponent("meet.sqlite")
+        let url = root.appendingPathComponent("since.sqlite")
         let writer = try AppDatabase(url: url)
         let note = try XCTUnwrap(writer.save(recording: syntheticRecord("wal", "2026-11-03T08:00:00"), transcript: "Встречи"))
         let reader = try AppDatabase(readOnlyAt: url)
@@ -152,12 +152,12 @@ extension AgentReadTests {
     }
     private func assertUnchangedData(_ before: [String: Data], at root: URL, file: StaticString = #filePath, line: UInt = #line) throws {
         let after = try storage(root)
-        XCTAssertEqual(after["meet.sqlite"], before["meet.sqlite"], "Main database changed", file: file, line: line)
-        if let wal = before["meet.sqlite-wal"] {
-            XCTAssertEqual(after["meet.sqlite-wal"], wal, "Existing WAL changed", file: file, line: line)
+        XCTAssertEqual(after["since.sqlite"], before["since.sqlite"], "Main database changed", file: file, line: line)
+        if let wal = before["since.sqlite-wal"] {
+            XCTAssertEqual(after["since.sqlite-wal"], wal, "Existing WAL changed", file: file, line: line)
         } else {
-            XCTAssertTrue(after["meet.sqlite-wal"]?.isEmpty ?? true, "Only an empty new WAL is allowed", file: file, line: line)
+            XCTAssertTrue(after["since.sqlite-wal"]?.isEmpty ?? true, "Only an empty new WAL is allowed", file: file, line: line)
         }
-        XCTAssertTrue(Set(after.keys).isSubset(of: ["meet.sqlite", "meet.sqlite-wal", "meet.sqlite-shm"]), file: file, line: line)
+        XCTAssertTrue(Set(after.keys).isSubset(of: ["since.sqlite", "since.sqlite-wal", "since.sqlite-shm"]), file: file, line: line)
     }
 }

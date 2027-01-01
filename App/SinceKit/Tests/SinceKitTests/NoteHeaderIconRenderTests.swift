@@ -4,7 +4,7 @@ import AppKit
 import PDFKit
 @testable import SinceKit
 
-/// Host-owned 1x fixtures. Set MEET_CAPTURE_SCREENSHOTS=1 and compare with the
+/// Host-owned 1x fixtures. Set SINCE_CAPTURE_SCREENSHOTS=1 and compare with the
 /// approved version PNGs; sandbox delivery builds these but does not judge pixels.
 @MainActor final class NoteHeaderIconRenderTests: XCTestCase {
     func testEmptyNativeHeaderFieldsLeavePlaceholderDrawingToSwiftUI() throws {
@@ -78,7 +78,7 @@ import PDFKit
         return try XCTUnwrap(PDFDocument(data: data as Data)?.string)
     }
     func testApprovedHeaderAndPickerStatesAtOneX() throws {
-        guard ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" else {
+        guard ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" else {
             throw XCTSkip("Pixel comparison runs on host")
         }
         _ = NSApplication.shared

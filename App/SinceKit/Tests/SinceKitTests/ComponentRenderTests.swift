@@ -66,7 +66,7 @@ import CoreText
     }
     func testTimecodeInterUsesEqualAdvanceForDifferentDigits() throws {
         for style in DSType.allCases {
-            let bitmap = try render(Text("Meet").dsText(style))
+            let bitmap = try render(Text("Since").dsText(style))
             XCTAssertEqual(bitmap.pixelsHigh, Int(style.lineHeight), style.rawValue)
         }
         let ones = try render(Text("11:11").dsText(.captionTabular))
@@ -266,7 +266,7 @@ import CoreText
         }
     }
 
-    func testSidebarTextContrastMeetsAAInBothThemes() throws {
+    func testSidebarTextContrastSatisfiesAAInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
                 let textPrimary = try XCTUnwrap(NSColor(DSColor.textPrimary.color).usingColorSpace(.sRGB))
@@ -280,7 +280,7 @@ import CoreText
     }
 
     // Hints, errors, links and labels on coloured buttons read at AA, measured from the roles themselves.
-    func testReadableTextRolesMeetAAOnPageCardAndMenuInBothThemes() throws {
+    func testReadableTextRolesSatisfyAAOnPageCardAndMenuInBothThemes() throws {
         for scheme in [ColorScheme.light, .dark] {
             try withAppearance(try XCTUnwrap(NSAppearance(named: scheme == .dark ? .darkAqua : .aqua))) {
                 let dark = scheme == .dark
@@ -479,7 +479,7 @@ import CoreText
         XCTAssertTrue(performed)
     }
     func testPopoverHasNoNativeChromeAndDismissesOutside() throws {
-        guard ProcessInfo.processInfo.environment["MEET_HOST_UI_TESTS"] == "1" else {
+        guard ProcessInfo.processInfo.environment["SINCE_HOST_UI_TESTS"] == "1" else {
             throw XCTSkip("needs WindowServer; run on host")
         }
         let panel = DSPopoverPanel()

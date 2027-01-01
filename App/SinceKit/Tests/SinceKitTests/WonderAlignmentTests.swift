@@ -35,11 +35,11 @@ import PDFKit
         XCTAssertTrue(view.contains("navigation.isCollapsed ? (fullScreen ? DSSpace.s200 : DSWindowChromeMetrics.collapsedToolbarLeading) : DSWindowChromeMetrics.toolbarLeading"))
         let sidebar = try XCTUnwrap(shell.components(separatedBy: "struct DSAppSidebar:").last?
             .components(separatedBy: "struct DSPage").first)
-        XCTAssertFalse(sidebar.contains("MeetSearchSoonButton"))
+        XCTAssertFalse(sidebar.contains("Me" + "etSearchSoonButton"))
         XCTAssertFalse(sidebar.contains("navSidebar"))
         XCTAssertFalse(sidebar.contains("actionSearch"))
         XCTAssertTrue(sidebar.contains("Color.clear.frame(height: DSSpace.s300).padding(.bottom, DSSpace.s200)"))
-        XCTAssertFalse(view.contains("MeetShowSidebar"))
+        XCTAssertFalse(view.contains("Me" + "etShowSidebar"))
         XCTAssertFalse(FileManager.default.fileExists(atPath: sources.appendingPathComponent("DesignSystem/PlatformActions.swift").path))
         XCTAssertTrue(view.contains("NotePageScreen(model: model, note: note).id(note.id)"))
         XCTAssertTrue(view.contains("withTransaction(Transaction(animation: nil))"))
@@ -199,12 +199,12 @@ import PDFKit
         let fixtures: [(String, AnyView, [String])] = [
             ("note", AnyView(DSNoteRow(title: "Партнёрская консультация", time: "16:29")), ["Партнёрская консультация"]),
             ("settings", AnyView(DSSettingsCard {
-                DSSettingsRow(title: "Sync new recordings automatically", detail: "New recordings from Plaud appear in Meet on their own.") {
+                DSSettingsRow(title: "Sync new recordings automatically", detail: "New recordings from Plaud appear in Since on their own.") {
                     DSToggle(label: "Sync new recordings automatically", isOn: .constant(true))
                 }
                 DSCardDivider()
                 DSSettingsRow(title: "Connected", detail: "Last synced 3h ago", status: .connected) { DSButton(title: "Sync now", variant: .secondary) {} }
-            }), ["Sync new recordings automatically", "New recordings from Plaud appear in Meet on their own.", "Connected", "Last synced 3h ago", "Sync now"])
+            }), ["Sync new recordings automatically", "New recordings from Plaud appear in Since on their own.", "Connected", "Last synced 3h ago", "Sync now"])
         ]
         for (name, fixture, labels) in fixtures {
             let document = try pdf(fixture.frame(width: width).fixedSize(horizontal: false, vertical: true)

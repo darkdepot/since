@@ -895,7 +895,7 @@ public struct MeetingStore: Sendable {
     }
 
     /// Checks whether `channel` has at least one intact readable WAV part file on disk (U5).
-    /// Read-only: never mutates `localcalls.sqlite` or quarantines damaged files.
+    /// Read-only: never mutates `recordings.sqlite` or quarantines damaged files.
     public func hasReadableAudioParts(for id: UUID, channel: Channel) async throws -> Bool {
         try await Self.io {
             let meetingDir = disk.folder(id)

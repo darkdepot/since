@@ -111,7 +111,7 @@ import GRDB
     func testClosedAppRejectsSaveWhileReadOnlyHelperReturnsNotesAndFlags() async throws {
         let dir = directory(); defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let path = dir.appendingPathComponent("meet.sqlite"), db = try AppDatabase(url: path)
+        let path = dir.appendingPathComponent("since.sqlite"), db = try AppDatabase(url: path)
         let recording = try XCTUnwrap(db.save(recording: syntheticRecord("closed-notes", "2026-11-10T08:00:00"), transcript: "Read while closed"))
         try db.notesModel.setBody("Owner notes", for: recording.id)
         let server = MCPServer(url: path, socketDirectory: dir)

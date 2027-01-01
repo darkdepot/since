@@ -13,10 +13,9 @@ import SinceMeetings
     static func root(bundleID: String?, data: URL) -> URL? {
         let root: URL
         switch (bundleID, data.lastPathComponent) {
-        case (AppIdentity.releaseBundleIdentifier, AppIdentity.releaseDataDirectoryName):
-            root = data.deletingLastPathComponent().appending(path: EngineDirectory.rootName)
-        case (AppIdentity.devBundleIdentifier, AppIdentity.devDataDirectoryName):
-            root = data.appending(path: AppIdentity.devRecordingDirectoryName)
+        case (AppIdentity.releaseBundleIdentifier, AppIdentity.releaseDataDirectoryName),
+             (AppIdentity.devBundleIdentifier, AppIdentity.devDataDirectoryName):
+            root = data.appending(path: AppIdentity.recordingsDirectoryName)
         default: return nil
         }
         for folder in [data, root] {

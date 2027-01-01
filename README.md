@@ -29,13 +29,13 @@ If you have already granted macOS Contacts access, Since may read your "Me" card
 
 ## Where data lives
 
-All data stays on your Mac. The storage directories keep the internal name `Meet` for compatibility with existing libraries:
+All data stays on your Mac:
 
-- `~/Library/Application Support/Meet/` — SQLite database (`meet.sqlite`) for notes, transcripts, documents, links, people, companies, and promises, plus the local agent socket (`agent.sock`) and instance lock (`agent.lock`).
-- `~/Library/Application Support/LocalCalls/` — audio recordings, engine database, and downloaded on-device models (`Models/`).
-- `~/Library/Caches/Meet/favicons/` — cached website favicons.
+- `~/Library/Application Support/Since/` — SQLite database (`since.sqlite`) for notes, transcripts, documents, links, people, companies, and promises, plus the local agent socket (`agent.sock`), instance lock (`agent.lock`), and the `Recordings/` folder (`recordings.sqlite`, `Meetings/`, and downloaded on-device models in `Models/`).
+- `~/Library/Application Support/Since Shared/` — shared Mac-wide recording lock (`recording.lock`) used by both `Since` and `Since Dev` so a single recording runs at a time without `Since Dev` creating or modifying `~/Library/Application Support/Since/`.
+- `~/Library/Caches/Since/favicons/` — cached website favicons.
 
-Debug builds (`Since Dev`) use separate folders (`~/Library/Application Support/Meet Dev/`, `~/Library/Application Support/Meet Dev/Whispr/`, and `~/Library/Caches/Meet Dev/favicons/`) so development never touches your release library. Preferences are stored in macOS UserDefaults.
+Debug builds (`Since Dev`) use separate folders (`~/Library/Application Support/Since Dev/`, including `Recordings/`, and `~/Library/Caches/Since Dev/favicons/`) and share only `~/Library/Application Support/Since Shared/recording.lock`, so development never creates or touches your release library. Preferences are stored in macOS UserDefaults.
 
 ## Network access
 

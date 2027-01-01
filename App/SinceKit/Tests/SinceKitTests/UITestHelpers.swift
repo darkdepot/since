@@ -77,7 +77,7 @@ import XCTest
                 }
                 XCTAssertGreaterThan(content, 200, "Blank main content: \(name) \(scheme)")
             }
-            if ProcessInfo.processInfo.environment["MEET_CAPTURE_SCREENSHOTS"] == "1" {
+            if ProcessInfo.processInfo.environment["SINCE_CAPTURE_SCREENSHOTS"] == "1" {
                 let directory = ProcessInfo.processInfo.environment[renderDirEnv].map { URL(fileURLWithPath: $0) }
                     ?? FileManager.default.temporaryDirectory.appendingPathComponent(defaultDirName)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

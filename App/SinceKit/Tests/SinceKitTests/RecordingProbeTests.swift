@@ -91,18 +91,18 @@ final class RecordingProbeTests: XCTestCase {
     func testOnlyDevCanUseAnIsolatedProbeDirectory() throws {
         let root = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appending(path: UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
-        let data = root.appending(path: "Meet Dev")
+        let data = root.appending(path: "Since Dev")
         let id = UUID()
-        for bundle: String? in [nil, "io.darkdepot.meet", "io.darkdepot.meet.dev.other"] {
+        for bundle: String? in [nil, "io.darkdepot.since", "io.darkdepot.since.dev.other"] {
             XCTAssertThrowsError(try RecordingProbe.directory(for: id, bundleID: bundle, data: data))
         }
-        let bundle = "io.darkdepot.meet.dev"
-        XCTAssertThrowsError(try RecordingProbe.directory(for: id, bundleID: bundle, data: root.appending(path: "Meet")))
+        let bundle = "io.darkdepot.since.dev"
+        XCTAssertThrowsError(try RecordingProbe.directory(for: id, bundleID: bundle, data: root.appending(path: "Since")))
         let directory = try RecordingProbe.directory(for: id, bundleID: bundle, data: data)
-        XCTAssertEqual(directory.path, data.appending(path: "Whispr/Probes/\(id)").path)
+        XCTAssertEqual(directory.path, data.appending(path: "Recordings/Probes/\(id)").path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))
         try FileManager.default.createDirectory(at: data, withIntermediateDirectories: true)
-        try FileManager.default.createSymbolicLink(at: data.appending(path: "Whispr"), withDestinationURL: root)
+        try FileManager.default.createSymbolicLink(at: data.appending(path: "Recordings"), withDestinationURL: root)
         XCTAssertThrowsError(try RecordingProbe.directory(for: id, bundleID: bundle, data: data))
     }
 
@@ -113,7 +113,7 @@ final class RecordingProbeTests: XCTestCase {
         try fm.createDirectory(at: root, withIntermediateDirectories: false)
         XCTAssertThrowsError(try RecordingProbe.checkReferenceDirectory(root))
         try Data().write(to: root.appending(path: "params.json"))
-        try Data().write(to: root.appending(path: "localcalls.sqlite"))
+        try Data().write(to: root.appending(path: EngineDirectory.databaseFileName))
         XCTAssertNoThrow(try RecordingProbe.checkReferenceDirectory(root))
         try fm.createSymbolicLink(at: root.appending(path: "Meetings"), withDestinationURL: root)
         XCTAssertThrowsError(try RecordingProbe.checkReferenceDirectory(root))

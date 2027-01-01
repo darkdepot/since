@@ -123,7 +123,7 @@ final class MicrophoneApplicationTests: XCTestCase {
     func testExcludedProcessAndOwnerEachSuppressTheCall() {
         let call = App(bundleID: "example.call", name: "Call")
         let exclusions = [
-            "io.darkdepot.meet", "io.darkdepot.meet.dev", "com.electron.wispr-flow", "com.superduper.superwhisper",
+            "io.darkdepot.since", "io.darkdepot.since.dev", "com.electron.wispr-flow", "com.superduper.superwhisper",
             "com.goodsnooze.MacWhisper", "com.prakashjoshipax.VoiceInk", "ai.plaud.desktop.plaud",
             "com.apple.accessibility.heard", "com.apple.CoreSpeech", "com.apple.assistantd",
             "com.apple.cmio.ContinuityCaptureAgent", "com.apple.replayd", "com.apple.iphonesimulator",

@@ -2,11 +2,11 @@ import SwiftUI
 import MarkdownEngine
 
 /// In-text links to meeting documents:
-/// `[Title](meet://document/<uuid>)` in a document, Notes or Summary. The
+/// `[Title](since://document/<uuid>)` in a document, Notes or Summary. The
 /// markdown stays as written; Since draws the link chip with the document's
 /// icon and opens the document itself. No system URL scheme is registered.
 @MainActor public final class DocumentLinks: InlineLinkActivationHandler {
-    nonisolated static let scheme = "meet"
+    nonisolated static let scheme = "since"
     nonisolated static let host = "document"
 
     /// What the chip needs from a stored document.
@@ -18,7 +18,7 @@ import MarkdownEngine
     nonisolated static func url(for id: UUID) -> URL {
         URL(string: "\(scheme)://\(host)/\(id.uuidString.lowercased())")!
     }
-    /// The document id of a `meet://document/<uuid>` link, case-insensitive.
+    /// The document id of a `since://document/<uuid>` link, case-insensitive.
     nonisolated static func documentID(_ url: URL) -> UUID? {
         guard url.scheme?.lowercased() == scheme, url.host?.lowercased() == host else { return nil }
         let parts = url.path.split(separator: "/", omittingEmptySubsequences: true)
@@ -55,7 +55,7 @@ import MarkdownEngine
         return stream
     }
 
-    /// Every `meet:` link stays inside Since: an unknown document does nothing
+    /// Every `since:` link stays inside Since: an unknown document does nothing
     /// rather than asking macOS for a handler.
     public func claims(_ url: URL) -> Bool { url.scheme?.lowercased() == Self.scheme }
     public func activate(_ url: URL) {

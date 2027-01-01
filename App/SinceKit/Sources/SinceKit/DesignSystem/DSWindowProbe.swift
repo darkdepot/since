@@ -2,7 +2,7 @@ import AppKit
 
 /// Temporary, opt-in observation only. It never positions buttons or requests layout.
 final class DSWindowProbe {
-    static let enabled = ProcessInfo.processInfo.environment["MEET_WINDOW_PROBE"] == "1"
+    static let enabled = ProcessInfo.processInfo.environment["SINCE_WINDOW_PROBE"] == "1"
     private static var currentRoute = "unknown"
     private static let routeNotification = Notification.Name("DSWindowProbe.route")
     private static let buttons: [(String, NSWindow.ButtonType)] = [
@@ -70,7 +70,7 @@ final class DSWindowProbe {
             return result
         }
         let record: [String: Any] = [
-            "probe": "MEET_WINDOW_PROBE", "timestamp": ISO8601DateFormatter().string(from: Date()),
+            "probe": "SINCE_WINDOW_PROBE", "timestamp": ISO8601DateFormatter().string(from: Date()),
             "uptime": ProcessInfo.processInfo.systemUptime, "event": event, "route": route,
             "window": window.windowNumber, "windowFrame": Self.rect(window.frame),
             "fullScreen": window.styleMask.contains(.fullScreen), "screen": window.screen?.localizedName ?? "none",

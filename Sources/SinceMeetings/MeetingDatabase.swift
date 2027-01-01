@@ -6,7 +6,7 @@ import SinceCore
 
 /// One recovery/writer per data root. Readers share its catalog and immutable parts.
 final class MeetingDatabase: Sendable {
-    static let pendingAppSplitState = "pending-meet"
+    static let pendingAppSplitState = "pending-app"
     let root: URL
     let db: DatabaseQueue
     struct ExpirySchedule {
@@ -193,7 +193,7 @@ final class MeetingDatabase: Sendable {
             CREATE TABLE splitJournal(
               id TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
               cutUS INTEGER NOT NULL, outcome TEXT NOT NULL, files BLOB NOT NULL, people BLOB, unreadable BLOB,
-              state TEXT NOT NULL CHECK(state IN ('prepared','pending-meet','done')));
+              state TEXT NOT NULL CHECK(state IN ('prepared','pending-app','done')));
             """, Self.cutSchema, Self.voiceMemorySchema, Self.voiceNamesSchema, Self.voiceRejectionsSchema, """
             CREATE TABLE recordingJoins_v23(
               part TEXT PRIMARY KEY NOT NULL,
@@ -469,7 +469,7 @@ final class MeetingDatabase: Sendable {
             unreadable = []
         }
         var file = packedFile(root: root, meeting: meeting, channel: channel)
-        // During pending-meet / done cleanup, a newly packed m4a lives in `stage-<op>/<ch>.m4a`
+        // During pending-app / done cleanup, a newly packed m4a lives in `stage-<op>/<ch>.m4a`
         // until `cleanSplit` atomically renames it into place.
         if try db.tableExists("splitJournal"),
            let opString = try String.fetchOne(db, sql: """

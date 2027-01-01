@@ -243,8 +243,7 @@ public struct SpaceInbox: Equatable, Sendable {
 }
 
 extension AppDatabase {
-    static let spaceNamespaceName = "app.meet.spaces"
-    static let spaceNamespace = uuidV5(namespace: UUID(uuidString: "6ba7b813-9dad-11d1-80b4-00c04fd430c8")!, name: spaceNamespaceName)
+    static let spaceNamespace = UUID(uuidString: "637499AF-FFEA-5DDC-8923-95111CB851F3")!
     /// Created by the migration; a fixed id on every Mac.
     public static let personalSpaceID = uuidV5(namespace: spaceNamespace, name: "personal")
 

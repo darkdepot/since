@@ -150,16 +150,16 @@ import SinceCore
         // 1) New user: defaults to false, immediately persisted, survives relaunch.
         do {
             let defaults = suite()
-            XCTAssertNil(defaults.object(forKey: "meetPlaudEnabled"))
+            XCTAssertNil(defaults.object(forKey: "plaudEnabled"))
             let prefs = DefaultsFeedPreferences(defaults: defaults, now: first)
             let db = try AppDatabase(url: nil)
             let model = AppModel(source: CountingPlaudSource(), database: db, preferences: prefs, timeZone: .gmt, now: { self.now })
             XCTAssertFalse(model.plaudEnabled)
-            XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, false, "Initial choice must be saved immediately")
+            XCTAssertEqual(defaults.object(forKey: "plaudEnabled") as? Bool, false, "Initial choice must be saved immediately")
 
             // User enables Plaud without connecting yet -> survives relaunch.
             model.plaudEnabled = true
-            XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, true)
+            XCTAssertEqual(defaults.object(forKey: "plaudEnabled") as? Bool, true)
             let relaunched = AppModel(source: CountingPlaudSource(), database: db,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
@@ -175,10 +175,10 @@ import SinceCore
                                   preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                   timeZone: .gmt, now: { self.now })
             XCTAssertTrue(model.plaudEnabled)
-            XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, true)
+            XCTAssertEqual(defaults.object(forKey: "plaudEnabled") as? Bool, true)
 
             model.plaudEnabled = false
-            XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, false)
+            XCTAssertEqual(defaults.object(forKey: "plaudEnabled") as? Bool, false)
             XCTAssertTrue(defaults.bool(forKey: "plaudHasConnected"), "Disabling must not clear Plaud sign-in flag")
 
             let relaunched = AppModel(source: CountingPlaudSource(), database: db,
@@ -189,26 +189,26 @@ import SinceCore
         }
 
         // 3) Previously connected via ONLY lastSync or ONLY lastFullScan, even when database.wasCreated clears both dates.
-        for key in ["meetLastSync", "meetLastFullScan"] {
+        for key in ["lastSync", "lastFullScan"] {
             let defaults = suite()
             defaults.set(first, forKey: key)
             XCTAssertFalse(defaults.bool(forKey: "plaudHasConnected"))
 
             let dir = FileManager.default.temporaryDirectory.appendingPathComponent("test-integrations-newdb-" + UUID().uuidString)
             defer { try? FileManager.default.removeItem(at: dir) }
-            let newDB = try AppDatabase(url: dir.appendingPathComponent("meet.sqlite"))
+            let newDB = try AppDatabase(url: dir.appendingPathComponent("since.sqlite"))
             XCTAssertTrue(newDB.wasCreated, "Test precondition: database must be newly created")
 
             let model = AppModel(source: CountingPlaudSource(), database: newDB,
                                   preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                   timeZone: .gmt, now: { self.now })
             XCTAssertTrue(model.plaudEnabled, "Must read prior connection from \(key) before new DB clears sync dates")
-            XCTAssertEqual(defaults.object(forKey: "meetPlaudEnabled") as? Bool, true)
-            XCTAssertNil(defaults.object(forKey: "meetLastSync"), "New DB still clears lastSync")
-            XCTAssertNil(defaults.object(forKey: "meetLastFullScan"), "New DB still clears lastFullScan")
+            XCTAssertEqual(defaults.object(forKey: "plaudEnabled") as? Bool, true)
+            XCTAssertNil(defaults.object(forKey: "lastSync"), "New DB still clears lastSync")
+            XCTAssertNil(defaults.object(forKey: "lastFullScan"), "New DB still clears lastFullScan")
 
             // Next relaunch still remembers plaudEnabled == true even with cleared dates.
-            let reopenedDB = try AppDatabase(url: dir.appendingPathComponent("meet.sqlite"))
+            let reopenedDB = try AppDatabase(url: dir.appendingPathComponent("since.sqlite"))
             let relaunched = AppModel(source: CountingPlaudSource(), database: reopenedDB,
                                        preferences: DefaultsFeedPreferences(defaults: defaults, now: first),
                                        timeZone: .gmt, now: { self.now })
@@ -728,17 +728,14 @@ import SinceCore
 
     func testLegacySettingsPlaudErrorMessagesRemainRecognizedAndNormalizeToIntegrations() throws {
         let legacySince = "Since needs the Plaud tool on this Mac. Open Settings › Plaud."
-        let legacyMeet = "Meet needs the Plaud tool on this Mac. Open Settings › Plaud."
         let expected = "Since needs the Plaud tool on this Mac. Open Settings › Integrations."
 
         XCTAssertEqual(PlaudError.toolSyncFailureMessage, expected)
-        for legacy in [legacySince, legacyMeet] {
-            XCTAssertTrue(PlaudError.isUnconnectedFailureMessage(legacy), legacy)
-            XCTAssertEqual(DSSyncSources.plaudFailureReason(legacy), expected, legacy)
-            let rendered = DSSyncSources.plaudFailureText(SyncFailure(message: legacy, date: now), now: now)
-            XCTAssertTrue(rendered.contains(expected), rendered)
-            XCTAssertFalse(rendered.contains("Settings › Plaud"), rendered)
-        }
+        XCTAssertTrue(PlaudError.isUnconnectedFailureMessage(legacySince), legacySince)
+        XCTAssertEqual(DSSyncSources.plaudFailureReason(legacySince), expected, legacySince)
+        let rendered = DSSyncSources.plaudFailureText(SyncFailure(message: legacySince, date: now), now: now)
+        XCTAssertTrue(rendered.contains(expected), rendered)
+        XCTAssertFalse(rendered.contains("Settings › Plaud"), rendered)
     }
 }
 
