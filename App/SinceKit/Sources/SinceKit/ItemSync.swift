@@ -638,7 +638,7 @@ public enum ItemSyncMerge {
     /// - K2 `.edited` stamps (Tier 1) resolve by U5: later `updatedAt`, larger `writer`, larger canonical bytes.
     /// - Pre-K2 `.preSync` stamps (Tier 0) resolve by U11: filled > owner-chosen > has `updatedAt` > later `updatedAt` > larger bytes > larger `writer`.
     /// - Any K2 edit (Tier 1) beats an untouched pre-K2 value (Tier 0).
-    private static func fieldPrecedes(_ lhs: ItemField, _ rhs: ItemField) -> Bool {
+    static func fieldPrecedes(_ lhs: ItemField, _ rhs: ItemField) -> Bool {
         switch (lhs.stamp, rhs.stamp) {
         case (.preSync, .edited):
             return true
@@ -807,7 +807,7 @@ public enum ItemSyncMerge {
 
     /// Deduplicates surviving rows that share the same non-empty secondary key (such as `urlKey`),
     /// converging deterministically to the lexicographically smallest row ID while merging fields (U5, U11).
-    private static func deduplicateBySecondaryKey(
+    static func deduplicateBySecondaryKey(
         _ rows: [String: ItemChildRow],
         field: String
     ) -> [String: ItemChildRow] {

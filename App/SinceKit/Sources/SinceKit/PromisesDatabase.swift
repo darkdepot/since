@@ -324,10 +324,11 @@ enum PromiseLimit {
 
 extension AppDatabase {
     /// Deterministic UUIDv8 derived from the immutable v34 columns of a legacy `promiseEvents` row
-    /// plus its local `id` (so identical events on the same promise stay distinct). Excludes mutable
-    /// columns (`cardID`, `quote`, `quoteAt`, `quoteSpeaker`, `url`, `note`) so two copies of one v34
-    /// database assign matching IDs to shared history even if mutable fields diverged before upgrade,
-    /// while divergent pre-migration events that reused the same local `id` receive distinct IDs.
+    /// plus its local `id` (so identical events on the same promise stay distinct and keep their
+    /// original recording order when timestamps match). Excludes mutable columns (`cardID`, `quote`,
+    /// `quoteAt`, `quoteSpeaker`, `url`, `note`) so two copies of one v34 database assign matching IDs
+    /// to shared history even if mutable fields diverged before upgrade, while divergent pre-migration
+    /// events that reused the same local `id` receive distinct IDs.
     static func legacyPromiseEventID(
         promiseID: String,
         localID: Int64,
@@ -354,13 +355,81 @@ extension AppDatabase {
         appendField(oldValue)
         appendField(newValue)
         appendField(createdAt)
-        var hash = Array(SHA256.hash(data: data).prefix(16))
-        hash[6] = (hash[6] & 0x0f) | 0x80 // RFC 9562 UUIDv8 (SHA-256 derived)
-        hash[8] = (hash[8] & 0x3f) | 0x80 // RFC 4122/9562 variant
+        let hash = Array(SHA256.hash(data: data).prefix(10))
+        let orderedID = UInt64(max(0, localID)) & 0x0000_FFFF_FFFF_FFFF
         return UUID(uuid: (
-            hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
-            hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]
+            UInt8((orderedID >> 40) & 0xFF),
+            UInt8((orderedID >> 32) & 0xFF),
+            UInt8((orderedID >> 24) & 0xFF),
+            UInt8((orderedID >> 16) & 0xFF),
+            UInt8((orderedID >> 8) & 0xFF),
+            UInt8(orderedID & 0xFF),
+            0x80 | (hash[0] & 0x0f), // RFC 9562 UUIDv8 (SHA-256 derived)
+            hash[1],
+            0x80 | (hash[2] & 0x3f), // RFC 4122/9562 variant
+            hash[3], hash[4], hash[5], hash[6], hash[7], hash[8], hash[9]
         )).uuidString
+    }
+
+    /// Generates a monotonic RFC 9562 UUIDv7 for a new `promiseEvents` row so events written with
+    /// the same `createdAt` keep their exact recording order both locally and across Macs (AC8).
+    static func nextPromiseEventID(promiseID: UUID, createdAt: String, at date: Date, in db: Database) throws -> String {
+        let baseMS = UInt64(max(0, Int64((date.timeIntervalSince1970 * 1000.0).rounded(.towardZero))))
+        let maxExisting = try String.fetchOne(
+            db.cachedStatement(sql: "SELECT max(eventID) FROM promiseEvents WHERE promiseID = ? AND createdAt = ? AND eventID <> ''"),
+            arguments: [promiseID.uuidString, createdAt]
+        )
+
+        var rng = SystemRandomNumberGenerator()
+        var tail: [UInt8] = (0..<8).map { _ in UInt8.random(in: 0...255, using: &rng) }
+        tail[0] = (tail[0] & 0x3F) | 0x80
+
+        func makeUUID(ms48: UInt64, version: UInt8, seq12: UInt16) -> String {
+            let clampedMS = ms48 & 0x0000_FFFF_FFFF_FFFF
+            let clampedSeq = seq12 & 0x0FFF
+            return UUID(uuid: (
+                UInt8((clampedMS >> 40) & 0xFF),
+                UInt8((clampedMS >> 32) & 0xFF),
+                UInt8((clampedMS >> 24) & 0xFF),
+                UInt8((clampedMS >> 16) & 0xFF),
+                UInt8((clampedMS >> 8) & 0xFF),
+                UInt8(clampedMS & 0xFF),
+                ((version & 0x0F) << 4) | UInt8((clampedSeq >> 8) & 0x0F),
+                UInt8(clampedSeq & 0xFF),
+                tail[0], tail[1], tail[2], tail[3], tail[4], tail[5], tail[6], tail[7]
+            )).uuidString
+        }
+
+        guard let maxExisting else {
+            return makeUUID(ms48: baseMS, version: 7, seq12: 0)
+        }
+        if let parsed = UUID(uuidString: maxExisting) {
+            let b = parsed.uuid
+            let existingMS: UInt64 =
+                (UInt64(b.0) << 40) | (UInt64(b.1) << 32) | (UInt64(b.2) << 24) |
+                (UInt64(b.3) << 16) | (UInt64(b.4) << 8)  | UInt64(b.5)
+            let existingVer = (b.6 >> 4) & 0x0F
+            let existingSeq: UInt16 = (UInt16(b.6 & 0x0F) << 8) | UInt16(b.7)
+
+            let candidate: String
+            if baseMS > existingMS {
+                candidate = makeUUID(ms48: baseMS, version: 7, seq12: 0)
+            } else if existingVer < 7 {
+                candidate = makeUUID(ms48: existingMS, version: 7, seq12: 0)
+            } else if existingVer == 7 && existingSeq < 0x0FFF {
+                candidate = makeUUID(ms48: existingMS, version: 7, seq12: existingSeq + 1)
+            } else if existingVer == 8 && existingSeq < 0x0FFF {
+                candidate = makeUUID(ms48: existingMS, version: 8, seq12: existingSeq + 1)
+            } else if existingMS < 0x0000_FFFF_FFFF_FFFF {
+                candidate = makeUUID(ms48: existingMS + 1, version: 7, seq12: 0)
+            } else {
+                candidate = maxExisting + "-1"
+            }
+            if candidate > maxExisting {
+                return candidate
+            }
+        }
+        return maxExisting + "-1"
     }
 
     static func registerPromiseEventIDsMigration(_ migrator: inout DatabaseMigrator) {
@@ -456,8 +525,8 @@ extension AppDatabase {
     public func createPromise(_ draft: PromiseDraft, by actor: PromiseActor = .owner, at date: Date = Date(),
                               id: UUID = UUID(), materializing live: CalendarMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
         let color = live == nil ? nil : profileColor()
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             try Self.materialize(live, as: draft.cardID, color: color, in: db)
             return try Self.createPromise(draft, by: actor, at: date, id: id, recordStamps: trackSync, in: db)
         }
@@ -467,9 +536,9 @@ extension AppDatabase {
     public func updatePromise(_ id: UUID, _ changes: PromiseChanges, by actor: PromiseActor = .owner, at date: Date = Date(),
                               materializing live: CalendarMeeting? = nil) throws -> PromiseRecord {
         let color = live == nil ? nil : profileColor()
-        let trackSync = isItemSyncTrackingEnabled
         let card: UUID? = { if case .set(let card)? = changes.meeting { return card }; return nil }()
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             try Self.materialize(live, as: card, color: color, in: db)
             return try Self.updatePromise(id, changes, by: actor, at: date, recordStamps: trackSync, in: db)
         }
@@ -489,15 +558,17 @@ extension AppDatabase {
     @discardableResult
     public func setPromiseStatus(_ id: UUID, _ status: PromiseStatus, proof: PromiseProof? = nil, reason: String = "",
                                  by actor: PromiseActor = .owner, at date: Date = Date()) throws -> PromiseRecord {
-        let trackSync = isItemSyncTrackingEnabled
-        return try writer.write { db in try Self.setPromiseStatus(id, status.id, proof: proof, reason: reason, by: actor, at: date, recordStamps: trackSync, in: db) }
+        return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            return try Self.setPromiseStatus(id, status.id, proof: proof, reason: reason, by: actor, at: date, recordStamps: trackSync, in: db)
+        }
     }
     /// The owner's «Reopen»: the status before the last closure (agent's or not),
     /// the default status when that is unknown or deleted. An open promise stays as it is.
     @discardableResult
     public func reopenPromise(_ id: UUID, at date: Date = Date()) throws -> PromiseRecord {
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let current = try Self.requirePromise(id, in: db)
             guard current.status.isClosed else { return current }
             let statuses = try Self.promiseStatuses(in: db)
@@ -523,8 +594,10 @@ extension AppDatabase {
     @discardableResult
     public func addPromiseLink(_ id: UUID, url: String, title: String = "", by actor: PromiseActor = .owner,
                                at date: Date = Date()) throws -> (link: PromiseLink, created: Bool) {
-        let trackSync = isItemSyncTrackingEnabled
-        return try writer.write { db in try Self.addPromiseLink(id, url: url, title: title, by: actor, at: date, recordStamps: trackSync, in: db) }
+        return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            return try Self.addPromiseLink(id, url: url, title: title, by: actor, at: date, recordStamps: trackSync, in: db)
+        }
     }
     public func removePromiseLink(_ linkID: UUID, by actor: PromiseActor = .owner, at date: Date = Date()) throws {
         try writer.write { db in try Self.removePromiseLink(linkID, of: nil, by: actor, at: date, in: db) }
@@ -758,6 +831,14 @@ extension AppDatabase {
         let link = promiseLink(row)
         guard promise == nil || link.promiseID == promise else { throw NoteLinkError.notFound }
         try db.execute(sql: "DELETE FROM promiseLinks WHERE id = ?", arguments: [linkID.uuidString])
+        if try hasSyncItemsTriggers(in: db) {
+            try pruneSyncItemFieldStamps(
+                kind: ItemSyncKind.promise,
+                id: link.promiseID.uuidString,
+                prefixes: [ItemSyncStore.childStampPrefix("links", rowID: linkID.uuidString)],
+                in: db
+            )
+        }
         try addEvent(link.promiseID, .link, by: actor, oldValue: link.url, note: link.title, at: date, in: db)
         try touch(link.promiseID, at: date, in: db)
     }
@@ -786,12 +867,14 @@ extension AppDatabase {
     }
     static func addEvent(_ id: UUID, _ kind: PromiseEventKind, by actor: PromiseActor, field: String = "", oldValue: String = "",
                          newValue: String = "", cardID: UUID? = nil, quote: String = "", quoteAt: Int? = nil, quoteSpeaker: String = "",
-                         url: String = "", note: String = "", at date: Date, eventID: String = UUID().uuidString, in db: Database) throws {
+                         url: String = "", note: String = "", at date: Date, eventID: String? = nil, in db: Database) throws {
+        let stamp = timestamp(date)
+        let resolvedEventID = try eventID ?? nextPromiseEventID(promiseID: id, createdAt: stamp, at: date, in: db)
         try db.execute(sql: """
             INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [id.uuidString, eventID, kind.rawValue, actor.name, field, oldValue, newValue, cardID?.uuidString, quote, quoteAt,
-                             quoteSpeaker, url, note, timestamp(date)])
+            """, arguments: [id.uuidString, resolvedEventID, kind.rawValue, actor.name, field, oldValue, newValue, cardID?.uuidString, quote, quoteAt,
+                             quoteSpeaker, url, note, stamp])
     }
     private static func touch(_ id: UUID, at date: Date, in db: Database) throws {
         try db.execute(sql: "UPDATE promises SET updatedAt = ? WHERE id = ?", arguments: [timestamp(date), id.uuidString])
@@ -906,37 +989,12 @@ extension AppDatabase {
         let events = try Row.fetchAll(db, sql: promiseEventSelect + " WHERE promiseEvents.promiseID = ? " + promiseEventOrderSQL, arguments: [id.uuidString]).compactMap(promiseEvent)
         return PromiseDetail(item: try items([record], in: db, cards: cards)[0], links: links, events: events, closure: closure(record, events))
     }
-    /// Canonical cross-Mac ordering of promise history (AC2): `created` always first, then
-    /// chronological by `createdAt`, causal kind/field order for same-timestamp batches,
-    /// shared `eventID`, and local `id`.
+    /// Canonical cross-Mac ordering of promise history (AC2, AC8): `created` always first, then
+    /// chronological by `createdAt`, then monotonic `eventID` (preserving exact recording order
+    /// for same-timestamp events both locally and across Macs), and local `id`.
     static let promiseEventOrderSQL = """
         ORDER BY CASE WHEN promiseEvents.kind = 'created' THEN 0 ELSE 1 END,
                  promiseEvents.createdAt,
-                 CASE promiseEvents.kind
-                     WHEN 'created' THEN 0
-                     WHEN 'field' THEN 1
-                     WHEN 'status' THEN 2
-                     WHEN 'proof' THEN 3
-                     WHEN 'mention' THEN 4
-                     WHEN 'link' THEN 5
-                     ELSE 6
-                 END,
-                 CASE WHEN promiseEvents.kind = 'field' THEN
-                     CASE promiseEvents.field
-                         WHEN 'title' THEN 0
-                         WHEN 'description' THEN 1
-                         WHEN 'direction' THEN 2
-                         WHEN 'person' THEN 3
-                         WHEN 'dueDate' THEN 4
-                         WHEN 'dueText' THEN 5
-                         WHEN 'meeting' THEN 6
-                         ELSE 7
-                     END
-                 WHEN promiseEvents.kind = 'status' THEN
-                     CASE WHEN promiseEvents.note = 'reopen' THEN 1 ELSE 0 END
-                 WHEN promiseEvents.kind = 'link' THEN
-                     CASE WHEN promiseEvents.oldValue = '' THEN 0 ELSE 1 END
-                 ELSE 0 END,
                  promiseEvents.eventID,
                  promiseEvents.id
         """

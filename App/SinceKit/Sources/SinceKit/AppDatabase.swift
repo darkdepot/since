@@ -87,15 +87,19 @@ public final class AppDatabase: Sendable {
     let writer: any DatabaseWriter
     let profileColor: @Sendable () -> NoteTileColor
     let syncClock: @Sendable () -> Date
+    private struct ItemSyncTrackingState: Sendable {
+        var enabled = false
+        var checkedSchemaVersion: Int64?
+    }
     private let syncDirtyNotifier = OSAllocatedUnfairLock<(@Sendable () -> Void)?>(initialState: nil)
-    private let itemSyncTrackingLock = OSAllocatedUnfairLock(initialState: false)
+    private let itemSyncTrackingLock = OSAllocatedUnfairLock(initialState: ItemSyncTrackingState())
     private let instanceLock: AgentInstanceLock?
     @MainActor public lazy var notesModel = NotesModel(database: self)
     public static var latestMigration: String { migrator.migrations.last! }
     /// The database file; nil for an in-memory database (tests, previews).
     public var fileURL: URL? { (writer as? DatabasePool).map { URL(fileURLWithPath: $0.path) } }
     /// Whether `syncItems` dirty triggers and per-field edit stamps are active on this connection.
-    public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0 } }
+    public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0.enabled } }
 
     /// nil opens an isolated in-memory database, including for app unit tests.
     public init(url: URL? = AppDatabase.defaultURL, instanceLock: AgentInstanceLock? = nil,
@@ -171,8 +175,29 @@ public final class AppDatabase: Sendable {
         guard expected.isSubset(of: applied) else { throw CardReadError.updateDatabase }
     }
 
-    func setItemSyncTrackingFlag(_ enabled: Bool) {
-        itemSyncTrackingLock.withLock { $0 = enabled }
+    func setItemSyncTrackingFlag(_ enabled: Bool, schemaVersion: Int64? = nil) {
+        itemSyncTrackingLock.withLock { state in
+            state.enabled = enabled
+            state.checkedSchemaVersion = schemaVersion
+        }
+    }
+
+    /// Resolves whether per-field item sync stamps should be recorded inside an active write
+    /// transaction. Once active, costs zero SQL queries; while inactive, detects when another
+    /// handle/process enables item sync by checking `PRAGMA schema_version` before scanning triggers.
+    func resolveItemSyncTracking(in db: Database) throws -> Bool {
+        let snapshot = itemSyncTrackingLock.withLock { $0 }
+        if snapshot.enabled { return true }
+        let currentVersion = try Int64.fetchOne(db.cachedStatement(sql: "PRAGMA schema_version"))
+        if let checked = snapshot.checkedSchemaVersion, checked == currentVersion {
+            return false
+        }
+        let active = try Self.hasSyncItemsTriggers(in: db)
+        itemSyncTrackingLock.withLock { state in
+            if active { state.enabled = true }
+            state.checkedSchemaVersion = currentVersion
+        }
+        return active
     }
 
     func setSyncDirtyNotifier(_ handler: (@Sendable () -> Void)?) {

@@ -128,20 +128,36 @@ extension AppDatabase {
     @discardableResult
     public func addPromiseComment(_ promiseID: UUID, body: String, replyTo: UUID? = nil, by actor: PromiseActor = .owner,
                                   at date: Date = Date()) throws -> PromiseComment {
-        let trackSync = isItemSyncTrackingEnabled
-        return try writer.write { db in try Self.addPromiseComment(promiseID, body: body, replyTo: replyTo, by: actor, at: date, recordStamps: trackSync, in: db) }
+        return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            return try Self.addPromiseComment(promiseID, body: body, replyTo: replyTo, by: actor, at: date, recordStamps: trackSync, in: db)
+        }
     }
     /// New text for one's own comment; the same text changes nothing.
     @discardableResult
     public func editPromiseComment(_ id: UUID, body: String, by actor: PromiseActor = .owner, at date: Date = Date()) throws -> PromiseComment {
-        let trackSync = isItemSyncTrackingEnabled
-        return try writer.write { db in try Self.editPromiseComment(id, body: body, by: actor, at: date, recordStamps: trackSync, in: db) }
+        return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            return try Self.editPromiseComment(id, body: body, by: actor, at: date, recordStamps: trackSync, in: db)
+        }
     }
     /// Owner only (agents never delete): the comment and its replies.
     public func deletePromiseComment(_ id: UUID) throws {
         try writer.write { db in
-            _ = try Self.requireComment(id, in: db)
+            let existing = try Self.requireComment(id, in: db)
+            let trackSync = try self.resolveItemSyncTracking(in: db)
+            let removedIDs = trackSync
+                ? try String.fetchAll(db, sql: "SELECT id FROM promiseComments WHERE id = ? OR parentID = ?", arguments: [id.uuidString, id.uuidString])
+                : []
             try db.execute(sql: "DELETE FROM promiseComments WHERE id = ?", arguments: [id.uuidString])
+            if trackSync && !removedIDs.isEmpty {
+                try Self.pruneSyncItemFieldStamps(
+                    kind: ItemSyncKind.promise,
+                    id: existing.promiseID.uuidString,
+                    prefixes: removedIDs.map { ItemSyncStore.childStampPrefix("comments", rowID: $0) },
+                    in: db
+                )
+            }
         }
     }
 

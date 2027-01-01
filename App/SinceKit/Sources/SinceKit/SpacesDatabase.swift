@@ -378,8 +378,8 @@ extension AppDatabase {
         let context = try Self.spaceContext(context)
         let look = try Self.spaceLook(icon: icon, color: color, current: nil)
         let resources = try Self.validatedResources(resources)
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             try Self.ensureFreeName(name, except: nil, in: db)
             let id = UUID(), stamp = Self.timestamp(date)
             let position = (try Int.fetchOne(db, sql: "SELECT max(position) FROM spaces") ?? -1) + 1
@@ -409,8 +409,8 @@ extension AppDatabase {
         let description = try changes.description.map { try Self.spaceLine($0, "description", limit: SpaceFieldLimit.description) }
         let context = try changes.context.map(Self.spaceContext)
         let resources = try Self.validatedResourceChanges(changes.resources)
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let old = try Self.space(id, in: db) else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
             // Refuse to overwrite a value someone else changed after it was read.
             if let base = changes.contextBase, let context, context != old.context,
@@ -434,9 +434,13 @@ extension AppDatabase {
                 if trackSync { stampedFields.append(contentsOf: resourceChange.stampedFields) }
             }
             if touched {
-                try db.execute(sql: "UPDATE spaces SET " + sets.map { $0 + ", " }.joined() + "updatedAt = ? WHERE id = ?",
-                               arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
+                let updateSQL = "UPDATE spaces SET " + sets.map { $0 + ", " }.joined() + "updatedAt = ? WHERE id = ?"
+                try db.cachedStatement(sql: updateSQL)
+                    .execute(arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
                 if trackSync {
+                    if !resourceChange.removedPrefixes.isEmpty {
+                        try Self.pruneSyncItemFieldStamps(kind: ItemSyncKind.space, id: id.uuidString, prefixes: resourceChange.removedPrefixes, in: db)
+                    }
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.space, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
@@ -446,8 +450,8 @@ extension AppDatabase {
     /// Deletes a space in one transaction: its cards go back to the Inbox, its context and
     /// resources go, people and calendars lose it; people and promises stay.
     public func deleteSpace(_ id: UUID) throws {
-        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard try Self.space(id, in: db) != nil else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
             let affectedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT personID FROM personSpaces WHERE spaceID = ?", arguments: [id.uuidString]) : []
             for table in ["cardSpaces", "cardSpaceProposals", "personSpaces", "calendarSpaces", "spaceResources"] {
@@ -464,8 +468,8 @@ extension AppDatabase {
     }
     /// The sidebar order; `ids` must list every space once.
     public func reorderSpaces(_ ids: [UUID]) throws {
-        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let all = try Self.allSpaces(in: db).map(\.id)
             guard Set(ids) == Set(all), ids.count == all.count else { throw SpaceError.invalid("Pass every space exactly once.") }
             let now = trackSync ? syncClock() : Date.distantPast
@@ -507,16 +511,16 @@ extension AppDatabase {
     }
     /// The person's explicit space (nil: derive again). Owner and agent alike.
     public func setPersonSpace(_ spaceID: UUID?, person personID: UUID) throws {
-        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
             guard try Self.person(personID, in: db) != nil else { throw PersonError.notFound }
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard trackSync else {
                 try Self.writePersonSpace(spaceID.map(PersonSpaceChange.id) ?? .none, person: personID, in: db)
                 return
             }
-            let before = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [personID.uuidString])
+            let before = try String.fetchOne(db.cachedStatement(sql: "SELECT spaceID FROM personSpaces WHERE personID = ?"), arguments: [personID.uuidString])
             try Self.writePersonSpace(spaceID.map(PersonSpaceChange.id) ?? .none, person: personID, in: db)
-            let after = try String.fetchOne(db, sql: "SELECT spaceID FROM personSpaces WHERE personID = ?", arguments: [personID.uuidString])
+            let after = try String.fetchOne(db.cachedStatement(sql: "SELECT spaceID FROM personSpaces WHERE personID = ?"), arguments: [personID.uuidString])
             if before != after {
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID.uuidString, fields: ["spaceID"], at: syncClock(), in: db)
             }
@@ -570,9 +574,15 @@ extension AppDatabase {
         case .id(let id): try requireSpace(id, in: db); spaceID = id
         case .named(let name): spaceID = try resolveSpace(name, in: db).id
         }
-        try db.execute(sql: "DELETE FROM personSpaces WHERE personID = ?", arguments: [person.uuidString])
         if let spaceID {
-            try db.execute(sql: "INSERT INTO personSpaces(personID, spaceID) VALUES (?, ?)", arguments: [person.uuidString, spaceID.uuidString])
+            try db.cachedStatement(sql: """
+                INSERT INTO personSpaces(personID, spaceID) VALUES (?, ?)
+                ON CONFLICT(personID) DO UPDATE SET spaceID = excluded.spaceID
+                WHERE personSpaces.spaceID <> excluded.spaceID
+                """).execute(arguments: [person.uuidString, spaceID.uuidString])
+        } else {
+            try db.cachedStatement(sql: "DELETE FROM personSpaces WHERE personID = ?")
+                .execute(arguments: [person.uuidString])
         }
     }
 
@@ -743,11 +753,13 @@ extension AppDatabase {
         return resource
     }
     /// Applies targeted edits to the stored list inside the transaction.
-    private static func applyResourceChanges(_ changes: [ValidatedResourceChange], of id: UUID, recordStamps: Bool, in db: Database) throws -> (changed: Bool, stampedFields: [String]) {
+    private static func applyResourceChanges(_ changes: [ValidatedResourceChange], of id: UUID, recordStamps: Bool, in db: Database) throws -> (changed: Bool, stampedFields: [String], removedPrefixes: [String]) {
         var changed = false
         var stampedFields: [String] = []
+        var removedPrefixes: [String] = []
+        let listStmt = try db.cachedStatement(sql: "SELECT * FROM spaceResources WHERE spaceID = ? ORDER BY position, rowid")
         func rows() throws -> [Row] {
-            try Row.fetchAll(db, sql: "SELECT * FROM spaceResources WHERE spaceID = ? ORDER BY position, rowid", arguments: [id.uuidString])
+            try Row.fetchAll(listStmt, arguments: [id.uuidString])
         }
         for change in changes {
             let current = try rows()
@@ -756,7 +768,8 @@ extension AppDatabase {
                 if let existing = current.first(where: { ($0["urlKey"] as String) == urlKey }) {
                     guard !title.isEmpty, title != existing["title"] as String else { continue }
                     let existingID: String = existing["id"]
-                    try db.execute(sql: "UPDATE spaceResources SET title = ? WHERE id = ?", arguments: [title, existingID])
+                    try db.cachedStatement(sql: "UPDATE spaceResources SET title = ? WHERE id = ?")
+                        .execute(arguments: [title, existingID])
                     if recordStamps {
                         stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: existingID, field: "title"))
                     }
@@ -766,8 +779,8 @@ extension AppDatabase {
                     }
                     let position = (current.map { $0["position"] as Int }.max() ?? -1) + 1
                     let newID = UUID().uuidString
-                    try db.execute(sql: "INSERT INTO spaceResources(id, spaceID, url, urlKey, title, position) VALUES (?, ?, ?, ?, ?, ?)",
-                                   arguments: [newID, id.uuidString, url, urlKey, title, position])
+                    try db.cachedStatement(sql: "INSERT INTO spaceResources(id, spaceID, url, urlKey, title, position) VALUES (?, ?, ?, ?, ?, ?)")
+                        .execute(arguments: [newID, id.uuidString, url, urlKey, title, position])
                     if recordStamps {
                         for field in ["url", "urlKey", "title", "position"] {
                             stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: newID, field: field))
@@ -780,9 +793,9 @@ extension AppDatabase {
                 let oldURL: String = existing["url"]
                 let oldURLKey: String = existing["urlKey"]
                 let oldTitle: String = existing["title"]
-                guard url != oldURL || title != oldTitle else { continue }
-                try db.execute(sql: "UPDATE spaceResources SET url = ?, urlKey = ?, title = ? WHERE id = ?",
-                               arguments: [url, urlKey, title, resource.uuidString])
+                guard url != oldURL || urlKey != oldURLKey || title != oldTitle else { continue }
+                try db.cachedStatement(sql: "UPDATE spaceResources SET url = ?, urlKey = ?, title = ? WHERE id = ?")
+                    .execute(arguments: [url, urlKey, title, resource.uuidString])
                 if recordStamps {
                     if url != oldURL || urlKey != oldURLKey {
                         stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resource.uuidString, field: "url"))
@@ -791,15 +804,26 @@ extension AppDatabase {
                     if title != oldTitle { stampedFields.append(ItemSyncStore.childStampKey("resources", rowID: resource.uuidString, field: "title")) }
                 }
             case .remove(let resource):
-                try db.execute(sql: "DELETE FROM spaceResources WHERE id = ? AND spaceID = ?", arguments: [resource.uuidString, id.uuidString])
+                try db.cachedStatement(sql: "DELETE FROM spaceResources WHERE id = ? AND spaceID = ?")
+                    .execute(arguments: [resource.uuidString, id.uuidString])
                 guard db.changesCount > 0 else { continue }
+                if recordStamps {
+                    removedPrefixes.append(ItemSyncStore.childStampPrefix("resources", rowID: resource.uuidString))
+                }
             case .removeKey(let urlKey):
-                try db.execute(sql: "DELETE FROM spaceResources WHERE urlKey = ? AND spaceID = ?", arguments: [urlKey, id.uuidString])
+                let matchingIDs = recordStamps
+                    ? current.filter { ($0["urlKey"] as String) == urlKey }.map { $0["id"] as String }
+                    : []
+                try db.cachedStatement(sql: "DELETE FROM spaceResources WHERE urlKey = ? AND spaceID = ?")
+                    .execute(arguments: [urlKey, id.uuidString])
                 guard db.changesCount > 0 else { continue }
+                for removedID in matchingIDs {
+                    removedPrefixes.append(ItemSyncStore.childStampPrefix("resources", rowID: removedID))
+                }
             }
             changed = true
         }
-        return (changed, stampedFields)
+        return (changed, stampedFields, removedPrefixes)
     }
     static func validatedResources(_ raw: [SpaceResourceInput]) throws -> [(url: String, urlKey: String, title: String)] {
         guard raw.count <= SpaceFieldLimit.resources else { throw SpaceError.invalid("A space has at most \(SpaceFieldLimit.resources) resources.") }

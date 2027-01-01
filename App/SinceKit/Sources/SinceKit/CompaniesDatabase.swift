@@ -359,8 +359,8 @@ extension AppDatabase {
         let description = try Self.text(description, "description", limit: CompanyFieldLimit.description)
         let domains = try Self.validatedDomains(domains)
         guard !name.isEmpty || !domains.isEmpty else { throw CompanyError.invalid("Pass name or at least one domain in domains.") }
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             if !name.isEmpty { try Self.ensureNameFree(name, for: id, in: db) }
             for domain in domains { try Self.ensureFree(domain, for: id, in: db) }
             let stamp = Self.timestamp(date)
@@ -394,8 +394,8 @@ extension AppDatabase {
         let description = try changes.description.map { try Self.text($0, "description", limit: CompanyFieldLimit.description) }
         let add = try Self.validatedDomains(changes.addDomains)
         let remove = Set(changes.removeDomains.compactMap(CompanyDomain.normalize))
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let old = try Self.company(id, in: db) else { throw CompanyError.notFound }
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
@@ -408,8 +408,12 @@ extension AppDatabase {
             guard domains.count <= CompanyFieldLimit.domains else { throw CompanyError.invalid("A company has at most \(CompanyFieldLimit.domains) domains.") }
             var touched = false
             var stampedFields: [String] = []
+            var removedStampPrefixes: [String] = []
             for domain in remove where old.domains.contains(domain) {
                 try db.execute(sql: "DELETE FROM companyDomains WHERE domain = ?", arguments: [domain]); touched = true
+                if trackSync {
+                    removedStampPrefixes.append(ItemSyncStore.childStampPrefix("domains", rowID: domain))
+                }
             }
             for domain in add where !old.domains.contains(domain) && !remove.contains(domain) {
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id.uuidString]); touched = true
@@ -430,6 +434,9 @@ extension AppDatabase {
                 try db.execute(sql: "UPDATE companies SET " + (sets.map { $0 + ", " }.joined()) + "auto = 0, updatedAt = ? WHERE id = ?",
                                arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
                 if trackSync {
+                    if !removedStampPrefixes.isEmpty {
+                        try Self.pruneSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, prefixes: removedStampPrefixes, in: db)
+                    }
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
@@ -442,8 +449,8 @@ extension AppDatabase {
     @discardableResult
     public func mergeCompanies(into: UUID, from: UUID, at date: Date = Date()) throws -> CompanyRecord {
         guard into != from else { throw CompanyError.invalid("into and from must be different companies.") }
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
             let movedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ?", arguments: [from.uuidString]) : []
             let movedDomains = trackSync ? source.domains : []
@@ -507,8 +514,8 @@ extension AppDatabase {
     public func createLabel(name: String, icon: String = "bookmark", color: String = "gray", at date: Date = Date()) throws -> LabelRecord {
         let name = try Self.labelName(name)
         let (icon, color) = try Self.labelLook(icon: icon, color: color)
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard try Self.label(named: name, in: db) == nil else { throw CompanyError.labelTaken(name) }
             let id = UUID(), stamp = Self.timestamp(date)
             let position = (try Int.fetchOne(db, sql: "SELECT max(position) FROM labels") ?? -1) + 1
@@ -524,14 +531,14 @@ extension AppDatabase {
     @discardableResult
     public func updateLabel(_ id: UUID, name: String? = nil, icon: String? = nil, color: String? = nil, at date: Date = Date()) throws -> LabelRecord {
         let name = try name.map(Self.labelName)
-        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let old = try Self.allLabels(in: db).first(where: { $0.id == id }) else { throw CompanyError.labelNotFound(try Self.allLabels(in: db).map(\.name)) }
             let (icon, color) = try Self.labelLook(icon: icon ?? old.icon, color: color ?? old.color)
             if let name, let other = try Self.label(named: name, in: db), other.id != id { throw CompanyError.labelTaken(other.name) }
             let newName = name ?? old.name
-            try db.execute(sql: "UPDATE labels SET name = ?, icon = ?, color = ?, updatedAt = ? WHERE id = ?",
-                           arguments: [newName, icon, color, Self.timestamp(date), id.uuidString])
+            try db.cachedStatement(sql: "UPDATE labels SET name = ?, icon = ?, color = ?, updatedAt = ? WHERE id = ?")
+                .execute(arguments: [newName, icon, color, Self.timestamp(date), id.uuidString])
             if trackSync {
                 var stampedFields: [String] = []
                 if newName != old.name { stampedFields.append("name") }
@@ -544,8 +551,8 @@ extension AppDatabase {
     }
     /// Deletes the label and clears it from its people.
     public func deleteLabel(_ id: UUID) throws {
-        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let affectedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE labelID = ?", arguments: [id.uuidString]) : []
             try db.execute(sql: "UPDATE people SET labelID = NULL WHERE labelID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM labels WHERE id = ?", arguments: [id.uuidString])
@@ -565,23 +572,49 @@ extension AppDatabase {
     /// Automatic companies left without people are removed. Called wherever a
     /// person or a domain appears; never touches a manual link or removal.
     static func linkCompanies(in db: Database, at date: Date = Date()) throws {
-        var created: [String: String] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0") {
-            guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
-            var company = created[domain]
-            if company == nil { company = try String.fetchOne(db, sql: "SELECT companyID FROM companyDomains WHERE domain = ?", arguments: [domain]) }
-            if company == nil {
-                let id = UUID().uuidString, stamp = timestamp(date)
-                try db.execute(sql: "INSERT INTO companies(id, auto, createdAt, updatedAt) VALUES (?, 1, ?, ?)", arguments: [id, stamp, stamp])
-                try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id])
-                company = id; created[domain] = id
+        let unlinkedStmt = try db.cachedStatement(sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
+        let unlinkedRows = try Row.fetchAll(unlinkedStmt)
+        if !unlinkedRows.isEmpty {
+            var created: [String: String] = [:]
+            let findDomainStmt = try db.cachedStatement(sql: "SELECT companyID FROM companyDomains WHERE domain = ?")
+            let insertCompanyStmt = try db.cachedStatement(sql: "INSERT INTO companies(id, auto, createdAt, updatedAt) VALUES (?, 1, ?, ?)")
+            let insertDomainStmt = try db.cachedStatement(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)")
+            let updatePersonStmt = try db.cachedStatement(sql: "UPDATE people SET companyID = ? WHERE id = ?")
+            let stamp = timestamp(date)
+            for row in unlinkedRows {
+                guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
+                var company = created[domain]
+                if company == nil { company = try String.fetchOne(findDomainStmt, arguments: [domain]) }
+                if company == nil {
+                    let id = UUID().uuidString
+                    try insertCompanyStmt.execute(arguments: [id, stamp, stamp])
+                    try insertDomainStmt.execute(arguments: [domain, id])
+                    company = id; created[domain] = id
+                }
+                try updatePersonStmt.execute(arguments: [company, row["id"] as String])
             }
-            try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, row["id"] as String])
         }
-        let orphan = "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)"
-        try db.execute(sql: "DELETE FROM companyDomains WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companyLogos WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companies WHERE id IN (\(orphan))")
+        // Keep synced auto companies that still own a domain even if their employees have not arrived yet (AC6).
+        // Query orphan IDs first so the common empty case skips DELETE statements and their sync triggers.
+        let orphanStmt = try db.cachedStatement(sql: """
+            SELECT c.id FROM companies c
+            WHERE c.auto = 1
+              AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)
+              AND (
+                  NOT EXISTS (SELECT 1 FROM companyDomains d WHERE d.companyID = c.id)
+                  OR NOT EXISTS (SELECT 1 FROM syncItems s WHERE s.kind = 'company' AND s.id = c.id AND s.acceptedSnapshot IS NOT NULL)
+              )
+            """)
+        let orphanIDs = try String.fetchAll(orphanStmt)
+        guard !orphanIDs.isEmpty else { return }
+        let deleteDomainsStmt = try db.cachedStatement(sql: "DELETE FROM companyDomains WHERE companyID = ?")
+        let deleteLogosStmt = try db.cachedStatement(sql: "DELETE FROM companyLogos WHERE companyID = ?")
+        let deleteCompanyStmt = try db.cachedStatement(sql: "DELETE FROM companies WHERE id = ?")
+        for orphanID in orphanIDs {
+            try deleteDomainsStmt.execute(arguments: [orphanID])
+            try deleteLogosStmt.execute(arguments: [orphanID])
+            try deleteCompanyStmt.execute(arguments: [orphanID])
+        }
     }
 
     // MARK: Person fields (called from the People write layer)
