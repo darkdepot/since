@@ -226,6 +226,7 @@ public actor CloudSyncService {
     private var activeArchiveTask: Task<Void, Error>?
     private var cancelledPassTask: Task<Void, Never>?
     private var didResetKeysInCurrentPass = false
+    private var didSweepArchivePackedAudio = false
     private var quotaExceededInCurrentPass = false
     private var failedTextDrainNoteIDsInCurrentPass: Set<UUID> = []
     private var deferredFetchFailureNoteIDsInCurrentPass: Set<UUID> = []
@@ -371,6 +372,7 @@ public actor CloudSyncService {
         if !enabled {
             isEnabled = false
             disabledByRemoteDeletion = false
+            didSweepArchivePackedAudio = false
             cancelBackgroundTasks()
             accountState = nil
             activeAccountHash = nil
@@ -385,6 +387,7 @@ public actor CloudSyncService {
 
         isEnabled = true
         disabledByRemoteDeletion = false
+        didSweepArchivePackedAudio = false
         accountState = nil
         activeAccountHash = nil
         consecutiveRetryCount = 0
@@ -491,8 +494,11 @@ public actor CloudSyncService {
 
     public func recordingBecameReady(noteID: UUID) async {
         guard isEnabled else { return }
-        guard let existing = try? database.syncMeeting(noteID),
-              (existing.origin == .own || (receivedMeetingEditsEnabled && existing.origin == .received && existing.revision > 0)),
+        guard let loaded = try? database.syncMeetingWithReadyDigests(noteID) else {
+            return
+        }
+        let existing = loaded.record
+        guard (existing.origin == .own || (receivedMeetingEditsEnabled && existing.origin == .received && existing.revision > 0)),
               existing.stage != .needsUpdate else {
             return
         }
@@ -511,17 +517,26 @@ public actor CloudSyncService {
             if existing.archive && !existing.writer.isEmpty && existing.writer != localWriter {
                 return
             }
-            // Metadata-only check (SQLite `parts`, `packedAudio`, and recording state digest —
-            // zero WAV disk reads and zero export package assembly) so launch reconciliation
-            // across all synced meetings never re-reads WAV files while still catching unsent
+            // Single-transaction metadata-only check (SQLite `parts`, `packedAudio`, and recording
+            // state digest — zero WAV disk reads and zero export package assembly) so launch
+            // reconciliation across all synced meetings stays fast while still catching unsent
             // local edits, reprocessing, and audio timeline changes.
-            let currentSig = await currentPartsDigest(for: noteID, store: store)
-            let storedSig = loadPartsDigest(for: noteID)
-            let currentRecSig = await currentRecordingDigest(for: noteID, store: store)
-            let storedRecSig = loadRecordingDigest(for: noteID)
+            let wantsAudioCheck = existing.origin == .own && (loaded.partsDigest == nil || !existing.archive)
+            let readySnapshot: MeetingStore.RecordingReadySnapshot?
+            if let recordingID = loaded.recordingID {
+                readySnapshot = try? await store.recordingReadySnapshot(
+                    for: recordingID,
+                    includeAudioSnapshot: wantsAudioCheck
+                )
+            } else {
+                readySnapshot = nil
+            }
+            let currentSig = readySnapshot?.partsSignature
+            let storedSig = loaded.partsDigest
+            let currentRecSig = readySnapshot?.recordingStateSignature
+            let storedRecSig = loaded.recordingDigest
             if existing.origin == .own, let storedSig, storedSig != currentSig {
-                if let note = try? database.note(noteID),
-                   let recordingID = RecordingNote.recordingID(note.plaudID) {
+                if let recordingID = loaded.recordingID {
                     try? await store.clearPackedAudioVerification(for: [recordingID])
                 }
                 let nextStage: SyncMeetingStage = existing.revision > 0 ? .audioPending : .pending
@@ -531,8 +546,10 @@ public actor CloudSyncService {
                 if existing.origin == .own && (storedSig == nil || !existing.archive) {
                     needsAudio = (try? await meetingNeedsAudioSync(
                         noteID: noteID,
+                        recordingID: loaded.recordingID,
                         publishedAudio: existing.audioRefs,
                         store: store,
+                        snapshot: readySnapshot?.audio,
                         isArchive: existing.archive
                     )) ?? false
                 } else {
@@ -560,8 +577,7 @@ public actor CloudSyncService {
                         // compare content without forcing a format/minReader bump so an unedited
                         // format-1 or format-2 received meeting never uploads or raises `minReader`.
                         var unsentLocalEdit = false
-                        if let note = try? database.note(noteID),
-                           let recordingID = RecordingNote.recordingID(note.plaudID) {
+                        if let recordingID = loaded.recordingID {
                             if existing.origin == .received && existing.format < SyncMeetingFormat.current {
                                 if let acceptedAssignSHA = existing.lastAccepted?.recordingAssignmentsSHA256,
                                    let liveSnap = try? await store.exportSyncRecording(recordingID, unreadableParts: []),
@@ -1106,7 +1122,8 @@ public actor CloudSyncService {
             return
         }
         if let store, trigger == .startup || trigger == .toggleOn {
-            await sweepStaleArchivePackedAudio(store: store)
+            await sweepStaleArchivePackedAudio(store: store, includeDirectoryScan: true)
+            didSweepArchivePackedAudio = true
         }
 
         let activeTransport = await resolvedTransport()
@@ -2940,26 +2957,33 @@ public actor CloudSyncService {
 
     private func meetingNeedsAudioSync(
         noteID: UUID,
+        recordingID suppliedRecordingID: UUID? = nil,
         publishedAudio: [SyncAudioRef],
         store: MeetingStore?,
+        snapshot suppliedSnapshot: MeetingStore.AudioSyncSnapshot? = nil,
         isArchive: Bool = false,
         isReceived: Bool = false
     ) async throws -> Bool {
-        guard let store,
-              let note = try database.note(noteID),
-              let recordingID = RecordingNote.recordingID(note.plaudID) else {
+        guard let store else { return false }
+        let recordingID: UUID
+        if let suppliedRecordingID {
+            recordingID = suppliedRecordingID
+        } else if let note = try database.note(noteID),
+                  let resolved = RecordingNote.recordingID(note.plaudID) {
+            recordingID = resolved
+        } else {
             return false
         }
-        let recording: StoredRecording
-        do {
-            recording = try await store.recording(recordingID)
-        } catch {
-            return false
+        let snapshot: MeetingStore.AudioSyncSnapshot
+        if let suppliedSnapshot {
+            snapshot = suppliedSnapshot
+        } else {
+            guard let loaded = try? await store.audioSyncSnapshot(for: recordingID) else {
+                return false
+            }
+            snapshot = loaded
         }
-        guard recording.outcome != .recording else { return false }
-        let nonEmptyChannels = [Channel.mic, .remote].filter { ch in
-            recording.tracks.first(where: { $0.channel == ch })?.parts.isEmpty == false
-        }
+        let nonEmptyChannels = [Channel.mic, .remote].filter { snapshot.tracks[$0] != nil }
         let refsByChannel = Dictionary(uniqueKeysWithValues: publishedAudio.map { ($0.channel, $0) })
         let nonEmptyNames = Set(nonEmptyChannels.map(\.rawValue))
         // If a trim/split emptied a previously published audio channel, republish audioRefs without it.
@@ -2968,12 +2992,12 @@ public actor CloudSyncService {
         }
         guard !nonEmptyChannels.isEmpty else { return false }
         for channel in nonEmptyChannels {
-            guard let expectedFrames = try? await store.trackFrameCount(for: recordingID, channel: channel),
-                  expectedFrames > 0 else {
+            guard let track = snapshot.tracks[channel], track.expectedFrames > 0 else {
                 continue
             }
+            let expectedFrames = track.expectedFrames
             let ref = refsByChannel[channel.rawValue]
-            let packed = try? await store.packedAudio(for: recordingID, channel: channel)
+            let packed = track.packed
 
             // Fast SQLite-only path (zero disk / WAV reads): already uploaded and verified for this timeline.
             if !isReceived,
@@ -3645,9 +3669,18 @@ public actor CloudSyncService {
                     let audioPublished = (outcome != .stoppedForRemote)
                         && (postSave?.stage != .audioPending)
                         && (postSave?.audioRefs == verified.refs)
-                    try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: audioPublished)
                     if audioPublished {
-                        emitLog(.init(kind: .archivePackedEvicted, count: verified.refs.count, triggerCode: trigger.rawValue))
+                        let wavChannels = (try? await store.localPartChannels(for: [recordingID])[recordingID]) ?? []
+                        if !wavChannels.isEmpty {
+                            try? await store.evictArchivePackedAudio(
+                                recordingID,
+                                channels: Array(wavChannels),
+                                markRemote: true
+                            )
+                            emitLog(.init(kind: .archivePackedEvicted, count: wavChannels.count, triggerCode: trigger.rawValue))
+                        }
+                    } else {
+                        try? await store.evictArchivePackedAudio(recordingID, channels: channels, markRemote: false)
                     }
                 }
                 return
@@ -3684,46 +3717,49 @@ public actor CloudSyncService {
     /// publish atomically together rather than publishing trimmed text with stale audio references.
     private func requeueModifiedOwnAudioMeetings(accountHash: String, store: MeetingStore) async {
         guard let writerID = try? loadOrCreateWriterID() else { return }
-        guard let synced = try? await database.syncedOwnAudioSyncMeetings(
+        guard let synced = try? await database.syncedOwnAudioDigestEntries(
             accountHash: accountHash,
             includeReceived: receivedMeetingEditsEnabled
         ), !synced.isEmpty else { return }
-        let owned = synced.filter { !($0.record.archive && !$0.record.writer.isEmpty && $0.record.writer != writerID) }
+        let owned = synced.filter { !($0.archive && !$0.writer.isEmpty && $0.writer != writerID) }
         guard !owned.isEmpty else { return }
         guard let currentSignatures = try? await store.partsSignatures(for: owned.map(\.recordingID)) else { return }
 
-        for (record, recordingID) in owned {
-            if (try? await store.hasConflictingJournal(for: recordingID)) == true {
+        for entry in owned {
+            let currentSig = currentSignatures[entry.recordingID]
+            // Fast path: unchanged `parts` digest needs zero per-meeting store or disk checks.
+            if let storedSig = entry.storedPartsDigest, storedSig == currentSig {
+                continue
+            }
+            if (try? await store.hasConflictingJournal(for: entry.recordingID)) == true {
                 continue
             }
             // Never requeue a meeting for audio upload while peer-published `.remote` audio is awaiting download.
+            let audioSnapshot = try? await store.audioSyncSnapshot(for: entry.recordingID)
             var hasPendingRemoteDownload = false
             for ch in [Channel.mic, .remote] {
-                if let packed = try? await store.packedAudio(for: recordingID, channel: ch),
+                if let packed = audioSnapshot?.tracks[ch]?.packed,
                    packed.state == .remote,
-                   (try? await store.hasLocalPartFiles(recordingID, channel: ch)) != true {
+                   (try? await store.hasLocalPartFiles(entry.recordingID, channel: ch)) != true {
                     hasPendingRemoteDownload = true
                     break
                 }
             }
             if hasPendingRemoteDownload { continue }
-            let currentSig = currentSignatures[recordingID]
-            let storedSig = loadPartsDigest(for: record.noteID)
-            let nextStage: SyncMeetingStage = record.revision > 0 ? .audioPending : .pending
-            if let storedSig {
-                if storedSig != currentSig {
-                    try? await store.clearPackedAudioVerification(for: [recordingID])
-                    try? await database.updateSyncMeetingStage(record.noteID, stage: nextStage, now: now())
-                }
+            let nextStage: SyncMeetingStage = entry.revision > 0 ? .audioPending : .pending
+            if entry.storedPartsDigest != nil {
+                try? await store.clearPackedAudioVerification(for: [entry.recordingID])
+                try? await database.updateSyncMeetingStage(entry.noteID, stage: nextStage, now: now())
                 continue
             }
             // Backfill baseline digest or detect an edit that already deleted/invalidated `packedAudio`.
             var invalidated = false
-            if !record.audioRefs.isEmpty {
+            if let record = try? database.syncMeeting(entry.noteID), !record.audioRefs.isEmpty {
                 for ref in record.audioRefs {
                     guard let ch = Channel(rawValue: ref.channel) else { continue }
-                    let packed = try? await store.packedAudio(for: recordingID, channel: ch)
-                    let expectedFrames = try? await store.trackFrameCount(for: recordingID, channel: ch)
+                    let track = audioSnapshot?.tracks[ch]
+                    let packed = track?.packed
+                    let expectedFrames = track?.expectedFrames
                     if packed == nil || expectedFrames != ref.frames || packed?.frames != ref.frames {
                         invalidated = true
                         break
@@ -3731,26 +3767,20 @@ public actor CloudSyncService {
                 }
             }
             if invalidated {
-                try? await store.clearPackedAudioVerification(for: [recordingID])
-                try? await database.updateSyncMeetingStage(record.noteID, stage: nextStage, now: now())
+                try? await store.clearPackedAudioVerification(for: [entry.recordingID])
+                try? await database.updateSyncMeetingStage(entry.noteID, stage: nextStage, now: now())
             } else if let currentSig {
-                persistPartsDigest(currentSig, for: record.noteID)
+                persistPartsDigest(currentSig, for: entry.noteID)
             }
         }
     }
 
     /// Sweeps any local `.m4a` left behind after a crash between Rev 2 publication/DB update and eviction (U2, AC3).
-    private func sweepStaleArchivePackedAudio(store: MeetingStore) async {
-        guard let candidateIDs = try? await store.meetingsWithLocalPackedAudioFiles(), !candidateIDs.isEmpty else { return }
-        for recordingID in candidateIDs {
-            let noteID = RecordingNote.id(recordingID)
-            guard let sync = try? database.syncMeeting(noteID),
-                  sync.origin == .own,
-                  sync.archive else { continue }
-            if sync.stage == .synced {
-                try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: true)
-            }
-        }
+    /// Only inspects synced own archive meetings and only evicts channels that still have original WAVs on disk,
+    /// so a peer-trimmed or WAV-deleted archive meeting never loses its sole local `.m4a` copy.
+    private func sweepStaleArchivePackedAudio(store: MeetingStore, includeDirectoryScan: Bool = true) async {
+        guard let archiveIDs = try? await database.syncedOwnArchiveRecordingIDs(), !archiveIDs.isEmpty else { return }
+        try? await store.sweepStaleArchivePackedAudio(for: archiveIDs, includeDirectoryScan: includeDirectoryScan)
     }
 
     private func performArchiveMigration(
@@ -3762,8 +3792,9 @@ public actor CloudSyncService {
         generation currentGen: UInt64
     ) async throws {
         guard isEnabled, !recordingActive, !processingActive, generation == currentGen, !Task.isCancelled else { return }
-        if let store {
-            await sweepStaleArchivePackedAudio(store: store)
+        if let store, !didSweepArchivePackedAudio {
+            await sweepStaleArchivePackedAudio(store: store, includeDirectoryScan: true)
+            didSweepArchivePackedAudio = true
         }
 
         let writerID = try loadOrCreateWriterID()
@@ -4055,7 +4086,9 @@ public actor CloudSyncService {
         }
 
         if record.stage == .synced {
-            try? await store.evictArchivePackedAudio(recordingID, channels: [.mic, .remote], markRemote: true)
+            if !readableChannels.isEmpty {
+                try? await store.evictArchivePackedAudio(recordingID, channels: readableChannels, markRemote: true)
+            }
             return
         }
         guard record.stage == .audioPending else { return }
@@ -4263,7 +4296,7 @@ public actor CloudSyncService {
                 continue
             }
             if sync.origin == .own,
-               (sync.writer.isEmpty || sync.writer == localWriter),
+               (sync.writer.isEmpty || sync.writer == localWriter || sync.archive),
                (try? await store.hasLocalPartFiles(recordingID, channel: channel)) == true {
                 continue
             }
@@ -4297,8 +4330,9 @@ public actor CloudSyncService {
         var cursor: (sortTime: String, noteID: UUID)?
         var firstError: Error?
 
+        let localWriter = (try? loadOrCreateWriterID()) ?? ""
         while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
-            let meetings = try await database.receivedSyncMeetingsWithAudio(
+            let meetings = try await database.receivedSyncMeetingsWithAudioPage(
                 accountHash: accountHash,
                 after: cursor,
                 limit: pageSize,
@@ -4306,9 +4340,38 @@ public actor CloudSyncService {
             )
             if meetings.isEmpty { break }
 
+            let packedByMeeting = (try? await store.packedAudioMap(for: meetings.map(\.recordingID))) ?? [:]
+            var ownNeedingWAVCheck: [UUID] = []
+            for item in meetings where item.origin == .own && (item.writer.isEmpty || item.writer == localWriter || item.archive) {
+                let packedForMeeting = packedByMeeting[item.recordingID]
+                let allReady = item.audioRefs.allSatisfy { ref in
+                    guard let ch = Channel(rawValue: ref.channel), ref.frames > 0 else { return true }
+                    guard let existing = packedForMeeting?[ch] else { return false }
+                    return Self.isDownloadedPackedAudioReady(existing, matching: ref)
+                }
+                if !allReady {
+                    ownNeedingWAVCheck.append(item.recordingID)
+                }
+            }
+            let localWAVChannels: [UUID: Set<Channel>] = ownNeedingWAVCheck.isEmpty
+                ? [:]
+                : ((try? await store.localPartChannels(for: ownNeedingWAVCheck)) ?? [:])
+
             for item in meetings {
                 guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
                 guard item.accountHash == accountHash else { continue }
+                let recordingID = item.recordingID
+                let packedForMeeting = packedByMeeting[recordingID]
+                let ownSkippable = item.origin == .own && (item.writer.isEmpty || item.writer == localWriter || item.archive)
+                let wavChannels = ownSkippable ? (localWAVChannels[recordingID] ?? []) : []
+                let alreadySatisfied = item.audioRefs.allSatisfy { ref in
+                    guard let ch = Channel(rawValue: ref.channel), ref.frames > 0 else { return true }
+                    if ownSkippable && wavChannels.contains(ch) { return true }
+                    guard let existing = packedForMeeting?[ch] else { return false }
+                    return Self.isDownloadedPackedAudioReady(existing, matching: ref)
+                }
+                if alreadySatisfied { continue }
+
                 // P1 #1: Re-read live `syncMeetings` per item so a local trim/edit that finished while an
                 // earlier item in this page was downloading is never overwritten by stale page `audioRefs`.
                 guard let liveItem = try? database.syncMeeting(item.noteID),
@@ -4319,11 +4382,8 @@ public actor CloudSyncService {
                       liveItem.audioRefs == item.audioRefs else {
                     continue
                 }
-                guard let note = try database.note(liveItem.noteID),
-                      let recordingID = RecordingNote.recordingID(note.plaudID) else { continue }
                 await reconcileReceivedAudioMetadata(noteID: liveItem.noteID, audioRefs: liveItem.audioRefs, store: store)
 
-                let localWriter = (try? loadOrCreateWriterID()) ?? ""
                 for ref in liveItem.audioRefs {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
                     guard let channel = Channel(rawValue: ref.channel), ref.frames > 0 else { continue }

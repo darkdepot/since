@@ -1206,3 +1206,65 @@ import SinceCore
         }
     }
 }
+
+@Test func batchedSyncSnapshotsMatchSingleQueriesAndSweepPreservesPackedOnlyArchive() async throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: "sync-batch-\(UUID().uuidString)")
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+
+    let store = try await MeetingStore.open(in: EngineDirectory(root: dir))
+    defer { Task { try? await store.close() } }
+
+    func makeProcessedMeeting() async throws -> UUID {
+        let recorder = try await store.createRecording()
+        let samples = (0..<PCMClock.rate).map { i in
+            Int16(max(-32_767, min(32_767, Int((sin(2.0 * .pi * 440.0 * Double(i) / Double(PCMClock.rate)) * 8_000).rounded()))))
+        }
+        try await recorder.requireAccepted(samples, channel: .mic, startUS: 0)
+        try await recorder.requireCheckpoint(.mic, atLeast: 1_000_000)
+        try await recorder.requireAccepted(samples, channel: .remote, startUS: 0)
+        try await recorder.requireCheckpoint(.remote, atLeast: 1_000_000)
+        _ = try await recorder.waitForClose(endUS: 1_000_000)
+        let queue = ProcessingQueue(store: store, transcribe: { track, _ in
+            ([TimedWord(text: track.channel == .mic ? "hello" : "world", span: Span(0, 500_000)!)], 0)
+        }, diarize: { _, _, _ in [Activity(group: 1, span: Span(0, 500_000)!)] })
+        try await queue.process(meeting: recorder.id)
+        _ = try await store.packMeeting(recorder.id)
+        return recorder.id
+    }
+
+    let idWithWAV = try await makeProcessedMeeting()
+    let idPackedOnly = try await makeProcessedMeeting()
+    for ch in [Channel.mic, .remote] {
+        try FileManager.default.removeItem(at: store.storageRoot.appending(path: "Meetings/\(idPackedOnly.uuidString)/\(ch.rawValue)"))
+    }
+
+    for id in [idWithWAV, idPackedOnly] {
+        let snap = try await store.recordingReadySnapshot(for: id, includeAudioSnapshot: true)
+        #expect(snap.partsSignature == (try await store.partsSignature(for: id)))
+        #expect(snap.recordingStateSignature == (try await store.recordingStateSignature(for: id)))
+        #expect(snap.audio?.tracks[.mic]?.expectedFrames == (try await store.trackFrameCount(for: id, channel: .mic)))
+        #expect(snap.audio?.tracks[.remote]?.expectedFrames == (try await store.trackFrameCount(for: id, channel: .remote)))
+        #expect(snap.audio?.tracks[.mic]?.packed?.sha256 == (try await store.packedAudio(for: id, channel: .mic))?.sha256)
+    }
+
+    let packedMap = try await store.packedAudioMap(for: [idWithWAV, idPackedOnly])
+    #expect(packedMap[idWithWAV]?.count == 2)
+    #expect(packedMap[idPackedOnly]?.count == 2)
+
+    let wavChannels = try await store.localPartChannels(for: [idWithWAV, idPackedOnly])
+    #expect(wavChannels[idWithWAV] == Set([.mic, .remote]))
+    #expect(wavChannels[idPackedOnly] == nil)
+
+    // Write a stale tmp file next to idPackedOnly's valid m4a and verify sweep cleans tmp,
+    // preserves idPackedOnly's m4a (no WAVs), and evicts idWithWAV's m4a (WAVs present).
+    let staleTmp = store.storageRoot.appending(path: "Meetings/\(idPackedOnly.uuidString)/.mic-\(UUID().uuidString).tmp.m4a")
+    try Data("stale".utf8).write(to: staleTmp)
+    try await store.sweepStaleArchivePackedAudio(for: [idWithWAV, idPackedOnly], includeDirectoryScan: true)
+
+    #expect((try await store.packedAudio(for: idWithWAV, channel: .mic))?.state == .remote)
+    #expect(!FileManager.default.fileExists(atPath: store.storageRoot.appending(path: "Meetings/\(idWithWAV.uuidString)/mic.m4a").path))
+    #expect((try await store.packedAudio(for: idPackedOnly, channel: .mic))?.state == .ready)
+    #expect(FileManager.default.fileExists(atPath: store.storageRoot.appending(path: "Meetings/\(idPackedOnly.uuidString)/mic.m4a").path))
+    #expect(!FileManager.default.fileExists(atPath: staleTmp.path))
+}

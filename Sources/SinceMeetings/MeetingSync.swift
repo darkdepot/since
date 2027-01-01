@@ -307,13 +307,368 @@ extension MeetingStore {
         }
     }
 
-    private static func partFileMatchesSizeOnDisk(_ part: AudioPart) -> Bool {
+    /// Snapshot of a closed recording's non-empty audio tracks and packed-audio rows,
+    /// fetched in a single SQLite read transaction with zero WAV disk reads.
+    public struct AudioSyncSnapshot: Sendable {
+        public struct Track: Sendable {
+            public let expectedFrames: Int64
+            public let packed: PackedAudio?
+
+            public init(expectedFrames: Int64, packed: PackedAudio?) {
+                self.expectedFrames = expectedFrames
+                self.packed = packed
+            }
+        }
+
+        public let tracks: [Channel: Track]
+
+        public init(tracks: [Channel: Track]) {
+            self.tracks = tracks
+        }
+    }
+
+    /// Combined SQLite-only launch/reconciliation snapshot for one recording:
+    /// `partsSignature`, `recordingStateSignature`, and closed-track `AudioSyncSnapshot`
+    /// computed in one read transaction with zero WAV disk reads.
+    public struct RecordingReadySnapshot: Sendable {
+        public let partsSignature: String?
+        public let recordingStateSignature: String?
+        public let audio: AudioSyncSnapshot?
+
+        public init(
+            partsSignature: String?,
+            recordingStateSignature: String?,
+            audio: AudioSyncSnapshot?
+        ) {
+            self.partsSignature = partsSignature
+            self.recordingStateSignature = recordingStateSignature
+            self.audio = audio
+        }
+    }
+
+    /// Batched `lstat`-only check returning channels that have at least one local WAV part file
+    /// matching its expected byte size on disk (zero WAV content reads).
+    public func localPartChannels(for ids: [UUID]) async throws -> [UUID: Set<Channel>] {
+        guard !ids.isEmpty else { return [:] }
+        return try await Self.io {
+            try disk.db.read { db in
+                var result: [UUID: Set<Channel>] = [:]
+                let chunkSize = 500
+                var start = 0
+                while start < ids.count {
+                    let end = min(start + chunkSize, ids.count)
+                    let batch = Array(ids[start..<end])
+                    start = end
+                    let keys = batch.map(\.uuidString)
+                    let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
+
+                    var journalMeetings = Set<UUID>()
+                    if try db.tableExists("splitJournal") {
+                        let journalRows = try String.fetchAll(db, sql: """
+                            SELECT DISTINCT source FROM splitJournal
+                            WHERE source IN (\(placeholders)) AND state != 'prepared'
+                            """, arguments: StatementArguments(keys))
+                        for raw in journalRows {
+                            if let id = UUID(uuidString: raw) { journalMeetings.insert(id) }
+                        }
+                    }
+
+                    for id in journalMeetings {
+                        if let recording = try? disk.snapshot(id, in: db) {
+                            var channels = Set<Channel>()
+                            for track in recording.tracks where !track.parts.isEmpty {
+                                if track.parts.contains(where: { Self.partFileMatchesSizeOnDisk($0) }) {
+                                    channels.insert(track.channel)
+                                }
+                            }
+                            if !channels.isEmpty { result[id] = channels }
+                        }
+                    }
+
+                    let directKeys = keys.filter { raw in
+                        guard let id = UUID(uuidString: raw) else { return false }
+                        return !journalMeetings.contains(id)
+                    }
+                    guard !directKeys.isEmpty else { continue }
+                    let directPlaceholders = Array(repeating: "?", count: directKeys.count).joined(separator: ",")
+                    let rows = try Row.fetchAll(db, sql: """
+                        SELECT meeting, channel, number, startUS, samples
+                        FROM parts
+                        WHERE meeting IN (\(directPlaceholders))
+                        """, arguments: StatementArguments(directKeys))
+                    for row in rows {
+                        guard let rawID: String = row["meeting"],
+                              let uuid = UUID(uuidString: rawID),
+                              let rawCh: String = row["channel"],
+                              let ch = Channel(rawValue: rawCh) else { continue }
+                        if result[uuid]?.contains(ch) == true { continue }
+                        let number: Int = row["number"]
+                        let startUS: Int64 = row["startUS"]
+                        let sampleCount: Int = row["samples"]
+                        let file = disk.folder(uuid, ch).appending(path: PartFile.name(ch, number, startUS))
+                        if Self.partFileMatchesSizeOnDisk(path: file.path, sampleCount: sampleCount) {
+                            result[uuid, default: []].insert(ch)
+                        }
+                    }
+                }
+                return result
+            }
+        }
+    }
+
+    /// Batched SQLite-only read of `packedAudio` rows for `ids` (zero WAV disk reads).
+    public func packedAudioMap(for ids: [UUID]) async throws -> [UUID: [Channel: PackedAudio]] {
+        guard !ids.isEmpty else { return [:] }
+        return try await Self.io {
+            try disk.db.read { db in
+                guard try db.tableExists("packedAudio") else { return [:] }
+                var result: [UUID: [Channel: PackedAudio]] = [:]
+                let hasJournalTable = try db.tableExists("splitJournal")
+                let chunkSize = 500
+                var start = 0
+                while start < ids.count {
+                    let end = min(start + chunkSize, ids.count)
+                    let batch = Array(ids[start..<end])
+                    start = end
+                    let keys = batch.map(\.uuidString)
+                    let placeholders = Array(repeating: "?", count: keys.count).joined(separator: ",")
+
+                    var stagedOpByMeeting: [UUID: String] = [:]
+                    if hasJournalTable {
+                        let jRows = try Row.fetchAll(db, sql: """
+                            SELECT source, id FROM splitJournal
+                            WHERE source IN (\(placeholders)) AND kind != 'expire' AND state != 'prepared'
+                            """, arguments: StatementArguments(keys))
+                        for row in jRows {
+                            if let raw: String = row["source"],
+                               let uuid = UUID(uuidString: raw),
+                               stagedOpByMeeting[uuid] == nil,
+                               let opID: String = row["id"] {
+                                stagedOpByMeeting[uuid] = opID
+                            }
+                        }
+                    }
+
+                    let rows = try Row.fetchAll(db, sql: """
+                        SELECT meeting, channel, sha256, frames, verifiedAt, state, keepOriginal, unreadableParts
+                        FROM packedAudio
+                        WHERE meeting IN (\(placeholders))
+                        """, arguments: StatementArguments(keys))
+                    for row in rows {
+                        guard let rawID: String = row["meeting"],
+                              let uuid = UUID(uuidString: rawID),
+                              let rawCh: String = row["channel"],
+                              let ch = Channel(rawValue: rawCh),
+                              let rawState: String = row["state"],
+                              let state = PackedAudioState(rawValue: rawState) else { continue }
+                        let unreadable: Set<Int>
+                        if let raw: String = row["unreadableParts"], !raw.isEmpty,
+                           let decoded = try? JSONDecoder().decode([Int].self, from: Data(raw.utf8)) {
+                            unreadable = Set(decoded)
+                        } else {
+                            unreadable = []
+                        }
+                        var file = MeetingDatabase.packedFile(root: disk.root, meeting: uuid, channel: ch)
+                        if let opID = stagedOpByMeeting[uuid] {
+                            let staged = disk.root.appending(path: "Meetings").appending(path: rawID)
+                                .appending(path: "stage-" + opID).appending(path: "\(ch.rawValue).m4a")
+                            if FileManager.default.fileExists(atPath: staged.path) {
+                                file = staged
+                            }
+                        }
+                        let keepOriginal: Int = row["keepOriginal"] ?? 0
+                        result[uuid, default: [:]][ch] = PackedAudio(
+                            meeting: uuid,
+                            channel: ch,
+                            file: file,
+                            sha256: row["sha256"],
+                            frames: row["frames"],
+                            verifiedAt: row["verifiedAt"],
+                            state: state,
+                            keepOriginal: keepOriginal != 0,
+                            unreadableParts: unreadable
+                        )
+                    }
+                }
+                return result
+            }
+        }
+    }
+
+    /// Reads closed-track frame counts and `packedAudio` metadata in one SQLite read transaction.
+    public func audioSyncSnapshot(for id: UUID) async throws -> AudioSyncSnapshot? {
+        try await Self.io {
+            try disk.db.read { db in
+                try Self.readAudioSyncSnapshot(for: id, disk: disk, in: db)
+            }
+        }
+    }
+
+    /// Computes `partsSignature`, `recordingStateSignature`, and optionally `AudioSyncSnapshot`
+    /// for `id` in a single SQLite read transaction (zero WAV disk reads).
+    public func recordingReadySnapshot(
+        for id: UUID,
+        includeAudioSnapshot: Bool = true
+    ) async throws -> RecordingReadySnapshot {
+        try await Self.io {
+            try disk.db.read { db in
+                let key = id.uuidString
+                let partRows = try Row.fetchAll(db, sql: """
+                    SELECT channel, number, startUS, samples, sha256 FROM parts
+                    WHERE meeting=? ORDER BY channel ASC, number ASC
+                    """, arguments: [key])
+                let partsSig = Self.computePartsSignature(from: partRows)
+                let recSig = try Self.computeRecordingStateSignature(for: key, partRows: partRows, in: db)
+                let audio = includeAudioSnapshot ? (try? Self.readAudioSyncSnapshot(for: id, disk: disk, in: db)) : nil
+                return RecordingReadySnapshot(
+                    partsSignature: partsSig,
+                    recordingStateSignature: recSig,
+                    audio: audio
+                )
+            }
+        }
+    }
+
+    private static func readAudioSyncSnapshot(
+        for id: UUID,
+        disk: MeetingDatabase,
+        in db: Database
+    ) throws -> AudioSyncSnapshot? {
+        let recording: StoredRecording
+        do {
+            recording = try disk.snapshot(id, in: db)
+        } catch {
+            return nil
+        }
+        guard recording.outcome != .recording else { return nil }
+        var tracks: [Channel: AudioSyncSnapshot.Track] = [:]
+        for ch in [Channel.mic, .remote] {
+            guard let track = recording.tracks.first(where: { $0.channel == ch }),
+                  let position = recording.positions.first(where: { $0.channel == ch }),
+                  !track.parts.isEmpty else {
+                continue
+            }
+            let expectedFrames = (try? PackedAudioCodec.trackFrameCount(track, position: position)) ?? 0
+            let packed = try? MeetingDatabase.packedAudio(db, meeting: id, channel: ch, root: disk.root)
+            tracks[ch] = AudioSyncSnapshot.Track(expectedFrames: expectedFrames, packed: packed)
+        }
+        return AudioSyncSnapshot(tracks: tracks)
+    }
+
+    private static func computePartsSignature(from rows: [Row]) -> String? {
+        guard !rows.isEmpty else { return nil }
+        let lines = rows.map { row -> String in
+            let ch: String = row["channel"]
+            let num: Int = row["number"]
+            let startUS: Int64 = row["startUS"]
+            let samples: Int = row["samples"]
+            let sha: String = row["sha256"]
+            return "\(ch)|\(num)|\(startUS)|\(samples)|\(sha)"
+        }
+        let payload = lines.joined(separator: "\n")
+        let digest = SHA256.hash(data: Data(payload.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func computeRecordingStateSignature(
+        for key: String,
+        partRows: [Row],
+        in db: Database
+    ) throws -> String? {
+        guard let outcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [key]),
+              outcome != "recording" else {
+            return nil
+        }
+        guard let runRow = try Row.fetchOne(db, sql: """
+            SELECT id, publication FROM visibleRuns WHERE meeting=? AND status='complete'
+            """, arguments: [key]) else {
+            return nil
+        }
+        let runID: String = runRow["id"]
+        let publication: Int64 = runRow["publication"] ?? 1
+        var hasher = SHA256()
+        func feed(_ line: String) {
+            hasher.update(data: Data(line.utf8))
+            hasher.update(data: Data([0x0A]))
+        }
+        feed("m|\(outcome)|\(runID)|\(publication)")
+        for row in partRows {
+            feed("p|\(row["channel"] as String)|\(row["number"] as Int)|\(row["startUS"] as Int64)|\(row["samples"] as Int)|\(row["sha256"] as String)")
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT id, name, externalID, linkedAtAssignment FROM people
+            WHERE meeting=? ORDER BY id ASC
+            """, arguments: [key]) {
+            let ext: String = row["externalID"] ?? ""
+            let linked: String = (row["linkedAtAssignment"] as Int64?).map(String.init) ?? ""
+            feed("pe|\(row["id"] as String)|\(row["name"] as String)|\(ext)|\(linked)")
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT id, voice, turn, lastWord, person, transferred, selectedWords, editedAt, writer FROM assignments
+            WHERE run=? ORDER BY id ASC
+            """, arguments: [runID]) {
+            let voice: String = (row["voice"] as Int64?).map(String.init) ?? ""
+            let turn: String = row["turn"] ?? ""
+            let lastWord: String = (row["lastWord"] as Int64?).map(String.init) ?? ""
+            let selected: String = (row["selectedWords"] as Data?).map { $0.base64EncodedString() } ?? ""
+            let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+            let writer: String = row["writer"] ?? ""
+            feed("a|\(row["id"] as Int64)|\(voice)|\(turn)|\(lastWord)|\(row["person"] as String)|\(row["transferred"] as Int)|\(selected)|\(editedAt)|\(writer)")
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT voice, externalID FROM voiceNames
+            WHERE run=? ORDER BY voice ASC
+            """, arguments: [runID]) {
+            feed("vn|\(row["voice"] as Int64)|\(row["externalID"] as String)")
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT id, voice, externalID, transferred, editedAt, writer FROM voiceRejections
+            WHERE run=? ORDER BY id ASC
+            """, arguments: [runID]) {
+            let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+            let writer: String = row["writer"] ?? ""
+            feed("vr|\(row["id"] as Int64)|\(row["voice"] as Int64)|\(row["externalID"] as String)|\(row["transferred"] as Int)|\(editedAt)|\(writer)")
+        }
+        if try db.tableExists("voiceFingerprints") {
+            for row in try Row.fetchAll(db, sql: """
+                SELECT voice, modelVersion, inputHash, mixed, vector FROM voiceFingerprints
+                WHERE run=? ORDER BY voice ASC
+                """, arguments: [runID]) {
+                let vecHash = SHA256.hash(data: row["vector"] as Data).map { String(format: "%02x", $0) }.joined()
+                feed("vf|\(row["voice"] as Int64)|\(row["modelVersion"] as String)|\(row["inputHash"] as String)|\(row["mixed"] as Int)|\(vecHash)")
+            }
+        }
+        if try db.tableExists("meetingTimeline"),
+           let row = try Row.fetchOne(db, sql: """
+               SELECT editedAt, writer, editID, history FROM meetingTimeline WHERE meeting=?
+               """, arguments: [key]) {
+            let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
+            let writer: String = row["writer"] ?? ""
+            let editID: String = row["editID"] ?? ""
+            let history: String = row["history"] ?? "[]"
+            feed("tl|\(editedAt)|\(writer)|\(editID)|\(history)")
+        }
+        for row in try Row.fetchAll(db, sql: """
+            SELECT j.part, j.offsetUS FROM recordingJoins j JOIN runs r ON r.id=j.run
+            WHERE r.meeting=? AND r.publication <= ?
+            ORDER BY j.offsetUS ASC, j.part ASC
+            """, arguments: [key, publication]) {
+            feed("j|\(row["offsetUS"] as Int64)|\(row["part"] as String)")
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    static func partFileMatchesSizeOnDisk(_ part: AudioPart) -> Bool {
+        partFileMatchesSizeOnDisk(path: part.file.path, sampleCount: part.sampleCount)
+    }
+
+    static func partFileMatchesSizeOnDisk(path: String, sampleCount: Int) -> Bool {
         var info = stat()
-        guard lstat(part.file.path, &info) == 0,
+        guard lstat(path, &info) == 0,
               (info.st_mode & S_IFMT) == S_IFREG else {
             return false
         }
-        return Int64(info.st_size) == Int64(44 + 2 * part.sampleCount)
+        return Int64(info.st_size) == Int64(44 + 2 * sampleCount)
     }
 
     /// Fast SQLite-only digest of `parts` rows per meeting (zero WAV disk reads) for detecting
@@ -322,24 +677,32 @@ extension MeetingStore {
         guard !ids.isEmpty else { return [:] }
         return try await Self.io {
             try disk.db.read { db in
-                let placeholders = Array(repeating: "?", count: ids.count).joined(separator: ",")
-                let rows = try Row.fetchAll(db, sql: """
-                    SELECT meeting, channel, number, startUS, samples, sha256
-                    FROM parts
-                    WHERE meeting IN (\(placeholders))
-                    ORDER BY meeting ASC, channel ASC, number ASC
-                    """, arguments: StatementArguments(ids.map(\.uuidString)))
                 var grouped: [UUID: [String]] = [:]
-                for row in rows {
-                    guard let rawID: String = row["meeting"], let uuid = UUID(uuidString: rawID) else { continue }
-                    let ch: String = row["channel"]
-                    let num: Int = row["number"]
-                    let startUS: Int64 = row["startUS"]
-                    let samples: Int = row["samples"]
-                    let sha: String = row["sha256"]
-                    grouped[uuid, default: []].append("\(ch)|\(num)|\(startUS)|\(samples)|\(sha)")
+                let chunkSize = 500
+                var start = 0
+                while start < ids.count {
+                    let end = min(start + chunkSize, ids.count)
+                    let batch = Array(ids[start..<end])
+                    start = end
+                    let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                    let rows = try Row.fetchAll(db, sql: """
+                        SELECT meeting, channel, number, startUS, samples, sha256
+                        FROM parts
+                        WHERE meeting IN (\(placeholders))
+                        ORDER BY meeting ASC, channel ASC, number ASC
+                        """, arguments: StatementArguments(batch.map(\.uuidString)))
+                    for row in rows {
+                        guard let rawID: String = row["meeting"], let uuid = UUID(uuidString: rawID) else { continue }
+                        let ch: String = row["channel"]
+                        let num: Int = row["number"]
+                        let startUS: Int64 = row["startUS"]
+                        let samples: Int = row["samples"]
+                        let sha: String = row["sha256"]
+                        grouped[uuid, default: []].append("\(ch)|\(num)|\(startUS)|\(samples)|\(sha)")
+                    }
                 }
                 var result: [UUID: String] = [:]
+                result.reserveCapacity(grouped.count)
                 for (uuid, lines) in grouped {
                     let payload = lines.joined(separator: "\n")
                     let digest = SHA256.hash(data: Data(payload.utf8))
@@ -379,90 +742,11 @@ extension MeetingStore {
         try await Self.io {
             try disk.db.read { db in
                 let key = id.uuidString
-                guard let outcome = try String.fetchOne(db, sql: "SELECT outcome FROM meetings WHERE id=?", arguments: [key]),
-                      outcome != "recording" else {
-                    return nil
-                }
-                guard let runRow = try Row.fetchOne(db, sql: """
-                    SELECT id, publication FROM visibleRuns WHERE meeting=? AND status='complete'
-                    """, arguments: [key]) else {
-                    return nil
-                }
-                let runID: String = runRow["id"]
-                let publication: Int64 = runRow["publication"] ?? 1
-                var hasher = SHA256()
-                func feed(_ line: String) {
-                    hasher.update(data: Data(line.utf8))
-                    hasher.update(data: Data([0x0A]))
-                }
-                feed("m|\(outcome)|\(runID)|\(publication)")
-                for row in try Row.fetchAll(db, sql: """
+                let partRows = try Row.fetchAll(db, sql: """
                     SELECT channel, number, startUS, samples, sha256 FROM parts
                     WHERE meeting=? ORDER BY channel ASC, number ASC
-                    """, arguments: [key]) {
-                    feed("p|\(row["channel"] as String)|\(row["number"] as Int)|\(row["startUS"] as Int64)|\(row["samples"] as Int)|\(row["sha256"] as String)")
-                }
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT id, name, externalID, linkedAtAssignment FROM people
-                    WHERE meeting=? ORDER BY id ASC
-                    """, arguments: [key]) {
-                    let ext: String = row["externalID"] ?? ""
-                    let linked: String = (row["linkedAtAssignment"] as Int64?).map(String.init) ?? ""
-                    feed("pe|\(row["id"] as String)|\(row["name"] as String)|\(ext)|\(linked)")
-                }
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT id, voice, turn, lastWord, person, transferred, selectedWords, editedAt, writer FROM assignments
-                    WHERE run=? ORDER BY id ASC
-                    """, arguments: [runID]) {
-                    let voice: String = (row["voice"] as Int64?).map(String.init) ?? ""
-                    let turn: String = row["turn"] ?? ""
-                    let lastWord: String = (row["lastWord"] as Int64?).map(String.init) ?? ""
-                    let selected: String = (row["selectedWords"] as Data?).map { $0.base64EncodedString() } ?? ""
-                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
-                    let writer: String = row["writer"] ?? ""
-                    feed("a|\(row["id"] as Int64)|\(voice)|\(turn)|\(lastWord)|\(row["person"] as String)|\(row["transferred"] as Int)|\(selected)|\(editedAt)|\(writer)")
-                }
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT voice, externalID FROM voiceNames
-                    WHERE run=? ORDER BY voice ASC
-                    """, arguments: [runID]) {
-                    feed("vn|\(row["voice"] as Int64)|\(row["externalID"] as String)")
-                }
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT id, voice, externalID, transferred, editedAt, writer FROM voiceRejections
-                    WHERE run=? ORDER BY id ASC
-                    """, arguments: [runID]) {
-                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
-                    let writer: String = row["writer"] ?? ""
-                    feed("vr|\(row["id"] as Int64)|\(row["voice"] as Int64)|\(row["externalID"] as String)|\(row["transferred"] as Int)|\(editedAt)|\(writer)")
-                }
-                if try db.tableExists("voiceFingerprints") {
-                    for row in try Row.fetchAll(db, sql: """
-                        SELECT voice, modelVersion, inputHash, mixed, vector FROM voiceFingerprints
-                        WHERE run=? ORDER BY voice ASC
-                        """, arguments: [runID]) {
-                        let vecHash = SHA256.hash(data: row["vector"] as Data).map { String(format: "%02x", $0) }.joined()
-                        feed("vf|\(row["voice"] as Int64)|\(row["modelVersion"] as String)|\(row["inputHash"] as String)|\(row["mixed"] as Int)|\(vecHash)")
-                    }
-                }
-                if try db.tableExists("meetingTimeline"),
-                   let row = try Row.fetchOne(db, sql: """
-                       SELECT editedAt, writer, editID, history FROM meetingTimeline WHERE meeting=?
-                       """, arguments: [key]) {
-                    let editedAt: String = (row["editedAt"] as Int64?).map(String.init) ?? ""
-                    let writer: String = row["writer"] ?? ""
-                    let editID: String = row["editID"] ?? ""
-                    let history: String = row["history"] ?? "[]"
-                    feed("tl|\(editedAt)|\(writer)|\(editID)|\(history)")
-                }
-                for row in try Row.fetchAll(db, sql: """
-                    SELECT j.part, j.offsetUS FROM recordingJoins j JOIN runs r ON r.id=j.run
-                    WHERE r.meeting=? AND r.publication <= ?
-                    ORDER BY j.offsetUS ASC, j.part ASC
-                    """, arguments: [key, publication]) {
-                    feed("j|\(row["offsetUS"] as Int64)|\(row["part"] as String)")
-                }
-                return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+                    """, arguments: [key])
+                return try Self.computeRecordingStateSignature(for: key, partRows: partRows, in: db)
             }
         }
     }

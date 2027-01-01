@@ -2930,4 +2930,92 @@ import SinceCore
             }
         }
     }
+
+    func testPeerTrimmedOwnArchiveMeetingDoesNotEvictAndRedownloadOnRepeatedPasses() async throws {
+        let macA = try await makeMac("peer-trim-arch-a")
+        let macB = try await makeMac("peer-trim-arch-b")
+        defer {
+            Task {
+                try? await macA.close()
+                try? await macB.close()
+            }
+        }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = makeService(for: macA, transport: transportA, receivedEdits: true)
+        let serviceB = makeService(for: macB, transport: transportB, receivedEdits: true)
+
+        let (recID, noteID, _) = try await recordFourSecondMeeting(in: macA)
+        // Migrate as an archive meeting on Mac A (no pre-existing syncMeetings row).
+        try await macA.db.writer.write { db in
+            try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID = ?", arguments: [noteID.uuidString])
+        }
+        await serviceA.setEnabled(true); await serviceA.waitForIdle()
+        XCTAssertEqual(try macA.db.syncMeeting(noteID)?.archive, true)
+        XCTAssertEqual(try macA.db.syncMeeting(noteID)?.stage, .synced)
+        let initialPackedA = try await macA.store.packedAudio(for: recID, channel: .mic)
+        XCTAssertEqual(initialPackedA?.state, .remote)
+
+        // Mac B receives the archived meeting, trims `.before` 1s, and syncs.
+        await serviceB.setEnabled(true); await serviceB.waitForIdle()
+        let (controllerB, taskB) = try await makeController(for: macB, receivedEdits: true)
+        defer { taskB.cancel() }
+        _ = try await controllerB.editRecording(recID, .trim(.before, at: 1 * sec), editedAt: 2000, writer: "mac-b")
+        await serviceB.syncNow(); await serviceB.waitForIdle()
+
+        // Mac A fetches Mac B's trim, removes stale WAVs, and downloads Mac B's trimmed m4a.
+        await serviceA.syncNow(); await serviceA.waitForIdle()
+
+        // Archive sweep must NOT evict the downloaded m4a now that original WAVs are gone.
+        for ch in [Channel.mic, .remote] {
+            let packedA = try await macA.store.packedAudio(for: recID, channel: ch)
+            XCTAssertEqual(packedA?.state, .ready, "Peer-trimmed own archive must keep local .m4a for \(ch.rawValue)")
+            XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(packedA?.file.path)))
+        }
+        try await assertAudioTones(
+            in: macA.store,
+            recordingID: recID,
+            expectedDurationUS: 3 * sec,
+            expectedMicFreqs: [350.0, 500.0, 650.0],
+            expectedRemoteFreqs: [420.0, 580.0, 740.0],
+            context: "peer-trimmed own archive on A"
+        )
+
+        // Repeated unchanged passes AND fresh startup must perform zero audio downloads or uploads.
+        let fetchesBefore = await transportA.fetchAudioCalls.count
+        let audioSavesBefore = await transportA.saveAudioCalls.count
+        let savesBefore = await transportA.saveCalls.count
+        for _ in 0..<3 {
+            await serviceA.syncNow()
+            await serviceA.waitForIdle()
+        }
+        let fetchesAfterPasses = await transportA.fetchAudioCalls.count
+        let audioSavesAfterPasses = await transportA.saveAudioCalls.count
+        let savesAfterPasses = await transportA.saveCalls.count
+        XCTAssertEqual(fetchesAfterPasses, fetchesBefore, "Repeated unchanged passes must not re-download own archive audio")
+        XCTAssertEqual(audioSavesAfterPasses, audioSavesBefore, "Repeated unchanged passes must not re-upload audio")
+        XCTAssertEqual(savesAfterPasses, savesBefore, "Repeated unchanged passes must not re-save meeting")
+
+        await serviceA.setEnabled(false)
+        let transportA2 = FakeCloudTransport(server: server, clientID: "mac-a-restart")
+        await transportA2.seedCursorToLatest()
+        let serviceA2 = makeService(for: macA, transport: transportA2, receivedEdits: true)
+        await serviceA2.setEnabled(true, trigger: .startup)
+        await serviceA2.raw.recordingBecameReady(noteID: noteID)
+        await serviceA2.waitForIdle()
+        let fetchesOnRestart = await transportA2.fetchAudioCalls.count
+        let audioSavesOnRestart = await transportA2.saveAudioCalls.count
+        let savesOnRestart = await transportA2.saveCalls.count
+        XCTAssertEqual(fetchesOnRestart, 0, "Fresh startup must not evict or re-download peer-trimmed archive audio")
+        XCTAssertEqual(audioSavesOnRestart, 0)
+        XCTAssertEqual(savesOnRestart, 0)
+        for ch in [Channel.mic, .remote] {
+            let packedAfterRestart = try await macA.store.packedAudio(for: recID, channel: ch)
+            XCTAssertEqual(packedAfterRestart?.state, .ready)
+        }
+        await serviceA2.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
 }

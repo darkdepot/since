@@ -984,6 +984,162 @@ public struct MeetingStore: Sendable {
         }
     }
 
+    /// Checks only the supplied archive meeting IDs for leftover local `.m4a` / `.tmp.m4a` files
+    /// or `ready` `packedAudio` rows. Evicts `<ch>.m4a` only on channels that still have original WAVs
+    /// on disk (so a peer-trimmed or WAV-deleted archive meeting never loses its sole local `.m4a` copy),
+    /// while still cleaning any stale `.tmp.m4a` temporary files.
+    public func sweepStaleArchivePackedAudio(
+        for archiveMeetingIDs: [UUID],
+        includeDirectoryScan: Bool = true
+    ) async throws {
+        guard !archiveMeetingIDs.isEmpty else { return }
+        try await Self.io {
+            guard let lease = disk.duplicateLease() else { throw MeetingAudioError.closed }
+            defer { try? lease.close() }
+
+            var readyChannelsByMeeting: [UUID: Set<Channel>] = [:]
+            try disk.db.read { db in
+                guard try db.tableExists("packedAudio") else { return }
+                let chunkSize = 500
+                var start = 0
+                while start < archiveMeetingIDs.count {
+                    let end = min(start + chunkSize, archiveMeetingIDs.count)
+                    let batch = Array(archiveMeetingIDs[start..<end])
+                    start = end
+                    let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
+                    let rows = try Row.fetchAll(db, sql: """
+                        SELECT meeting, channel FROM packedAudio
+                        WHERE state = 'ready' AND meeting IN (\(placeholders))
+                        """, arguments: StatementArguments(batch.map(\.uuidString)))
+                    for row in rows {
+                        if let raw: String = row["meeting"],
+                           let uuid = UUID(uuidString: raw),
+                           let rawCh: String = row["channel"],
+                           let ch = Channel(rawValue: rawCh) {
+                            readyChannelsByMeeting[uuid, default: []].insert(ch)
+                        }
+                    }
+                }
+            }
+
+            let meetingsRoot = disk.root.appending(path: "Meetings")
+            let safeRoot = (try? FileManager.default.destinationOfSymbolicLink(atPath: meetingsRoot.path)) == nil
+                && (try? MeetingDatabase.hasDirectory(meetingsRoot)) == true
+
+            let packedNames: [String: Channel] = [
+                "\(Channel.mic.rawValue).m4a": .mic,
+                "\(Channel.remote.rawValue).m4a": .remote
+            ]
+            var candidates: [(id: UUID, m4aChannels: Set<Channel>, tmpChannels: Set<Channel>)] = []
+            for id in archiveMeetingIDs {
+                var m4aChannels = readyChannelsByMeeting[id] ?? []
+                var tmpChannels = Set<Channel>()
+                if safeRoot {
+                    let folder = disk.folder(id)
+                    if (try? FileManager.default.destinationOfSymbolicLink(atPath: folder.path)) == nil {
+                        var folderStat = stat()
+                        if lstat(folder.path, &folderStat) == 0, (folderStat.st_mode & S_IFMT) == S_IFDIR {
+                            if includeDirectoryScan {
+                                if let entries = try? FileManager.default.contentsOfDirectory(
+                                    at: folder,
+                                    includingPropertiesForKeys: nil,
+                                    options: []
+                                ) {
+                                    for entry in entries {
+                                        let name = entry.lastPathComponent
+                                        if let ch = packedNames[name], !m4aChannels.contains(ch) {
+                                            var entryStat = stat()
+                                            if lstat(entry.path, &entryStat) == 0, (entryStat.st_mode & S_IFMT) == S_IFREG {
+                                                m4aChannels.insert(ch)
+                                            }
+                                        } else {
+                                            for ch in [Channel.mic, .remote] {
+                                                if MeetingDatabase.isTemporaryPackedFile(name, channel: ch) {
+                                                    var entryStat = stat()
+                                                    if lstat(entry.path, &entryStat) == 0, (entryStat.st_mode & S_IFMT) == S_IFREG {
+                                                        tmpChannels.insert(ch)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else {
+                                for ch in [Channel.mic, .remote] where !m4aChannels.contains(ch) {
+                                    let file = disk.packedFile(id, ch)
+                                    var entryStat = stat()
+                                    if lstat(file.path, &entryStat) == 0, (entryStat.st_mode & S_IFMT) == S_IFREG {
+                                        m4aChannels.insert(ch)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !m4aChannels.isEmpty || !tmpChannels.isEmpty {
+                    candidates.append((id: id, m4aChannels: m4aChannels, tmpChannels: tmpChannels))
+                }
+            }
+            guard !candidates.isEmpty else { return }
+
+            let fm = FileManager.default
+            for candidate in candidates {
+                let id = candidate.id
+                let meetingDir = disk.folder(id)
+                var safeDir = safeRoot
+                if safeDir, (try? FileManager.default.destinationOfSymbolicLink(atPath: meetingDir.path)) != nil {
+                    safeDir = false
+                }
+                // Only evict `<ch>.m4a` when original WAVs still exist on disk for that channel.
+                var evictableChannels: [Channel] = []
+                if !candidate.m4aChannels.isEmpty,
+                   let recording = try? disk.snapshot(id) {
+                    for ch in [Channel.mic, .remote] where candidate.m4aChannels.contains(ch) {
+                        if let track = recording.tracks.first(where: { $0.channel == ch }),
+                           !track.parts.isEmpty,
+                           track.parts.contains(where: { Self.partFileMatchesSizeOnDisk($0) }) {
+                            evictableChannels.append(ch)
+                        }
+                    }
+                }
+                let tmpOnlyChannels = candidate.tmpChannels.subtracting(evictableChannels)
+
+                if safeDir, (try? MeetingDatabase.hasDirectory(meetingDir)) == true {
+                    var removed = false
+                    for ch in evictableChannels {
+                        let file = disk.packedFile(id, ch)
+                        var info = stat()
+                        if lstat(file.path, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG {
+                            do {
+                                try fm.removeItem(at: file)
+                                removed = true
+                            } catch CocoaError.fileNoSuchFile {}
+                        }
+                        try? disk.cleanStalePackedTemporaries(in: meetingDir, meeting: id, channel: ch)
+                    }
+                    for ch in tmpOnlyChannels {
+                        try? disk.cleanStalePackedTemporaries(in: meetingDir, meeting: id, channel: ch)
+                    }
+                    if removed {
+                        try? PartFile.syncDirectory(meetingDir)
+                    }
+                }
+                if !evictableChannels.isEmpty {
+                    try disk.db.write { db in
+                        guard try db.tableExists("packedAudio") else { return }
+                        for ch in evictableChannels {
+                            try db.execute(sql: """
+                                UPDATE packedAudio
+                                SET state = 'remote'
+                                WHERE meeting = ? AND channel = ? AND state = 'ready'
+                                """, arguments: [id.uuidString, ch.rawValue])
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Removes local packed `.m4a` files for an archive meeting without ever touching original WAVs (U2, U7, AC3).
     /// Removes files BEFORE committing the SQLite state transition so a crash at any point leaves
     /// `state = 'ready'` discoverable by the startup sweep with zero orphaned `.m4a` files.
