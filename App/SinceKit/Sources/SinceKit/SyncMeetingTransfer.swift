@@ -2078,29 +2078,44 @@ public struct SyncMeetingTransfer: Sendable {
                                                arguments: [targetID, entry.email]) {
                 let existingID: String = existing["id"]
                 let existingName: String = existing["name"]
-                acceptedPeopleNames[existingID] = entry.name
-                if try Self.evaluateIncomingPersonName(
-                    entry: entry,
-                    existingID: existingID,
-                    existingEmail: existing["email"],
-                    targetID: targetID,
-                    existingName: existingName,
-                    existingCreatedAt: existing["createdAt"],
-                    existingUpdatedAt: existing["updatedAt"],
-                    existingSync: existingSync,
-                    legacySpeakerNames: legacySpeakerNames,
-                    legacyVoiceNameIDs: legacyVoiceNameIDs,
-                    in: db
-                ) {
-                    try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
-                                   arguments: [entry.name, stamp, existingID])
-                    changed = true
-                } else if existingName != entry.name,
-                          lastAccepted?.peopleNames?[existingID] != nil || lastAccepted?.peopleNames?[targetID] != nil {
-                    // Only treat a preserved local person name as an unsent edit when this meeting
-                    // already has an accepted person-name baseline (never on first import when Mac B
-                    // simply had an older calendar name for the same email).
-                    preservedLocalPersonName = true
+                if existingName == entry.name {
+                    acceptedPeopleNames[existingID] = entry.name
+                } else {
+                    let decision = try Self.personNameDecision(
+                        entry: entry,
+                        existingID: existingID,
+                        existingEmail: existing["email"],
+                        targetID: targetID,
+                        existingName: existingName,
+                        existingCreatedAt: existing["createdAt"],
+                        existingUpdatedAt: existing["updatedAt"],
+                        existingSync: existingSync,
+                        legacySpeakerNames: legacySpeakerNames,
+                        legacyVoiceNameIDs: legacyVoiceNameIDs,
+                        in: db
+                    )
+                    if decision.shouldApply {
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
+                        acceptedPeopleNames[existingID] = entry.name
+                        changed = true
+                    } else {
+                        switch decision.accepted {
+                        case .known(let acceptedName):
+                            acceptedPeopleNames[existingID] = entry.name
+                            if existingName != acceptedName {
+                                preservedLocalPersonName = true
+                            }
+                        case .locallyCleared:
+                            acceptedPeopleNames[existingID] = entry.name
+                            preservedLocalPersonName = true
+                        case .unknown:
+                            // Pre-existing local person with no accepted baseline in this meeting:
+                            // keep unrecorded in `acceptedPeopleNames` so later revisions never
+                            // mistake the older local name for a local edit and upload it back.
+                            break
+                        }
+                    }
                 }
             } else {
                 acceptedPeopleNames[targetID] = entry.name
@@ -2556,7 +2571,35 @@ public struct SyncMeetingTransfer: Sendable {
         legacyVoiceNameIDs: Set<String>,
         in db: Database
     ) throws -> Bool {
-        guard existingName != entry.name else { return false }
+        try Self.personNameDecision(
+            entry: entry,
+            existingID: existingID,
+            existingEmail: existingEmail,
+            targetID: targetID,
+            existingName: existingName,
+            existingCreatedAt: existingCreatedAt,
+            existingUpdatedAt: existingUpdatedAt,
+            existingSync: existingSync,
+            legacySpeakerNames: legacySpeakerNames,
+            legacyVoiceNameIDs: legacyVoiceNameIDs,
+            in: db
+        ).shouldApply
+    }
+
+    private static func personNameDecision(
+        entry: ParsedAppPayload.PersonEntry,
+        existingID: String,
+        existingEmail: String,
+        targetID: String,
+        existingName: String,
+        existingCreatedAt: String,
+        existingUpdatedAt: String,
+        existingSync: SyncMeetingRecord?,
+        legacySpeakerNames: [String: String],
+        legacyVoiceNameIDs: Set<String>,
+        in db: Database
+    ) throws -> (shouldApply: Bool, accepted: AcceptedPersonBaseline) {
+        guard existingName != entry.name else { return (false, .known(entry.name)) }
         let matchesReceivedSyncTimestamp: Bool
         if let existingSync, let lastAccepted = existingSync.lastAccepted, lastAccepted.peopleNames == nil {
             matchesReceivedSyncTimestamp = try Self.matchesReceivedSyncTimestamp(
@@ -2579,12 +2622,13 @@ public struct SyncMeetingTransfer: Sendable {
             legacySpeakerNames: legacySpeakerNames,
             legacyVoiceNameIDs: legacyVoiceNameIDs
         )
-        return Self.shouldApplyIncomingPersonName(
+        let shouldApply = Self.shouldApplyIncomingPersonName(
             existingName: existingName,
             incomingName: entry.name,
             email: entry.email,
             accepted: accepted
         )
+        return (shouldApply, accepted)
     }
 
     /// Returns a recording-side speaker name only when it proves a real prior name existed.

@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 import XCTest
@@ -1098,5 +1099,685 @@ import SinceCore
 
         await serviceA.setEnabled(false)
         await serviceB.setEnabled(false)
+    }
+
+    func testTwoRevisionsWithPreExistingLocalCalendarNameNeverUploadBackAndKeepCorrectedName() async throws {
+        let macA = try await makeMac("two-revs-name-a")
+        let macB = try await makeMac("two-revs-name-b")
+        defer { Task { try? await macA.close(); try? await macB.close() } }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true
+        )
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { macB.store },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+
+        // Mac B already holds an older calendar name for Claire; Mac A holds the corrected name.
+        // David starts on Mac A only and is renamed by Mac A before revision 2.
+        let claireEmail = "claire.chen@example.com"
+        let claireID = AppDatabase.personID(for: claireEmail)
+        let davidEmail = "david.park@example.com"
+        let davidID = AppDatabase.personID(for: davidEmail)
+        try await macB.db.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO people(id, email, name, createdAt, updatedAt)
+                VALUES (?, ?, 'Claire Calendar', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
+                """, arguments: [claireID.uuidString, claireEmail])
+        }
+        try await macA.db.writer.write { db in
+            try db.execute(sql: """
+                INSERT INTO people(id, email, name, createdAt, updatedAt)
+                VALUES (?, ?, 'Claire Chen', '2026-12-01T00:00:00.000Z', '2026-12-20T00:00:00.000Z'),
+                       (?, ?, 'David Initial', '2026-12-01T00:00:00.000Z', '2026-12-01T00:00:00.000Z')
+                """, arguments: [claireID.uuidString, claireEmail, davidID.uuidString, davidEmail])
+        }
+
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: macA,
+            lines: [
+                .init(voice: nil, startSec: 0, endSec: 2, text: "Start"),
+                .init(voice: 1, startSec: 3, endSec: 6, text: "Claire line", levelIndex: 0),
+                .init(voice: 2, startSec: 8, endSec: 11, text: "David line", levelIndex: 1),
+            ]
+        )
+        try await macA.store.assign(.new("Claire Chen"), to: .group(1), in: key,
+                                    externalID: claireID.uuidString, editedAt: 100, writer: "mac-a")
+        try await macA.store.assign(.new("David Initial"), to: .group(2), in: key,
+                                    externalID: davidID.uuidString, editedAt: 101, writer: "mac-a")
+        try await refreshTranscript(in: macA, recordingID: recID)
+
+        // Revision 1: Mac A publishes, Mac B receives.
+        await serviceA.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+
+        let bSavesAfterRev1 = await transportB.saveCalls.count
+        XCTAssertEqual(bSavesAfterRev1, 0)
+        XCTAssertEqual(try macA.db.person(claireID)?.name, "Claire Chen")
+
+        // Revision 2: Mac A edits the title and corrects David's name, then publishes.
+        try macA.db.rename(noteID, to: "Weekly Sync Revision 2")
+        _ = try macA.db.updatePerson(davidID, PersonChanges(name: "David Park"))
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+
+        // Mac B receives revision 2 and runs another sync pass; Mac A syncs afterwards.
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+
+        // Mac B must never upload its pre-existing old calendar name back to the server.
+        let bSavesAfterRev2 = await transportB.saveCalls.count
+        XCTAssertEqual(bSavesAfterRev2, 0, "Second revision must not treat pre-existing calendar name as a local edit")
+        XCTAssertEqual(try macB.db.syncMeeting(noteID)?.stage, .synced)
+        XCTAssertEqual(try macB.db.syncMeeting(noteID)?.minReader, SyncMeetingFormat.legacy)
+        XCTAssertEqual(try macA.db.person(claireID)?.name, "Claire Chen")
+        let reviewB = try await macB.store.review(key)
+        XCTAssertEqual(reviewB.groupNames[1]?.name, "Claire Chen")
+        XCTAssertEqual(try macA.db.person(davidID)?.name, "David Park")
+        XCTAssertEqual(try macB.db.person(davidID)?.name, "David Park")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testUpgradedLegacyV24SignedReceivedMeetingNeverUploadsOrRaisesMinReader() async throws {
+        let macA = try await makeMac("legacy-v24-a")
+        let macK1 = try await makeMac("legacy-v24-k1")
+        defer {
+            Task {
+                try? await macA.close()
+                try? await macK1.close()
+            }
+        }
+
+        // Origin Mac A records a meeting with a signed voice and a voice rejection.
+        let nora = try macA.db.savePerson(email: "nora.lin@example.com", PersonChanges(name: "Nora Lin")).person
+        let omar = try macA.db.savePerson(email: "omar.patel@example.com", PersonChanges(name: "Omar Patel")).person
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: macA,
+            lines: [
+                .init(voice: nil, startSec: 0, endSec: 2, text: "Opening"),
+                .init(voice: 1, startSec: 3, endSec: 6, text: "Nora line", levelIndex: 0),
+                .init(voice: 2, startSec: 8, endSec: 11, text: "Other line", levelIndex: 1),
+            ]
+        )
+        try await macA.store.assign(.new(nora.displayName), to: .group(1), in: key, externalID: nora.id.uuidString)
+        try await macA.store.disk.db.write { db in
+            try db.execute(
+                sql: "INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?)",
+                arguments: [key.runID.uuidString, omar.id.uuidString]
+            )
+        }
+        try await macA.store.rejectVoiceName(omar.id.uuidString, for: 2, in: key)
+        try await refreshTranscript(in: macA, recordingID: recID)
+
+        // Build an authentic format-1 (minReader=1) package without v25/v26 columns or tables.
+        let transferA = SyncMeetingTransfer(database: macA.db, store: macA.store, receivedMeetingEditsEnabled: false)
+        let rawPkg = try await transferA.exportPackage(
+            noteID: noteID,
+            writer: "mac-a",
+            revision: 1,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy
+        )
+        var f1Content = try SyncMeetingContent.decompress(try XCTUnwrap(rawPkg.compressedContent), expectedSHA256: rawPkg.metadata.contentSHA256)
+        if var recTables = f1Content.recording {
+            recTables.removeValue(forKey: "meetingTimeline")
+            recTables.removeValue(forKey: "voiceFingerprints")
+            for table in ["assignments", "voiceRejections"] {
+                recTables[table] = (recTables[table] ?? []).map { row in
+                    var stripped = row
+                    stripped.removeValue(forKey: "editedAt")
+                    stripped.removeValue(forKey: "writer")
+                    return stripped
+                }
+            }
+            f1Content.recording = recTables
+        }
+        let (f1Compressed, f1SHA) = try f1Content.compressed()
+        let f1Meta = SyncMeetingMetadata(
+            noteID: noteID,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy,
+            revision: 1,
+            writer: "mac-a",
+            contentSHA256: f1SHA,
+            audio: rawPkg.metadata.audio
+        )
+        let f1Package = SyncMeetingPackage(metadata: f1Meta, compressedContent: f1Compressed)
+
+        let server = FakeCloudServer()
+        await server.put(CloudSyncIncomingRecord(
+            recordName: noteID.uuidString,
+            recordType: CloudSyncSchema.meetingRecordType,
+            metadata: f1Meta,
+            compressedContent: f1Compressed
+        ))
+
+        // Create Mac B's recordings.sqlite on the real old v24 schema (no editedAt/writer columns,
+        // no meetingTimeline/cut_packedAudio tables) and populate it from the format-1 package.
+        let dirB = root.appending(path: "legacy-v24-b")
+        let recordingsDirB = dirB.appending(path: "Recordings")
+        try FileManager.default.createDirectory(at: recordingsDirB, withIntermediateDirectories: true)
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
+
+        let v24RecordingTables = try XCTUnwrap(f1Content.recording)
+        let v24DBPath = recordingsDirB.appending(path: "recordings.sqlite").path
+        let v24AssignmentsSHA: String
+        do {
+            let v24DB = try DatabaseQueue(path: v24DBPath)
+            v24AssignmentsSHA = try await v24DB.write { db in
+                try Self.createRealV24RecordingSchema(in: db)
+                try Self.insertSnapshotRowsIntoRealV24Database(v24RecordingTables, in: db)
+                // Verify the database is genuinely schema v24 before computing its assignments hash.
+                XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA user_version"), 24)
+                let assignCols = Set(try db.columns(in: "assignments").map(\.name))
+                XCTAssertFalse(assignCols.contains("editedAt"))
+                XCTAssertFalse(assignCols.contains("writer"))
+                let rejectCols = Set(try db.columns(in: "voiceRejections").map(\.name))
+                XCTAssertFalse(rejectCols.contains("editedAt"))
+                XCTAssertFalse(rejectCols.contains("writer"))
+                XCTAssertFalse(try db.tableExists("meetingTimeline"))
+                XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM assignments"), 1)
+                XCTAssertEqual(try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM voiceRejections"), 1)
+
+                return try Self.computeRealV24AssignmentsSHA256(in: db)
+            }
+            try v24DB.close()
+        }
+
+        // Seed Mac B's since.sqlite with the received format-1 meeting and its real v24 assignments hash,
+        // without `recording_digest` (matching a pre-upgrade K1 database).
+        let seedStore = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "legacy-v24-seed")))
+        defer { Task { try? await seedStore.close() } }
+        let seedTransfer = SyncMeetingTransfer(database: dbB, store: seedStore, receivedMeetingEditsEnabled: false)
+        _ = try await seedTransfer.importPackage(f1Package, accountHash: FakeCloudTransport.defaultAccountHash)
+        var syncRowB = try XCTUnwrap(try dbB.syncMeeting(noteID))
+        var acceptedB = try XCTUnwrap(syncRowB.lastAccepted)
+        acceptedB.recordingAssignmentsSHA256 = v24AssignmentsSHA
+        syncRowB = SyncMeetingRecord(
+            noteID: syncRowB.noteID,
+            accountHash: FakeCloudTransport.defaultAccountHash,
+            origin: .received,
+            revision: 1,
+            writer: "mac-a",
+            baseRevision: nil,
+            baseWriter: nil,
+            contentSHA256: f1SHA,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy,
+            stage: .synced,
+            deletedAt: nil,
+            lastAccepted: acceptedB,
+            sortTime: syncRowB.sortTime,
+            updatedAt: syncRowB.updatedAt,
+            audioRefs: syncRowB.audioRefs
+        )
+        try await dbB.saveSyncMeeting(syncRowB)
+        try dbB.setSyncStateValue(nil, forKey: "recording_digest:\(noteID.uuidString)")
+
+        // Upgrade Mac B by opening MeetingStore on the real v24 database (runs migrations 24 -> 25 -> 26).
+        let upgradedStoreB = try await MeetingStore.open(in: EngineDirectory(root: recordingsDirB))
+        defer { Task { try? await upgradedStoreB.close() } }
+        try await upgradedStoreB.disk.db.read { db in
+            XCTAssertEqual(try Int.fetchOne(db, sql: "PRAGMA user_version"), 26)
+            let assignCols = Set(try db.columns(in: "assignments").map(\.name))
+            XCTAssertTrue(assignCols.contains("editedAt"))
+            XCTAssertTrue(assignCols.contains("writer"))
+        }
+
+        // Run CloudSyncService on upgraded Mac B with received edits enabled.
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceB = CloudSyncService(
+            database: dbB,
+            recordingStore: { upgradedStoreB },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+        // Simulate first launch reconciliation before `recording_digest` exists for this pre-upgrade v24 meeting.
+        try dbB.setSyncStateValue(nil, forKey: "recording_digest:\(noteID.uuidString)")
+        XCTAssertNil(try dbB.syncStateValue(forKey: "recording_digest:\(noteID.uuidString)"))
+        await serviceB.recordingBecameReady(noteID: noteID)
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+
+        // Unedited upgraded v24 signed meeting must NOT upload and minReader must remain 1.
+        let bSaves = await transportB.saveCalls.count
+        XCTAssertEqual(bSaves, 0, "Upgraded v24 signed received meeting must not upload without local edits")
+        XCTAssertEqual(try dbB.syncMeeting(noteID)?.stage, .synced)
+        XCTAssertEqual(try dbB.syncMeeting(noteID)?.minReader, SyncMeetingFormat.legacy)
+        let serverRecords = await server.fetch(since: 0).records
+        let latest = try XCTUnwrap(serverRecords.last(where: { $0.recordName == noteID.uuidString }))
+        XCTAssertEqual(latest.metadata?.minReader, SyncMeetingFormat.legacy)
+        XCTAssertEqual(latest.metadata?.revision, 1)
+
+        // An older Mac (supportedFormat: 1) can still read the meeting cleanly.
+        let transportK1 = FakeCloudTransport(server: server, clientID: "mac-k1")
+        let serviceK1 = CloudSyncService(
+            database: macK1.db,
+            recordingStore: { macK1.store },
+            transportFactory: { transportK1 },
+            pollInterval: .seconds(3600),
+            supportedFormat: SyncMeetingFormat.legacy
+        )
+        await serviceK1.setEnabled(true)
+        await serviceK1.waitForIdle()
+        XCTAssertNotNil(try macK1.db.note(noteID))
+        let k1WaitReason = await serviceK1.currentStatus().waitReason
+        XCTAssertNil(k1WaitReason)
+
+        await serviceK1.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    func testGenuinePersonNameAndSignatureEditsOnSecondMacStillUpload() async throws {
+        let macA = try await makeMac("ac3-edits-a")
+        defer { Task { try? await macA.close() } }
+
+        // Mac A records a meeting with Voice 1 signed to Nora, Voice 2 unsigned, and David as participant.
+        let nora = try macA.db.savePerson(email: "nora.ac3@example.com", PersonChanges(name: "Nora Lin")).person
+        let david = try macA.db.savePerson(email: "david.ac3@example.com", PersonChanges(name: "David Old")).person
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: macA,
+            lines: [
+                .init(voice: nil, startSec: 0, endSec: 2, text: "Start"),
+                .init(voice: 1, startSec: 3, endSec: 6, text: "Nora line", levelIndex: 0),
+                .init(voice: 2, startSec: 8, endSec: 11, text: "Second speaker line", levelIndex: 1),
+            ]
+        )
+        try await macA.store.assign(.new(nora.displayName), to: .group(1), in: key, externalID: nora.id.uuidString)
+        try await macA.store.disk.db.write { db in
+            try db.execute(
+                sql: "INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?)",
+                arguments: [key.runID.uuidString, david.id.uuidString]
+            )
+        }
+        try await refreshTranscript(in: macA, recordingID: recID)
+
+        // Export a format-1 package so Mac B can start from an authentic upgraded v24 database.
+        let transferA = SyncMeetingTransfer(database: macA.db, store: macA.store, receivedMeetingEditsEnabled: false)
+        let rawPkg = try await transferA.exportPackage(
+            noteID: noteID,
+            writer: "mac-a",
+            revision: 1,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy
+        )
+        var f1Content = try SyncMeetingContent.decompress(try XCTUnwrap(rawPkg.compressedContent), expectedSHA256: rawPkg.metadata.contentSHA256)
+        if var recTables = f1Content.recording {
+            recTables.removeValue(forKey: "meetingTimeline")
+            recTables.removeValue(forKey: "voiceFingerprints")
+            for table in ["assignments", "voiceRejections"] {
+                recTables[table] = (recTables[table] ?? []).map { row in
+                    var stripped = row
+                    stripped.removeValue(forKey: "editedAt")
+                    stripped.removeValue(forKey: "writer")
+                    return stripped
+                }
+            }
+            f1Content.recording = recTables
+        }
+        let (f1Compressed, f1SHA) = try f1Content.compressed()
+        let f1Meta = SyncMeetingMetadata(
+            noteID: noteID,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy,
+            revision: 1,
+            writer: "mac-a",
+            contentSHA256: f1SHA,
+            audio: rawPkg.metadata.audio
+        )
+        let f1Package = SyncMeetingPackage(metadata: f1Meta, compressedContent: f1Compressed)
+
+        let server = FakeCloudServer()
+        await server.put(CloudSyncIncomingRecord(
+            recordName: noteID.uuidString,
+            recordType: CloudSyncSchema.meetingRecordType,
+            metadata: f1Meta,
+            compressedContent: f1Compressed
+        ))
+
+        // Build Mac B on real v24 schema, compute real v24 assignments SHA-256, and upgrade to v26.
+        let dirB = root.appending(path: "ac3-edits-b")
+        let recordingsDirB = dirB.appending(path: "Recordings")
+        try FileManager.default.createDirectory(at: recordingsDirB, withIntermediateDirectories: true)
+        let dbB = try AppDatabase(url: dirB.appending(path: "since.sqlite"))
+
+        let v24Tables = try XCTUnwrap(f1Content.recording)
+        let v24AssignmentsSHA: String
+        do {
+            let v24DB = try DatabaseQueue(path: recordingsDirB.appending(path: "recordings.sqlite").path)
+            v24AssignmentsSHA = try await v24DB.write { db in
+                try Self.createRealV24RecordingSchema(in: db)
+                try Self.insertSnapshotRowsIntoRealV24Database(v24Tables, in: db)
+                return try Self.computeRealV24AssignmentsSHA256(in: db)
+            }
+            try v24DB.close()
+        }
+
+        let seedStore = try await MeetingStore.open(in: EngineDirectory(root: root.appending(path: "ac3-edits-seed")))
+        defer { Task { try? await seedStore.close() } }
+        let seedTransfer = SyncMeetingTransfer(database: dbB, store: seedStore, receivedMeetingEditsEnabled: false)
+        _ = try await seedTransfer.importPackage(f1Package, accountHash: FakeCloudTransport.defaultAccountHash)
+        var syncRowB = try XCTUnwrap(try dbB.syncMeeting(noteID))
+        var acceptedB = try XCTUnwrap(syncRowB.lastAccepted)
+        acceptedB.recordingAssignmentsSHA256 = v24AssignmentsSHA
+        syncRowB = SyncMeetingRecord(
+            noteID: syncRowB.noteID,
+            accountHash: FakeCloudTransport.defaultAccountHash,
+            origin: .received,
+            revision: 1,
+            writer: "mac-a",
+            baseRevision: nil,
+            baseWriter: nil,
+            contentSHA256: f1SHA,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy,
+            stage: .synced,
+            deletedAt: nil,
+            lastAccepted: acceptedB,
+            sortTime: syncRowB.sortTime,
+            updatedAt: syncRowB.updatedAt,
+            audioRefs: syncRowB.audioRefs
+        )
+        try await dbB.saveSyncMeeting(syncRowB)
+
+        // Upgrade Mac B to v26 and start both services with received edits enabled.
+        let upgradedStoreB = try await MeetingStore.open(in: EngineDirectory(root: recordingsDirB))
+        defer { Task { try? await upgradedStoreB.close() } }
+
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true
+        )
+        let serviceB = CloudSyncService(
+            database: dbB,
+            recordingStore: { upgradedStoreB },
+            transportFactory: { transportB },
+            pollInterval: .seconds(3600),
+            editCoalesceSeconds: 0,
+            receivedMeetingEditsEnabled: true,
+            availableDiskBytes: { _ in 0 }
+        )
+
+        // Seed Mac A's sync row to match revision 1 on the server.
+        let acceptedA = try await transferA.lastAccepted(for: f1Package)
+        try await macA.db.saveSyncMeeting(SyncMeetingRecord(
+            noteID: noteID,
+            accountHash: FakeCloudTransport.defaultAccountHash,
+            origin: .own,
+            revision: 1,
+            writer: "mac-a",
+            baseRevision: nil,
+            baseWriter: nil,
+            contentSHA256: f1SHA,
+            format: SyncMeetingFormat.legacy,
+            minReader: SyncMeetingFormat.legacy,
+            stage: .synced,
+            deletedAt: nil,
+            lastAccepted: acceptedA,
+            sortTime: syncRowB.sortTime,
+            updatedAt: syncRowB.updatedAt,
+            audioRefs: rawPkg.metadata.audio
+        ))
+
+        await serviceA.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true)
+        await serviceB.waitForIdle()
+
+        // Part 1 (AC3 - real signature edit on upgraded v24 meeting, detected via recordingBecameReady without cached digest):
+        let elena = try dbB.savePerson(email: "elena.ac3@example.com", PersonChanges(name: "Elena Reed")).person
+        try await upgradedStoreB.assign(.new(elena.displayName), to: .group(2), in: key,
+                                        externalID: elena.id.uuidString, editedAt: 300, writer: "mac-b")
+        try dbB.setSyncStateValue(nil, forKey: "recording_digest:\(noteID.uuidString)")
+        await serviceB.recordingBecameReady(noteID: noteID)
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+
+        let bSavesAfterSign = await transportB.saveCalls
+        XCTAssertEqual(bSavesAfterSign.count, 1, "Genuine signature edit on upgraded v24 meeting must upload")
+        XCTAssertEqual(bSavesAfterSign.last?.metadata.minReader, SyncMeetingFormat.receivedEditMinReader)
+
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+        let reviewA = try await macA.store.review(key)
+        XCTAssertEqual(reviewA.groupNames[2]?.externalID, elena.id.uuidString)
+
+        // Part 2 (AC3 - real person name edit on Mac B still uploads and reaches Mac A):
+        _ = try dbB.updatePerson(nora.id, PersonChanges(name: "Nora Lin-Chen"))
+        await serviceB.syncNow()
+        await serviceB.waitForIdle()
+
+        let bSavesAfterRename = await transportB.saveCalls.count
+        XCTAssertEqual(bSavesAfterRename, 2, "Genuine person name edit on second Mac must upload")
+
+        await serviceA.syncNow()
+        await serviceA.waitForIdle()
+        XCTAssertEqual(try macA.db.person(nora.id)?.name, "Nora Lin-Chen")
+        XCTAssertEqual(try dbB.person(nora.id)?.name, "Nora Lin-Chen")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
+    private nonisolated static func createRealV24RecordingSchema(in db: Database) throws {
+        // Exact v1..v24 migration chain from MeetingDatabase (stops before v25 edit-stamp columns and v26 timeline).
+        let steps: [String] = [
+            MeetingDatabase.recordingSchema,
+            MeetingDatabase.analysisSchema,
+            """
+            ALTER TABLE gaps ADD COLUMN kind TEXT NOT NULL DEFAULT 'loss'
+                CHECK(kind IN ('loss','macAccessDenied','macNoData','stopEdge'));
+            """,
+            MeetingDatabase.reviewSchema,
+            """
+            CREATE TABLE gaps_v5(meeting TEXT NOT NULL, channel TEXT NOT NULL, startUS INTEGER NOT NULL, endUS INTEGER NOT NULL,
+              kind TEXT NOT NULL DEFAULT 'loss' CHECK(kind IN ('loss','macAccessDenied','macNoData','startEdge','stopEdge')),
+              PRIMARY KEY(meeting,channel,startUS), CHECK(endUS > startUS),
+              FOREIGN KEY(meeting,channel) REFERENCES tracks(meeting,channel));
+            INSERT INTO gaps_v5(meeting,channel,startUS,endUS,kind) SELECT meeting,channel,startUS,endUS,kind FROM gaps;
+            DROP TABLE gaps;
+            ALTER TABLE gaps_v5 RENAME TO gaps;
+            """,
+            """
+            CREATE TABLE gaps_v6(meeting TEXT NOT NULL, channel TEXT NOT NULL, startUS INTEGER NOT NULL, endUS INTEGER NOT NULL,
+              kind TEXT NOT NULL DEFAULT 'loss' CHECK(kind IN ('loss','macAccessDenied','macNoData','startEdge','stopEdge','sleep','wakeEdge')),
+              reason TEXT CHECK(reason IN ('overflow','diskDelay','databaseBusy','noPackets','unreadable')),
+              unreadablePart INTEGER,
+              PRIMARY KEY(meeting,channel,startUS), CHECK(endUS > startUS),
+              FOREIGN KEY(meeting,channel) REFERENCES tracks(meeting,channel));
+            INSERT INTO gaps_v6(meeting,channel,startUS,endUS,kind) SELECT meeting,channel,startUS,endUS,kind FROM gaps;
+            DROP TABLE gaps;
+            ALTER TABLE gaps_v6 RENAME TO gaps;
+            CREATE INDEX unreadable_parts ON gaps(meeting,channel,unreadablePart) WHERE unreadablePart IS NOT NULL;
+            """,
+            MeetingDatabase.versionedRunsSchema,
+            """
+            ALTER TABLE assignments ADD COLUMN transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred IN (0,1));
+            ALTER TABLE runs ADD COLUMN untransferred INTEGER NOT NULL DEFAULT 0 CHECK(untransferred >= 0);
+            """,
+            """
+            ALTER TABLE turns ADD COLUMN guessed INTEGER
+                CHECK(guessed IS NULL OR (channel='remote' AND guessed IN (0,1)));
+            """,
+            """
+            ALTER TABLE runs ADD COLUMN echo TEXT;
+            ALTER TABLE runs ADD COLUMN rawMicSaved INTEGER NOT NULL DEFAULT 0 CHECK(rawMicSaved IN (0,1));
+            """,
+            MeetingDatabase.referenceSchema,
+            """
+            CREATE TABLE meetingDevices(
+              meeting TEXT NOT NULL REFERENCES meetings(id), role TEXT NOT NULL CHECK(role IN ('microphone','output')),
+              startUS INTEGER NOT NULL CHECK(startUS >= 0 AND (role='output' OR startUS=0)),
+              name TEXT NOT NULL, connection TEXT NOT NULL CHECK(connection IN ('builtIn','usb','bluetooth','monitor','other')),
+              latencyUS INTEGER NOT NULL CHECK(latencyUS >= 0));
+            CREATE INDEX meetingDeviceTimeline ON meetingDevices(meeting,role,startUS);
+            CREATE UNIQUE INDEX meetingMicrophone ON meetingDevices(meeting) WHERE role='microphone';
+            """,
+            "ALTER TABLE assignments ADD COLUMN lastWord INTEGER",
+            """
+            CREATE TABLE echoParts(
+              run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              startUS INTEGER NOT NULL CHECK(startUS >= 0),
+              leadUS INTEGER NOT NULL CHECK(leadUS BETWEEN -1000000 AND 1000000),
+              measured INTEGER NOT NULL CHECK(measured IN (0,1)),
+              PRIMARY KEY(run,startUS));
+            """,
+            """
+            ALTER TABLE people ADD COLUMN externalID TEXT;
+            ALTER TABLE people ADD COLUMN linkedAtAssignment INTEGER;
+            ALTER TABLE assignments ADD COLUMN selectedWords BLOB;
+            CREATE INDEX assignmentPerson ON assignments(person);
+            """,
+            """
+            CREATE TABLE deletedMeetings(id TEXT PRIMARY KEY NOT NULL,
+              pending INTEGER NOT NULL DEFAULT 1 CHECK(pending IN (0,1)));
+            """,
+            """
+            CREATE TABLE recordingJoins(
+              part TEXT PRIMARY KEY NOT NULL,
+              run TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+              offsetUS INTEGER NOT NULL CHECK(offsetUS >= 0));
+            """,
+            """
+            CREATE TABLE splitJournal(
+              id TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+              cutUS INTEGER NOT NULL, outcome TEXT NOT NULL, files BLOB NOT NULL, people BLOB, unreadable BLOB,
+              state TEXT NOT NULL CHECK(state IN ('prepared','pending-app','done')));
+            """,
+            MeetingDatabase.cutSchema,
+            MeetingDatabase.voiceMemorySchema,
+            MeetingDatabase.voiceNamesSchema,
+            MeetingDatabase.voiceRejectionsSchema,
+            """
+            CREATE TABLE recordingJoins_v23(
+              part TEXT PRIMARY KEY NOT NULL,
+              run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+              offsetUS INTEGER NOT NULL CHECK(offsetUS >= 0));
+            INSERT INTO recordingJoins_v23(part, run, offsetUS) SELECT part, run, offsetUS FROM recordingJoins;
+            DROP TABLE recordingJoins;
+            ALTER TABLE recordingJoins_v23 RENAME TO recordingJoins;
+            CREATE INDEX recordingJoinsRun ON recordingJoins(run);
+            """,
+            MeetingDatabase.packedAudioSchema
+        ]
+        for (idx, sql) in steps.enumerated() {
+            if idx == 11, try !db.tableExists("syntheticVoiceMeetings") {
+                try db.execute(sql: MeetingDatabase.syntheticMeetingSchema)
+            }
+            try db.execute(sql: sql)
+        }
+        try db.execute(sql: "PRAGMA user_version = 24")
+    }
+
+    private nonisolated static func insertSnapshotRowsIntoRealV24Database(_ tables: [String: [SyncRow]], in db: Database) throws {
+        let insertOrder = [
+            "meetings", "tracks", "parts", "gaps", "meetingDevices", "recordingRanges",
+            "runs", "people", "words", "activity", "echoParts", "turns",
+            "assignments", "clippedWords", "voiceGroups", "voiceNames", "voiceRejections", "recordingJoins"
+        ]
+        for table in insertOrder {
+            guard let rows = tables[table], !rows.isEmpty else { continue }
+            let validColumns = Set(try db.columns(in: table).map(\.name))
+            for row in rows {
+                let cols = row.keys.filter { validColumns.contains($0) }.sorted()
+                let placeholders = Array(repeating: "?", count: cols.count).joined(separator: ",")
+                let args = cols.map { row[$0]!.databaseValue }
+                try db.execute(
+                    sql: "INSERT INTO \(table)(\(cols.joined(separator: ","))) VALUES (\(placeholders))",
+                    arguments: StatementArguments(args)
+                )
+            }
+        }
+    }
+
+    private nonisolated static func computeRealV24AssignmentsSHA256(in db: Database) throws -> String {
+        // Compute canonical JSON SHA-256 directly from the REAL v24 SQLite tables and columns in `db`
+        // (no `editedAt` or `writer` columns exist in `assignments` or `voiceRejections`).
+        func readRows(_ table: String, orderBy: String) throws -> [SyncRow] {
+            let colNames = try db.columns(in: table).map(\.name)
+            return try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY \(orderBy)").map { row in
+                var out: SyncRow = [:]
+                for col in colNames {
+                    out[col] = SyncValue(row[col])
+                }
+                return out
+            }
+        }
+        var people = try readRows("people", orderBy: "id ASC")
+        var assignments = try readRows("assignments", orderBy: "id ASC")
+        var rejections = try readRows("voiceRejections", orderBy: "id ASC")
+
+        // Mirror v24 relative ID normalization: combined ascending order (assignments before rejections on tie).
+        struct Entry { let index: Int; let oldID: Int64; let isRejection: Bool }
+        var entries: [Entry] = []
+        for (i, r) in assignments.enumerated() {
+            entries.append(Entry(index: i, oldID: r["id"]?.int64Value ?? Int64(i + 1), isRejection: false))
+        }
+        for (i, r) in rejections.enumerated() {
+            entries.append(Entry(index: i, oldID: r["id"]?.int64Value ?? Int64(i + 1), isRejection: true))
+        }
+        entries.sort { a, b in
+            if a.oldID != b.oldID { return a.oldID < b.oldID }
+            if a.isRejection != b.isRejection { return !a.isRejection && b.isRejection }
+            return a.index < b.index
+        }
+        var oldToNew: [Int64: Int64] = [:]
+        for (pos, entry) in entries.enumerated() {
+            let nextID = Int64(pos + 1)
+            if entry.isRejection {
+                rejections[entry.index]["id"] = .int(nextID)
+            } else {
+                oldToNew[entry.oldID] = nextID
+                assignments[entry.index]["id"] = .int(nextID)
+            }
+        }
+        for i in people.indices {
+            if let oldLink = people[i]["linkedAtAssignment"]?.int64Value, let mapped = oldToNew[oldLink] {
+                people[i]["linkedAtAssignment"] = .int(mapped)
+            }
+        }
+        let canonical: [String: [SyncRow]] = [
+            "people": people,
+            "assignments": assignments,
+            "voiceRejections": rejections
+        ]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(canonical)
+        return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 }

@@ -160,6 +160,9 @@ public struct SyncRecordingSnapshot: Equatable, Sendable, Codable {
 public struct SyncRecordingFingerprints: Equatable, Sendable {
     public let contentSHA256: String
     public let assignmentsSHA256: String
+    /// Canonical SHA-256 of `(people, assignments, voiceRejections)` projected onto schema v24
+    /// (excluding `editedAt` and `writer` edit-stamp columns added in v25).
+    public let legacyAssignmentsSHA256: String?
     public let timelineSHA256: String?
     public let groupAssignmentDigests: [String: String]?
     public let lineEditDigests: [String]?
@@ -168,6 +171,7 @@ public struct SyncRecordingFingerprints: Equatable, Sendable {
 
     public init(contentSHA256: String,
                 assignmentsSHA256: String,
+                legacyAssignmentsSHA256: String? = nil,
                 timelineSHA256: String? = nil,
                 groupAssignmentDigests: [String: String]? = nil,
                 lineEditDigests: [String]? = nil,
@@ -175,6 +179,7 @@ public struct SyncRecordingFingerprints: Equatable, Sendable {
                 voiceRejectionDigests: [String]? = nil) {
         self.contentSHA256 = contentSHA256
         self.assignmentsSHA256 = assignmentsSHA256
+        self.legacyAssignmentsSHA256 = legacyAssignmentsSHA256
         self.timelineSHA256 = timelineSHA256
         self.groupAssignmentDigests = groupAssignmentDigests
         self.lineEditDigests = lineEditDigests
@@ -3236,13 +3241,20 @@ extension MeetingDatabase {
         }
     }
 
+    private static let legacyV24ExcludedColumns: [String: Set<String>] = [
+        "assignments": ["editedAt", "writer"],
+        "voiceRejections": ["editedAt", "writer"]
+    ]
+
     private static func canonicalTables(_ snapshot: SyncRecordingSnapshot,
                                         tables tableNames: [String],
+                                        excludingColumns: [String: Set<String>] = [:],
                                         in db: Database) throws -> [String: [SyncRow]] {
         let normalized = normalizeRelativeIDs(snapshot)
         var canonical: [String: [SyncRow]] = [:]
         for table in tableNames {
-            let columns = try db.columns(in: table)
+            let excluded = excludingColumns[table] ?? []
+            let columns = try db.columns(in: table).filter { !excluded.contains($0.name) }
             let defaults: [String: SyncValue] = Dictionary(uniqueKeysWithValues: columns.map { col in
                 (col.name, defaultSyncValue(for: col))
             })
@@ -3286,6 +3298,20 @@ extension MeetingDatabase {
         return incomingRejections.isSubset(of: localRejections)
     }
 
+    private static func legacyV24AssignmentTables(from all: [String: [SyncRow]]) -> [String: [SyncRow]] {
+        let assignExcluded = legacyV24ExcludedColumns["assignments"] ?? []
+        let rejectExcluded = legacyV24ExcludedColumns["voiceRejections"] ?? []
+        return [
+            "people": all["people"] ?? [],
+            "assignments": (all["assignments"] ?? []).map { row in
+                row.filter { !assignExcluded.contains($0.key) }
+            },
+            "voiceRejections": (all["voiceRejections"] ?? []).map { row in
+                row.filter { !rejectExcluded.contains($0.key) }
+            }
+        ]
+    }
+
     static func fingerprints(for snapshot: SyncRecordingSnapshot, in db: Database) throws -> SyncRecordingFingerprints {
         let all = try canonicalTables(snapshot, tables: allExportedRecordingTables, in: db)
         let assignmentTables: [String: [SyncRow]] = [
@@ -3293,6 +3319,7 @@ extension MeetingDatabase {
             "assignments": all["assignments"] ?? [],
             "voiceRejections": all["voiceRejections"] ?? []
         ]
+        let legacyAssignmentTables = legacyV24AssignmentTables(from: all)
         let timelineTables: [String: [SyncRow]] = [
             "meetingTimeline": all["meetingTimeline"] ?? [],
             "parts": all["parts"] ?? [],
@@ -3302,6 +3329,7 @@ extension MeetingDatabase {
         return SyncRecordingFingerprints(
             contentSHA256: try sha256Hex(all),
             assignmentsSHA256: try sha256Hex(assignmentTables),
+            legacyAssignmentsSHA256: try sha256Hex(legacyAssignmentTables),
             timelineSHA256: try sha256Hex(timelineTables),
             groupAssignmentDigests: groupDigests,
             lineEditDigests: lineDigests,
@@ -3343,19 +3371,15 @@ extension MeetingDatabase {
         for snapshot: SyncRecordingSnapshot,
         in db: Database
     ) throws -> (contentSHA256: String, assignmentsSHA256: String) {
-        var all = try canonicalTables(snapshot, tables: allExportedRecordingTables, in: db)
-        all.removeValue(forKey: "meetingTimeline")
-        all.removeValue(forKey: "voiceFingerprints")
-        for table in ["assignments", "voiceRejections"] {
-            if let rows = all[table] {
-                all[table] = rows.map { row in
-                    var stripped = row
-                    stripped.removeValue(forKey: "editedAt")
-                    stripped.removeValue(forKey: "writer")
-                    return stripped
-                }
-            }
+        let legacyTables = allExportedRecordingTables.filter {
+            $0 != "meetingTimeline" && $0 != "voiceFingerprints"
         }
+        let all = try canonicalTables(
+            snapshot,
+            tables: legacyTables,
+            excludingColumns: legacyV24ExcludedColumns,
+            in: db
+        )
         let assignmentTables: [String: [SyncRow]] = [
             "people": all["people"] ?? [],
             "assignments": all["assignments"] ?? [],

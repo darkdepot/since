@@ -583,7 +583,16 @@ public actor CloudSyncService {
                                    let liveSnap = try? await store.exportSyncRecording(recordingID, unreadableParts: []),
                                    let liveFP = try? await store.recordingFingerprints(for: liveSnap) {
                                     let hasLocalFingerprints = !(liveSnap.tables["voiceFingerprints"] ?? []).isEmpty
-                                    unsentLocalEdit = (liveFP.assignmentsSHA256 != acceptedAssignSHA) || hasLocalFingerprints
+                                    let hasEditStamps = (liveSnap.tables["assignments"] ?? []).contains {
+                                        ($0["editedAt"] != nil && $0["editedAt"] != .null)
+                                        || ($0["writer"] != nil && $0["writer"] != .null)
+                                    } || (liveSnap.tables["voiceRejections"] ?? []).contains {
+                                        ($0["editedAt"] != nil && $0["editedAt"] != .null)
+                                        || ($0["writer"] != nil && $0["writer"] != .null)
+                                    }
+                                    let matchesAccepted = liveFP.assignmentsSHA256 == acceptedAssignSHA
+                                        || (!hasEditStamps && liveFP.legacyAssignmentsSHA256 == acceptedAssignSHA)
+                                    unsentLocalEdit = !matchesAccepted || hasLocalFingerprints
                                 }
                             } else if !existing.contentSHA256.isEmpty,
                                       let writerID = localWriter {
