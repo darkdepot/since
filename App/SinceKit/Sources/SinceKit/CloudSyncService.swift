@@ -239,6 +239,11 @@ public actor CloudSyncService {
     private var activeAccountHash: String?
     private var needsUpdateIDs: Set<String> = []
     private var transientWaitReason: String?
+    private var drainDirtyPersonLookupHook: (@Sendable (UUID) async -> Void)?
+
+    func setDrainDirtyPersonLookupHook(_ hook: (@Sendable (UUID) async -> Void)?) {
+        drainDirtyPersonLookupHook = hook
+    }
 
     public init(
         database: AppDatabase,
@@ -1777,53 +1782,77 @@ public actor CloudSyncService {
     // MARK: - Dirty People Resolution & Upload
 
     private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
-        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
-        guard let dirtyPeople = try? await database.pendingDirtyPeopleWithScope(), !dirtyPeople.isEmpty else { return }
-        guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
+        while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+            guard let dirtyPeople = try? await database.pendingDirtyPeopleWithScope(), !dirtyPeople.isEmpty else { return }
+            guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
+            var anyVersionChanged = false
+            var anyRemoved = false
 
-        for entry in dirtyPeople {
-            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
-            let recordings: [UUID]
-            do {
-                recordings = try await store.meetingsReferencing(externalID: entry.personID.uuidString)
-            } catch {
-                continue
-            }
-            let localWriter = try? loadOrCreateWriterID()
-            let allowReceivedForEntry = receivedMeetingEditsEnabled && !entry.ownOnly
-            for recordingID in recordings {
+            for entry in dirtyPeople {
                 guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
-                let noteID = RecordingNote.id(recordingID)
-                guard let sync = try? database.syncMeeting(noteID),
-                      (sync.origin == .own || (allowReceivedForEntry && sync.origin == .received && sync.revision > 0)),
-                      !sync.accountHash.isEmpty,
-                      sync.stage != .needsUpdate,
-                      !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
-                if let revision = try? await database.writer.read({ db -> Int64? in
-                    guard try !AppDatabase.editLocked(noteID, in: db) else { return nil }
-                    return try AppDatabase.recordingRevision(recordingID, in: db)
-                }),
-                   let run = try? await store.analysisRun(for: recordingID),
-                   run.status == .complete,
-                   let review = try? await store.review(run.key),
-                   let recording = try? await store.recording(recordingID) {
-                    if let text = try? await RecordingTranscript(
-                        review: review,
-                        names: recordingPeople.names,
-                        showVoiceNames: true
-                    ).text() {
-                        let seconds = Int(recording.durationUS / 1_000_000)
-                        try? await database.updateRecording(recordingID, status: .ready, seconds: seconds, text: text, revision: revision)
+                let recordings: [UUID]
+                do {
+                    recordings = try await store.meetingsReferencing(externalID: entry.personID.uuidString)
+                } catch {
+                    continue
+                }
+                if let hook = drainDirtyPersonLookupHook {
+                    await hook(entry.personID)
+                }
+                let localWriter = try? loadOrCreateWriterID()
+                let allowReceivedForEntry = receivedMeetingEditsEnabled && !entry.ownOnly
+                for recordingID in recordings {
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                    let noteID = RecordingNote.id(recordingID)
+                    guard let sync = try? database.syncMeeting(noteID),
+                          (sync.origin == .own || (allowReceivedForEntry && sync.origin == .received && sync.revision > 0)),
+                          !sync.accountHash.isEmpty,
+                          sync.stage != .needsUpdate,
+                          !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
+                    if let revision = try? await database.writer.read({ db -> Int64? in
+                        guard try !AppDatabase.editLocked(noteID, in: db) else { return nil }
+                        return try AppDatabase.recordingRevision(recordingID, in: db)
+                    }),
+                       let run = try? await store.analysisRun(for: recordingID),
+                       run.status == .complete,
+                       let review = try? await store.review(run.key),
+                       let recording = try? await store.recording(recordingID) {
+                        if let text = try? await RecordingTranscript(
+                            review: review,
+                            names: recordingPeople.names,
+                            showVoiceNames: true
+                        ).text() {
+                            let seconds = Int(recording.durationUS / 1_000_000)
+                            try? await database.updateRecording(recordingID, status: .ready, seconds: seconds, text: text, revision: revision)
+                        }
+                    }
+                    _ = try? await database.markSyncMeetingDirty(
+                        noteID,
+                        dirtyAt: entry.dirtyAt,
+                        now: now(),
+                        includeReceived: allowReceivedForEntry
+                    )
+                }
+                if allowReceivedForEntry {
+                    _ = try? await database.markCalendarSyncMeetingsDirty(
+                        forPerson: entry.personID,
+                        dirtyAt: entry.dirtyAt,
+                        now: now(),
+                        includeReceived: true
+                    )
+                }
+                if let removed = try? await database.removeDirtyPerson(entry.personID, ifVersion: entry.version) {
+                    if removed {
+                        anyRemoved = true
+                    } else {
+                        anyVersionChanged = true
                     }
                 }
-                _ = try? await database.markSyncMeetingDirty(
-                    noteID,
-                    dirtyAt: entry.dirtyAt,
-                    now: now(),
-                    includeReceived: allowReceivedForEntry
-                )
             }
-            try? await database.removeDirtyPerson(entry.personID)
+
+            if !anyVersionChanged && !(dirtyPeople.count == 100 && anyRemoved) {
+                break
+            }
         }
     }
 

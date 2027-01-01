@@ -192,7 +192,17 @@ extension AppDatabase {
     static let preservedPeopleNotesIndexKey = "sync_preserved_people_notes"
     static let pendingImportPeopleKey = "sync_pending_import_people"
     static let externalPersonNamesKey = "sync_external_person_names"
-    static let dirtyPeopleOwnOnlyKey = "sync_dirty_people_own_only"
+    static let dirtyPeopleMetaKey = "sync_dirty_people_meta"
+
+    private struct DirtyPersonQueueEntry: Codable, Equatable, Sendable {
+        var version: Int64
+        var ownOnly: Bool
+    }
+
+    private struct DirtyPeopleQueueState: Codable, Equatable, Sendable {
+        var nextVersion: Int64 = 0
+        var entries: [String: DirtyPersonQueueEntry] = [:]
+    }
 
     struct PendingImportPeopleState: Codable, Equatable, Sendable {
         var isReceived: Bool
@@ -1247,6 +1257,33 @@ extension AppDatabase {
         }
     }
 
+    @discardableResult
+    func markCalendarSyncMeetingsDirty(
+        forPerson personID: UUID,
+        dirtyAt dirtyAtTimestamp: String,
+        now: Date? = nil,
+        includeReceived: Bool
+    ) async throws -> Bool {
+        let effectiveDate = now ?? syncClock()
+        return try await writer.write { db in
+            try Self.markSyncMeetingsDirty(
+                whereClause: """
+                    noteID IN (
+                        SELECT nm.noteID
+                        FROM noteMeetings nm
+                        JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
+                        WHERE mp.personID = ?
+                    )
+                    """,
+                filterArgument: personID.uuidString,
+                dirtyAt: dirtyAtTimestamp,
+                now: effectiveDate,
+                includeReceived: includeReceived,
+                in: db
+            )
+        }
+    }
+
     /// Marks all own synced meetings linked to a calendar meeting dirty.
     @discardableResult
     static func markOwnSyncMeetingsDirty(forMeeting meetingID: UUID, at date: Date, in db: Database) throws -> Bool {
@@ -1543,15 +1580,6 @@ extension AppDatabase {
                                 )
                                 stateChanged = true
                             }
-                        } else if state.isReceived,
-                                  let acceptedName = state.peopleNames[personID],
-                                  newName != acceptedName {
-                            state.peopleNames.removeValue(forKey: personID)
-                            preservedMap[personID] = SyncLastAccepted.PreservedPersonName(
-                                local: newName,
-                                incoming: acceptedName
-                            )
-                            stateChanged = true
                         }
                     }
                 }
@@ -1660,26 +1688,24 @@ extension AppDatabase {
         }
     }
 
-    private static func loadDirtyPeopleOwnOnly(in db: Database) throws -> Set<String> {
+    private static func loadDirtyPeopleQueueState(in db: Database) throws -> DirtyPeopleQueueState {
         guard let raw = try Data.fetchOne(
             db,
             sql: "SELECT value FROM syncState WHERE key = ?",
-            arguments: [dirtyPeopleOwnOnlyKey]
+            arguments: [dirtyPeopleMetaKey]
         ) else {
-            return []
+            return DirtyPeopleQueueState()
         }
-        return Set((try? JSONDecoder().decode([String].self, from: raw)) ?? [])
+        return (try? JSONDecoder().decode(DirtyPeopleQueueState.self, from: raw)) ?? DirtyPeopleQueueState()
     }
 
-    private static func saveDirtyPeopleOwnOnly(_ ids: Set<String>, in db: Database) throws {
-        if ids.isEmpty {
-            try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [dirtyPeopleOwnOnlyKey])
-            return
-        }
-        let data = try JSONEncoder().encode(ids.sorted())
+    private static func saveDirtyPeopleQueueState(_ state: DirtyPeopleQueueState, in db: Database) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let data = try encoder.encode(state)
         try db.execute(
             sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-            arguments: [dirtyPeopleOwnOnlyKey, data]
+            arguments: [dirtyPeopleMetaKey, data]
         )
     }
 
@@ -1739,16 +1765,19 @@ extension AppDatabase {
             INSERT OR IGNORE INTO syncDirtyPeople(personID, dirtyAt)
             VALUES (?, ?)
             """, arguments: [pidKey, stamp])
-        var ownOnly = try loadDirtyPeopleOwnOnly(in: db)
+        var queueState = try loadDirtyPeopleQueueState(in: db)
+        let nextVersion = queueState.nextVersion + 1
+        queueState.nextVersion = nextVersion
+        let nextOwnOnly: Bool
         if includeReceived {
-            if ownOnly.remove(pidKey) != nil {
-                try saveDirtyPeopleOwnOnly(ownOnly, in: db)
-            }
-        } else if !alreadyDirty {
-            if ownOnly.insert(pidKey).inserted {
-                try saveDirtyPeopleOwnOnly(ownOnly, in: db)
-            }
+            nextOwnOnly = false
+        } else if alreadyDirty {
+            nextOwnOnly = queueState.entries[pidKey]?.ownOnly ?? false
+        } else {
+            nextOwnOnly = true
         }
+        queueState.entries[pidKey] = DirtyPersonQueueEntry(version: nextVersion, ownOnly: nextOwnOnly)
+        try saveDirtyPeopleQueueState(queueState, in: db)
         return true
     }
 
@@ -1756,9 +1785,9 @@ extension AppDatabase {
         try await pendingDirtyPeopleWithScope(limit: limit).map { ($0.personID, $0.dirtyAt) }
     }
 
-    func pendingDirtyPeopleWithScope(limit: Int = 100) async throws -> [(personID: UUID, dirtyAt: String, ownOnly: Bool)] {
+    func pendingDirtyPeopleWithScope(limit: Int = 100) async throws -> [(personID: UUID, dirtyAt: String, ownOnly: Bool, version: Int64)] {
         try await writer.read { db in
-            let ownOnly = try Self.loadDirtyPeopleOwnOnly(in: db)
+            let queueState = try Self.loadDirtyPeopleQueueState(in: db)
             return try Row.fetchAll(db, sql: """
                 SELECT personID, dirtyAt FROM syncDirtyPeople
                 ORDER BY dirtyAt ASC, personID ASC
@@ -1766,7 +1795,13 @@ extension AppDatabase {
                 """, arguments: [limit]).compactMap { row in
                     guard let raw: String = row["personID"],
                           let id = UUID(uuidString: raw) else { return nil }
-                    return (personID: id, dirtyAt: row["dirtyAt"], ownOnly: ownOnly.contains(raw))
+                    let meta = queueState.entries[raw]
+                    return (
+                        personID: id,
+                        dirtyAt: row["dirtyAt"],
+                        ownOnly: meta?.ownOnly ?? false,
+                        version: meta?.version ?? 0
+                    )
                 }
         }
     }
@@ -1775,10 +1810,29 @@ extension AppDatabase {
         try await writer.write { db in
             let raw = personID.uuidString
             try db.execute(sql: "DELETE FROM syncDirtyPeople WHERE personID = ?", arguments: [raw])
-            var ownOnly = try Self.loadDirtyPeopleOwnOnly(in: db)
-            if ownOnly.remove(raw) != nil {
-                try Self.saveDirtyPeopleOwnOnly(ownOnly, in: db)
+            var queueState = try Self.loadDirtyPeopleQueueState(in: db)
+            if queueState.entries.removeValue(forKey: raw) != nil {
+                try Self.saveDirtyPeopleQueueState(queueState, in: db)
             }
+        }
+    }
+
+    /// Removes `personID` from `syncDirtyPeople` in one transaction only if its monotonic queue
+    /// version still equals `expectedVersion`. Returns `false` (leaving the entry queued for retry)
+    /// when a concurrent edit updated or re-enqueued `personID` after it was read.
+    func removeDirtyPerson(_ personID: UUID, ifVersion expectedVersion: Int64) async throws -> Bool {
+        try await writer.write { db in
+            let raw = personID.uuidString
+            var queueState = try Self.loadDirtyPeopleQueueState(in: db)
+            let currentVersion = queueState.entries[raw]?.version ?? 0
+            guard currentVersion == expectedVersion else {
+                return false
+            }
+            try db.execute(sql: "DELETE FROM syncDirtyPeople WHERE personID = ?", arguments: [raw])
+            if queueState.entries.removeValue(forKey: raw) != nil {
+                try Self.saveDirtyPeopleQueueState(queueState, in: db)
+            }
+            return true
         }
     }
 

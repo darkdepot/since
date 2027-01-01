@@ -523,10 +523,11 @@ public struct SyncMeetingTransfer: Sendable {
         } else {
             recordingFingerprints = nil
         }
-        let (personIDRemap, existingSync, localPeopleNames) = try await database.writer.read {
-            db -> ([String: String], SyncMeetingRecord?, [String: String]) in
+        let (personIDRemap, existingSync, localPeopleNames, externalPersonNames) = try await database.writer.read {
+            db -> ([String: String], SyncMeetingRecord?, [String: String], [String: String]) in
             let remap = try Self.computePersonIDRemap(parsed.people, in: db)
             let sync = try AppDatabase.syncMeeting(package.metadata.noteID, in: db)
+            let extNames = (sync?.origin == .received) ? (try AppDatabase.loadExternalPersonNames(in: db)) : [:]
             var names: [String: String] = [:]
             for entry in parsed.people {
                 let targetID = remap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -535,7 +536,7 @@ public struct SyncMeetingTransfer: Sendable {
                     names[row["id"]] = row["name"]
                 }
             }
-            return (remap, sync, names)
+            return (remap, sync, names, extNames)
         }
         var acceptedPeopleNames: [String: String] = [:]
         var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName] = [:]
@@ -543,16 +544,22 @@ public struct SyncMeetingTransfer: Sendable {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
             if let localName = localPeopleNames[targetID],
                localName != entry.name,
-               Self.isUntouchedPreservedExport(
+               let untouched = Self.untouchedReceivedPersonExport(
                    personID: targetID,
                    localName: localName,
-                   exportedName: entry.name,
-                   existingSync: existingSync
-               ) {
-                preservedPeopleNames[targetID] = SyncLastAccepted.PreservedPersonName(
-                    local: localName,
-                    incoming: entry.name
-                )
+                   existingSync: existingSync,
+                   externalPersonNames: externalPersonNames
+               ),
+               untouched.exportedName == entry.name {
+                switch untouched {
+                case .preservedPair:
+                    preservedPeopleNames[targetID] = SyncLastAccepted.PreservedPersonName(
+                        local: localName,
+                        incoming: entry.name
+                    )
+                case .externalMarker:
+                    acceptedPeopleNames[targetID] = entry.name
+                }
             } else {
                 acceptedPeopleNames[targetID] = entry.name
             }
@@ -1884,9 +1891,12 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // U5: mentioned people carry ONLY (id, email, name).
-        // For an untouched pre-existing local person name on a received meeting, export the latest
-        // incoming name from the meeting rather than leaking the older local name back to peers.
+        // For an untouched pre-existing or externally-written local person name on a received meeting,
+        // export the latest accepted/incoming name from the meeting rather than leaking the local card name.
         let existingSync = try AppDatabase.syncMeeting(noteID, in: db)
+        let externalPersonNames = (existingSync?.origin == .received)
+            ? (try AppDatabase.loadExternalPersonNames(in: db))
+            : [:]
         var substitutedDisplayNames: [UUID: String?] = [:]
         if !mentionedPeople.isEmpty {
             let sortedIDs = mentionedPeople.map(\.uuidString).sorted()
@@ -1901,11 +1911,12 @@ public struct SyncMeetingTransfer: Sendable {
                     let personID: String = row["id"]
                     let email: String = row["email"]
                     let localName: String = row["name"]
-                    let exportedName = Self.exportedPersonName(
+                    let exportedName = Self.untouchedReceivedPersonExport(
                         personID: personID,
                         localName: localName,
-                        existingSync: existingSync
-                    )
+                        existingSync: existingSync,
+                        externalPersonNames: externalPersonNames
+                    )?.exportedName ?? localName
                     if exportedName != localName, let uuid = UUID(uuidString: personID) {
                         let display = exportedName.isEmpty ? PersonEmail.visible(email) : exportedName
                         substitutedDisplayNames[uuid] = display
@@ -1924,6 +1935,18 @@ public struct SyncMeetingTransfer: Sendable {
         return (tables, substitutedDisplayNames)
     }
 
+    private enum UntouchedReceivedPersonExport: Equatable {
+        case preservedPair(incoming: String)
+        case externalMarker(accepted: String)
+
+        var exportedName: String {
+            switch self {
+            case .preservedPair(let incoming): return incoming
+            case .externalMarker(let accepted): return accepted
+            }
+        }
+    }
+
     private static func preservedPersonName(
         existingID: String,
         targetID: String? = nil,
@@ -1937,29 +1960,26 @@ public struct SyncMeetingTransfer: Sendable {
         return preservedMap[existingID] ?? targetID.flatMap { preservedMap[$0] }
     }
 
-    private static func exportedPersonName(
+    /// Single export/baseline rule for received meetings: when a person's card was not manually
+    /// edited for this meeting — either via an untouched pre-existing preserved pair or via a
+    /// non-manual write recorded in `sync_external_person_names` — substitute the meeting's
+    /// accepted/incoming name instead of leaking the local card name into packages or transcripts.
+    private static func untouchedReceivedPersonExport(
         personID: String,
         localName: String,
-        existingSync: SyncMeetingRecord?
-    ) -> String {
+        existingSync: SyncMeetingRecord?,
+        externalPersonNames: [String: String]
+    ) -> UntouchedReceivedPersonExport? {
+        guard let existingSync, existingSync.origin == .received else { return nil }
         if let preserved = Self.preservedPersonName(existingID: personID, existingSync: existingSync),
            localName == preserved.local {
-            return preserved.incoming
+            return .preservedPair(incoming: preserved.incoming)
         }
-        return localName
-    }
-
-    private static func isUntouchedPreservedExport(
-        personID: String,
-        localName: String,
-        exportedName: String,
-        existingSync: SyncMeetingRecord?
-    ) -> Bool {
-        guard let preserved = Self.preservedPersonName(existingID: personID, existingSync: existingSync),
-              localName == preserved.local else {
-            return false
+        if externalPersonNames[personID] == localName,
+           let accepted = existingSync.lastAccepted?.peopleNames?[personID] {
+            return .externalMarker(accepted: accepted)
         }
-        return exportedName == preserved.incoming
+        return nil
     }
 
     private static func syncRow(_ row: Row) -> SyncRow {
@@ -2303,16 +2323,10 @@ public struct SyncMeetingTransfer: Sendable {
                     } else {
                         switch decision.accepted {
                         case .known(let acceptedName):
-                            if isReceivedMeeting && existingName != acceptedName && externalPersonNames[existingID] == existingName {
-                                // Current card name came from a non-manual source (ItemSync, calendar, or another meeting):
-                                // preserve locally without mistaking it for a manual edit or uploading it back.
-                                preservedPeopleNames[existingID] = SyncLastAccepted.PreservedPersonName(
-                                    local: existingName,
-                                    incoming: entry.name
-                                )
-                            } else {
-                                acceptedPeopleNames[existingID] = entry.name
-                                if existingName != acceptedName {
+                            acceptedPeopleNames[existingID] = entry.name
+                            if existingName != acceptedName {
+                                let isExternalUntouched = isReceivedMeeting && externalPersonNames[existingID] == existingName
+                                if !isExternalUntouched {
                                     preservedLocalPersonName = true
                                 }
                             }
