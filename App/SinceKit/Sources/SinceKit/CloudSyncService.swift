@@ -5521,10 +5521,14 @@ public actor CloudSyncService {
                     revision: incomingItem.metadata.revision,
                     writer: incomingItem.metadata.writer
                 )
+                let currentKey = loadItemNamingKey(for: accountHash)
+                let isCanonicalRecord = currentKey.map {
+                    CloudSyncSchema.itemRecordName(kind: itemRecord.kind, id: itemRecord.id, key: $0) == record.recordName
+                } ?? false
                 do {
-                    let result = try itemStore.applyRemote(itemRecord)
+                    let result = try itemStore.applyRemote(itemRecord, isCanonicalServerRecord: isCanonicalRecord)
                     if result.applied {
-                        if let archive = record.serverRecordArchive {
+                        if isCanonicalRecord, let archive = record.serverRecordArchive {
                             persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: record.recordName)
                         }
                         needsUpdateIDs.remove(record.recordName)
@@ -5550,6 +5554,9 @@ public actor CloudSyncService {
             }
 
             // Unknown item kind: preserve verbatim without applying or overwriting (U1).
+            // Non-canonical (old-key) unknown-kind records preserve their raw payload under their
+            // own recordName without overwriting the canonical current-key record in `syncItems`.
+            var isCanonicalUnknown = false
             if var itemRecord = try? JSONDecoder().decode(ItemRecord.self, from: payloadData),
                itemRecord.kind == incomingItem.metadata.kind,
                !itemRecord.id.isEmpty {
@@ -5557,17 +5564,21 @@ public actor CloudSyncService {
                     revision: incomingItem.metadata.revision,
                     writer: incomingItem.metadata.writer
                 )
-                do {
-                    _ = try itemStore.applyRemote(itemRecord)
-                } catch {
-                    return .localWriteFailure
+                if let currentKey = loadItemNamingKey(for: accountHash),
+                   CloudSyncSchema.itemRecordName(kind: itemRecord.kind, id: itemRecord.id, key: currentKey) == record.recordName {
+                    isCanonicalUnknown = true
+                    do {
+                        _ = try itemStore.applyRemote(itemRecord, isCanonicalServerRecord: true)
+                    } catch {
+                        return .localWriteFailure
+                    }
                 }
             }
             try? database.setSyncStateValue(
                 payloadData,
                 forKey: Self.unknownItemPayloadKey(accountHash: accountHash, recordName: record.recordName)
             )
-            if let archive = record.serverRecordArchive {
+            if isCanonicalUnknown, let archive = record.serverRecordArchive {
                 persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: record.recordName)
             }
             needsUpdateIDs.remove(record.recordName)

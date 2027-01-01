@@ -996,7 +996,7 @@ public enum ItemSyncMerge {
 
     // MARK: - Helpers
 
-    private static func recordDiffers(_ lhs: ItemRecord, _ rhs: ItemRecord) -> Bool {
+    static func recordDiffers(_ lhs: ItemRecord, _ rhs: ItemRecord) -> Bool {
         lhs.tombstone != rhs.tombstone
             || lhs.unknownSections != rhs.unknownSections
             || (!lhs.isDeleted && lhs.content != rhs.content)
@@ -1070,7 +1070,7 @@ public enum ItemSyncMerge {
         return utf8Precedes(lhs.writer, rhs.writer) ? rhs : lhs
     }
 
-    private static func normalizedRecord(_ record: ItemRecord) -> ItemRecord {
+    static func normalizedRecord(_ record: ItemRecord) -> ItemRecord {
         var copy = record
         if copy.isDeleted {
             copy.content = .empty

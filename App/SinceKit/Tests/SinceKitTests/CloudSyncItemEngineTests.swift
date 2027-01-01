@@ -2654,6 +2654,566 @@ import SinceCore
         await serviceB.setEnabled(false)
     }
 
+    // MARK: - Stale-Key Non-Canonical Merge Regression Tests (K7 / K8 / K9)
+
+    /// Deterministically picks a fictional person email whose HMAC recordName under `oldKey`
+    /// sorts strictly before (`oldFirst == true`) or after (`oldFirst == false`) its recordName under `newKey`.
+    private func findPersonEmailForHMACOrder(
+        prefix: String,
+        oldKey: Data,
+        newKey: Data,
+        oldFirst: Bool
+    ) -> (email: String, id: UUID) {
+        for index in 0..<2048 {
+            let email = "\(prefix).\(index)@example.com"
+            let id = AppDatabase.personID(for: email)
+            let oldName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: id.uuidString, key: oldKey)
+            let newName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: id.uuidString, key: newKey)
+            if (oldName < newName) == oldFirst {
+                return (email, id)
+            }
+        }
+        fatalError("Failed to find deterministic HMAC ordering for \(prefix)")
+    }
+
+    /// Deterministically picks a space UUID whose HMAC recordName under `oldKey` sorts strictly
+    /// before (`oldFirst == true`) or after (`oldFirst == false`) its recordName under `newKey`.
+    private func findSpaceIDForHMACOrder(
+        oldKey: Data,
+        newKey: Data,
+        oldFirst: Bool
+    ) -> UUID {
+        for _ in 0..<2048 {
+            let id = UUID()
+            let oldName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.space, id: id.uuidString, key: oldKey)
+            let newName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.space, id: id.uuidString, key: newKey)
+            if (oldName < newName) == oldFirst {
+                return id
+            }
+        }
+        fatalError("Failed to find deterministic space HMAC ordering")
+    }
+
+    func testStaleHeldOldKeyCardOnlyNeverOverwritesNewKeyEditAndPreservesPeerOtherFieldEdit() async throws {
+        for editOtherFieldOnB in [false, true] {
+            let clock = TestClock(baseTime)
+            let macA = try makeMac("stale-old-only-a-\(editOtherFieldOnB)", clock: clock)
+            let macB = try makeMac("stale-old-only-b-\(editOtherFieldOnB)", clock: clock)
+            let server = FakeCloudServer()
+            let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+            let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+            let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+            let serviceB = makeService(
+                db: macB.db,
+                transport: transportB,
+                clock: clock,
+                itemTypingPauseSeconds: 10.0,
+                sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+            )
+
+            await serviceA.setEnabled(true, trigger: .startup)
+            await serviceA.waitForIdle()
+            await serviceB.setEnabled(true, trigger: .startup)
+            await serviceB.waitForIdle()
+
+            // Converge both Macs on v1 under key1.
+            let person = try macA.db.savePerson(
+                email: "held.old.only@example.com",
+                PersonChanges(name: "v1"),
+                at: clock.now
+            ).person
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+
+            // Mac A publishes v2 under key1; Mac B holds v2 in `sync_deferred_item` while typing.
+            clock.advance(by: 5)
+            try macA.db.updatePerson(person.id, PersonChanges(name: "v2"), at: clock.now)
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+
+            await serviceB.setTypingActive(true)
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+
+            // Key reset on Mac A -> recreates zone with key2 and renames person to v3!
+            await server.clear()
+            await transportA.queueFetchErrors([
+                CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+            ])
+            await serviceA.syncNow(trigger: .poll)
+            await serviceA.waitForIdle()
+            clock.advance(by: 5)
+            try macA.db.updatePerson(person.id, PersonChanges(name: "v3"), at: clock.now)
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+
+            if editOtherFieldOnB {
+                clock.advance(by: 5)
+                try macB.db.updatePerson(person.id, PersonChanges(role: "B-side role"), at: clock.now)
+            }
+
+            // Typing settles on Mac B -> Mac B fetches [item-key(key2), v3(key2)] and drains held v2(key1).
+            await serviceB.setTypingActive(false)
+            clock.advance(by: 11)
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+            for _ in 0..<3 {
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+                await serviceA.syncNow(trigger: .poll)
+                await serviceA.waitForIdle()
+            }
+
+            XCTAssertEqual(try macA.db.person(person.id)?.name, "v3", "v3 must never be overwritten by held old-key v2")
+            XCTAssertEqual(try macB.db.person(person.id)?.name, "v3", "Mac B must keep v3 over held old-key v2")
+            if editOtherFieldOnB {
+                XCTAssertEqual(try macA.db.person(person.id)?.role, "B-side role")
+                XCTAssertEqual(try macB.db.person(person.id)?.role, "B-side role")
+            }
+
+            // Follow-up edit on Mac B must NOT overwrite v3 on either Mac.
+            clock.advance(by: 5)
+            try macB.db.updatePerson(person.id, PersonChanges(about: "after-drain"), at: clock.now)
+            await serviceB.localItemsChanged()
+            await serviceB.waitForIdle()
+            await serviceA.syncNow(trigger: .poll)
+            await serviceA.waitForIdle()
+
+            XCTAssertEqual(try macA.db.person(person.id)?.name, "v3")
+            XCTAssertEqual(try macB.db.person(person.id)?.name, "v3")
+            XCTAssertEqual(try macA.db.person(person.id)?.about, "after-drain")
+
+            // Stale-key deletion tombstone must never delete a live local card.
+            let oldKeyRecordName = "stale-tombstone-\(UUID().uuidString)"
+            var staleTombstone = ItemRecord(
+                kind: ItemSyncKind.person,
+                id: person.id.uuidString,
+                version: ItemSyncVersion(revision: 99, writer: "mac-a")
+            )
+            staleTombstone.tombstone = ItemTombstone(deletedAt: AppDatabase.syncMicroseconds(clock.now) + 1_000_000, writer: "mac-a")
+            await server.put(CloudSyncIncomingRecord(
+                recordName: oldKeyRecordName,
+                recordType: CloudSyncSchema.itemRecordType,
+                item: CloudSyncIncomingItem(
+                    metadata: SyncItemMetadata(
+                        recordName: oldKeyRecordName,
+                        revision: 99,
+                        writer: "mac-a",
+                        deletedAt: AppDatabase.timestamp(clock.now),
+                        kind: ItemSyncKind.person
+                    ),
+                    inlinePayload: try JSONEncoder().encode(staleTombstone)
+                ),
+                serverRecordArchive: Data("stale-tombstone-etag".utf8)
+            ))
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+            XCTAssertEqual(try macB.db.person(person.id)?.name, "v3", "Stale-key tombstone must not delete live local card")
+
+            await serviceA.setEnabled(false)
+            await serviceB.setEnabled(false)
+        }
+    }
+
+    func testStaleHeldOldAndNewKeyCardsConvergeInBothDeterministicOrdersWithAndWithoutLocalOtherFieldEdit() async throws {
+        for oldFirst in [true, false] {
+            for editOtherFieldOnB in [false, true] {
+                let tag = "held-both-\(oldFirst ? "oldFirst" : "newFirst")-\(editOtherFieldOnB)"
+                let clock = TestClock(baseTime)
+                let macA = try makeMac("\(tag)-a", clock: clock)
+                let macB = try makeMac("\(tag)-b", clock: clock)
+                let server = FakeCloudServer()
+                let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+                let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+                let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+                let serviceB = makeService(
+                    db: macB.db,
+                    transport: transportB,
+                    clock: clock,
+                    itemTypingPauseSeconds: 10.0,
+                    sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+                )
+
+                // Pre-pick key1 and key2 deterministically so we can pick a person email with
+                // exact recordName ordering (`oldName < newName` vs `newName < oldName`).
+                let key1 = CloudSyncSchema.generateNamingKey()
+                let key2 = CloudSyncSchema.generateNamingKey()
+                let chosen = findPersonEmailForHMACOrder(prefix: "order.\(tag)", oldKey: key1, newKey: key2, oldFirst: oldFirst)
+
+                // Seed key1 on server before startup so both Macs adopt key1.
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: CloudSyncSchema.namingKeyRecordName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: CloudSyncSchema.namingKeyRecordName, revision: 1, writer: "seed", kind: ItemSyncKind.namingKey),
+                        inlinePayload: try JSONEncoder().encode(SyncItemNamingKeyPayload(key: key1))
+                    ),
+                    serverRecordArchive: Data("key1-etag".utf8)
+                ))
+                await serviceA.setEnabled(true, trigger: .startup)
+                await serviceA.waitForIdle()
+                await serviceB.setEnabled(true, trigger: .startup)
+                await serviceB.waitForIdle()
+
+                // Converge both Macs on v1 plus an unknown-kind record under key1.
+                let person = try macA.db.savePerson(email: chosen.email, PersonChanges(name: "v1"), at: clock.now).person
+                XCTAssertEqual(person.id, chosen.id)
+                await serviceA.localItemsChanged()
+                await serviceA.waitForIdle()
+
+                let unknownOldName = CloudSyncSchema.itemRecordName(kind: "futureCard", id: "fc-1", key: key1)
+                let unknownOldRec = ItemRecord(kind: "futureCard", id: "fc-1", version: ItemSyncVersion(revision: 2, writer: "future-mac"))
+                let unknownOldBytes = try JSONEncoder().encode(unknownOldRec)
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: unknownOldName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: unknownOldName, revision: 2, writer: "future-mac", kind: "futureCard"),
+                        inlinePayload: unknownOldBytes
+                    ),
+                    serverRecordArchive: Data("unk-old-etag".utf8)
+                ))
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+
+                // Mac A updates to v2 and adds an old-only person `r`; Mac B holds them while typing!
+                clock.advance(by: 5)
+                try macA.db.updatePerson(person.id, PersonChanges(name: "v2"), at: clock.now)
+                let oldOnlyPerson = try macA.db.savePerson(email: "oldonly.\(tag)@example.com", PersonChanges(name: "Old Only"), at: clock.now).person
+                await serviceA.localItemsChanged()
+                await serviceA.waitForIdle()
+
+                await serviceB.setTypingActive(true)
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+
+                // Server zone recreated with explicit key2, Mac A updates to v3 under key2, and server gets new-key unknownCard rev 1.
+                await server.clear()
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: CloudSyncSchema.namingKeyRecordName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: CloudSyncSchema.namingKeyRecordName, revision: 1, writer: "seed2", kind: ItemSyncKind.namingKey),
+                        inlinePayload: try JSONEncoder().encode(SyncItemNamingKeyPayload(key: key2))
+                    ),
+                    serverRecordArchive: Data("key2-etag".utf8)
+                ))
+                await serviceA.syncNow(trigger: .poll)
+                await serviceA.waitForIdle()
+                clock.advance(by: 5)
+                try macA.db.updatePerson(person.id, PersonChanges(name: "v3"), at: clock.now)
+                await serviceA.localItemsChanged()
+                await serviceA.waitForIdle()
+
+                let unknownNewName = CloudSyncSchema.itemRecordName(kind: "futureCard", id: "fc-1", key: key2)
+                let unknownNewRec = ItemRecord(kind: "futureCard", id: "fc-1", version: ItemSyncVersion(revision: 1, writer: "future-mac-2"))
+                let unknownNewBytes = try JSONEncoder().encode(unknownNewRec)
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: unknownNewName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: unknownNewName, revision: 1, writer: "future-mac-2", kind: "futureCard"),
+                        inlinePayload: unknownNewBytes
+                    ),
+                    serverRecordArchive: Data("unk-new-etag".utf8)
+                ))
+
+                if editOtherFieldOnB {
+                    clock.advance(by: 5)
+                    try macB.db.updatePerson(person.id, PersonChanges(role: "B-edited"), at: clock.now)
+                }
+
+                // Mac B fetches [item-key(key2), v3(key2), oldOnly(key2), unknownNew(key2)] STILL while typing,
+                // so BOTH old-key v2 AND new-key v3 sit side-by-side in `sync_deferred_item` in the exact deterministic order!
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+
+                // Typing settles -> drain deferred queue!
+                await serviceB.setTypingActive(false)
+                clock.advance(by: 11)
+                await serviceB.syncNow(trigger: .itemTypingSettled)
+                await serviceB.waitForIdle()
+                for _ in 0..<3 {
+                    await serviceB.syncNow(trigger: .poll)
+                    await serviceB.waitForIdle()
+                    await serviceA.syncNow(trigger: .poll)
+                    await serviceA.waitForIdle()
+                }
+
+                XCTAssertEqual(try macA.db.person(person.id)?.name, "v3", "Failed for \(tag)")
+                XCTAssertEqual(try macB.db.person(person.id)?.name, "v3", "Failed for \(tag)")
+                XCTAssertEqual(try macB.db.person(oldOnlyPerson.id)?.name, "Old Only", "Failed for \(tag)")
+                if editOtherFieldOnB {
+                    XCTAssertEqual(try macA.db.person(person.id)?.role, "B-edited", "Failed for \(tag)")
+                    XCTAssertEqual(try macB.db.person(person.id)?.role, "B-edited", "Failed for \(tag)")
+                }
+
+                // Both local old-key unknown-kind payload and canonical new-key unknown-kind state survive cleanly!
+                let keptOldUnknown = try macB.db.syncStateValue(forKey: "sync_unknown_item:\(FakeCloudTransport.defaultAccountHash):\(unknownOldName)")
+                let keptNewUnknown = try macB.db.syncStateValue(forKey: "sync_unknown_item:\(FakeCloudTransport.defaultAccountHash):\(unknownNewName)")
+                XCTAssertEqual(keptOldUnknown, unknownOldBytes, "Local unknown-kind payload must not be lost on key reset")
+                XCTAssertEqual(keptNewUnknown, unknownNewBytes, "New-key unknown-kind payload must be preserved")
+                let unknownState = try macB.db.syncItemState(kind: "futureCard", id: "fc-1")
+                XCTAssertEqual(unknownState?.serverRevision, 1, "Old-key unknown-kind rev 2 must never overwrite new-key rev 1")
+
+                await serviceA.setEnabled(false)
+                await serviceB.setEnabled(false)
+            }
+        }
+    }
+
+    func testOldKeyUploadAgainstNewKeyCardPreservesLaterEditInBothDeterministicOrdersAndAcrossModes() async throws {
+        let modes = ["push", "lostReply", "lostReplyTyping", "lostReplyRestart", "rejectedOnce", "twoResets"]
+        for oldFirst in [true, false] {
+            for mode in modes {
+                let tag = "old-upload-\(oldFirst ? "oldFirst" : "newFirst")-\(mode)"
+                let clock = TestClock(baseTime)
+                let macA = try makeMac("\(tag)-a", clock: clock)
+                let macB = try makeMac("\(tag)-b", clock: clock)
+                let server = FakeCloudServer()
+                let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+                let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+                let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+                let serviceB = makeService(
+                    db: macB.db,
+                    transport: transportB,
+                    clock: clock,
+                    itemTypingPauseSeconds: 10.0,
+                    sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+                )
+
+                let key1 = CloudSyncSchema.generateNamingKey()
+                let key2 = CloudSyncSchema.generateNamingKey()
+                let spaceID = findSpaceIDForHMACOrder(oldKey: key1, newKey: key2, oldFirst: oldFirst)
+
+                // Seed the same never-uploaded space ID on both Macs (like a built-in/shared space) and key1 on server.
+                let stamp = AppDatabase.timestamp(clock.now)
+                for db in [macA.db, macB.db] {
+                    try await db.writer.write { rawDB in
+                        try rawDB.execute(
+                            sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                            arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
+                        )
+                        defer {
+                            try? rawDB.execute(
+                                sql: "DELETE FROM syncState WHERE key = ?",
+                                arguments: [AppDatabase.syncItemsApplyingKey]
+                            )
+                        }
+                        try rawDB.execute(
+                            sql: """
+                                INSERT INTO spaces(id, name, description, icon, color, context, position, createdAt, updatedAt)
+                                VALUES (?, 'Shared Space', '', 'folder', '#888888', '', 99, ?, ?)
+                                """,
+                            arguments: [spaceID.uuidString, stamp, stamp]
+                        )
+                    }
+                }
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: CloudSyncSchema.namingKeyRecordName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: CloudSyncSchema.namingKeyRecordName, revision: 1, writer: "seed1", kind: ItemSyncKind.namingKey),
+                        inlinePayload: try JSONEncoder().encode(SyncItemNamingKeyPayload(key: key1))
+                    ),
+                    serverRecordArchive: Data("k1-etag".utf8)
+                ))
+                await serviceA.setEnabled(true, trigger: .startup)
+                await serviceA.waitForIdle()
+                await serviceB.setEnabled(true, trigger: .startup)
+                await serviceB.waitForIdle()
+
+                // Server zone recreated with key2; Mac A adopts key2 and writes "older" at t+5 under key2.
+                await server.clear()
+                await server.put(CloudSyncIncomingRecord(
+                    recordName: CloudSyncSchema.namingKeyRecordName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    item: CloudSyncIncomingItem(
+                        metadata: SyncItemMetadata(recordName: CloudSyncSchema.namingKeyRecordName, revision: 1, writer: "seed2", kind: ItemSyncKind.namingKey),
+                        inlinePayload: try JSONEncoder().encode(SyncItemNamingKeyPayload(key: key2))
+                    ),
+                    serverRecordArchive: Data("k2-etag".utf8)
+                ))
+                await serviceA.syncNow(trigger: .poll)
+                await serviceA.waitForIdle()
+                clock.advance(by: 5)
+                try macA.db.updateSpace(spaceID, SpaceChanges(description: "older"), at: clock.now)
+                await serviceA.localItemsChanged()
+                await serviceA.waitForIdle()
+
+                if mode == "twoResets" {
+                    await server.clear()
+                    await transportA.queueFetchErrors([
+                        CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+                    ])
+                    await serviceA.syncNow(trigger: .poll)
+                    await serviceA.waitForIdle()
+                }
+
+                // Mac B (still on key1!) writes "later" at t+10 and pushes under key1!
+                clock.advance(by: 5)
+                try macB.db.updateSpace(spaceID, SpaceChanges(description: "later"), at: clock.now)
+                if mode.hasPrefix("lostReply") {
+                    await transportB.loseNextItemSaveResponse(count: 1)
+                }
+                if mode == "rejectedOnce" {
+                    let rejectOnce = LockedFlag()
+                    await transportB.setSaveItemHook { outgoing in
+                        if outgoing.metadata.kind != ItemSyncKind.namingKey && rejectOnce.claim() {
+                            throw CloudSyncTransportError(domain: "ck", code: CKError.invalidArguments.rawValue, category: .other)
+                        }
+                    }
+                }
+                await serviceB.localItemsChanged()
+                await serviceB.waitForIdle()
+                await transportB.setSaveItemHook(nil)
+
+                var activeB = serviceB
+                var activeDBB = macB.db
+                if mode == "lostReplyTyping" {
+                    await activeB.setTypingActive(true)
+                    await activeB.syncNow(trigger: .poll)
+                    await activeB.waitForIdle()
+                    await activeB.setTypingActive(false)
+                    clock.advance(by: 11)
+                    await activeB.syncNow(trigger: .itemTypingSettled)
+                    await activeB.waitForIdle()
+                } else if mode == "lostReplyRestart" {
+                    await activeB.setEnabled(false)
+                    await activeB.waitForIdle()
+                    activeDBB = try reopenMac(macB)
+                    let restartedTransportB = FakeCloudTransport(server: server, clientID: "mac-b-restarted")
+                    activeB = makeService(db: activeDBB, transport: restartedTransportB, clock: clock)
+                    await activeB.setEnabled(true, trigger: .startup)
+                    await activeB.waitForIdle()
+                }
+
+                for _ in 0..<4 {
+                    clock.advance(by: 1)
+                    await activeB.syncNow(trigger: .poll)
+                    await activeB.waitForIdle()
+                    await serviceA.syncNow(trigger: .poll)
+                    await serviceA.waitForIdle()
+                }
+
+                let descA = try macA.db.spaces().first(where: { $0.id == spaceID })?.description
+                let descB = try activeDBB.spaces().first(where: { $0.id == spaceID })?.description
+                XCTAssertEqual(descA, "later", "Mac A lost later old-key edit in \(tag)")
+                XCTAssertEqual(descB, "later", "Mac B lost later old-key edit in \(tag)")
+
+                await serviceA.setEnabled(false)
+                await activeB.setEnabled(false)
+            }
+        }
+    }
+
+    func testStaleKeyScenariosZeroLossAcrossTwelveIterations() async throws {
+        // Run randomized-key K7/K8/K9 scenarios 12 times each to guarantee 0/12 losses regardless of random HMAC ordering.
+        for run in 0..<12 {
+            // 1. K7 + K8 (held old + new cards across random keys)
+            let clock = TestClock(baseTime)
+            let macA = try makeMac("k78-12-a-\(run)", clock: clock)
+            let macB = try makeMac("k78-12-b-\(run)", clock: clock)
+            let server = FakeCloudServer()
+            let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+            let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+            let serviceA = makeService(db: macA.db, transport: transportA, clock: clock)
+            let serviceB = makeService(
+                db: macB.db,
+                transport: transportB,
+                clock: clock,
+                itemTypingPauseSeconds: 10.0,
+                sleep: { _ in try await Task.sleep(for: .seconds(3600)) }
+            )
+
+            await serviceA.setEnabled(true, trigger: .startup)
+            await serviceA.waitForIdle()
+            await serviceB.setEnabled(true, trigger: .startup)
+            await serviceB.waitForIdle()
+
+            let p = try macA.db.savePerson(email: "k78.person.\(run)@example.com", PersonChanges(name: "v1"), at: clock.now).person
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+
+            clock.advance(by: 5)
+            try macA.db.updatePerson(p.id, PersonChanges(name: "v2"), at: clock.now)
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+
+            await serviceB.setTypingActive(true)
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+
+            await server.clear()
+            await transportA.queueFetchErrors([
+                CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+            ])
+            await serviceA.syncNow(trigger: .poll)
+            await serviceA.waitForIdle()
+            clock.advance(by: 5)
+            try macA.db.updatePerson(p.id, PersonChanges(name: "v3"), at: clock.now)
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+
+            if run % 2 == 0 {
+                // heldOldAndNew
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+            }
+            await serviceB.setTypingActive(false)
+            clock.advance(by: 11)
+            await serviceB.syncNow(trigger: .poll)
+            await serviceB.waitForIdle()
+            for _ in 0..<3 {
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+                await serviceA.syncNow(trigger: .poll)
+                await serviceA.waitForIdle()
+            }
+            XCTAssertEqual(try macA.db.person(p.id)?.name, "v3", "K7/K8 run \(run): Mac A lost v3")
+            XCTAssertEqual(try macB.db.person(p.id)?.name, "v3", "K7/K8 run \(run): Mac B lost v3")
+
+            // 2. K9 (old-key later space upload vs new-key older space card)
+            let spaceA = try XCTUnwrap(try macA.db.spaces().first)
+            let spaceB = try XCTUnwrap(try macB.db.spaces().first(where: { $0.id == spaceA.id }))
+            await server.clear()
+            await transportA.queueFetchErrors([
+                CloudSyncTransportError(domain: "ck", code: CKError.zoneNotFound.rawValue, category: .encryptedDataReset)
+            ])
+            await serviceA.syncNow(trigger: .poll)
+            await serviceA.waitForIdle()
+            clock.advance(by: 5)
+            try macA.db.updateSpace(spaceA.id, SpaceChanges(description: "older-\(run)"), at: clock.now)
+            await serviceA.localItemsChanged()
+            await serviceA.waitForIdle()
+
+            clock.advance(by: 5)
+            try macB.db.updateSpace(spaceB.id, SpaceChanges(description: "later-\(run)"), at: clock.now)
+            if run % 3 == 0 {
+                await transportB.loseNextItemSaveResponse(count: 1)
+            }
+            await serviceB.localItemsChanged()
+            await serviceB.waitForIdle()
+
+            for _ in 0..<4 {
+                clock.advance(by: 1)
+                await serviceB.syncNow(trigger: .poll)
+                await serviceB.waitForIdle()
+                await serviceA.syncNow(trigger: .poll)
+                await serviceA.waitForIdle()
+            }
+            XCTAssertEqual(try macA.db.spaces().first(where: { $0.id == spaceA.id })?.description, "later-\(run)", "K9 run \(run): Mac A lost later")
+            XCTAssertEqual(try macB.db.spaces().first(where: { $0.id == spaceA.id })?.description, "later-\(run)", "K9 run \(run): Mac B lost later")
+
+            await serviceA.setEnabled(false)
+            await serviceB.setEnabled(false)
+        }
+    }
+
     // MARK: - Meeting Test Helpers
 
     private func makeIncomingMeetingRecord(

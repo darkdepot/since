@@ -409,11 +409,12 @@ extension AppDatabase {
             for row in rows {
                 let state = ItemSyncStore.decodeState(from: row)
                 var mergedStamps = state.fieldStamps
-                if let accepted = state.baseline?.accepted {
-                    for (fieldName, field) in accepted.content.fields where mergedStamps[fieldName] == nil {
+                for sourceSnapshot in [state.baseline?.pendingUpload?.snapshot, state.baseline?.accepted] {
+                    guard let snapshot = sourceSnapshot else { continue }
+                    for (fieldName, field) in snapshot.content.fields where mergedStamps[fieldName] == nil {
                         mergedStamps[fieldName] = field.stamp
                     }
-                    for (collection, childCollection) in accepted.content.children {
+                    for (collection, childCollection) in snapshot.content.children {
                         for (rowID, childRow) in childCollection.rows {
                             for (fieldName, field) in childRow.fields {
                                 let key = "\(collection).\(rowID).\(fieldName)"
@@ -470,14 +471,12 @@ extension AppDatabase {
                            OR key = ?
                            OR key LIKE ?
                            OR key LIKE ?
-                           OR key LIKE ?
                         """,
                     arguments: [
                         "sync_item_naming_key:\(accountHash)",
                         "sync_item_refetch_queue:\(accountHash)",
                         Self.syncItemsStashKey(for: accountHash),
                         "item_server_record:\(accountHash):%",
-                        "sync_unknown_item:\(accountHash):%",
                         "sync_item_frozen_local:\(accountHash):%"
                     ]
                 )
@@ -491,14 +490,12 @@ extension AppDatabase {
                            OR key LIKE ?
                            OR key LIKE ?
                            OR key LIKE ?
-                           OR key LIKE ?
                         """,
                     arguments: [
                         "sync_item_naming_key:\(accountHash)",
                         "sync_item_refetch_queue:\(accountHash)",
                         Self.syncItemsStashKey(for: accountHash),
                         "item_server_record:\(accountHash):%",
-                        "sync_unknown_item:\(accountHash):%",
                         "sync_deferred_item:\(accountHash):%",
                         "sync_item_frozen_local:\(accountHash):%"
                     ]
@@ -1131,8 +1128,13 @@ public struct ItemSyncStore: Sendable {
 
     /// Merges a remote `ItemRecord` with local state and applies the result in a single
     /// SQLite transaction with dirty triggers suppressed (U1, U2, U4, U5, U12, U15).
+    /// When `isCanonicalServerRecord` is `false` (for example, a record fetched or held under a
+    /// previous naming key whose recordName does not match the current key), the incoming record
+    /// never becomes the server baseline or revision: its fields merge with local state strictly
+    /// by field timestamp, and any newer values stay local and are marked dirty so they upload
+    /// under the current naming key.
     @discardableResult
-    public func applyRemote(_ server: ItemRecord) throws -> ItemApplyResult {
+    public func applyRemote(_ server: ItemRecord, isCanonicalServerRecord: Bool = true) throws -> ItemApplyResult {
         guard enabled, !accountHash.isEmpty else {
             return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
         }
@@ -1162,7 +1164,12 @@ public struct ItemSyncStore: Sendable {
             let nowStamp = AppDatabase.timestamp(database.syncClock())
 
             // Unknown item kinds are stored verbatim in `syncItems` and never applied (U1).
+            // Non-canonical (old-key) unknown-kind records must never overwrite the canonical
+            // current-key baseline in `syncItems`.
             guard ItemSyncKind.supportedKinds.contains(server.kind) else {
+                guard isCanonicalServerRecord else {
+                    return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                }
                 let outcome = ItemSyncMerge.merge(
                     baseline: effectiveBaseline,
                     local: effectiveBaseline?.accepted,
@@ -1196,7 +1203,8 @@ public struct ItemSyncStore: Sendable {
                 stateUpdatedAt: state?.updatedAt,
                 in: db
             )
-            if frozenLocal != nil,
+            if isCanonicalServerRecord,
+               frozenLocal != nil,
                effectiveBaseline?.accepted?.version == server.version,
                !(state?.dirty ?? false),
                effectiveBaseline?.pendingUpload == nil {
@@ -1218,6 +1226,70 @@ public struct ItemSyncStore: Sendable {
                     in: db
                 )
             }
+
+            if !isCanonicalServerRecord {
+                // Stale-key record: compare by field timestamps without baseline revision rules
+                // so a stale-key card can never become the server baseline, never clobber a newer
+                // edit, and never drop a genuinely newer edit that only exists in the stale-key record.
+                let outcome = ItemSyncMerge.merge(
+                    baseline: nil,
+                    local: local,
+                    server: server
+                )
+                let merged = outcome.merged
+                if let local {
+                    let normalizedLocal = ItemSyncMerge.normalizedRecord(local)
+                    guard ItemSyncMerge.recordDiffers(merged, normalizedLocal) else {
+                        return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                    }
+                } else if merged.isDeleted {
+                    return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                }
+
+                if !merged.isDeleted {
+                    let suppressedOwnerPerson = try applyMergedRecord(merged, in: db)
+                    if suppressedOwnerPerson {
+                        return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                    }
+                }
+                if frozenLocal != nil {
+                    AppDatabase.clearFrozenLocal(accountHash: accountHash, kind: server.kind, id: server.id, in: db)
+                }
+
+                let accepted = effectiveBaseline?.accepted
+                let needsUpload: Bool
+                if let accepted {
+                    needsUpload = ItemSyncMerge.recordDiffers(merged, ItemSyncMerge.normalizedRecord(accepted))
+                        || (state?.dirty ?? false)
+                        || effectiveBaseline?.pendingUpload != nil
+                } else {
+                    needsUpload = !merged.isDeleted
+                }
+                let nextFieldStamps = Self.differingFieldStamps(
+                    local: merged.content,
+                    accepted: accepted?.content
+                )
+                let nextState = SyncItemState(
+                    kind: server.kind,
+                    id: server.id,
+                    accountHash: accountHash,
+                    serverRevision: state?.serverRevision ?? 0,
+                    serverWriter: state?.serverWriter ?? "",
+                    baseline: effectiveBaseline,
+                    pendingDelete: state?.pendingDelete ?? false,
+                    dirty: needsUpload,
+                    dirtyAt: needsUpload ? ((state?.dirtyAt.isEmpty == false) ? state!.dirtyAt : nowStamp) : "",
+                    fieldStamps: nextFieldStamps,
+                    updatedAt: nowStamp
+                )
+                try Self.saveState(nextState, in: db)
+                return ItemApplyResult(
+                    applied: true,
+                    needsUpload: needsUpload,
+                    recognizedPendingUpload: false
+                )
+            }
+
             let outcome = ItemSyncMerge.merge(
                 baseline: effectiveBaseline,
                 local: local,
