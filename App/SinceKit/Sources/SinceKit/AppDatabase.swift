@@ -590,6 +590,7 @@ public final class AppDatabase: Sendable {
         registerSyncArchiveMigration(&migrator)
         registerSyncItemsMigration(&migrator)
         registerPromiseEventIDsMigration(&migrator)
+        registerPromiseEventOrderMigration(&migrator)
         return migrator
     }
 

@@ -355,81 +355,65 @@ extension AppDatabase {
         appendField(oldValue)
         appendField(newValue)
         appendField(createdAt)
-        let hash = Array(SHA256.hash(data: data).prefix(10))
-        let orderedID = UInt64(max(0, localID)) & 0x0000_FFFF_FFFF_FFFF
+        var hash = Array(SHA256.hash(data: data).prefix(16))
+        hash[6] = (hash[6] & 0x0f) | 0x80 // RFC 9562 UUIDv8 (SHA-256 derived)
+        hash[8] = (hash[8] & 0x3f) | 0x80 // RFC 4122/9562 variant
         return UUID(uuid: (
-            UInt8((orderedID >> 40) & 0xFF),
-            UInt8((orderedID >> 32) & 0xFF),
-            UInt8((orderedID >> 24) & 0xFF),
-            UInt8((orderedID >> 16) & 0xFF),
-            UInt8((orderedID >> 8) & 0xFF),
-            UInt8(orderedID & 0xFF),
-            0x80 | (hash[0] & 0x0f), // RFC 9562 UUIDv8 (SHA-256 derived)
-            hash[1],
-            0x80 | (hash[2] & 0x3f), // RFC 4122/9562 variant
-            hash[3], hash[4], hash[5], hash[6], hash[7], hash[8], hash[9]
+            hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
+            hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]
         )).uuidString
     }
 
-    /// Generates a monotonic RFC 9562 UUIDv7 for a new `promiseEvents` row so events written with
-    /// the same `createdAt` keep their exact recording order both locally and across Macs (AC8).
-    static func nextPromiseEventID(promiseID: UUID, createdAt: String, at date: Date, in db: Database) throws -> String {
-        let baseMS = UInt64(max(0, Int64((date.timeIntervalSince1970 * 1000.0).rounded(.towardZero))))
-        let maxExisting = try String.fetchOne(
-            db.cachedStatement(sql: "SELECT max(eventID) FROM promiseEvents WHERE promiseID = ? AND createdAt = ? AND eventID <> ''"),
-            arguments: [promiseID.uuidString, createdAt]
-        )
-
-        var rng = SystemRandomNumberGenerator()
-        var tail: [UInt8] = (0..<8).map { _ in UInt8.random(in: 0...255, using: &rng) }
-        tail[0] = (tail[0] & 0x3F) | 0x80
-
-        func makeUUID(ms48: UInt64, version: UInt8, seq12: UInt16) -> String {
-            let clampedMS = ms48 & 0x0000_FFFF_FFFF_FFFF
-            let clampedSeq = seq12 & 0x0FFF
-            return UUID(uuid: (
-                UInt8((clampedMS >> 40) & 0xFF),
-                UInt8((clampedMS >> 32) & 0xFF),
-                UInt8((clampedMS >> 24) & 0xFF),
-                UInt8((clampedMS >> 16) & 0xFF),
-                UInt8((clampedMS >> 8) & 0xFF),
-                UInt8(clampedMS & 0xFF),
-                ((version & 0x0F) << 4) | UInt8((clampedSeq >> 8) & 0x0F),
-                UInt8(clampedSeq & 0xFF),
-                tail[0], tail[1], tail[2], tail[3], tail[4], tail[5], tail[6], tail[7]
-            )).uuidString
-        }
-
-        guard let maxExisting else {
-            return makeUUID(ms48: baseMS, version: 7, seq12: 0)
-        }
-        if let parsed = UUID(uuidString: maxExisting) {
-            let b = parsed.uuid
-            let existingMS: UInt64 =
-                (UInt64(b.0) << 40) | (UInt64(b.1) << 32) | (UInt64(b.2) << 24) |
-                (UInt64(b.3) << 16) | (UInt64(b.4) << 8)  | UInt64(b.5)
-            let existingVer = (b.6 >> 4) & 0x0F
-            let existingSeq: UInt16 = (UInt16(b.6 & 0x0F) << 8) | UInt16(b.7)
-
-            let candidate: String
-            if baseMS > existingMS {
-                candidate = makeUUID(ms48: baseMS, version: 7, seq12: 0)
-            } else if existingVer < 7 {
-                candidate = makeUUID(ms48: existingMS, version: 7, seq12: 0)
-            } else if existingVer == 7 && existingSeq < 0x0FFF {
-                candidate = makeUUID(ms48: existingMS, version: 7, seq12: existingSeq + 1)
-            } else if existingVer == 8 && existingSeq < 0x0FFF {
-                candidate = makeUUID(ms48: existingMS, version: 8, seq12: existingSeq + 1)
-            } else if existingMS < 0x0000_FFFF_FFFF_FFFF {
-                candidate = makeUUID(ms48: existingMS + 1, version: 7, seq12: 0)
-            } else {
-                candidate = maxExisting + "-1"
+    static func registerPromiseEventOrderMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v36-promise-event-order") { db in
+            // Forward only: stores within-timestamp recording order separately from `eventID` so
+            // events written at the same `createdAt` keep exact recording order across both newly
+            // recorded rows and already-v35 databases with random UUIDs (AC8).
+            let hadLockTrigger = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'lock_promiseEvents_UPDATE')"
+            ) ?? false
+            if hadLockTrigger {
+                try db.execute(sql: "DROP TRIGGER lock_promiseEvents_UPDATE")
             }
-            if candidate > maxExisting {
-                return candidate
+            let hadApplyingFlag = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM syncState WHERE key = ?)",
+                arguments: [AppDatabase.syncItemsApplyingKey]
+            ) ?? false
+            if !hadApplyingFlag {
+                try db.execute(
+                    sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                    arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
+                )
+            }
+            defer {
+                if !hadApplyingFlag {
+                    try? db.execute(
+                        sql: "DELETE FROM syncState WHERE key = ?",
+                        arguments: [AppDatabase.syncItemsApplyingKey]
+                    )
+                }
+            }
+            try db.execute(sql: "ALTER TABLE promiseEvents ADD COLUMN seq INTEGER NOT NULL DEFAULT 0")
+            try db.execute(sql: """
+                WITH ordered AS (
+                    SELECT id,
+                           ROW_NUMBER() OVER (PARTITION BY promiseID, createdAt ORDER BY id) - 1 AS seq
+                    FROM promiseEvents
+                )
+                UPDATE promiseEvents
+                SET seq = (SELECT ordered.seq FROM ordered WHERE ordered.id = promiseEvents.id)
+                WHERE id IN (SELECT id FROM ordered WHERE seq > 0)
+                """)
+            if hadLockTrigger {
+                try db.execute(sql: """
+                    CREATE TRIGGER lock_promiseEvents_UPDATE BEFORE UPDATE ON promiseEvents
+                    WHEN EXISTS (SELECT 1 FROM recordingEditLocks WHERE cardID IN (OLD.cardID,NEW.cardID))
+                    BEGIN SELECT RAISE(ABORT,'recording_locked'); END
+                    """)
             }
         }
-        return maxExisting + "-1"
     }
 
     static func registerPromiseEventIDsMigration(_ migrator: inout DatabaseMigrator) {
@@ -869,12 +853,16 @@ extension AppDatabase {
                          newValue: String = "", cardID: UUID? = nil, quote: String = "", quoteAt: Int? = nil, quoteSpeaker: String = "",
                          url: String = "", note: String = "", at date: Date, eventID: String? = nil, in db: Database) throws {
         let stamp = timestamp(date)
-        let resolvedEventID = try eventID ?? nextPromiseEventID(promiseID: id, createdAt: stamp, at: date, in: db)
+        let resolvedEventID = eventID ?? UUID().uuidString
+        let seq = try Int.fetchOne(
+            db.cachedStatement(sql: "SELECT COALESCE(MAX(seq) + 1, 0) FROM promiseEvents WHERE promiseID = ? AND createdAt = ?"),
+            arguments: [id.uuidString, stamp]
+        ) ?? 0
         try db.execute(sql: """
-            INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, seq, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """, arguments: [id.uuidString, resolvedEventID, kind.rawValue, actor.name, field, oldValue, newValue, cardID?.uuidString, quote, quoteAt,
-                             quoteSpeaker, url, note, stamp])
+                             quoteSpeaker, url, note, seq, stamp])
     }
     private static func touch(_ id: UUID, at date: Date, in db: Database) throws {
         try db.execute(sql: "UPDATE promises SET updatedAt = ? WHERE id = ?", arguments: [timestamp(date), id.uuidString])
@@ -990,11 +978,11 @@ extension AppDatabase {
         return PromiseDetail(item: try items([record], in: db, cards: cards)[0], links: links, events: events, closure: closure(record, events))
     }
     /// Canonical cross-Mac ordering of promise history (AC2, AC8): `created` always first, then
-    /// chronological by `createdAt`, then monotonic `eventID` (preserving exact recording order
-    /// for same-timestamp events both locally and across Macs), and local `id`.
+    /// chronological by `createdAt`, then within-timestamp recording `seq`, then `eventID` and local `id`.
     static let promiseEventOrderSQL = """
         ORDER BY CASE WHEN promiseEvents.kind = 'created' THEN 0 ELSE 1 END,
                  promiseEvents.createdAt,
+                 promiseEvents.seq,
                  promiseEvents.eventID,
                  promiseEvents.id
         """

@@ -1022,9 +1022,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
             }
         }
 
-        // Open with AppDatabase -> runs v34-sync-items and v35-promise-event-ids migrations.
+        // Open with AppDatabase -> runs v34-sync-items, v35-promise-event-ids, and v36-promise-event-order migrations.
         let migratedDB = try AppDatabase(url: url, syncClock: { t1 })
-        XCTAssertEqual(AppDatabase.latestMigration, "v35-promise-event-ids")
+        XCTAssertEqual(AppDatabase.latestMigration, "v36-promise-event-order")
         XCTAssertTrue(try migratedDB.writer.read { try $0.tableExists("syncItems") })
 
         // Verify zero data loss across every pre-existing table.
@@ -2882,8 +2882,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             }
         }
 
-        // 1. 1000 cycles of add + confirm + remove + confirm (plus offline add+remove bursts)
-        //    must never grow `fieldStamps`.
+        // 1. 1000 cycles of add + server confirm + remove + server confirm must never grow `fieldStamps`.
         var sizeAt10 = 0
         var sizeAt500 = 0
         for i in 0..<1000 {
@@ -2893,22 +2892,33 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 SpaceChanges(resources: [.add(SpaceResourceInput(url: "https://cycle\(i).example/r", title: "R\(i)"))]),
                 at: at
             )
-            if i.isMultiple(of: 10) {
-                try server.push(from: store)
-            }
+            try server.push(from: store)
             let resID = try XCTUnwrap(try db.space(space.id)?.resources.first?.id)
             _ = try db.updateSpace(space.id, SpaceChanges(resources: [.remove(resID)]), at: at.addingTimeInterval(1))
-            if i.isMultiple(of: 10) {
-                try server.push(from: store)
-            }
+            try server.push(from: store)
             if i == 9 { sizeAt10 = try stampByteLength(kind: ItemSyncKind.space, id: space.id.uuidString) }
             if i == 499 { sizeAt500 = try stampByteLength(kind: ItemSyncKind.space, id: space.id.uuidString) }
         }
-        try server.push(from: store)
         let sizeAt1000 = try stampByteLength(kind: ItemSyncKind.space, id: space.id.uuidString)
         XCTAssertEqual(sizeAt10, 2, "confirmed fieldStamps must reset to '{}'")
         XCTAssertEqual(sizeAt500, 2, "fieldStamps must not grow at 500 cycles")
         XCTAssertEqual(sizeAt1000, 2, "fieldStamps must not grow at 1000 cycles")
+
+        // 1b. Unconfirmed local add + remove burst also prunes deleted resource stamps before confirmation.
+        for i in 0..<100 {
+            let at = t0.addingTimeInterval(Double(2500 + i * 2))
+            _ = try db.updateSpace(
+                space.id,
+                SpaceChanges(resources: [.add(SpaceResourceInput(url: "https://offline\(i).example/r", title: "O\(i)"))]),
+                at: at
+            )
+            let resID = try XCTUnwrap(try db.space(space.id)?.resources.first?.id)
+            _ = try db.updateSpace(space.id, SpaceChanges(resources: [.remove(resID)]), at: at.addingTimeInterval(1))
+        }
+        let offlineSpaceStampSize = try stampByteLength(kind: ItemSyncKind.space, id: space.id.uuidString)
+        XCTAssertLessThan(offlineSpaceStampSize, 256, "removed resource stamps must be pruned even before server confirmation")
+        try server.push(from: store)
+        XCTAssertEqual(try stampByteLength(kind: ItemSyncKind.space, id: space.id.uuidString), 2)
 
         // 2. Company domain add+remove cycles (offline + confirmed) also stay bounded.
         for i in 0..<200 {
@@ -3239,6 +3249,170 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertEqual(try dbA.space(spaceID), try dbB.space(spaceID))
             XCTAssertEqual(try server.converge([storeA, storeB]), 0)
         }
+    }
+
+    func testManualPersonLinkToDisplacedAutoCompanyConvergesInAnyDeliveryOrder() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+
+        for companyFirst in [true, false] {
+            let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            // Mac A creates Alice (auto company A) and manually confirms A's auto company.
+            let aliceCreated = try dbA.savePerson(email: "alice@quartz.example", PersonChanges(name: "Alice"), at: t0).person
+            let autoCompanyID = try XCTUnwrap(aliceCreated.companyID)
+            let alice = try dbA.updatePerson(aliceCreated.id, PersonChanges(company: .id(autoCompanyID)), at: t1)
+            XCTAssertTrue(alice.companyManual)
+            XCTAssertEqual(try dbA.company(autoCompanyID)?.auto, true)
+
+            // Mac B has a named company owning quartz.example.
+            let namedCompany = try dbB.createCompany(name: "Quartz Corp", domains: ["quartz.example"], at: t0)
+            try server.push(from: storeA)
+            try server.push(from: storeB)
+
+            let recAutoCo = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.company, id: autoCompanyID.uuidString)])
+            let recNamedCo = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.company, id: namedCompany.id.uuidString)])
+            let recAlice = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.person, id: alice.id.uuidString)])
+
+            // Deliver Mac A's records to Mac B in either order, and Mac B's named company to Mac A.
+            if companyFirst {
+                _ = try storeB.applyRemote(recAutoCo)
+                _ = try storeB.applyRemote(recAlice)
+            } else {
+                _ = try storeB.applyRemote(recAlice)
+                _ = try storeB.applyRemote(recAutoCo)
+            }
+            _ = try storeA.applyRemote(recNamedCo)
+            try server.converge([storeA, storeB])
+
+            // Both Macs must agree on Alice's manual company link and have no dangling companyID.
+            for (label, db) in [("A", dbA), ("B", dbB)] {
+                let p = try XCTUnwrap(db.person(alice.id), "\(label) companyFirst=\(companyFirst)")
+                XCTAssertEqual(p.companyID, autoCompanyID, "\(label) companyFirst=\(companyFirst)")
+                XCTAssertTrue(p.companyManual, "\(label) companyFirst=\(companyFirst)")
+                XCTAssertNotNil(try db.company(autoCompanyID), "\(label) companyFirst=\(companyFirst): manually linked company must exist")
+                XCTAssertEqual(try db.company(namedCompany.id)?.domains, ["quartz.example"], "\(label) companyFirst=\(companyFirst)")
+                XCTAssertEqual(try db.company(autoCompanyID)?.domains, [], "\(label) companyFirst=\(companyFirst)")
+            }
+            XCTAssertEqual(
+                Set(try dbA.companies().map(\.id)),
+                Set(try dbB.companies().map(\.id)),
+                "companyFirst=\(companyFirst)"
+            )
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
+    }
+
+    func testPreSyncConcurrentResourceURLEditDoesNotMergeUnrelatedResource() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let dbA = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeA.activateAccount()
+        try storeB.activateAccount()
+        let server = MemoryItemServer()
+
+        let spaceID = UUID()
+        let sharedResID = UUID()
+        let extraResID = UUID()
+
+        // Equal preSync timestamp & source on shared resource R:
+        // Mac A sets R.url = https://Z.example/doc (urlKey z.example/doc)
+        // Mac B sets R.url = https://a.example/doc (urlKey a.example/doc) AND adds separate S = https://Z.example/doc.
+        var recA = ItemRecord(kind: ItemSyncKind.space, id: spaceID.uuidString, version: ItemSyncVersion(revision: 1, writer: "mac-a"))
+        recA.setPreSyncField("name", value: .string("Shared"), source: .owner, updatedAt: 100, writer: "mac-a")
+        recA.setPreSyncField("position", value: .int(1), source: .owner, updatedAt: 100, writer: "mac-a")
+        recA.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: sharedResID.uuidString,
+                fields: [
+                    "url": ItemField(value: .string("https://Z.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-a")),
+                    "urlKey": ItemField(value: .string("https://z.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-a")),
+                    "title": ItemField(value: .string("R"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-a")),
+                    "position": ItemField(value: .int(0), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-a"))
+                ]
+            )
+        )
+
+        var recB = ItemRecord(kind: ItemSyncKind.space, id: spaceID.uuidString, version: ItemSyncVersion(revision: 1, writer: "mac-b"))
+        recB.setPreSyncField("name", value: .string("Shared"), source: .owner, updatedAt: 100, writer: "mac-b")
+        recB.setPreSyncField("position", value: .int(1), source: .owner, updatedAt: 100, writer: "mac-b")
+        recB.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: sharedResID.uuidString,
+                fields: [
+                    "url": ItemField(value: .string("https://a.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "urlKey": ItemField(value: .string("https://a.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "title": ItemField(value: .string("R"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "position": ItemField(value: .int(0), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b"))
+                ]
+            )
+        )
+        recB.upsertChild(
+            "resources",
+            strategy: .byIDAndSecondaryKey("urlKey"),
+            row: ItemChildRow(
+                id: extraResID.uuidString,
+                fields: [
+                    "url": ItemField(value: .string("https://Z.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "urlKey": ItemField(value: .string("https://z.example/doc"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "title": ItemField(value: .string("S"), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b")),
+                    "position": ItemField(value: .int(1), stamp: .preSync(source: .owner, updatedAt: 100, writer: "mac-b"))
+                ]
+            )
+        )
+
+        // Merge directly via ItemSyncMerge and via storeA/storeB: BOTH R and S must survive!
+        let merged = ItemSyncMerge.merge(baseline: nil, local: recB, server: recA).merged
+        let mergedRows = try XCTUnwrap(merged.content.children["resources"]?.rows)
+        XCTAssertEqual(mergedRows.count, 2, "aligning urlKey before deduplication must keep unrelated resource S")
+        XCTAssertEqual(mergedRows[sharedResID.uuidString]?.fields["url"]?.value, .string("https://a.example/doc"))
+        XCTAssertEqual(mergedRows[sharedResID.uuidString]?.fields["urlKey"]?.value, .string("https://a.example/doc"))
+        XCTAssertEqual(mergedRows[extraResID.uuidString]?.fields["url"]?.value, .string("https://Z.example/doc"))
+        XCTAssertEqual(mergedRows[extraResID.uuidString]?.fields["urlKey"]?.value, .string("https://z.example/doc"))
+
+        // End-to-end across both databases:
+        _ = try storeA.applyRemote(recA)
+        server.records[ItemSyncKey(kind: ItemSyncKind.space, id: spaceID.uuidString)] = recB
+        _ = try storeB.applyRemote(recB)
+        _ = try storeA.applyRemote(recB)
+        try server.converge([storeA, storeB])
+
+        for (label, db) in [("A", dbA), ("B", dbB)] {
+            let space = try XCTUnwrap(db.space(spaceID), label)
+            XCTAssertEqual(space.resources.count, 2, "\(label): both R and S must survive")
+            let urls = Set(space.resources.map(\.url))
+            XCTAssertEqual(urls, ["https://a.example/doc", "https://Z.example/doc"], label)
+        }
+        XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+    }
+
+    func testNewSpaceWithEmptyFieldsDoesNotReuploadAfterConfirm() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        try store.activateAccount()
+        let server = MemoryItemServer()
+
+        let space = try db.createSpace(name: "EmptyMeta", description: "", context: "", at: t0)
+        let firstUpload = try XCTUnwrap(try store.prepareUpload(kind: ItemSyncKind.space, id: space.id.uuidString))
+        server.records[ItemSyncKey(kind: ItemSyncKind.space, id: space.id.uuidString)] = firstUpload
+        try store.confirmUpload(firstUpload)
+
+        // Confirming the first upload must NOT leave the space dirty or re-upload synthetic preSync stamps.
+        XCTAssertTrue(try store.preparePendingUploads().isEmpty, "newly created space must not re-upload after confirmUpload")
+        XCTAssertNil(try store.prepareUpload(kind: ItemSyncKind.space, id: space.id.uuidString))
     }
 }
 

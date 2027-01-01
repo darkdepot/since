@@ -183,14 +183,17 @@ extension AppDatabase {
     ///   `syncItems_*` trigger set is recreated cleanly in a single transaction.
     func configureItemSyncTracking(enabled: Bool) throws {
         let (active, schemaVersion): (Bool, Int64?) = try writer.writeWithoutTransaction { db in
+            // Read PRAGMA schema_version BEFORE inspecting sqlite_master so an interleaved
+            // trigger creation by another process leaves an older version cached and forces a
+            // recheck on the next write.
+            let versionBefore = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
             let current = try String.fetchAll(
                 db,
                 sql: "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'syncItems_%'"
             )
             let shouldTrack = enabled || !current.isEmpty
             guard shouldTrack else {
-                let version = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
-                return (false, version)
+                return (false, versionBefore)
             }
             if Set(current) != Self.syncItemsTriggerNames {
                 try db.inTransaction {
@@ -207,8 +210,8 @@ extension AppDatabase {
                     return .commit
                 }
             }
-            let version = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
-            return (true, version)
+            let versionAfter = try Int64.fetchOne(db, sql: "PRAGMA schema_version")
+            return (true, versionAfter)
         }
         setItemSyncTrackingFlag(active, schemaVersion: schemaVersion)
     }
@@ -739,7 +742,8 @@ public struct ItemSyncStore: Sendable {
             let nowStamp = AppDatabase.timestamp(database.syncClock())
             var nextBaseline = effectiveBaseline ?? ItemSyncBaseline(accepted: nil)
             nextBaseline.pendingUpload = prepared.pending
-            let activeStamps = Self.differingFieldStamps(
+            let activeStamps = Self.prunedFieldStamps(
+                fieldStamps,
                 local: local.content,
                 accepted: effectiveBaseline?.accepted?.content
             )
@@ -812,7 +816,8 @@ public struct ItemSyncStore: Sendable {
                     writer: writer
                 ) != nil {
                     stillDirty = true
-                    remainingStamps = Self.differingFieldStamps(
+                    remainingStamps = Self.prunedFieldStamps(
+                        existingStamps,
                         local: currentLocal.content,
                         accepted: confirmedBaseline.accepted?.content
                     )
@@ -935,14 +940,7 @@ public struct ItemSyncStore: Sendable {
             if !effectiveMerged.isDeleted {
                 let nowMicros = AppDatabase.syncMicroseconds(database.syncClock())
                 var adjustedMerged = false
-                if effectiveMerged.kind == ItemSyncKind.space {
-                    if Self.alignLinkURLKeys(in: &effectiveMerged, collection: "resources") {
-                        adjustedMerged = true
-                    }
-                } else if effectiveMerged.kind == ItemSyncKind.promise {
-                    if Self.alignLinkURLKeys(in: &effectiveMerged, collection: "links") {
-                        adjustedMerged = true
-                    }
+                if effectiveMerged.kind == ItemSyncKind.promise {
                     if Self.promoteOrphanedCommentReplies(
                         in: &effectiveMerged,
                         writer: writer,
@@ -1794,12 +1792,14 @@ public struct ItemSyncStore: Sendable {
         set("color", .string(color), fallback: { preSyncStamp(matchesFactory: factory?.hex == color, value: .string(color)) })
         set("description", .string(description), fallback: { preSyncStamp(matchesFactory: factory?.description == description, value: .string(description)) })
         set("position", .int(Int64(position)), fallback: { preSyncStamp(matchesFactory: factory?.position == position, value: .int(Int64(position))) })
+        let syncedIsDefault = baseline?.pendingUpload?.snapshot.content.fields["isDefault"]
+            ?? accepted?.content.fields["isDefault"]
         if fieldStamps["isDefault"] == nil,
-           let acceptedIsDefault = accepted?.content.fields["isDefault"],
-           acceptedIsDefault.value != .bool(isDefault) {
+           let syncedIsDefault,
+           syncedIsDefault.value != .bool(isDefault) {
             // Local default-status fallback/demotion adjusts SQLite without an explicit owner edit;
-            // keep the accepted `isDefault` field until the owner explicitly changes the default (AC9).
-            content.fields["isDefault"] = acceptedIsDefault
+            // keep the synced `isDefault` field until the owner explicitly changes the default (AC9).
+            content.fields["isDefault"] = syncedIsDefault
         } else {
             set("isDefault", .bool(isDefault), fallback: { preSyncStamp(matchesFactory: factory?.isDefault == isDefault, value: .bool(isDefault)) })
         }
@@ -1831,7 +1831,7 @@ public struct ItemSyncStore: Sendable {
     ]
     private static let promiseEventKnownFields: Set<String> = [
         "kind", "agent", "field", "oldValue", "newValue", "cardID",
-        "quote", "quoteAt", "quoteSpeaker", "url", "note", "createdAt"
+        "quote", "quoteAt", "quoteSpeaker", "url", "note", "seq", "createdAt"
     ]
     private static let promiseQuoteSourceKnownFields: Set<String> = [
         "ownerKind", "ownerID", "recordingID", "channel", "startUS", "wordCount", "ambiguous", "atWord",
@@ -2137,6 +2137,7 @@ public struct ItemSyncStore: Sendable {
             let eQuoteSpeaker: String = eventRow["quoteSpeaker"]
             let eURL: String = eventRow["url"]
             let eNote: String = eventRow["note"]
+            let eSeq: Int = eventRow["seq"]
             let eCreatedAt: String = eventRow["createdAt"]
 
             let acceptedRow = acceptedEvents[syncID]
@@ -2169,9 +2170,15 @@ public struct ItemSyncStore: Sendable {
                 ("quoteSpeaker", .string(eQuoteSpeaker), eventEmptyAware(.string(eQuoteSpeaker))),
                 ("url", .string(eURL), eventEmptyAware(.string(eURL))),
                 ("note", .string(eNote), eventEmptyAware(.string(eNote))),
+                ("seq", .int(Int64(eSeq)), {
+                    eSeq == 0
+                        ? .preSync(source: .automaticOrFactory, updatedAt: nil, writer: "")
+                        : .preSync(source: .owner, updatedAt: eventMicros, writer: writer)
+                }),
                 ("createdAt", .string(eCreatedAt), { .preSync(source: .automaticOrFactory, updatedAt: eventMicros, writer: writer) })
             ]
             for (fieldName, value, fallback) in eventPairs {
+                let isOmitted: ((ItemSyncValue) -> Bool)? = fieldName == "seq" ? { $0 == .int(0) } : nil
                 if let resolved = resolvedOptionalChildField(
                     stampKey: Self.childStampKey("events", rowID: syncID, field: fieldName),
                     fieldName: fieldName,
@@ -2179,6 +2186,7 @@ public struct ItemSyncStore: Sendable {
                     acceptedRow: acceptedRow,
                     fieldStamps: fieldStamps,
                     writer: writer,
+                    isOmittedDefault: isOmitted,
                     fallback: fallback
                 ) {
                     fields[fieldName] = resolved
@@ -2424,6 +2432,12 @@ public struct ItemSyncStore: Sendable {
             return true
         }
 
+        let previousCompanyID = try String.fetchOne(
+            db,
+            sql: "SELECT companyID FROM people WHERE id = ?",
+            arguments: [record.id]
+        )
+
         let nowStamp = AppDatabase.timestamp(database.syncClock())
         let createdAt = Self.nonEmptyStringValue(fields["createdAt"]) ?? nowStamp
         let updatedAt = Self.resolvedUpdatedAt(from: record.content, fallback: createdAt)
@@ -2444,6 +2458,30 @@ public struct ItemSyncStore: Sendable {
             """, arguments: [
                 record.id, email, name, role, companyID, companyManual ? 1 : 0, labelID, about, createdAt, updatedAt
             ])
+
+        // If this person references a company (e.g. manually pinned auto company) that was
+        // previously cleaned up as an unreferenced losing auto company before this person arrived,
+        // re-materialize it from its accepted snapshot so both delivery orders converge identically.
+        if let cid = companyID {
+            let companyExists = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM companies WHERE id = ?)",
+                arguments: [cid]
+            ) ?? false
+            if !companyExists,
+               let rawAccepted = try String.fetchOne(
+                   db,
+                   sql: "SELECT acceptedSnapshot FROM syncItems WHERE kind = ? AND id = ?",
+                   arguments: [ItemSyncKind.company, cid]
+               ),
+               let acceptedCompany = try? JSONDecoder().decode(ItemRecord.self, from: Data(rawAccepted.utf8)),
+               !acceptedCompany.isDeleted {
+                try applyCompanyRecord(acceptedCompany, in: db)
+            }
+        }
+        if let prevID = previousCompanyID, prevID != companyID {
+            try Self.cleanupOrphanedAutoCompany(id: prevID, skipClearSyncState: false, in: db)
+        }
 
         if let photoData {
             let photoUpdatedAt = Self.fieldTimestamp(fields["photo"]) ?? updatedAt
@@ -2557,9 +2595,10 @@ public struct ItemSyncStore: Sendable {
                     JOIN people p ON p.id = s.id
                     WHERE s.kind = ? AND s.dirty = 0 AND s.pendingUpload IS NULL
                       AND s.acceptedSnapshot IS NOT NULL
+                      AND instr(s.acceptedSnapshot, ?) > 0
                       AND p.companyManual = 0 AND (p.companyID IS NULL OR p.companyID <> ?)
                     """,
-                arguments: [ItemSyncKind.person, record.id]
+                arguments: [ItemSyncKind.person, record.id, record.id]
             )
             let decoder = JSONDecoder()
             for row in candidateRows {
@@ -2613,17 +2652,29 @@ public struct ItemSyncStore: Sendable {
             displacedAutoCompanies.insert(record.id)
         }
         for orphanID in displacedAutoCompanies {
-            let hasDomains = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE companyID = ?)", arguments: [orphanID]) ?? false
-            let hasPeople = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM people WHERE companyID = ?)", arguments: [orphanID]) ?? false
-            if !hasDomains && !hasPeople {
-                try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
-                try db.execute(sql: "DELETE FROM companies WHERE id = ? AND auto = 1 AND name = '' AND description = ''", arguments: [orphanID])
-                if db.changesCount > 0 && orphanID != record.id {
-                    try db.execute(
-                        sql: "UPDATE syncItems SET dirty = 0, dirtyAt = '', pendingUpload = NULL, fieldStamps = '{}' WHERE kind = ? AND id = ?",
-                        arguments: [ItemSyncKind.company, orphanID]
-                    )
-                }
+            try Self.cleanupOrphanedAutoCompany(
+                id: orphanID,
+                skipClearSyncState: orphanID == record.id,
+                in: db
+            )
+        }
+    }
+
+    private static func cleanupOrphanedAutoCompany(
+        id orphanID: String,
+        skipClearSyncState: Bool,
+        in db: Database
+    ) throws {
+        let hasDomains = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM companyDomains WHERE companyID = ?)", arguments: [orphanID]) ?? false
+        let hasPeople = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM people WHERE companyID = ?)", arguments: [orphanID]) ?? false
+        let hasLogo = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM companyLogos WHERE companyID = ?)", arguments: [orphanID]) ?? false
+        if !hasDomains && !hasPeople && !hasLogo {
+            try db.execute(sql: "DELETE FROM companies WHERE id = ? AND auto = 1 AND name = '' AND description = ''", arguments: [orphanID])
+            if db.changesCount > 0 && !skipClearSyncState {
+                try db.execute(
+                    sql: "UPDATE syncItems SET dirty = 0, dirtyAt = '', pendingUpload = NULL, fieldStamps = '{}' WHERE kind = ? AND id = ?",
+                    arguments: [ItemSyncKind.company, orphanID]
+                )
             }
         }
     }
@@ -2937,6 +2988,7 @@ public struct ItemSyncStore: Sendable {
                 quoteSpeaker: Self.stringValue(child.fields["quoteSpeaker"]) ?? "",
                 url: Self.stringValue(child.fields["url"]) ?? "",
                 note: Self.stringValue(child.fields["note"]) ?? "",
+                seq: Int(Self.intValue(child.fields["seq"]) ?? 0),
                 createdAt: Self.nonEmptyStringValue(child.fields["createdAt"]) ?? createdAt
             ))
         }
@@ -2945,6 +2997,7 @@ public struct ItemSyncStore: Sendable {
             let rCreated = rhs.kind == PromiseEventKind.created.rawValue ? 0 : 1
             if lCreated != rCreated { return lCreated < rCreated }
             if lhs.createdAt != rhs.createdAt { return lhs.createdAt < rhs.createdAt }
+            if lhs.seq != rhs.seq { return lhs.seq < rhs.seq }
             return lhs.eventID < rhs.eventID
         }
         for event in events {
@@ -2952,22 +3005,22 @@ public struct ItemSyncStore: Sendable {
                 try db.execute(sql: """
                     UPDATE promiseEvents
                     SET kind = ?, agent = ?, field = ?, oldValue = ?, newValue = ?,
-                        cardID = ?, quote = ?, quoteAt = ?, quoteSpeaker = ?, url = ?, note = ?, createdAt = ?
+                        cardID = ?, quote = ?, quoteAt = ?, quoteSpeaker = ?, url = ?, note = ?, seq = ?, createdAt = ?
                     WHERE id = ?
                     """, arguments: [
                         event.kind, event.agent, event.field, event.oldValue, event.newValue,
-                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.createdAt,
+                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.seq, event.createdAt,
                         existingLocalID
                     ])
             } else {
                 try db.execute(sql: """
                     INSERT INTO promiseEvents(
                         promiseID, eventID, kind, agent, field, oldValue, newValue,
-                        cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        cardID, quote, quoteAt, quoteSpeaker, url, note, seq, createdAt
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """, arguments: [
                         record.id, event.eventID, event.kind, event.agent, event.field, event.oldValue, event.newValue,
-                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.createdAt
+                        event.cardID, event.quote, event.quoteAt, event.quoteSpeaker, event.url, event.note, event.seq, event.createdAt
                     ])
                 eventIDToLocalID[event.eventID] = db.lastInsertedRowID
             }
@@ -3056,35 +3109,6 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
-    /// Ensures every resource/link row's `urlKey` matches its winning `url` (and carries the
-    /// same stamp) after concurrent URL edits, deduplicating any newly colliding `urlKey`s (AC7).
-    private static func alignLinkURLKeys(in record: inout ItemRecord, collection: String) -> Bool {
-        guard var col = record.content.children[collection] else { return false }
-        var changed = false
-        for (rowID, var row) in col.rows {
-            guard let urlField = row.fields["url"],
-                  case .string(let url) = urlField.value,
-                  !url.isEmpty else { continue }
-            let title = Self.stringValue(row.fields["title"]) ?? ""
-            guard let normalized = try? NormalizedNoteLink.normalize(url, title: title) else { continue }
-            let expectedKey = ItemSyncValue.string(normalized.urlKey)
-            let existingKey = row.fields["urlKey"]
-            if existingKey?.value != expectedKey
-                || (existingKey != nil && existingKey?.stamp != urlField.stamp) {
-                row.fields["urlKey"] = ItemField(value: expectedKey, stamp: urlField.stamp)
-                col.rows[rowID] = row
-                changed = true
-            }
-        }
-        if changed {
-            if case .byIDAndSecondaryKey(let secondary) = col.strategy {
-                col.rows = ItemSyncMerge.deduplicateBySecondaryKey(col.rows, field: secondary)
-            }
-            record.content.children[collection] = col
-        }
-        return changed
-    }
-
     /// Ensures a deleted or closed-stage promise status never retains `isDefault == true` (AC9).
     private static func enforceValidPromiseStatusDefault(
         in record: inout ItemRecord,
@@ -3114,6 +3138,9 @@ public struct ItemSyncStore: Sendable {
 
     /// Enforces the invariant that `promiseStatuses` always has exactly one live open default
     /// status across all concurrent default switches and deletions, deterministically on every Mac (AC9).
+    /// Evaluates every live open status's authoritative synced/local `isDefault` state (including
+    /// previously demoted candidates whose accepted snapshot still has `isDefault == true`) so
+    /// deleting a higher-ranked winner converges to the exact same default in every delivery order.
     private func enforceSingleDefaultPromiseStatus(in db: Database) throws {
         // 1. Deleted or closed-stage statuses can never be default.
         try db.execute(
@@ -3174,60 +3201,75 @@ public struct ItemSyncStore: Sendable {
             return
         }
 
-        let defaults = liveOpen.filter(\.isDefault)
-        if defaults.count == 1 {
-            return
-        }
-
-        if defaults.isEmpty {
-            if let fallback = liveOpen.sorted(by: fallbackOrder).first {
-                try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 1 WHERE id = ?", arguments: [fallback.id])
-            }
-            return
-        }
-
-        // Multiple live open statuses have `isDefault = 1`: pick the single deterministic winner
-        // using the `isDefault` stamp stored in `syncItems` (genuine > fallback, then `fieldPrecedes`, then smallest id).
         struct RankedDefault {
             let id: String
-            let genuine: Bool
             let field: ItemField
         }
-        var ranked: [RankedDefault] = []
-        ranked.reserveCapacity(defaults.count)
-        for candidate in defaults {
+        var statesByID: [String: SyncItemState] = [:]
+        var genuineCandidates: [RankedDefault] = []
+        for candidate in liveOpen {
             let syncState = try Self.fetchState(kind: ItemSyncKind.promiseStatus, id: candidate.id, in: db)
-            let genuine: Bool
-            let stamp: ItemFieldStamp
-            if let localStamp = syncState?.fieldStamps["isDefault"] {
-                genuine = true
-                stamp = Self.bindWriter(localStamp, writer: writer)
+            if let syncState { statesByID[candidate.id] = syncState }
+            if let localStamp = syncState?.fieldStamps["isDefault"], syncState?.baseline?.pendingUpload == nil {
+                if candidate.isDefault {
+                    genuineCandidates.append(RankedDefault(
+                        id: candidate.id,
+                        field: ItemField(value: .bool(true), stamp: Self.bindWriter(localStamp, writer: writer))
+                    ))
+                }
+            } else if let pendingField = syncState?.baseline?.pendingUpload?.snapshot.content.fields["isDefault"] {
+                if pendingField.value == .bool(true) {
+                    genuineCandidates.append(RankedDefault(
+                        id: candidate.id,
+                        field: pendingField
+                    ))
+                }
             } else if let accepted = syncState?.baseline?.accepted {
                 if let acceptedField = accepted.content.fields["isDefault"], acceptedField.value == .bool(true) {
-                    genuine = true
-                    stamp = acceptedField.stamp
-                } else {
-                    genuine = false
-                    stamp = .preSync(source: .automaticOrFactory, updatedAt: nil, writer: "")
+                    genuineCandidates.append(RankedDefault(
+                        id: candidate.id,
+                        field: acceptedField
+                    ))
                 }
-            } else {
-                genuine = true
+            } else if candidate.isDefault {
                 let isFactoryDefault = Self.factoryPromiseStatusesByID[candidate.id]?.isDefault == true
-                stamp = .preSync(source: isFactoryDefault ? .automaticOrFactory : .owner, updatedAt: nil, writer: "")
+                let stamp: ItemFieldStamp = .preSync(
+                    source: isFactoryDefault ? .automaticOrFactory : .owner,
+                    updatedAt: nil,
+                    writer: ""
+                )
+                genuineCandidates.append(RankedDefault(
+                    id: candidate.id,
+                    field: ItemField(value: .bool(true), stamp: stamp)
+                ))
             }
-            ranked.append(RankedDefault(id: candidate.id, genuine: genuine, field: ItemField(value: .bool(true), stamp: stamp)))
         }
 
-        let winner = ranked.max { lhs, rhs in
-            if lhs.genuine != rhs.genuine { return !lhs.genuine && rhs.genuine }
+        let winnerID: String?
+        if let best = genuineCandidates.max(by: { lhs, rhs in
             if lhs.field != rhs.field {
                 return ItemSyncMerge.fieldPrecedes(lhs.field, rhs.field)
             }
             return lhs.id > rhs.id
+        }) {
+            winnerID = best.id
+        } else {
+            winnerID = liveOpen.sorted(by: fallbackOrder).first?.id
         }
-        guard let winner else { return }
-        for candidate in defaults where candidate.id != winner.id {
-            try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 0 WHERE id = ?", arguments: [candidate.id])
+
+        guard let winnerID else { return }
+        for candidate in liveOpen {
+            if candidate.id == winnerID && !candidate.isDefault {
+                try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 1 WHERE id = ?", arguments: [candidate.id])
+            } else if candidate.id != winnerID && candidate.isDefault {
+                try db.execute(sql: "UPDATE promiseStatuses SET isDefault = 0 WHERE id = ?", arguments: [candidate.id])
+                if var demotedState = statesByID[candidate.id],
+                   demotedState.baseline?.pendingUpload == nil,
+                   demotedState.fieldStamps["isDefault"] != nil {
+                    demotedState.fieldStamps.removeValue(forKey: "isDefault")
+                    try Self.saveState(demotedState, in: db)
+                }
+            }
         }
     }
 
@@ -3803,9 +3845,21 @@ public struct ItemSyncStore: Sendable {
         switch stamp {
         case .edited(let updatedAt, let existing):
             return .edited(updatedAt: updatedAt, writer: existing.isEmpty ? writer : existing)
-        case .preSync(let source, let updatedAt, let existing):
-            return .preSync(source: source, updatedAt: updatedAt, writer: existing.isEmpty ? writer : existing)
+        case .preSync:
+            return stamp
         }
+    }
+
+    /// Retains only pre-existing local edit stamps whose fields still exist in `local` and
+    /// differ from `accepted`, never injecting synthetic fallback `.preSync` stamps.
+    private static func prunedFieldStamps(
+        _ existing: [String: ItemFieldStamp],
+        local: ItemContent,
+        accepted: ItemContent?
+    ) -> [String: ItemFieldStamp] {
+        guard !existing.isEmpty else { return [:] }
+        let differing = differingFieldStamps(local: local, accepted: accepted)
+        return existing.filter { differing[$0.key] != nil }
     }
 
     /// Extracts stamps for scalar and child fields whose current value/stamp differs from `accepted`.
@@ -3933,6 +3987,7 @@ public struct ItemSyncStore: Sendable {
         let quoteSpeaker: String
         let url: String
         let note: String
+        let seq: Int
         let createdAt: String
     }
 

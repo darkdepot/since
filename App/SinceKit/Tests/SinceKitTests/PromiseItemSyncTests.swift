@@ -441,9 +441,9 @@ final class PromiseItemSyncTests: XCTestCase {
             }
         }
 
-        // Open with AppDatabase -> runs v35-promise-event-ids migration.
+        // Open with AppDatabase -> runs v35-promise-event-ids and v36-promise-event-order migrations.
         let migratedDB = try AppDatabase(url: url, syncClock: { t2 })
-        XCTAssertEqual(AppDatabase.latestMigration, "v35-promise-event-ids")
+        XCTAssertEqual(AppDatabase.latestMigration, "v36-promise-event-order")
 
         // Verify zero data loss and unique UUID backfill for every legacy event.
         let migratedDetail = try XCTUnwrap(migratedDB.promise(promiseID))
@@ -2155,5 +2155,142 @@ final class PromiseItemSyncTests: XCTestCase {
         XCTAssertEqual(closedAfter.promise.status.name, "Shipped")
         XCTAssertEqual(closedAfter.promise.status.stage, .completed)
         XCTAssertTrue(try storeB.preparePendingUploads().isEmpty)
+    }
+
+    func testV35DatabaseWithReverseUUIDClosureProofPreservesClosureAfterV36Migration() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("v35-closure-migration-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("v35.sqlite")
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let promiseID = UUID()
+        let stamp0 = AppDatabase.timestamp(t0)
+        let stamp1 = AppDatabase.timestamp(t1)
+
+        // Build an already-v35 database where an agent closed a promise with a proof at the same
+        // `createdAt`, and the random UUID of `proof` sorts lexicographically BEFORE `status`.
+        do {
+            let queue = try DatabaseQueue(path: url.path)
+            try AppDatabase.migrator.migrate(queue, upTo: "v35-promise-event-ids")
+            try queue.write { db in
+                try db.execute(
+                    sql: """
+                        INSERT INTO promises(id, title, description, status, direction, personName, closedAt, createdAt, updatedAt)
+                        VALUES (?, 'Close with proof', '', 'done', 'owe', 'Maya Sato', ?, ?, ?)
+                        """,
+                    arguments: [promiseID.uuidString, stamp1, stamp0, stamp1]
+                )
+                try db.execute(
+                    sql: """
+                        INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, createdAt)
+                        VALUES (?, '11111111-1111-4111-8111-111111111111', 'created', 'Dot', '', '', '', ?)
+                        """,
+                    arguments: [promiseID.uuidString, stamp0]
+                )
+                // status written FIRST (lower local id) with lexicographically LARGER random UUID:
+                try db.execute(
+                    sql: """
+                        INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, note, createdAt)
+                        VALUES (?, 'ffffffff-ffff-4fff-8fff-ffffffffffff', 'status', 'Dot', 'status', 'todo', 'done', 'Confirmed on call', ?)
+                        """,
+                    arguments: [promiseID.uuidString, stamp1]
+                )
+                // proof written SECOND (higher local id) with lexicographically SMALLER random UUID:
+                try db.execute(
+                    sql: """
+                        INSERT INTO promiseEvents(promiseID, eventID, kind, agent, quote, url, createdAt)
+                        VALUES (?, '00000000-0000-4000-8000-000000000000', 'proof', 'Dot', 'We shipped it today', 'https://proof.example/1', ?)
+                        """,
+                    arguments: [promiseID.uuidString, stamp1]
+                )
+            }
+        }
+
+        // Open with sync DISABLED: v36-promise-event-order backfills `seq` from local `id` order,
+        // preserving status -> proof order and keeping closure proof visible.
+        let migratedDB = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
+        let detail = try XCTUnwrap(migratedDB.promise(promiseID))
+        XCTAssertEqual(detail.events.map(\.kind), [.created, .status, .proof])
+        let closure = try XCTUnwrap(detail.closure, "closure must be preserved after v35 -> v36 upgrade")
+        XCTAssertEqual(closure.reason, "Confirmed on call")
+        XCTAssertEqual(closure.proofQuote, "We shipped it today")
+        XCTAssertEqual(closure.proofURL, "https://proof.example/1")
+
+        // Sync the migrated promise to a peer Mac: peer must also see status -> proof and closure proof!
+        let peerDB = try makeDB(clock: t1)
+        let storeA = ItemSyncStore(database: migratedDB, writer: "mac-a", accountHash: "acct-1", enabled: true)
+        let storeB = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+        try storeA.activateAccount()
+        try storeB.activateAccount()
+        try migratedDB.writer.write { db in
+            try db.execute(
+                sql: "INSERT OR REPLACE INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt) VALUES (?, ?, 'acct-1', 1, ?, ?)",
+                arguments: [ItemSyncKind.promise, promiseID.uuidString, stamp1, stamp1]
+            )
+        }
+        let server = MemoryItemServer()
+        try server.converge([storeA, storeB])
+
+        let peerDetail = try XCTUnwrap(peerDB.promise(promiseID))
+        XCTAssertEqual(peerDetail.events.map(\.kind), [.created, .status, .proof])
+        XCTAssertEqual(peerDetail.closure?.proofQuote, "We shipped it today")
+        XCTAssertEqual(peerDetail.closure?.proofURL, "https://proof.example/1")
+    }
+
+    func testDeletingWinningDefaultStatusConvergesToRemainingDefaultInAllDeliveryOrders() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+
+        for deliverXBeforeDeleteY in [true, false] {
+            let dbA = try makeDB(clock: t0)
+            let dbB = try makeDB(clock: t0)
+            let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
+            try storeA.activateAccount()
+            try storeB.activateAccount()
+            let server = MemoryItemServer()
+
+            // Both Macs start with custom open statuses X (backlog) and Y (started), and todo default.
+            let statusX = try dbA.addPromiseStatus(stage: .backlog, name: "Next Up", at: t0)
+            let statusY = try dbA.addPromiseStatus(stage: .started, name: "Active Focus", at: t0)
+            try server.converge([storeA, storeB])
+
+            // A picks X at t1; B picks Y at t2 > t1 and confirms its upload to server.
+            try dbA.setDefaultPromiseStatus(statusX.id, at: t1)
+            try dbB.setDefaultPromiseStatus(statusY.id, at: t2)
+            try server.push(from: storeB)
+
+            // A (not yet having pulled B's t2 edit on Y) deletes Y at t3 > t2.
+            try dbA.deletePromiseStatus(statusY.id, movingTo: PromiseStatus.inProgress.id, at: t3)
+
+            // A pushes/pulls with server so server now has X (isDefault=true @ t1), todo (false), and Y (deleted @ t3).
+            try server.pull(into: storeA)
+            try server.push(from: storeA)
+
+            let recX = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusX.id)])
+            let recY = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusY.id)])
+            let recTodo = try XCTUnwrap(server.records[ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: PromiseStatus.todo.id)])
+
+            // Deliver to B in the specified order:
+            _ = try storeB.applyRemote(recTodo)
+            if deliverXBeforeDeleteY {
+                _ = try storeB.applyRemote(recX)
+                _ = try storeB.applyRemote(recY)
+            } else {
+                _ = try storeB.applyRemote(recY)
+                _ = try storeB.applyRemote(recX)
+            }
+            try server.converge([storeA, storeB])
+
+            let defaultA = try dbA.promiseStatuses().filter { !$0.isDeleted && $0.isDefault }
+            let defaultB = try dbB.promiseStatuses().filter { !$0.isDeleted && $0.isDefault }
+            XCTAssertEqual(defaultA.map(\.id), [statusX.id], "deliverXFirst=\(deliverXBeforeDeleteY)")
+            XCTAssertEqual(defaultB.map(\.id), [statusX.id], "deliverXFirst=\(deliverXBeforeDeleteY): B must converge to X, not todo")
+            XCTAssertEqual(try server.converge([storeA, storeB]), 0)
+        }
     }
 }
