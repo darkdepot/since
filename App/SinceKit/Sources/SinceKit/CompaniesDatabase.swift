@@ -381,6 +381,7 @@ extension AppDatabase {
                 if trackSync { stampedFields.append("logo") }
             }
             if trackSync {
+                try ItemSyncStore.replaceCompanyDomainClaims(domains, for: id.uuidString, in: db)
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
             }
             try Self.linkCompanies(
@@ -390,7 +391,7 @@ extension AppDatabase {
                 createMissingAutoCompanies: .none,
                 scope: ItemSyncStore.CompanyReconcileScope(
                     domains: Set(domains),
-                    addedDomains: Set(domains),
+                    domainsWithChangedClaims: Set(domains),
                     companyIDs: [id.uuidString]
                 )
             )
@@ -410,7 +411,6 @@ extension AppDatabase {
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
             }
-            let hadStoredClaimed = trackSync ? (try ItemSyncStore.loadStoredClaimedCompanyDomains(for: id.uuidString, in: db) != nil) : false
             let existingClaimed = trackSync
                 ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: id.uuidString, activeDomains: old.domains, in: db)
                 : old.domains
@@ -440,12 +440,8 @@ extension AppDatabase {
                     stampedFields.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
                 }
             }
-            if trackSync {
-                if nextClaimed != domains {
-                    try ItemSyncStore.saveClaimedCompanyDomains(nextClaimed, for: id.uuidString, in: db)
-                } else if hadStoredClaimed {
-                    try ItemSyncStore.saveClaimedCompanyDomains(nil, for: id.uuidString, in: db)
-                }
+            if trackSync && nextClaimed != existingClaimed {
+                try ItemSyncStore.replaceCompanyDomainClaims(nextClaimed, for: id.uuidString, in: db)
             }
             if let logo = changes.logo, try Self.writeLogo(logo, for: id, stamp: Self.timestamp(date), in: db) {
                 touched = true
@@ -467,7 +463,9 @@ extension AppDatabase {
             }
             let droppedAnyDomain = !Set(old.domains).isSubset(of: Set(nextClaimed))
             let addedDomains = Set(add.filter { !existingClaimed.contains($0) && !remove.contains($0) })
+            let removedDomains = Set(remove.filter { existingClaimed.contains($0) })
             let affectedDomains = Set(old.domains).union(existingClaimed).union(nextClaimed)
+            let changedClaimDomains = addedDomains.union(removedDomains).union(old.auto ? affectedDomains : [])
             try Self.linkCompanies(
                 in: db,
                 at: date,
@@ -475,7 +473,7 @@ extension AppDatabase {
                 createMissingAutoCompanies: .none,
                 scope: ItemSyncStore.CompanyReconcileScope(
                     domains: affectedDomains,
-                    addedDomains: addedDomains,
+                    domainsWithChangedClaims: changedClaimDomains,
                     companyIDs: [id.uuidString],
                     companiesWithDroppedDomains: droppedAnyDomain ? [id.uuidString] : []
                 )
@@ -491,7 +489,12 @@ extension AppDatabase {
         return try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
-            let movedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ?", arguments: [from.uuidString]) : []
+            let movedManualPeople = trackSync
+                ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ? AND companyManual = 1", arguments: [from.uuidString])
+                : []
+            let movedAutoPeople = trackSync
+                ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ? AND companyManual = 0", arguments: [from.uuidString])
+                : []
             let targetClaimed = trackSync
                 ? try ItemSyncStore.loadEffectiveClaimedCompanyDomains(for: into.uuidString, activeDomains: target.domains, in: db)
                 : target.domains
@@ -501,7 +504,16 @@ extension AppDatabase {
             let combinedClaimed = targetClaimed + movedDomains.filter { !targetClaimed.contains($0) }
             let visibleTargetDomains = target.domains + source.domains.filter { !target.domains.contains($0) }
             try db.execute(sql: "UPDATE companyDomains SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
-            try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
+            if trackSync {
+                // Only update already-manual people directly (and stamp their manual choice).
+                // Non-manual people are reassigned by reconciliation inside the apply guard so
+                // merging on one Mac never stamps `companyID` and overwrites a peer's manual choice.
+                if !movedManualPeople.isEmpty {
+                    try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ? AND companyManual = 1", arguments: [into.uuidString, from.uuidString])
+                }
+            } else {
+                try db.execute(sql: "UPDATE people SET companyID = ? WHERE companyID = ?", arguments: [into.uuidString, from.uuidString])
+            }
             try db.execute(sql: "UPDATE companies SET name = ?, description = ?, auto = 0, updatedAt = ? WHERE id = ?",
                            arguments: [target.name.isEmpty ? source.name : target.name,
                                        target.description.isEmpty ? source.description : target.description,
@@ -512,11 +524,7 @@ extension AppDatabase {
             try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [from.uuidString])
             if trackSync {
                 try ItemSyncStore.recordExplicitCompanyDeletion(id: from.uuidString, at: date, in: db)
-                if combinedClaimed != visibleTargetDomains {
-                    try ItemSyncStore.saveClaimedCompanyDomains(combinedClaimed, for: into.uuidString, in: db)
-                } else {
-                    try ItemSyncStore.saveClaimedCompanyDomains(nil, for: into.uuidString, in: db)
-                }
+                try ItemSyncStore.replaceCompanyDomainClaims(combinedClaimed, for: into.uuidString, in: db)
                 var targetStamps = ["auto"]
                 if target.name.isEmpty && !source.name.isEmpty { targetStamps.append("name") }
                 if target.description.isEmpty && !source.description.isEmpty { targetStamps.append("description") }
@@ -526,19 +534,24 @@ extension AppDatabase {
                     targetStamps.append(ItemSyncStore.childStampKey("domains", rowID: domain, field: "position"))
                 }
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: into.uuidString, fields: targetStamps, at: date, in: db)
-                for personID in movedPeople {
-                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
+                for personID in movedManualPeople {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID", "companyManual"], at: date, in: db)
                 }
             }
+            let mergeAffectedDomains = Set(combinedClaimed).union(visibleTargetDomains)
+            let mergeChangedClaimDomains = Set(movedDomains)
+                .union(source.domains)
+                .union(target.auto ? mergeAffectedDomains : [])
             try Self.linkCompanies(
                 in: db,
                 at: date,
                 syncTracking: trackSync,
                 createMissingAutoCompanies: .none,
                 scope: ItemSyncStore.CompanyReconcileScope(
-                    domains: Set(combinedClaimed).union(visibleTargetDomains),
+                    domains: mergeAffectedDomains,
+                    domainsWithChangedClaims: mergeChangedClaimDomains,
                     companyIDs: [into.uuidString, from.uuidString],
-                    personIDs: Set(movedPeople),
+                    personIDs: Set(movedManualPeople).union(movedAutoPeople),
                     companiesWithDroppedDomains: [from.uuidString]
                 )
             )
@@ -570,6 +583,7 @@ extension AppDatabase {
                         createMissingAutoCompanies: .none,
                         scope: ItemSyncStore.CompanyReconcileScope(
                             domains: affectedDomains,
+                            domainsWithChangedClaims: affectedDomains,
                             companyIDs: [id.uuidString],
                             companiesWithDroppedDomains: [id.uuidString]
                         )

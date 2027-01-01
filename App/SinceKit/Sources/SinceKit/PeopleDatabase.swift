@@ -360,6 +360,9 @@ extension AppDatabase {
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
             let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
+            if trackSync {
+                try ItemSyncStore.saveDeferredManualCompanyID(nil, for: id.uuidString, in: db)
+            }
             try Self.linkCompanies(
                 in: db,
                 syncTracking: trackSync,
@@ -698,15 +701,22 @@ extension AppDatabase {
             if (row["labelID"] as String?) != value { changed.append(("labelID", value)) }
         }
         var manualCompanyConfirmed = false
+        var clearedDeferredCompany = false
         if let company = changes.company {
             let value = try resolveCompany(company, at: date, recordStamps: recordStamps, in: db)
+            if recordStamps, try ItemSyncStore.loadDeferredManualCompanyID(for: id.uuidString, in: db) != nil {
+                try ItemSyncStore.saveDeferredManualCompanyID(nil, for: id.uuidString, in: db)
+                clearedDeferredCompany = true
+            }
             if (row["companyID"] as String?) != value { changed.append(("companyID", value)) }
             if !(row["companyManual"] as Bool) {
                 changed.append(("companyManual", true))
                 manualCompanyConfirmed = true
+            } else if clearedDeferredCompany {
+                manualCompanyConfirmed = true
             }
         }
-        var touched = !changed.isEmpty
+        var touched = !changed.isEmpty || clearedDeferredCompany
         var stampedFields: [String] = recordStamps ? changed.map(\.0) : []
         if recordStamps && manualCompanyConfirmed && !stampedFields.contains("companyID") {
             stampedFields.append("companyID")
