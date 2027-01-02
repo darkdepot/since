@@ -205,6 +205,9 @@ extension AppDatabase {
     private struct DirtyPersonQueueEntry: Codable, Equatable, Sendable {
         var version: Int64
         var ownOnly: Bool
+        /// Monotonic queue version of the latest MANUAL edit for this person (`nil` while `ownOnly == true`).
+        /// External fills (calendar backfill, import) advance `version` without advancing `manualVersion`.
+        var manualVersion: Int64? = nil
     }
 
     private struct DirtyPeopleQueueState: Codable, Equatable, Sendable {
@@ -1352,49 +1355,127 @@ extension AppDatabase {
         }
     }
 
-    @discardableResult
-    func markCalendarSyncMeetingsDirty(
-        forPerson personID: UUID,
+    /// Atomically verifies `expectedVersion`, marks all eligible recording and calendar-linked
+    /// sync meetings dirty for `personID`, clears settled dirty versions on skipped received meetings,
+    /// and removes `personID` from `syncDirtyPeople` in ONE SQLite transaction.
+    /// Returns `.versionChanged` (without mutating meetings or removing the queue entry) if a
+    /// concurrent write bumped `syncDirtyPeople`'s version after it was read.
+    enum DirtyPersonDrainCommitResult: Equatable, Sendable {
+        case removed
+        case versionChanged
+    }
+
+    func completeDirtyPersonDrain(
+        personID: UUID,
+        expectedVersion: Int64,
+        manualVersion: Int64?,
         dirtyAt dirtyAtTimestamp: String,
-        now: Date? = nil,
-        includeReceived: Bool,
-        manualPersonID: String? = nil,
-        dirtyPersonVersion: Int64? = nil
-    ) async throws -> Bool {
+        recordingNoteIDs: [UUID],
+        receivedMeetingEditsEnabled: Bool,
+        localWriter: String?,
+        now: Date? = nil
+    ) async throws -> DirtyPersonDrainCommitResult {
         let effectiveDate = now ?? syncClock()
+        let personKey = personID.uuidString
         return try await writer.write { db in
-            let personKey = personID.uuidString
-            let candidateNoteIDs = try String.fetchAll(db, sql: """
-                SELECT DISTINCT nm.noteID
-                FROM noteMeetings nm
-                JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
-                WHERE mp.personID = ?
-                """, arguments: [personKey])
-            guard !candidateNoteIDs.isEmpty else { return false }
-            var anyChanged = false
-            for rawNoteID in candidateNoteIDs {
-                var includeReceivedForRow = includeReceived
-                if includeReceivedForRow,
-                   let dirtyPersonVersion,
-                   let noteUUID = UUID(uuidString: rawNoteID),
-                   let existing = try Self.syncMeeting(noteUUID, in: db),
-                   existing.origin == .received,
-                   let settled = existing.lastAccepted?.settledDirtyPeopleVersions?[personKey],
-                   settled >= dirtyPersonVersion {
-                    includeReceivedForRow = false
-                }
-                let changed = try Self.markSyncMeetingsDirty(
-                    whereClause: "noteID = ?",
-                    filterArgument: rawNoteID,
-                    dirtyAt: dirtyAtTimestamp,
-                    now: effectiveDate,
-                    includeReceived: includeReceivedForRow,
-                    manualPersonID: includeReceivedForRow ? manualPersonID : nil,
-                    in: db
-                )
-                if changed { anyChanged = true }
+            var queueState = try Self.loadDirtyPeopleQueueState(in: db)
+            let currentVersion = queueState.entries[personKey]?.version ?? 0
+            guard currentVersion == expectedVersion else {
+                return .versionChanged
             }
-            return anyChanged
+            let allowReceivedForEntry = receivedMeetingEditsEnabled && manualVersion != nil
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            func clearSettledVersion(on noteID: UUID, record existing: SyncMeetingRecord) throws {
+                guard var accepted = existing.lastAccepted,
+                      var settled = accepted.settledDirtyPeopleVersions,
+                      settled.removeValue(forKey: personKey) != nil else {
+                    return
+                }
+                accepted.settledDirtyPeopleVersions = settled.isEmpty ? nil : settled
+                let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
+                try db.execute(
+                    sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                    arguments: [updatedJSON, noteID.uuidString]
+                )
+            }
+
+            var processedNoteIDs = Set<UUID>()
+            for noteID in recordingNoteIDs where processedNoteIDs.insert(noteID).inserted {
+                guard let sync = try Self.syncMeeting(noteID, in: db),
+                      !sync.accountHash.isEmpty,
+                      sync.stage != .needsUpdate,
+                      !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else {
+                    continue
+                }
+                let isSettledForEntry: Bool
+                if sync.origin == .received, let manualVersion {
+                    isSettledForEntry = (sync.lastAccepted?.settledDirtyPeopleVersions?[personKey] ?? -1) >= manualVersion
+                } else {
+                    isSettledForEntry = false
+                }
+                let allowReceivedForSync = allowReceivedForEntry && !isSettledForEntry
+                if sync.origin == .own || (allowReceivedForSync && sync.origin == .received && sync.revision > 0) {
+                    _ = try Self.markSyncMeetingsDirty(
+                        whereClause: "noteID = ?",
+                        filterArgument: noteID.uuidString,
+                        dirtyAt: dirtyAtTimestamp,
+                        now: effectiveDate,
+                        includeReceived: allowReceivedForSync,
+                        manualPersonID: allowReceivedForSync ? personKey : nil,
+                        in: db
+                    )
+                }
+                if isSettledForEntry {
+                    try clearSettledVersion(on: noteID, record: sync)
+                }
+            }
+
+            if allowReceivedForEntry {
+                let calendarNoteIDs = try String.fetchAll(db, sql: """
+                    SELECT DISTINCT nm.noteID
+                    FROM noteMeetings nm
+                    JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
+                    WHERE mp.personID = ?
+                    """, arguments: [personKey])
+                for rawNoteID in calendarNoteIDs {
+                    guard let noteUUID = UUID(uuidString: rawNoteID),
+                          processedNoteIDs.insert(noteUUID).inserted,
+                          let existing = try Self.syncMeeting(noteUUID, in: db),
+                          !existing.accountHash.isEmpty,
+                          existing.stage != .needsUpdate,
+                          !(existing.archive && !existing.writer.isEmpty && existing.writer != localWriter) else {
+                        continue
+                    }
+                    let isSettledForEntry: Bool
+                    if existing.origin == .received, let manualVersion {
+                        isSettledForEntry = (existing.lastAccepted?.settledDirtyPeopleVersions?[personKey] ?? -1) >= manualVersion
+                    } else {
+                        isSettledForEntry = false
+                    }
+                    let includeReceivedForRow = !isSettledForEntry
+                    if existing.origin == .own || (includeReceivedForRow && existing.origin == .received && existing.revision > 0) {
+                        _ = try Self.markSyncMeetingsDirty(
+                            whereClause: "noteID = ?",
+                            filterArgument: rawNoteID,
+                            dirtyAt: dirtyAtTimestamp,
+                            now: effectiveDate,
+                            includeReceived: includeReceivedForRow,
+                            manualPersonID: includeReceivedForRow ? personKey : nil,
+                            in: db
+                        )
+                    }
+                    if isSettledForEntry {
+                        try clearSettledVersion(on: noteUUID, record: existing)
+                    }
+                }
+            }
+
+            try db.execute(sql: "DELETE FROM syncDirtyPeople WHERE personID = ?", arguments: [personKey])
+            if queueState.entries.removeValue(forKey: personKey) != nil {
+                try Self.saveDirtyPeopleQueueState(queueState, in: db)
+            }
+            return .removed
         }
     }
 
@@ -1908,15 +1989,31 @@ extension AppDatabase {
         var queueState = try loadDirtyPeopleQueueState(in: db)
         let nextVersion = queueState.nextVersion + 1
         queueState.nextVersion = nextVersion
+        let existingEntry = alreadyDirty ? queueState.entries[pidKey] : nil
         let nextOwnOnly: Bool
+        let nextManualVersion: Int64?
         if includeReceived {
             nextOwnOnly = false
+            nextManualVersion = nextVersion
         } else if alreadyDirty {
-            nextOwnOnly = queueState.entries[pidKey]?.ownOnly ?? false
+            nextOwnOnly = existingEntry?.ownOnly ?? false
+            if nextOwnOnly {
+                nextManualVersion = nil
+            } else if let existingEntry {
+                nextManualVersion = existingEntry.manualVersion ?? existingEntry.version
+            } else {
+                // Legacy queue row without metadata defaults to manual version 0.
+                nextManualVersion = 0
+            }
         } else {
             nextOwnOnly = true
+            nextManualVersion = nil
         }
-        queueState.entries[pidKey] = DirtyPersonQueueEntry(version: nextVersion, ownOnly: nextOwnOnly)
+        queueState.entries[pidKey] = DirtyPersonQueueEntry(
+            version: nextVersion,
+            ownOnly: nextOwnOnly,
+            manualVersion: nextManualVersion
+        )
         try saveDirtyPeopleQueueState(queueState, in: db)
         return true
     }
@@ -1925,7 +2022,7 @@ extension AppDatabase {
         try await pendingDirtyPeopleWithScope(limit: limit).map { ($0.personID, $0.dirtyAt) }
     }
 
-    func pendingDirtyPeopleWithScope(limit: Int? = 100) async throws -> [(personID: UUID, dirtyAt: String, ownOnly: Bool, version: Int64)] {
+    func pendingDirtyPeopleWithScope(limit: Int? = 100) async throws -> [(personID: UUID, dirtyAt: String, ownOnly: Bool, version: Int64, manualVersion: Int64?)] {
         try await writer.read { db in
             let queueState = try Self.loadDirtyPeopleQueueState(in: db)
             let rows: [Row]
@@ -1945,11 +2042,22 @@ extension AppDatabase {
                 guard let raw: String = row["personID"],
                       let id = UUID(uuidString: raw) else { return nil }
                 let meta = queueState.entries[raw]
+                let ownOnly = meta?.ownOnly ?? false
+                let version = meta?.version ?? 0
+                let manualVersion: Int64?
+                if ownOnly {
+                    manualVersion = nil
+                } else if let meta {
+                    manualVersion = meta.manualVersion ?? meta.version
+                } else {
+                    manualVersion = 0
+                }
                 return (
                     personID: id,
                     dirtyAt: row["dirtyAt"],
-                    ownOnly: meta?.ownOnly ?? false,
-                    version: meta?.version ?? 0
+                    ownOnly: ownOnly,
+                    version: version,
+                    manualVersion: manualVersion
                 )
             }
         }
@@ -1966,58 +2074,21 @@ extension AppDatabase {
         }
     }
 
-    /// Removes `personID` from `syncDirtyPeople` in one transaction only if its monotonic queue
-    /// version still equals `expectedVersion`. Returns `false` (leaving the entry queued for retry)
-    /// when a concurrent edit updated or re-enqueued `personID` after it was read.
-    func removeDirtyPerson(_ personID: UUID, ifVersion expectedVersion: Int64) async throws -> Bool {
-        try await writer.write { db in
-            let raw = personID.uuidString
-            var queueState = try Self.loadDirtyPeopleQueueState(in: db)
-            let currentVersion = queueState.entries[raw]?.version ?? 0
-            guard currentVersion == expectedVersion else {
-                return false
-            }
-            try db.execute(sql: "DELETE FROM syncDirtyPeople WHERE personID = ?", arguments: [raw])
-            if queueState.entries.removeValue(forKey: raw) != nil {
-                try Self.saveDirtyPeopleQueueState(queueState, in: db)
-            }
-            return true
-        }
-    }
-
     static func manualDirtyPersonVersions(in db: Database) throws -> [String: Int64] {
         let queueState = try loadDirtyPeopleQueueState(in: db)
         let queued = try String.fetchAll(db, sql: "SELECT personID FROM syncDirtyPeople")
         var result: [String: Int64] = [:]
         for pid in queued {
-            let meta = queueState.entries[pid]
-            if !(meta?.ownOnly ?? false) {
-                result[pid] = meta?.version ?? 0
+            if let meta = queueState.entries[pid] {
+                if !meta.ownOnly {
+                    result[pid] = meta.manualVersion ?? meta.version
+                }
+            } else {
+                // Legacy queue row without metadata defaults to manual version 0.
+                result[pid] = 0
             }
         }
         return result
-    }
-
-    func clearSettledDirtyPersonVersion(_ personKey: String, forNoteIDs noteIDs: [UUID]) async throws {
-        guard !noteIDs.isEmpty else { return }
-        try await writer.write { db in
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-            for noteID in noteIDs {
-                guard let existing = try Self.syncMeeting(noteID, in: db),
-                      var accepted = existing.lastAccepted,
-                      var settled = accepted.settledDirtyPeopleVersions,
-                      settled.removeValue(forKey: personKey) != nil else {
-                    continue
-                }
-                accepted.settledDirtyPeopleVersions = settled.isEmpty ? nil : settled
-                let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
-                try db.execute(
-                    sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
-                    arguments: [updatedJSON, noteID.uuidString]
-                )
-            }
-        }
     }
 
     func calendarSyncNoteIDs(forPerson personID: UUID) async throws -> [UUID] {

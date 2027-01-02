@@ -2340,9 +2340,18 @@ public struct SyncMeetingTransfer: Sendable {
         let manualDirtyPersonVersions = isReceivedMeeting ? (try AppDatabase.manualDirtyPersonVersions(in: db)) : [:]
         var acceptedPeopleNames: [String: String] = [:]
         var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName] = [:]
-        var manualEditPersonIDs = Set(pendingPeople?.manualEditPersonIDs ?? [])
-        var settledDirtyVersions = pendingPeople?.settledDirtyPeopleVersions
-            ?? (existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:])
+        // Rule 2: When an in-flight `pendingPeople` state exists from an interrupted Step 2, it is the
+        // sole source of per-meeting pending manual marks and settled dirty versions for this import;
+        // never re-read superseded marks from `existingSync`.
+        var manualEditPersonIDs: Set<String>
+        var settledDirtyVersions: [String: Int64]
+        if let pendingPeople {
+            manualEditPersonIDs = Set(pendingPeople.manualEditPersonIDs ?? [])
+            settledDirtyVersions = pendingPeople.settledDirtyPeopleVersions ?? [:]
+        } else {
+            manualEditPersonIDs = Set((existingSync?.lastAccepted?.pendingManualPeople ?? [:]).keys)
+            settledDirtyVersions = existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:]
+        }
         var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -2395,8 +2404,7 @@ public struct SyncMeetingTransfer: Sendable {
                                     hasActiveManualDirty = false
                                 }
                                 let hasUnsentManualForMeeting = isReceivedMeeting && (
-                                    existingSync?.lastAccepted?.pendingManualPeople?[existingID] != nil
-                                    || manualEditPersonIDs.contains(existingID)
+                                    manualEditPersonIDs.contains(existingID)
                                     || hasActiveManualDirty
                                 )
                                 // Treat an external card write as untouched unless this meeting still has
