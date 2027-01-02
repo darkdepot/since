@@ -408,6 +408,17 @@ extension AppDatabase {
         return try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let old = try Self.company(id, in: db) else { throw CompanyError.notFound }
+            let previousAccountHash: String = trackSync
+                ? (try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.company, id.uuidString]
+                ) ?? "")
+                : ""
+            let scopeAccount: String = trackSync
+                ? try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
+                : ""
+            let isForeignCard = trackSync
+                && !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
             }
@@ -451,50 +462,45 @@ extension AppDatabase {
             var sets: [String] = [], values: [DatabaseValueConvertible] = []
             if let name, name != old.name { sets.append("name = ?"); values.append(name); if trackSync { stampedFields.append("name") } }
             if let description, description != old.description { sets.append("description = ?"); values.append(description); if trackSync { stampedFields.append("description") } }
-            guard touched || !sets.isEmpty else {
+            let didChange = touched || !sets.isEmpty || old.auto
+            if didChange {
+                if trackSync && old.auto { stampedFields.append("auto") }
+                try db.execute(sql: "UPDATE companies SET " + (sets.map { $0 + ", " }.joined()) + "auto = 0, updatedAt = ? WHERE id = ?",
+                               arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
+                if trackSync {
+                    if !removedStampPrefixes.isEmpty {
+                        try Self.pruneSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, prefixes: removedStampPrefixes, in: db)
+                    }
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
+                }
+            } else if isForeignCard {
                 return old
             }
-            let previousAccountHash: String = trackSync
-                ? (try String.fetchOne(
-                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
-                    arguments: [ItemSyncKind.company, id.uuidString]
-                ) ?? "")
-                : ""
-            if trackSync && old.auto { stampedFields.append("auto") }
-            try db.execute(sql: "UPDATE companies SET " + (sets.map { $0 + ", " }.joined()) + "auto = 0, updatedAt = ? WHERE id = ?",
-                           arguments: StatementArguments(values + [Self.timestamp(date), id.uuidString]))
-            if trackSync {
-                if !removedStampPrefixes.isEmpty {
-                    try Self.pruneSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, prefixes: removedStampPrefixes, in: db)
-                }
-                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
-            }
-            let newAccountHash: String = trackSync
-                ? (try String.fetchOne(
-                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
-                    arguments: [ItemSyncKind.company, id.uuidString]
-                ) ?? "")
-                : ""
-            let scopeAccount: String = trackSync
-                ? try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
-                : ""
-            let belongsToScopeAccount = !trackSync
-                || ItemSyncStore.itemBelongsToActiveAccount(newAccountHash, activeAccount: scopeAccount)
-            let reboundToActiveAccount = trackSync
-                && !previousAccountHash.isEmpty
-                && !newAccountHash.isEmpty
-                && previousAccountHash != newAccountHash
 
             let preEffectiveClaimed = Set(existingClaimed).union(old.domains.compactMap(CompanyDomain.normalize))
             let addedDomains = Set(add.filter { !existingClaimed.contains($0) && !remove.contains($0) })
             let removedDomains = Set(remove.filter { preEffectiveClaimed.contains($0) })
             let droppedAnyDomain = !removedDomains.isEmpty
             let allClaimedDomains = preEffectiveClaimed.union(nextClaimed)
-            let domainsToReconcile: Set<String> = (belongsToScopeAccount && (old.auto || reboundToActiveAccount))
-                ? allClaimedDomains
-                : addedDomains.union(removedDomains)
 
-            if !trackSync || !domainsToReconcile.isEmpty {
+            let domainsToReconcile: Set<String>
+            let changedClaimDomains: Set<String>
+            if isForeignCard {
+                let newAccountHash: String = try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.company, id.uuidString]
+                ) ?? ""
+                let reboundToActiveAccount = !previousAccountHash.isEmpty
+                    && !newAccountHash.isEmpty
+                    && previousAccountHash != newAccountHash
+                domainsToReconcile = reboundToActiveAccount ? allClaimedDomains : addedDomains.union(removedDomains)
+                changedClaimDomains = domainsToReconcile
+            } else {
+                domainsToReconcile = allClaimedDomains
+                changedClaimDomains = addedDomains.union(removedDomains).union(old.auto ? allClaimedDomains : [])
+            }
+
+            if !isForeignCard || !domainsToReconcile.isEmpty {
                 let directAffectedPeople: Set<String> = (trackSync && droppedAnyDomain)
                     ? Set(try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ? AND companyManual = 0", arguments: [id.uuidString]))
                     : []
@@ -505,7 +511,7 @@ extension AppDatabase {
                     createMissingAutoCompanies: .none,
                     scope: ItemSyncStore.CompanyReconcileScope(
                         domains: domainsToReconcile,
-                        domainsWithChangedClaims: domainsToReconcile,
+                        domainsWithChangedClaims: changedClaimDomains,
                         companyIDs: [id.uuidString],
                         personIDs: directAffectedPeople,
                         companiesWithDroppedDomains: droppedAnyDomain ? [id.uuidString] : []

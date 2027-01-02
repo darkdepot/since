@@ -3976,6 +3976,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var fastVsFullParityChecksCount = 0
         var noOpSaveTrialsCount = 0
         var cardChangeQueueInvariantChecksCount = 0
+        var foreignLogoOrDomainEditsCount = 0
+        var syncOffMainParityChecksCount = 0
 
         let scratchDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("since-company-fuzz-" + UUID().uuidString)
@@ -4907,13 +4909,15 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     }
                 }
 
-                // No-op saves of foreign and active-account cards must leave every table bit-for-bit identical
-                // and add zero queue entries.
+                // No-op saves of foreign manual and active-account manual cards must leave every
+                // table bit-for-bit identical and add zero queue entries.
                 let fullBeforeNoOp = try snapshotAllTables(dbA)
-                _ = try dbA.updateCompany(keepCo.id, CompanyChanges(addDomains: [domKeep]), at: baseTime.addingTimeInterval(4))
-                _ = try dbA.updateCompany(keepCo.id, CompanyChanges(name: keepCo.name), at: baseTime.addingTimeInterval(4))
+                let manualForeignCo = keepCo.auto ? fromCo : keepCo
+                let manualForeignDom = keepCo.auto ? dom1 : domKeep
+                _ = try dbA.updateCompany(manualForeignCo.id, CompanyChanges(addDomains: [manualForeignDom]), at: baseTime.addingTimeInterval(4))
+                _ = try dbA.updateCompany(manualForeignCo.id, CompanyChanges(name: manualForeignCo.name), at: baseTime.addingTimeInterval(4))
                 _ = try dbA.updatePerson(empKeep.id, PersonChanges(name: empKeep.name, about: empKeep.about), at: baseTime.addingTimeInterval(4))
-                if let yCoID = yKeepCoID, let yCoRec = try dbA.company(yCoID) {
+                if let yCoID = yKeepCoID, let yCoRec = try dbA.company(yCoID), !yCoRec.auto {
                     _ = try dbA.updateCompany(yCoID, CompanyChanges(name: yCoRec.name, addDomains: [domKeep]), at: baseTime.addingTimeInterval(4))
                 }
                 if let yEmpID = yKeepEmpID, let yEmpRec = try dbA.person(yEmpID) {
@@ -4931,9 +4935,13 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 let queuedBeforeAction = try queuedItemCount(dbA)
 
                 let actionTime = baseTime.addingTimeInterval(5)
-                let actionKind = (seedIndex / 10) % 7
+                let actionOrder = [0, 7, 8, 1, 2, 3, 4, 5, 6]
+                let actionKind = actionOrder[(seedIndex / 10) % actionOrder.count]
                 var createdPersonID: UUID?
                 var isLocalOnlyPersonDelete = false
+                var editedForeignCoID: UUID?
+                var yAutoEmpForForeignEdit: (personID: UUID, autoCoID: UUID)?
+                let fuzzPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, UInt8(seed & 0xFF)])
                 switch actionKind {
                 case 0:
                     _ = try dbA.mergeCompanies(into: intoCo.id, from: fromCo.id, at: actionTime)
@@ -4962,10 +4970,36 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     } else {
                         _ = try dbA.createCompany(name: "Y Fresh \(seed)", domains: ["yfresh-\(seed).example"], at: actionTime)
                     }
-                default:
+                case 6:
                     // Create company in Y on another domain and add another domain to it.
                     let yCo = try dbA.createCompany(name: "Y Other \(seed)", domains: ["yother1-\(seed).example"], at: actionTime)
                     _ = try dbA.updateCompany(yCo.id, CompanyChanges(addDomains: ["yother2-\(seed).example"]), at: actionTime.addingTimeInterval(1))
+                case 7:
+                    // Foreign company logo change in Account Y while Y has an auto company on the same domain `dom1`.
+                    let yAutoEmp = try dbBY.savePerson(email: "yauto-logo-\(seed)@\(dom1)", PersonChanges(name: "Y Auto Logo"), at: baseTime).person
+                    let yAutoCoID = try XCTUnwrap(yAutoEmp.companyID)
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    _ = try dbA.updateCompany(fromCo.id, CompanyChanges(logo: .set(fuzzPNG)), at: actionTime)
+                    editedForeignCoID = fromCo.id
+                    yAutoEmpForForeignEdit = (yAutoEmp.id, yAutoCoID)
+                    foreignLogoOrDomainEditsCount += 1
+                default:
+                    // Foreign company domain add (+ optional logo/rename) in Account Y while Y has an auto company on `dom1`.
+                    let yAutoEmp = try dbBY.savePerson(email: "yauto-dom-\(seed)@\(dom1)", PersonChanges(name: "Y Auto Dom"), at: baseTime).person
+                    let yAutoCoID = try XCTUnwrap(yAutoEmp.companyID)
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    _ = try dbA.updateCompany(
+                        fromCo.id,
+                        CompanyChanges(
+                            name: rng.bool() ? "From Renamed \(seed)" : nil,
+                            addDomains: ["extra-foreign-\(seed).example"],
+                            logo: rng.bool() ? .set(fuzzPNG) : nil
+                        ),
+                        at: actionTime
+                    )
+                    editedForeignCoID = fromCo.id
+                    yAutoEmpForForeignEdit = (yAutoEmp.id, yAutoCoID)
+                    foreignLogoOrDomainEditsCount += 1
                 }
 
                 // Invariant: for every synced write action (excluding local-only `deletePerson` per U8),
@@ -5019,8 +5053,54 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     XCTAssertNil(try dbBY.company(keepCo.id), "untouched X company must not leak into Y")
                 case 4:
                     XCTAssertNil(try dbBY.company(autoCoID))
+                case 7, 8:
+                    let cid = try XCTUnwrap(editedForeignCoID)
+                    let yAuto = try XCTUnwrap(yAutoEmpForForeignEdit)
+                    XCTAssertEqual(try dbA.person(yAuto.personID)?.companyID, cid, "seed=\(seed) action=\(actionKind): Mac A must move Y auto employee to rebound company")
+                    XCTAssertEqual(try dbBY.person(yAuto.personID)?.companyID, cid, "seed=\(seed) action=\(actionKind): Mac B must move Y auto employee to rebound company")
+                    XCTAssertNil(try dbA.company(yAuto.autoCoID), "seed=\(seed) action=\(actionKind): Mac A must prune empty Y auto company")
+                    XCTAssertNil(try dbBY.company(yAuto.autoCoID), "seed=\(seed) action=\(actionKind): Mac B must prune empty Y auto company")
                 default:
                     break
+                }
+
+                // Sync-OFF parity check (mirrors `main` behavior on identical actions):
+                // auto-company pinning via existing domain, unlinked imported-person linking on
+                // repeated company domain / person name save, and zero `syncItems` writes.
+                do {
+                    let offDB = try AppDatabase(url: nil, syncClock: { baseTime }, itemSyncEnabled: false)
+                    let offDom = "off-\(seed).example"
+                    let offImpDom = "offimp-\(seed).example"
+                    let offEmp = try offDB.savePerson(email: "emp@\(offDom)", PersonChanges(name: "Off Emp"), at: baseTime).person
+                    let offAutoID = try XCTUnwrap(offEmp.companyID)
+                    XCTAssertTrue(try XCTUnwrap(offDB.company(offAutoID)).auto)
+                    _ = try offDB.updateCompany(offAutoID, CompanyChanges(addDomains: [offDom]), at: actionTime)
+                    XCTAssertFalse(try XCTUnwrap(offDB.company(offAutoID)).auto, "seed=\(seed): sync-off save_company with existing domain must pin auto company")
+                    try offDB.deletePerson(offEmp.id)
+                    XCTAssertNotNil(try offDB.company(offAutoID), "seed=\(seed): pinned auto company must survive last person delete")
+
+                    let impCo = try offDB.createCompany(name: "Off Imp \(seed)", domains: [offImpDom], at: baseTime)
+                    let impEmail = "imp-\(seed)@\(offImpDom)"
+                    let impID = AppDatabase.personID(for: impEmail)
+                    let stamp = AppDatabase.timestamp(baseTime)
+                    try await offDB.writer.write { rawDB in
+                        try rawDB.execute(
+                            sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
+                            arguments: [impID.uuidString, impEmail, "Imported", stamp, stamp]
+                        )
+                    }
+                    XCTAssertNil(try offDB.person(impID)?.companyID)
+                    if rng.bool() {
+                        _ = try offDB.updateCompany(impCo.id, CompanyChanges(addDomains: [offImpDom]), at: actionTime)
+                    } else {
+                        _ = try offDB.updatePerson(impID, PersonChanges(name: "Imported"), at: actionTime)
+                    }
+                    XCTAssertEqual(try offDB.person(impID)?.companyID, impCo.id, "seed=\(seed): sync-off no-op save must link unlinked imported person like main")
+                    let syncRowCount = try await offDB.writer.read { rawDB in
+                        try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM syncItems") ?? 0
+                    }
+                    XCTAssertEqual(syncRowCount, 0)
+                    syncOffMainParityChecksCount += 1
                 }
 
                 // Untouched X sentinel cards remain bit-for-bit unchanged across ALL 5 tables and absent from Y.
@@ -5320,7 +5400,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "voiceInvalidSpeakers=\(voiceInvalidSpeakersCount) "
                 + "fastVsFullParityChecks=\(fastVsFullParityChecksCount) "
                 + "noOpSaveTrials=\(noOpSaveTrialsCount) "
-                + "cardChangeQueueInvariantChecks=\(cardChangeQueueInvariantChecksCount)"
+                + "cardChangeQueueInvariantChecks=\(cardChangeQueueInvariantChecksCount) "
+                + "foreignLogoOrDomainEdits=\(foreignLogoOrDomainEditsCount) "
+                + "syncOffMainParityChecks=\(syncOffMainParityChecksCount)"
         )
         XCTAssertGreaterThan(mergesCount, 0)
         XCTAssertGreaterThan(manualDeletesCount, 0)
@@ -5350,6 +5432,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(fastVsFullParityChecksCount, 0)
         XCTAssertGreaterThan(noOpSaveTrialsCount, 0)
         XCTAssertGreaterThan(cardChangeQueueInvariantChecksCount, 0)
+        XCTAssertGreaterThan(foreignLogoOrDomainEditsCount, 0)
+        XCTAssertGreaterThan(syncOffMainParityChecksCount, 0)
     }
 
     // MARK: - Company Sync Regression Tests (Merge, Resurrect, Upgraded DB, www., Immediate Transfer)
@@ -8524,8 +8608,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let coA = try db1.createCompany(name: "Alpha A", description: "Desc A", domains: ["alpha.example"], logo: png, at: t0)
         let empAutoA = try db1.savePerson(email: "autoa@alpha.example", PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t0).person
         let empManualA = try db1.savePerson(email: "mana@personal.example", PersonChanges(name: "Man A", company: .id(coA.id)), at: t0).person
-        let autoCoOwnerA = try db1.savePerson(email: "solo@autoa.example", PersonChanges(name: "Solo A"), at: t0).person
-        let autoCoAID = try XCTUnwrap(autoCoOwnerA.companyID)
         try serverA.push(from: store1A)
 
         let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
@@ -8541,11 +8623,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
         func assertAllNoOpsIdentical(label: String) throws {
             let before = try fullCardDBSnapshot(db1)
 
-            // Own-B and foreign-A company no-ops (empty, same name/desc/logo/domain, remove absent domain, auto company no-op).
+            // Own-B and foreign-A manual company no-ops (empty, same name/desc/logo/domain, remove absent domain).
             _ = try db1.updateCompany(coA.id, CompanyChanges(), at: t1)
             _ = try db1.updateCompany(coA.id, CompanyChanges(name: "Alpha A", description: "Desc A", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
-            _ = try db1.updateCompany(autoCoAID, CompanyChanges(), at: t1)
-            _ = try db1.updateCompany(autoCoAID, CompanyChanges(addDomains: ["autoa.example"]), at: t1)
             _ = try db1.updateCompany(coB.id, CompanyChanges(), at: t1)
             _ = try db1.updateCompany(coB.id, CompanyChanges(name: "Alpha B", description: "Desc B", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
 
@@ -8670,6 +8750,210 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertEqual(try db2B.company(idHigh)?.domains, ["reed.example"])
             XCTAssertNil(try db2B.company(idLow))
             XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+    }
+
+    func testForeignCompanyLogoDomainAndRenameInOtherAccountConvergeAcrossMacs() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let logoPNG = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01])
+
+        enum EditVariant: String, CaseIterable {
+            case logoOnly
+            case addSecondDomainOnly
+            case logoDomainAndRename
+        }
+
+        for variant in EditVariant.allCases {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let coA = try db1.createCompany(name: "Reed A", domains: ["reed.example"], at: t0)
+            let ann = try db1.savePerson(email: "ann@reed.example", PersonChanges(name: "Ann A", about: "Private A"), at: t0).person
+            try serverA.push(from: store1A)
+
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let bob = try db2B.savePerson(email: "bob@reed.example", PersonChanges(name: "Bob B"), at: t0).person
+            let autoBID = try XCTUnwrap(bob.companyID)
+            try serverB.push(from: store2B)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db1.person(bob.id)?.companyID, autoBID)
+
+            let annSyncBefore = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: ann.id.uuidString))
+
+            switch variant {
+            case .logoOnly:
+                _ = try db1.updateCompany(coA.id, CompanyChanges(logo: .set(logoPNG)), at: t1)
+            case .addSecondDomainOnly:
+                _ = try db1.updateCompany(coA.id, CompanyChanges(addDomains: ["second.example"]), at: t1)
+            case .logoDomainAndRename:
+                _ = try db1.updateCompany(
+                    coA.id,
+                    CompanyChanges(name: "Reed A Updated", addDomains: ["second.example"], logo: .set(logoPNG)),
+                    at: t1
+                )
+            }
+
+            // On Mac 1 immediately, `coA` rebound to B (with `previousAccountHash` read BEFORE child
+            // table triggers), so `bob` moves to `coA` and empty `autoB` is pruned — matching Mac 2B.
+            let coASync = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.company, id: coA.id.uuidString))
+            XCTAssertTrue(coASync.dirty, "\(variant.rawValue): edited company must be queued")
+            XCTAssertEqual(coASync.accountHash, "acct-b", "\(variant.rawValue): edited company must rebind to B")
+            XCTAssertEqual(try db1.person(bob.id)?.companyID, coA.id, "\(variant.rawValue): Mac 1 must move Bob to rebound named company")
+            XCTAssertNil(try db1.company(autoBID), "\(variant.rawValue): Mac 1 must prune empty auto company")
+
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db1.person(bob.id)?.companyID, coA.id, "\(variant.rawValue): Mac 1 Bob link after sync")
+            XCTAssertEqual(try db2B.person(bob.id)?.companyID, coA.id, "\(variant.rawValue): Mac 2B Bob link after sync")
+            XCTAssertNil(try db1.company(autoBID), "\(variant.rawValue): Mac 1 auto company absent after sync")
+            XCTAssertNil(try db2B.company(autoBID), "\(variant.rawValue): Mac 2B auto company absent after sync")
+            XCTAssertEqual(try db1.company(coA.id)?.domains, try db2B.company(coA.id)?.domains, "\(variant.rawValue): company domains match across Macs")
+            XCTAssertEqual(try db1.company(coA.id)?.logo, try db2B.company(coA.id)?.logo, "\(variant.rawValue): company logo match across Macs")
+            XCTAssertEqual(try db1.company(coA.id)?.name, try db2B.company(coA.id)?.name, "\(variant.rawValue): company name match across Macs")
+
+            // Untouched Account A employee `ann` stays isolated.
+            let annSyncAfter = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: ann.id.uuidString))
+            XCTAssertEqual(annSyncAfter.accountHash, annSyncBefore.accountHash)
+            XCTAssertFalse(annSyncAfter.dirty)
+            XCTAssertNil(try db2B.person(ann.id))
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+    }
+
+    func testSaveAutoCompanyWithExistingDomainPinsManualAndSurvivesLastPersonDelete() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        // 1. Sync OFF: re-saving an auto company with its existing domain pins `auto = 0` so it survives deleting the last person.
+        do {
+            let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            let emp = try db.savePerson(email: "only@autopin.example", PersonChanges(name: "Only"), at: t0).person
+            let autoID = try XCTUnwrap(emp.companyID)
+            XCTAssertTrue(try XCTUnwrap(db.company(autoID)).auto)
+
+            let pinned = try db.updateCompany(autoID, CompanyChanges(addDomains: ["autopin.example"]), at: t1)
+            XCTAssertFalse(pinned.auto, "sync-off save_company on auto company with existing domain must pin auto = 0")
+
+            try db.deletePerson(emp.id)
+            let afterDelete = try db.company(autoID)
+            XCTAssertNotNil(afterDelete, "sync-off pinned auto company must survive deleting last employee")
+            XCTAssertEqual(afterDelete?.auto, false)
+        }
+
+        // 2. Sync ON (own account): pins `auto = 0`, queues upload, survives last person delete, and converges with Mac 2.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let server = MemoryItemServer()
+            let store1 = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            let store2 = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-a", enabled: true)
+            try store1.activateAccount()
+            try store2.activateAccount()
+
+            let emp = try db1.savePerson(email: "only@autopin.example", PersonChanges(name: "Only"), at: t0).person
+            let autoID = try XCTUnwrap(emp.companyID)
+            try server.converge([store1, store2])
+            XCTAssertTrue(try XCTUnwrap(db1.company(autoID)).auto)
+
+            let pinned = try db1.updateCompany(autoID, CompanyChanges(addDomains: ["autopin.example"]), at: t1)
+            XCTAssertFalse(pinned.auto, "own-account save_company on auto company with existing domain must pin auto = 0")
+            XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.company, id: autoID.uuidString)?.dirty, true)
+
+            try db1.deletePerson(emp.id)
+            XCTAssertNotNil(try db1.company(autoID), "own-account pinned auto company must survive deleting last employee")
+
+            try server.converge([store1, store2])
+            XCTAssertEqual(try db2.company(autoID)?.auto, false)
+            XCTAssertEqual(try server.converge([store1, store2]), 0)
+        }
+
+        // 3. Sync ON (foreign account): auto company from A pinned in B counts as a real edit (rebinds to B, survives delete, syncs to Mac 2B).
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let empA = try db1.savePerson(email: "only@foreignauto.example", PersonChanges(name: "Only A"), at: t0).person
+            let autoAID = try XCTUnwrap(empA.companyID)
+            try serverA.push(from: store1A)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try store2B.activateAccount()
+
+            let pinned = try db1.updateCompany(autoAID, CompanyChanges(addDomains: ["foreignauto.example"]), at: t1)
+            XCTAssertFalse(pinned.auto, "foreign auto company save_company with existing domain must pin auto = 0")
+            let syncState = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.company, id: autoAID.uuidString))
+            XCTAssertTrue(syncState.dirty)
+            XCTAssertEqual(syncState.accountHash, "acct-b")
+
+            try db1.deletePerson(empA.id)
+            XCTAssertNotNil(try db1.company(autoAID), "pinned foreign auto company must survive deleting last employee")
+
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db2B.company(autoAID)?.auto, false)
+            XCTAssertEqual(try db2B.company(autoAID)?.domains, ["foreignauto.example"])
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+    }
+
+    func testSyncDisabledNoOpCompanyAndPersonSaveLinksImportedUnlinkedPerson() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let stamp = AppDatabase.timestamp(t0)
+
+        // 1. Via company: re-saving an existing domain with sync OFF links an unlinked meeting-imported person (matching main).
+        do {
+            let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            let co = try db.createCompany(name: "Import Co", domains: ["import.example"], at: t0)
+            let guestID = AppDatabase.personID(for: "guest@import.example")
+            try db.writer.write { rawDB in
+                try rawDB.execute(
+                    sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
+                    arguments: [guestID.uuidString, "guest@import.example", "Guest", stamp, stamp]
+                )
+            }
+            XCTAssertNil(try db.person(guestID)?.companyID)
+
+            _ = try db.updateCompany(co.id, CompanyChanges(addDomains: ["import.example"]), at: t1)
+            XCTAssertEqual(
+                try db.person(guestID)?.companyID,
+                co.id,
+                "sync-off re-saving existing company domain must link unlinked imported person like main"
+            )
+        }
+
+        // 2. Via person: re-saving the same person name with sync OFF links an unlinked meeting-imported person (matching main).
+        do {
+            let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            let co = try db.createCompany(name: "Import Co", domains: ["import.example"], at: t0)
+            let guestID = AppDatabase.personID(for: "guest@import.example")
+            try db.writer.write { rawDB in
+                try rawDB.execute(
+                    sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
+                    arguments: [guestID.uuidString, "guest@import.example", "Guest", stamp, stamp]
+                )
+            }
+            XCTAssertNil(try db.person(guestID)?.companyID)
+
+            _ = try db.updatePerson(guestID, PersonChanges(name: "Guest"), at: t1)
+            XCTAssertEqual(
+                try db.person(guestID)?.companyID,
+                co.id,
+                "sync-off re-saving same person name must link unlinked imported person like main"
+            )
         }
     }
 }

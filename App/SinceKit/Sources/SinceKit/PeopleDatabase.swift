@@ -278,6 +278,17 @@ extension AppDatabase {
             let id = Self.personID(for: email)
             let existingPerson = try Self.person(id, in: db)
             let created = existingPerson == nil
+            let isForeignCard: Bool
+            if trackSync && !created {
+                let previousAccountHash: String = try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.person, id.uuidString]
+                ) ?? ""
+                let scopeAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
+                isForeignCard = !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+            } else {
+                isForeignCard = false
+            }
             if created {
                 let stamp = Self.timestamp(date)
                 try db.execute(sql: "INSERT INTO people(id, email, createdAt, updatedAt) VALUES (?, ?, ?, ?)",
@@ -287,7 +298,7 @@ extension AppDatabase {
                 }
             }
             let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            guard created || applied.touched else {
+            if !created && !applied.touched && isForeignCard {
                 return ((existingPerson!, false), false)
             }
             let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
@@ -308,7 +319,7 @@ extension AppDatabase {
                         allowReadOnlyForeignCompanyFallback: true
                     )
                 )
-            } else if applied.companyChanged {
+            } else if changes.company != nil {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
                     in: db,
@@ -338,12 +349,23 @@ extension AppDatabase {
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let existingPerson = try Self.person(id, in: db) else { throw PersonError.notFound }
+            let isForeignCard: Bool
+            if trackSync {
+                let previousAccountHash: String = try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.person, id.uuidString]
+                ) ?? ""
+                let scopeAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
+                isForeignCard = !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+            } else {
+                isForeignCard = false
+            }
             let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            guard applied.touched else {
+            if !applied.touched && isForeignCard {
                 return (existingPerson, false)
             }
             let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            if !trackSync || applied.companyChanged {
+            if !trackSync || changes.company != nil {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
                     in: db,
@@ -709,10 +731,10 @@ extension AppDatabase {
                     text(changes.about, "about", limit: PersonFieldLimit.about)].compactMap { $0 }
     }
     /// Writes only differing columns and stamps updatedAt when anything changed.
-    /// Reports whether anything changed (`touched`), whether `people.name` changed (which affects
-    /// synced meeting payloads), and whether company assignment changed (`companyChanged`).
+    /// Reports whether anything changed (`touched`) and whether `people.name` changed (which
+    /// affects synced meeting payloads).
     @discardableResult
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> (touched: Bool, nameChanged: Bool, companyChanged: Bool) {
+    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> (touched: Bool, nameChanged: Bool) {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
         if PersonEmail.visible(row["email"]) == nil,
            (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -726,22 +748,16 @@ extension AppDatabase {
         }
         var manualCompanyConfirmed = false
         var clearedDeferredCompany = false
-        var companyChanged = false
         if let company = changes.company {
             let value = try resolveCompany(company, at: date, recordStamps: recordStamps, in: db)
             if recordStamps, try ItemSyncStore.loadDeferredManualCompanyID(for: id.uuidString, in: db) != nil {
                 try ItemSyncStore.saveDeferredManualCompanyID(nil, for: id.uuidString, in: db)
                 clearedDeferredCompany = true
-                companyChanged = true
             }
-            if (row["companyID"] as String?) != value {
-                changed.append(("companyID", value))
-                companyChanged = true
-            }
+            if (row["companyID"] as String?) != value { changed.append(("companyID", value)) }
             if !(row["companyManual"] as Bool) {
                 changed.append(("companyManual", true))
                 manualCompanyConfirmed = true
-                companyChanged = true
             } else if clearedDeferredCompany {
                 manualCompanyConfirmed = true
             }
@@ -778,12 +794,12 @@ extension AppDatabase {
             }
         case nil: break
         }
-        guard touched else { return (false, false, false) }
+        guard touched else { return (false, false) }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
         if recordStamps {
             try recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: stampedFields, at: date, in: db)
         }
-        return (true, nameChanged, companyChanged)
+        return (true, nameChanged)
     }
 }
