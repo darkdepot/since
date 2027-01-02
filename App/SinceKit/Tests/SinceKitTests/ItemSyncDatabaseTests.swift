@@ -885,10 +885,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let t2 = calendarDate("2026-11-18T14:10:00Z")
         let db = try makeDB(clock: t0)
         let storeAcctA = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-a", enabled: true)
-        try storeAcctA.activateAccount()
         let serverA = MemoryItemServer()
 
-        // 1. Account A confirms Maya with a photo and ownerEmails, then user edits Maya BEFORE switching accounts.
+        // 1. Home Account A confirms Maya with a photo and ownerEmails, then user edits Maya BEFORE switching accounts.
         let photoJPEG = try PersonPhoto.jpeg(pngImage(width: 48, height: 48))
         let maya = try db.savePerson(
             email: "maya@example.test",
@@ -899,17 +898,17 @@ final class ItemSyncDatabaseTests: XCTestCase {
             try rawDB.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('owner-a@example.test')")
         }
         try serverA.push(from: storeAcctA)
+        XCTAssertEqual(db.itemSyncHomeAccountHash(), "acct-a")
         XCTAssertTrue(try storeAcctA.dirtyItemKeys().isEmpty)
         try db.updatePerson(maya.id, PersonChanges(role: "Staff Designer"), at: t0.addingTimeInterval(60))
 
-        // 2. Another item (Liam) has an unconfirmed upload under acct-a.
+        // 2. Another item (Liam) has an unconfirmed upload under home acct-a.
         let liam = try db.savePerson(email: "liam@example.test", PersonChanges(name: "Liam Brooks"), at: t0).person
         _ = try XCTUnwrap(storeAcctA.prepareUpload(kind: ItemSyncKind.person, id: liam.id.uuidString))
 
-        // Switch to a different iCloud account: neither acct-a's dirty edit on Maya nor acct-a's
-        // unconfirmed upload on Liam leaks into acct-b, and all local data stays intact.
+        // Switch to a foreign iCloud account: Item sync stops completely (zero uploads, zero applies),
+        // and all local data stays intact.
         let storeAcctB = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-b", enabled: true)
-        try storeAcctB.activateAccount()
         XCTAssertNotNil(try db.person(maya.id))
         XCTAssertEqual(try db.personPhoto(maya.id), photoJPEG)
         XCTAssertNotNil(try db.person(liam.id))
@@ -917,8 +916,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty)
         XCTAssertNil(try storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
 
-        // Receiving a remote Maya (without photo) or ownerEmails from acct-b must NOT merge or leak
-        // acct-a's photo/ownerEmails into acct-b, and must NOT destroy acct-a's local photo on this Mac!
+        // Receiving remote records from foreign acct-b is refused completely.
         var remoteMayaB = ItemRecord(
             kind: ItemSyncKind.person,
             id: maya.id.uuidString,
@@ -930,7 +928,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let applyMayaB = try storeAcctB.applyRemote(remoteMayaB)
         XCTAssertFalse(applyMayaB.applied)
         XCTAssertFalse(applyMayaB.needsUpload)
-        XCTAssertEqual(try db.personPhoto(maya.id), photoJPEG, "R8: account B fetch must not overwrite account A local data")
+        XCTAssertEqual(try db.personPhoto(maya.id), photoJPEG, "Foreign account fetch must not overwrite local data")
 
         var remoteOwnersB = ItemRecord(
             kind: ItemSyncKind.ownerEmails,
@@ -941,28 +939,24 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let applyOwnersB = try storeAcctB.applyRemote(remoteOwnersB)
         XCTAssertFalse(applyOwnersB.applied)
         XCTAssertFalse(applyOwnersB.needsUpload)
-        XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty, "account A data must never enter account B upload queue")
+        XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty)
 
-        // Only items created AFTER switching to acct-b upload to acct-b.
+        // Creating a new person and editing Maya while on foreign acct-b stay local and NEVER upload to acct-b.
         let owen = try db.savePerson(email: "owen@example.test", PersonChanges(name: "Owen Park"), at: t1).person
-        let uploadsB = try storeAcctB.preparePendingUploads()
-        XCTAssertEqual(uploadsB.map(\.id), [owen.id.uuidString])
-        XCTAssertEqual(uploadsB.first?.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
-        try storeAcctB.confirmUpload(uploadsB[0])
-
-        // Editing Maya AFTER switching to acct-b keeps her owned by acct-a (dirty = true) and never uploads to acct-b.
         try db.updatePerson(maya.id, PersonChanges(about: "Updated on acct-b"), at: t2)
-        XCTAssertNil(try storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
         XCTAssertTrue(try storeAcctB.dirtyItemKeys().isEmpty)
+        XCTAssertTrue(try storeAcctB.preparePendingUploads().isEmpty)
+        XCTAssertNil(try storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: owen.id.uuidString))
+        XCTAssertNil(try storeAcctB.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
         let mayaState = try XCTUnwrap(try db.syncItemState(kind: ItemSyncKind.person, id: maya.id.uuidString))
-        XCTAssertEqual(mayaState.accountHash, "acct-a")
         XCTAssertTrue(mayaState.dirty)
 
-        // Returning to acct-a uploads Maya's accumulated edit cleanly as the next revision on acct-a.
-        try storeAcctA.activateAccount()
+        // Returning to home acct-a uploads BOTH Maya's edit and Owen cleanly to acct-a.
         let mayaUploadA = try XCTUnwrap(storeAcctA.prepareUpload(kind: ItemSyncKind.person, id: maya.id.uuidString))
         XCTAssertEqual(mayaUploadA.version, ItemSyncVersion(revision: 2, writer: "mac-a"))
         XCTAssertEqual(mayaUploadA.content.fields["about"]?.value, .string("Updated on acct-b"))
+        let owenUploadA = try XCTUnwrap(storeAcctA.prepareUpload(kind: ItemSyncKind.person, id: owen.id.uuidString))
+        XCTAssertEqual(owenUploadA.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
     }
 
     // MARK: - Migration from v33-sync-archive without data loss
@@ -1486,7 +1480,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let peerDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let peerStore = ItemSyncStore(database: peerDB, writer: "mac-b", accountHash: "acct-1", enabled: true)
-        try peerStore.activateAccount()
         let server = MemoryItemServer()
 
         let aliceID: UUID
@@ -1496,7 +1489,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let db1 = try AppDatabase(url: url, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try store1.activateAccount()
             companyID = try db1.createCompany(name: "Repair Co", domains: ["repair.example"], at: t0).id
             aliceID = try db1.savePerson(email: "alice@repair.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
             try server.converge([store1, peerStore])
@@ -1541,7 +1533,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
             let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeOn.activateAccount()
             try server.converge([storeOn, peerStore])
 
             XCTAssertEqual(try peerDB.person(aliceID)?.role, "Repaired Role")
@@ -1564,7 +1555,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
-        try storeB.activateAccount()
         let server = MemoryItemServer()
 
         let aliceID: UUID
@@ -1576,7 +1566,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeA1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeA1.activateAccount()
 
             let existingCo = try dbA1.createCompany(name: "Existing Co", description: "Old desc", domains: ["existing.example"], at: t0)
             existingCompanyID = existingCo.id
@@ -1642,7 +1631,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeA2 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeA2.activateAccount()
 
             // Prepare uploads once and verify untouched accepted Una is NOT uploaded at all.
             let initialOutgoing = try storeA2.preparePendingUploads()
@@ -1694,26 +1682,26 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let serverAcct1 = MemoryItemServer()
         let serverAcct2 = MemoryItemServer()
+        let dbBAcct1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let storeBAcct1 = ItemSyncStore(database: dbBAcct1, writer: "mac-b1", accountHash: "acct-1", enabled: true)
         let dbBAcct2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
-        let storeBAcct2 = ItemSyncStore(database: dbBAcct2, writer: "mac-b", accountHash: "acct-2", enabled: true)
-        try storeBAcct2.activateAccount()
+        let storeBAcct2 = ItemSyncStore(database: dbBAcct2, writer: "mac-b2", accountHash: "acct-2", enabled: true)
 
-        let foreignID: UUID
-        let ownID: UUID
+        let homeID: UUID
+        let createdWhileForeignID: UUID
         let offID: UUID
 
-        // 1. Sync foreignID under acct-1, then switch active account to acct-2 and sync ownID.
+        // 1. Sync homeID under home acct-1; switching to foreign acct-2 stops item sync completely.
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try store1.activateAccount()
-            foreignID = try dbA1.savePerson(email: "maya@acct1.example", PersonChanges(name: "Maya One"), at: t0).person.id
-            try serverAcct1.converge([store1])
+            homeID = try dbA1.savePerson(email: "maya@acct1.example", PersonChanges(name: "Maya One"), at: t0).person.id
+            try serverAcct1.converge([store1, storeBAcct1])
 
             let store2 = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-2", enabled: true)
-            try store2.activateAccount()
-            ownID = try dbA1.savePerson(email: "liam@acct2.example", PersonChanges(name: "Liam Two"), at: t0).person.id
+            createdWhileForeignID = try dbA1.savePerson(email: "liam@acct2.example", PersonChanges(name: "Liam Two"), at: t0).person.id
             try serverAcct2.converge([store2, storeBAcct2])
+            XCTAssertEqual(serverAcct2.uploadCount, 0)
         }
 
         // 2. Disable sync, create a new person while off, then re-enable sync.
@@ -1724,18 +1712,23 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         do {
             let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
-            let foreignState = try XCTUnwrap(dbA2.syncItemState(kind: ItemSyncKind.person, id: foreignID.uuidString))
-            XCTAssertEqual(foreignState.accountHash, "acct-1")
-            XCTAssertFalse(foreignState.dirty, "gap rescan must not dirty rows belonging to a different account")
+            let homeState = try XCTUnwrap(dbA2.syncItemState(kind: ItemSyncKind.person, id: homeID.uuidString))
+            XCTAssertFalse(homeState.dirty, "gap reopen must not dirty untouched rows")
+            XCTAssertEqual(dbA2.itemSyncHomeAccountHash(), "acct-1")
 
             let store2 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-2", enabled: true)
-            try store2.activateAccount()
-            XCTAssertFalse(try store2.dirtyItemKeys().contains(ItemSyncKey(kind: ItemSyncKind.person, id: foreignID.uuidString)))
-
+            XCTAssertTrue(try store2.dirtyItemKeys().isEmpty)
             try serverAcct2.converge([store2, storeBAcct2])
-            XCTAssertEqual(try dbBAcct2.person(ownID)?.name, "Liam Two")
-            XCTAssertEqual(try dbBAcct2.person(offID)?.name, "Nora Off")
-            XCTAssertNil(try dbBAcct2.person(foreignID), "prior-account row must never leak into the active account after a gap")
+            XCTAssertNil(try dbBAcct2.person(homeID))
+            XCTAssertNil(try dbBAcct2.person(createdWhileForeignID))
+            XCTAssertNil(try dbBAcct2.person(offID))
+            XCTAssertEqual(serverAcct2.uploadCount, 0)
+
+            // Returning to home acct-1 delivers all local creations cleanly.
+            let store1 = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try serverAcct1.converge([store1, storeBAcct1])
+            XCTAssertEqual(try dbBAcct1.person(createdWhileForeignID)?.name, "Liam Two")
+            XCTAssertEqual(try dbBAcct1.person(offID)?.name, "Nora Off")
         }
     }
 
@@ -1752,14 +1745,12 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
         let dbB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeB = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-1", enabled: true)
-        try storeB.activateAccount()
         let server = MemoryItemServer()
 
         let aliceID: UUID
         do {
             let dbA = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeA.activateAccount()
             aliceID = try dbA.savePerson(email: "alice@twice.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
             try server.converge([storeA, storeB])
         }
@@ -1778,7 +1769,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbOn1 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeOn1 = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeOn1.activateAccount()
             try server.converge([storeOn1, storeB])
             XCTAssertEqual(try dbB.labels().first { $0.id == label1ID }?.name, "Gap One")
         }
@@ -1794,7 +1784,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
             // Leave an unconfirmed in-flight pendingUpload before Gap 2 to confirm it survives the gap.
             _ = try dbOnRepeat.updatePerson(aliceID, PersonChanges(role: "v1-inflight"), at: t2)
             let storeRepeat = ItemSyncStore(database: dbOnRepeat, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeRepeat.activateAccount()
             let pending = try XCTUnwrap(try storeRepeat.prepareUpload(kind: ItemSyncKind.person, id: aliceID.uuidString))
             XCTAssertEqual(pending.content.fields["role"]?.value, .string("v1-inflight"))
         }
@@ -1811,7 +1800,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertNotNil(aliceState.baseline?.pendingUpload, "pendingUpload must survive an off/on tracking gap")
 
             let storeOn2 = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-1", enabled: true)
-            try storeOn2.activateAccount()
             try server.converge([storeOn2, storeB])
 
             XCTAssertEqual(try dbB.labels().first { $0.id == label2ID }?.name, "Gap Two")
@@ -1838,10 +1826,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverY = MemoryItemServer()
         let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-        try storeBX.activateAccount()
         let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-        try storeBY.activateAccount()
 
         let personEditedID: UUID
         let personUntouchedID: UUID
@@ -1853,11 +1839,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let spaceUntouchedID: UUID
         let createdUnderYID: UUID
 
-        // 1. Seed and accept two items of each kind + ownerEmails under acct-x, then switch active account to acct-y.
+        // 1. Seed and accept two items of each kind + ownerEmails under home acct-x.
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
 
             personEditedID = try dbA1.savePerson(email: "alice@alpha.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
             personUntouchedID = try dbA1.savePerson(email: "una@alpha.example", PersonChanges(name: "Una", role: "v0"), at: t0).person.id
@@ -1885,12 +1870,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
             _ = try await MeetingReconciler(source: MeetingTestSource([ownerEvt]), database: dbA1).reconcile(context)
 
             try serverX.converge([storeX, storeBX])
-
-            let storeY = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
         }
 
-        // 2. Disable sync while acct-y is active; edit acct-x items + add owner email + create a brand-new acct-y person.
+        // 2. Disable sync; edit items + add owner email + create a brand-new person.
         do {
             let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             XCTAssertTrue(dbAOff.isItemSyncTrackingEnabled)
@@ -1919,16 +1901,16 @@ final class ItemSyncDatabaseTests: XCTestCase {
             _ = try await MeetingReconciler(source: MeetingTestSource([ownerEvt2]), database: dbAOff).reconcile(context)
         }
 
-        // 3. Re-enable sync under acct-y: ONLY items created under acct-y sync to Y;
-        //    ALL acct-x items (edited or untouched, including ownerEmails) stay owned by acct-x and NEVER reach Y.
+        // 3. Re-enable sync under foreign acct-y: ZERO items (new or edited) upload to Y.
+        //    Returning to home acct-x uploads ALL accumulated edits and creations to X.
         do {
             let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
 
             try serverY.converge([storeY, storeBY])
 
-            XCTAssertEqual(try dbBY.person(createdUnderYID)?.name, "Yuri B")
+            XCTAssertEqual(serverY.uploadCount, 0)
+            XCTAssertNil(try dbBY.person(createdUnderYID))
             XCTAssertNil(try dbBY.person(personEditedID))
             XCTAssertNil(try dbBY.company(companyEditedID))
             XCTAssertNil(try dbBY.labels().first { $0.id == labelEditedID })
@@ -1949,7 +1931,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 (ItemSyncKind.ownerEmails, ItemSyncKind.ownerEmailsID)
             ] {
                 let state = try XCTUnwrap(dbA2.syncItemState(kind: kind, id: id))
-                XCTAssertEqual(state.accountHash, "acct-x")
                 XCTAssertTrue(state.dirty)
             }
             for (kind, id) in [
@@ -1959,22 +1940,17 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 (ItemSyncKind.space, spaceUntouchedID.uuidString)
             ] {
                 let state = try XCTUnwrap(dbA2.syncItemState(kind: kind, id: id))
-                XCTAssertEqual(state.accountHash, "acct-x")
                 XCTAssertFalse(state.dirty)
             }
 
-            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
-
-            // Returning to acct-x delivers all accumulated edits on acct-x items without leaking acct-y's new person.
             let storeX = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
             try serverX.converge([storeX, storeBX])
 
             XCTAssertEqual(try dbBX.person(personEditedID)?.role, "Staff Lead")
             XCTAssertEqual(try dbBX.company(companyEditedID)?.description, "New desc")
             XCTAssertEqual(try dbBX.labels().first { $0.id == labelEditedID }?.color, "green")
             XCTAssertEqual(try dbBX.space(spaceEditedID)?.description, "New space")
-            XCTAssertNil(try dbBX.person(createdUnderYID), "Item created under acct-y must never leak to acct-x")
+            XCTAssertEqual(try dbBX.person(createdUnderYID)?.name, "Yuri B")
         }
 
         // 4. Verify untouched ownerEmails under acct-x does NOT leak into acct-y across a gap.
@@ -1982,11 +1958,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverOwnerY = MemoryItemServer()
         let dbBOwnerY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBOwnerY = ItemSyncStore(database: dbBOwnerY, writer: "mac-b-oy", accountHash: "acct-y", enabled: true)
-        try storeBOwnerY.activateAccount()
         do {
             let dbO1 = try AppDatabase(url: urlOwnerOnly, syncClock: { t0 }, itemSyncEnabled: true)
             let storeOX = ItemSyncStore(database: dbO1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeOX.activateAccount()
             let context = ReconcileContext(
                 now: t0,
                 timeZone: .gmt,
@@ -1998,7 +1972,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let evt = peopleEvent("evt-ox", t0, participants: [person("guest@ox.example", "Guest")], owner: ["owner.only@x.example"])
             _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: dbO1).reconcile(context)
             try serverOwnerX.converge([storeOX])
-            try dbO1.setActiveItemSyncAccount("acct-y")
         }
         do {
             _ = try AppDatabase(url: urlOwnerOnly, syncClock: { t1 }, itemSyncEnabled: false)
@@ -2006,11 +1979,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbO2 = try AppDatabase(url: urlOwnerOnly, syncClock: { t2 }, itemSyncEnabled: true)
             let ownerState = try XCTUnwrap(dbO2.syncItemState(kind: ItemSyncKind.ownerEmails, id: ItemSyncKind.ownerEmailsID))
-            XCTAssertEqual(ownerState.accountHash, "acct-x")
             XCTAssertFalse(ownerState.dirty)
             let storeOY = ItemSyncStore(database: dbO2, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeOY.activateAccount()
             try serverOwnerY.converge([storeOY, storeBOwnerY])
+            XCTAssertEqual(serverOwnerY.uploadCount, 0)
             XCTAssertFalse(try dbBOwnerY.ownerProfile().emails.contains("owner.only@x.example"))
         }
     }
@@ -2031,10 +2003,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverY = MemoryItemServer()
         let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-        try storeBX.activateAccount()
         let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-        try storeBY.activateAccount()
 
         let photoPersonID: UUID
         let spacePersonID: UUID
@@ -2046,7 +2016,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
 
             photoPersonID = try dbA1.savePerson(email: "photo@child.example", PersonChanges(name: "Photo Person"), at: t0).person.id
             spacePersonID = try dbA1.savePerson(email: "spaced@child.example", PersonChanges(name: "Spaced Person"), at: t0).person.id
@@ -2060,10 +2029,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
             ).id
 
             try serverX.converge([storeX, storeBX])
-            try dbA1.setActiveItemSyncAccount("acct-y")
         }
 
-        // Edit ONLY child tables during the gap while acct-y is active.
+        // Edit ONLY child tables during the gap.
         do {
             let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             try dbAOff.setPersonPhoto(photoPersonID, jpeg: newPhoto, at: t1)
@@ -2080,9 +2048,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbA2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
 
-            // Zero acct-x items may leak to acct-y despite child-row edits made while acct-y is active.
+            // Zero items may leak to foreign acct-y despite child-row edits.
             try serverY.converge([storeY, storeBY])
             XCTAssertNil(try dbBY.person(photoPersonID))
             XCTAssertNil(try dbBY.person(spacePersonID))
@@ -2091,9 +2058,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertNil(try dbBY.space(resourceSpaceID))
             XCTAssertEqual(serverY.uploadCount, 0)
 
-            // Returning to acct-x delivers every child-row edit cleanly to acct-x.
+            // Returning to home acct-x delivers every child-row edit cleanly to acct-x.
             let storeX = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
             try serverX.converge([storeX, storeBX])
 
             XCTAssertEqual(try dbBX.personPhoto(photoPersonID), newPhoto)
@@ -2121,10 +2087,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let serverY = MemoryItemServer()
             let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
             let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-            try storeBX.activateAccount()
             let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
             let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-            try storeBY.activateAccount()
 
             let aliceID: UUID
             let unaID: UUID
@@ -2134,59 +2098,50 @@ final class ItemSyncDatabaseTests: XCTestCase {
             do {
                 let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
                 let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-                try storeX.activateAccount()
                 aliceID = try dbA1.savePerson(email: "alice@signout.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
                 unaID = try dbA1.savePerson(email: "una@signout.example", PersonChanges(name: "Una", role: "v0"), at: t0).person.id
                 try serverX.converge([storeX, storeBX])
                 unaRevBefore = try XCTUnwrap(serverX.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision)
             }
 
-            // Disable sync, sign out while disabled, edit existing acct-x Alice and create new unbound Bob.
+            // Disable sync, edit existing Alice and create new Bob while off.
             do {
                 let dbAOff = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
-                try dbAOff.setActiveItemSyncAccount(nil)
                 _ = try dbAOff.updatePerson(aliceID, PersonChanges(role: "Edited while signed out"), at: t1)
                 bobID = try dbAOff.savePerson(email: "bob@signout.example", PersonChanges(name: "Bob Signed Out"), at: t1).person.id
             }
 
-            // Re-enable while STILL signed out: acct-x rows keep accountHash = acct-x (Alice dirty with stamp);
-            // newly created Bob is unbound (accountHash = "") and dirty.
             do {
                 let dbASignedOut = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: true)
                 let aliceState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: aliceID.uuidString))
                 let unaState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: unaID.uuidString))
                 let bobState = try XCTUnwrap(dbASignedOut.syncItemState(kind: ItemSyncKind.person, id: bobID.uuidString))
-                XCTAssertEqual(aliceState.accountHash, "acct-x")
                 XCTAssertTrue(aliceState.dirty)
                 XCTAssertEqual(
                     aliceState.fieldStamps["role"],
                     .edited(updatedAt: AppDatabase.syncMicroseconds(t1), writer: "")
                 )
-                XCTAssertEqual(unaState.accountHash, "acct-x")
                 XCTAssertFalse(unaState.dirty)
-                XCTAssertEqual(bobState.accountHash, "")
                 XCTAssertTrue(bobState.dirty)
 
                 if signInAsY {
                     let storeY = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-y", enabled: true)
-                    try storeY.activateAccount()
                     try serverY.converge([storeY, storeBY])
-                    // New unbound record uploads to Y; prior acct-x records (untouched Una and pre-switch Alice) do not leak to Y (U13).
-                    XCTAssertEqual(try dbBY.person(bobID)?.name, "Bob Signed Out")
-                    XCTAssertNil(try dbBY.person(unaID), "unchanged acct-x row must not leak into acct-y")
-                    XCTAssertNil(try dbBY.person(aliceID), "acct-x edit made before signing into acct-y must not leak into acct-y")
-                    XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
+                    // Foreign acct-y receives ZERO items (neither Bob, Una, nor Alice).
+                    XCTAssertEqual(serverY.uploadCount, 0)
+                    XCTAssertNil(try dbBY.person(bobID))
+                    XCTAssertNil(try dbBY.person(unaID))
+                    XCTAssertNil(try dbBY.person(aliceID))
 
-                    // Returning to X still delivers Alice's signed-out edit without loss.
+                    // Returning to home acct-x delivers BOTH Alice's edit and Bob cleanly without touching Una.
                     let storeX = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-x", enabled: true)
-                    try storeX.activateAccount()
                     try serverX.converge([storeX, storeBX])
                     XCTAssertEqual(try dbBX.person(aliceID)?.role, "Edited while signed out")
+                    XCTAssertEqual(try dbBX.person(bobID)?.name, "Bob Signed Out")
                     XCTAssertEqual(serverX.records[ItemSyncKey(kind: ItemSyncKind.person, id: unaID.uuidString)]?.version?.revision, unaRevBefore)
                     XCTAssertEqual(try serverX.converge([storeX, storeBX]), 0)
                 } else {
                     let storeX = ItemSyncStore(database: dbASignedOut, writer: "mac-a", accountHash: "acct-x", enabled: true)
-                    try storeX.activateAccount()
                     try serverX.converge([storeX, storeBX])
                     XCTAssertEqual(try dbBX.person(aliceID)?.role, "Edited while signed out")
                     XCTAssertEqual(try dbBX.person(bobID)?.name, "Bob Signed Out")
@@ -2213,10 +2168,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverY = MemoryItemServer()
         let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-        try storeBX.activateAccount()
         let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-        try storeBY.activateAccount()
 
         let queuedNoGapID: UUID
         let queuedWithGapID: UUID
@@ -2226,7 +2179,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
 
             queuedNoGapID = try dbA1.savePerson(email: "q-no@queue.example", PersonChanges(name: "Q No", role: "v0"), at: t0).person.id
             queuedWithGapID = try dbA1.savePerson(email: "q-yes@queue.example", PersonChanges(name: "Q Yes", role: "v0"), at: t0).person.id
@@ -2234,7 +2186,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             pendingWithGapID = try dbA1.savePerson(email: "p-yes@queue.example", PersonChanges(name: "P Yes", role: "v0"), at: t0).person.id
             try serverX.converge([storeX, storeBX])
 
-            // Queue edits under acct-x before switching to acct-y.
+            // Queue edits under home acct-x.
             _ = try dbA1.updatePerson(queuedNoGapID, PersonChanges(role: "v1-queued"), at: t1)
             _ = try dbA1.updatePerson(queuedWithGapID, PersonChanges(role: "v1-queued"), at: t1)
             _ = try dbA1.updatePerson(pendingNoGapID, PersonChanges(role: "v1-pending"), at: t1)
@@ -2243,36 +2195,31 @@ final class ItemSyncDatabaseTests: XCTestCase {
             // Put the two pending items into in-flight pendingUpload (unconfirmed).
             XCTAssertNotNil(try storeX.prepareUpload(kind: ItemSyncKind.person, id: pendingNoGapID.uuidString))
             XCTAssertNotNil(try storeX.prepareUpload(kind: ItemSyncKind.person, id: pendingWithGapID.uuidString))
-
-            try dbA1.setActiveItemSyncAccount("acct-y")
         }
 
-        // Disable sync under acct-y; edit one queued and one pending item while acct-y is active.
+        // Disable sync; edit one queued and one pending item while off.
         do {
             let dbAOff = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
             _ = try dbAOff.updatePerson(queuedWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
             _ = try dbAOff.updatePerson(pendingWithGapID, PersonChanges(about: "Edited under Y while off"), at: t2)
         }
 
-        // Re-enable under acct-y: ALL four acct-x items (edited or unedited, queued or pendingUpload)
-        // stay owned by acct-x with pendingUpload intact and NEVER leak into acct-y.
+        // Re-enable under foreign acct-y: ALL four items stay off acct-y with pendingUpload intact.
         do {
             let dbA2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
 
-            XCTAssertNil(try dbBY.person(queuedNoGapID), "unedited queued acct-x item must not leak into acct-y")
-            XCTAssertNil(try dbBY.person(pendingNoGapID), "unedited pendingUpload acct-x item must not leak into acct-y")
-            XCTAssertNil(try dbBY.person(queuedWithGapID), "edited queued acct-x item must stay owned by acct-x")
-            XCTAssertNil(try dbBY.person(pendingWithGapID), "edited pendingUpload acct-x item must stay owned by acct-x")
+            XCTAssertNil(try dbBY.person(queuedNoGapID))
+            XCTAssertNil(try dbBY.person(pendingNoGapID))
+            XCTAssertNil(try dbBY.person(queuedWithGapID))
+            XCTAssertNil(try dbBY.person(pendingWithGapID))
             XCTAssertNotNil(try dbA2.syncItemState(kind: ItemSyncKind.person, id: pendingNoGapID.uuidString)?.baseline?.pendingUpload)
             XCTAssertNotNil(try dbA2.syncItemState(kind: ItemSyncKind.person, id: pendingWithGapID.uuidString)?.baseline?.pendingUpload)
             XCTAssertEqual(serverY.uploadCount, 0)
 
-            // Returning to acct-x delivers all four items (including edits made while on acct-y) with zero loss.
+            // Returning to home acct-x delivers all four items cleanly with zero loss.
             let storeX = ItemSyncStore(database: dbA2, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
             try serverX.converge([storeX, storeBX])
 
             XCTAssertEqual(try dbBX.person(queuedNoGapID)?.role, "v1-queued")
@@ -2288,12 +2235,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverSame = MemoryItemServer()
         let dbBSame = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBSame = ItemSyncStore(database: dbBSame, writer: "mac-b-same", accountHash: "acct-x", enabled: true)
-        try storeBSame.activateAccount()
         let samePendingID: UUID
         do {
             let db1 = try AppDatabase(url: urlSame, syncClock: { t0 }, itemSyncEnabled: true)
             let store1 = ItemSyncStore(database: db1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try store1.activateAccount()
             samePendingID = try db1.savePerson(email: "same-pending@queue.example", PersonChanges(name: "Same", role: "v0"), at: t0).person.id
             try serverSame.converge([store1, storeBSame])
             _ = try db1.updatePerson(samePendingID, PersonChanges(role: "v1-inflight"), at: t1)
@@ -2310,7 +2255,6 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbOn = try AppDatabase(url: urlSame, syncClock: { t3 }, itemSyncEnabled: true)
             let storeOn = ItemSyncStore(database: dbOn, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeOn.activateAccount()
             let retry = try XCTUnwrap(try storeOn.prepareUpload(kind: ItemSyncKind.person, id: samePendingID.uuidString))
             XCTAssertEqual(retry.content.fields["role"]?.value, .string("v1-inflight"))
             XCTAssertEqual(retry.content.fields["about"]?.value, .string(""), "unconfirmed pendingUpload must be re-sent unchanged first")
@@ -2337,65 +2281,59 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverY = MemoryItemServer()
         let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-        try storeBX.activateAccount()
         let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-        try storeBY.activateAccount()
 
         let aliceID: UUID
         let bobID: UUID
-        let carolYID: UUID
+        let carolID: UUID
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
             aliceID = try dbA1.savePerson(email: "alice@two-acct.example", PersonChanges(name: "Alice", role: "v0"), at: t0).person.id
             bobID = try dbA1.savePerson(email: "bob@two-acct.example", PersonChanges(name: "Bob", role: "v0"), at: t0).person.id
             try serverX.converge([storeX, storeBX])
-            try dbA1.setActiveItemSyncAccount("acct-y")
         }
 
-        // Gap 1: edit acct-x Alice and create new acct-y Carol.
+        // Gap 1: edit Alice and create Carol; foreign acct-y receives ZERO uploads.
         do {
             let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             _ = try dbOff1.updatePerson(aliceID, PersonChanges(role: "v1-edited-during-y"), at: t1)
-            carolYID = try dbOff1.savePerson(email: "carol@two-acct.example", PersonChanges(name: "Carol Y", role: "v1"), at: t1).person.id
+            carolID = try dbOff1.savePerson(email: "carol@two-acct.example", PersonChanges(name: "Carol", role: "v1"), at: t1).person.id
         }
         do {
             let dbOn1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn1, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
-            XCTAssertEqual(try dbBY.person(carolYID)?.role, "v1")
+            XCTAssertEqual(serverY.uploadCount, 0)
+            XCTAssertNil(try dbBY.person(carolID))
             XCTAssertNil(try dbBY.person(aliceID))
             XCTAssertNil(try dbBY.person(bobID))
         }
 
-        // Gap 2: edit acct-x Bob & Alice and edit acct-y Carol.
+        // Gap 2: edit Bob, Alice, and Carol; foreign acct-y still receives ZERO uploads.
         do {
             let dbOff2 = try AppDatabase(url: urlA, syncClock: { t2 }, itemSyncEnabled: false)
             _ = try dbOff2.updatePerson(bobID, PersonChanges(role: "v2-bob-edited"), at: t2)
             _ = try dbOff2.updatePerson(aliceID, PersonChanges(about: "v2-alice-edited"), at: t2)
-            _ = try dbOff2.updatePerson(carolYID, PersonChanges(about: "v2-carol-y"), at: t2)
+            _ = try dbOff2.updatePerson(carolID, PersonChanges(about: "v2-carol"), at: t2)
         }
         do {
             let dbOn2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
             try serverY.converge([storeY, storeBY])
-            XCTAssertEqual(try dbBY.person(carolYID)?.about, "v2-carol-y")
+            XCTAssertEqual(serverY.uploadCount, 0)
+            XCTAssertNil(try dbBY.person(carolID))
             XCTAssertNil(try dbBY.person(bobID))
             XCTAssertNil(try dbBY.person(aliceID))
-            XCTAssertEqual(try serverY.converge([storeY, storeBY]), 0)
 
-            // Returning to acct-x delivers both gaps' edits to Alice and Bob without leaking Carol.
+            // Returning to home acct-x delivers BOTH gaps' edits and Carol cleanly.
             let storeX = ItemSyncStore(database: dbOn2, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeX.activateAccount()
             try serverX.converge([storeX, storeBX])
             XCTAssertEqual(try dbBX.person(aliceID)?.role, "v1-edited-during-y")
             XCTAssertEqual(try dbBX.person(aliceID)?.about, "v2-alice-edited")
             XCTAssertEqual(try dbBX.person(bobID)?.role, "v2-bob-edited")
-            XCTAssertNil(try dbBX.person(carolYID))
+            XCTAssertEqual(try dbBX.person(carolID)?.about, "v2-carol")
             XCTAssertEqual(try serverX.converge([storeX, storeBX]), 0)
         }
     }
@@ -2422,19 +2360,13 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let dbB = try AppDatabase(url: urlB, syncClock: { t0 }, itemSyncEnabled: true)
             let storeAX = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-x", enabled: true)
             let storeBX = ItemSyncStore(database: dbB, writer: "mac-b", accountHash: "acct-x", enabled: true)
-            try storeAX.activateAccount()
-            try storeBX.activateAccount()
 
             annID = try dbA.savePerson(email: "ann@samedomain.example", PersonChanges(name: "Ann"), at: t0).person.id
             bobID = try dbB.savePerson(email: "bob@samedomain.example", PersonChanges(name: "Bob"), at: t0).person.id
             try serverX.converge([storeAX, storeBX])
-
-            // Switch BOTH Macs to acct-y so whichever Mac had its auto company consolidated is tested.
-            try dbA.setActiveItemSyncAccount("acct-y")
-            try dbB.setActiveItemSyncAccount("acct-y")
         }
 
-        // 2. Disable and re-enable on both Macs with ZERO edits; neither Mac may leak unchanged X people into Y.
+        // 2. Disable and re-enable on both Macs under foreign acct-y: neither Mac may upload anything into Y.
         for (label, url) in [("mac-a", urlA), ("mac-b", urlB)] {
             do {
                 _ = try AppDatabase(url: url, syncClock: { t1 }, itemSyncEnabled: false)
@@ -2442,16 +2374,14 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let serverY = MemoryItemServer()
             let dbBY = try AppDatabase(url: nil, syncClock: { t2 }, itemSyncEnabled: true)
             let storeBY = ItemSyncStore(database: dbBY, writer: "mac-peer-y", accountHash: "acct-y", enabled: true)
-            try storeBY.activateAccount()
 
             let dbOn = try AppDatabase(url: url, syncClock: { t2 }, itemSyncEnabled: true)
             let storeY = ItemSyncStore(database: dbOn, writer: label, accountHash: "acct-y", enabled: true)
-            try storeY.activateAccount()
 
             try serverY.converge([storeY, storeBY])
-            XCTAssertNil(try dbBY.person(annID), "\(label): unchanged acct-x person Ann must not leak to acct-y")
-            XCTAssertNil(try dbBY.person(bobID), "\(label): unchanged acct-x person Bob must not leak to acct-y")
-            XCTAssertEqual(serverY.uploadCount, 0, "\(label): no records should upload to acct-y without edits")
+            XCTAssertNil(try dbBY.person(annID), "\(label): home acct-x person Ann must not leak to acct-y")
+            XCTAssertNil(try dbBY.person(bobID), "\(label): home acct-x person Bob must not leak to acct-y")
+            XCTAssertEqual(serverY.uploadCount, 0, "\(label): zero records may upload to foreign acct-y")
         }
     }
 
@@ -2471,29 +2401,24 @@ final class ItemSyncDatabaseTests: XCTestCase {
         let serverY = MemoryItemServer()
         let dbBX = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBX = ItemSyncStore(database: dbBX, writer: "mac-b-x", accountHash: "acct-x", enabled: true)
-        try storeBX.activateAccount()
         let dbBY = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         let storeBY = ItemSyncStore(database: dbBY, writer: "mac-b-y", accountHash: "acct-y", enabled: true)
-        try storeBY.activateAccount()
 
         let personID: UUID
 
-        // 1. Seed P0 on acct-x and converge to BX.
+        // 1. Seed P0 on home acct-x and converge to BX.
         do {
             let dbA1 = try AppDatabase(url: urlA, syncClock: { t0 }, itemSyncEnabled: true)
             let storeAX = ItemSyncStore(database: dbA1, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeAX.activateAccount()
             personID = try dbA1.savePerson(
                 email: "p0@xyx.example",
                 PersonChanges(name: "Acc Person 0", role: "Role 0", about: "About 0"),
                 at: t0
             ).person.id
             try serverX.converge([storeAX, storeBX])
-            try dbA1.setActiveItemSyncAccount("acct-y")
         }
 
-        // 2. While disabled under acct-y, edit role; re-enable under acct-y: acct-x person stays owned
-        //    by acct-x and NEVER leaks to BY.
+        // 2. While disabled, edit role; re-enable under foreign acct-y: nothing leaks to BY.
         do {
             let dbOff1 = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: false)
             _ = try dbOff1.updatePerson(personID, PersonChanges(role: "Role edited while off 1"), at: t1)
@@ -2501,28 +2426,26 @@ final class ItemSyncDatabaseTests: XCTestCase {
         do {
             let dbOnY = try AppDatabase(url: urlA, syncClock: { t1 }, itemSyncEnabled: true)
             let storeAY = ItemSyncStore(database: dbOnY, writer: "mac-a", accountHash: "acct-y", enabled: true)
-            try storeAY.activateAccount()
             try serverY.converge([storeAY, storeBY])
-            XCTAssertNil(try dbBY.person(personID), "acct-x person edited under acct-y must never leak to acct-y")
-            try dbOnY.setActiveItemSyncAccount("acct-x")
+            XCTAssertEqual(serverY.uploadCount, 0)
+            XCTAssertNil(try dbBY.person(personID), "home acct-x person edited under acct-y must never leak to acct-y")
         }
 
         // 3. Meanwhile BX edits name on acct-x and pushes to serverX.
         _ = try dbBX.updatePerson(personID, PersonChanges(name: "Name edited on BX"), at: t2)
         try serverX.push(from: storeBX)
 
-        // 4. While disabled back on acct-x, Mac A edits about at t3 > t2 > t0.
+        // 4. While disabled, Mac A edits about at t3 > t2 > t0.
         do {
             let dbOff2 = try AppDatabase(url: urlA, syncClock: { t3 }, itemSyncEnabled: false)
             _ = try dbOff2.updatePerson(personID, PersonChanges(about: "About edited while off 2"), at: t3)
         }
 
-        // 5. Re-enable on acct-x and PULL from serverX BEFORE pushing:
+        // 5. Re-enable on home acct-x and PULL from serverX BEFORE pushing:
         //    the per-field edit timestamps preserve both `role` (t1) and `about` (t3) and merge BX's `name` (t2).
         do {
             let dbOnX = try AppDatabase(url: urlA, syncClock: { t4 }, itemSyncEnabled: true)
             let storeAX2 = ItemSyncStore(database: dbOnX, writer: "mac-a", accountHash: "acct-x", enabled: true)
-            try storeAX2.activateAccount()
 
             _ = try serverX.pull(into: storeAX2)
             XCTAssertEqual(try dbOnX.person(personID)?.role, "Role edited while off 1")

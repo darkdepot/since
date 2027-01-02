@@ -5426,6 +5426,7 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func saveItem(_ outgoing: CloudSyncOutgoingItem) async throws -> CloudSyncSaveResult {
         try Task.checkCancellation()
+        let targetServer = server
         saveItemCalls.append(outgoing)
         if let hook = saveItemHook {
             try await hook(outgoing)
@@ -5433,7 +5434,7 @@ actor FakeCloudTransport: CloudSyncTransport {
         if !queuedSaveItemErrors.isEmpty {
             throw queuedSaveItemErrors.removeFirst()
         }
-        let outcome = await server.conditionalPutItem(outgoing, omitAssetOnConflict: omitItemAssetOnConflict)
+        let outcome = await targetServer.conditionalPutItem(outgoing, omitAssetOnConflict: omitItemAssetOnConflict)
         let savedArchive: Data
         switch outcome {
         case .conflict(let conflict):

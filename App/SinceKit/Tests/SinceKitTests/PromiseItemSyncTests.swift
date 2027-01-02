@@ -691,7 +691,6 @@ final class PromiseItemSyncTests: XCTestCase {
         // 2. Unknown fields/children on promise and promiseStatus survive local edits verbatim (U1).
         let dbA = try makeDB(clock: t0)
         let storeA = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-1", enabled: true)
-        try storeA.activateAccount()
 
         let futureStatusID = UUID().uuidString
         var futureStatus = ItemRecord(
@@ -730,22 +729,20 @@ final class PromiseItemSyncTests: XCTestCase {
         XCTAssertEqual(uploadedPromise.content.fields["priorityRank"]?.value, .int(1))
         try storeA.confirmUpload(uploadedPromise)
 
-        // 3. Account switch: untouched acct-1 promises do not leak into acct-2 (U13).
+        // 3. Foreign account: acct-1 is this Mac's home account, so acct-2 cannot upload or apply any items.
         let storeAcct2 = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-2", enabled: true)
-        try storeAcct2.activateAccount()
         XCTAssertTrue(try storeAcct2.dirtyItemKeys().isEmpty)
         XCTAssertNil(try storeAcct2.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
+        XCTAssertFalse(try storeAcct2.applyRemote(futurePromise).applied)
 
-        // Editing after switch keeps the promise owned by acct-1 (dirty = true) and never uploads to acct-2.
+        // Editing while on acct-2 keeps the promise dirty locally for home acct-1 and never uploads to acct-2.
         _ = try dbA.updatePromise(futurePromiseID, PromiseChanges(dueText: "end of year"), at: t2)
         XCTAssertTrue(try storeAcct2.dirtyItemKeys().isEmpty)
         XCTAssertNil(try storeAcct2.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
         let stateUnderAcct2 = try XCTUnwrap(try dbA.syncItemState(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
-        XCTAssertEqual(stateUnderAcct2.accountHash, "acct-1")
         XCTAssertTrue(stateUnderAcct2.dirty)
 
-        // Returning to acct-1 uploads the edit on acct-1 cleanly without losing unknown fields.
-        try storeA.activateAccount()
+        // Returning to home acct-1 uploads the edit cleanly without losing unknown fields.
         let uploadAcct1 = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
         XCTAssertEqual(uploadAcct1.version, ItemSyncVersion(revision: 3, writer: "mac-a"))
         XCTAssertEqual(uploadAcct1.content.fields["dueText"]?.value, .string("end of year"))
@@ -825,7 +822,6 @@ final class PromiseItemSyncTests: XCTestCase {
         let db = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
         try seedMeetingCard(in: db, id: cardID, title: "Quarterly Review", at: t0)
         let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
-        try store.activateAccount()
 
         let promise = try db.createPromise(
             PromiseDraft(

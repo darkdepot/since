@@ -1373,6 +1373,7 @@ extension AppDatabase {
         recordingNoteIDs: [UUID],
         receivedMeetingEditsEnabled: Bool,
         localWriter: String?,
+        excludedForeignHomeAccount: String? = nil,
         now: Date? = nil
     ) async throws -> DirtyPersonDrainCommitResult {
         let effectiveDate = now ?? syncClock()
@@ -1404,6 +1405,7 @@ extension AppDatabase {
             for noteID in recordingNoteIDs where processedNoteIDs.insert(noteID).inserted {
                 guard let sync = try Self.syncMeeting(noteID, in: db),
                       !sync.accountHash.isEmpty,
+                      !Self.isForeignMeetingAccount(sync.accountHash, homeAccount: excludedForeignHomeAccount),
                       sync.stage != .needsUpdate,
                       !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else {
                     continue
@@ -1443,6 +1445,7 @@ extension AppDatabase {
                           processedNoteIDs.insert(noteUUID).inserted,
                           let existing = try Self.syncMeeting(noteUUID, in: db),
                           !existing.accountHash.isEmpty,
+                          !Self.isForeignMeetingAccount(existing.accountHash, homeAccount: excludedForeignHomeAccount),
                           existing.stage != .needsUpdate,
                           !(existing.archive && !existing.writer.isEmpty && existing.writer != localWriter) else {
                         continue
@@ -1967,6 +1970,14 @@ extension AppDatabase {
                     FROM noteMeetings nm
                     JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
                     WHERE mp.personID = ?
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM syncState h
+                    WHERE h.key = '\(Self.itemSyncHomeAccountHashKey)'
+                      AND CAST(h.value AS TEXT) <> ''
+                      AND syncMeetings.accountHash <> ''
+                      AND syncMeetings.accountHash <> '\(Self.pendingSyncAccountHash)'
+                      AND syncMeetings.accountHash <> CAST(h.value AS TEXT)
                 )
                 """,
             filterArgument: personID.uuidString,

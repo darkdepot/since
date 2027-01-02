@@ -296,7 +296,7 @@ extension AppDatabase {
                 try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: savedPerson.name))], in: db)
             }
             let dirty = manualNameEdit ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
-            if created { try Self.linkCompanies(in: db, at: date, trackSync: trackSync) }
+            if created { try Self.linkCompanies(in: db, at: date) }
             return ((try Self.person(id, in: db)!, created), dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -320,7 +320,7 @@ extension AppDatabase {
                 try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: updatedName))], in: db)
             }
             let dirty = manualNameEdit ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
-            try Self.linkCompanies(in: db, at: date, trackSync: trackSync)
+            try Self.linkCompanies(in: db, at: date)
             return (try Self.person(id, in: db)!, dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -338,7 +338,7 @@ extension AppDatabase {
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
             let dirty = try Self.erasePerson(id, at: syncClock(), isManual: true, in: db)
-            try Self.linkCompanies(in: db, trackSync: trackSync)
+            try Self.linkCompanies(in: db)
             return dirty
         }
         if syncDirty { notifySyncDirty() }
@@ -352,7 +352,7 @@ extension AppDatabase {
     /// the read window, or an event without guests, keeps its links.
     @discardableResult
     static func storeMeetingPeople(_ meetingID: UUID, _ participants: [CalendarParticipant], at date: Date = Date(),
-                                   owner known: Set<String>? = nil, trackSync: Bool? = nil, in db: Database) throws -> Bool {
+                                   owner known: Set<String>? = nil, in db: Database) throws -> Bool {
         let owner = try known ?? ownerEmails(in: db)
         var syncDirty = false
         var desired: [String: (declined: Bool, organizer: Bool)] = [:]
@@ -370,7 +370,7 @@ extension AppDatabase {
         // copy EventKit returned without guests) is no list: keep the links.
         guard !desired.isEmpty else { return syncDirty }
         // People this store created get their company automatically.
-        try linkCompanies(in: db, at: date, trackSync: trackSync)
+        try linkCompanies(in: db, at: date)
         var current: [String: (declined: Bool, organizer: Bool)] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT personID, declined, organizer FROM meetingPeople WHERE meetingID = ?", arguments: [meetingID.uuidString]) {
             current[row["personID"]] = (row["declined"], row["organizer"])
@@ -395,7 +395,7 @@ extension AppDatabase {
     /// Reconcile: remember the owner's addresses, drop owner rows that carry
     /// nothing, then create people from every event of the window (future too).
     @discardableResult
-    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), trackSync: Bool? = nil, in db: Database) throws -> Bool {
+    static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), in db: Database) throws -> Bool {
         var syncDirty = false
         for email in Set(events.flatMap(\.ownerEmails)) where PersonEmail.isValid(email) {
             try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES (?)", arguments: [email])
@@ -423,7 +423,7 @@ extension AppDatabase {
         if !calendarNameChanges.isEmpty {
             try reconcilePreservedPeopleNames(calendarNameChanges, in: db)
         }
-        try linkCompanies(in: db, at: date, trackSync: trackSync)
+        try linkCompanies(in: db, at: date)
         return syncDirty
     }
     /// INSERT OR IGNORE; a real calendar name fills only an empty name.

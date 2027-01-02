@@ -383,7 +383,7 @@ extension AppDatabase {
             if trackSync {
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
             }
-            try Self.linkCompanies(in: db, trackSync: trackSync)
+            try Self.linkCompanies(in: db)
             return try Self.company(id, in: db)!
         }
     }
@@ -433,7 +433,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db, trackSync: trackSync)
+            try Self.linkCompanies(in: db)
             return try Self.company(id, in: db)!
         }
     }
@@ -471,7 +471,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db, trackSync: trackSync)
+            try Self.linkCompanies(in: db)
             return try Self.company(into, in: db)!
         }
     }
@@ -564,40 +564,15 @@ extension AppDatabase {
     /// company of their work domain, creating an unnamed company when none has it.
     /// Automatic companies left without people are removed. Called wherever a
     /// person or a domain appears; never touches a manual link or removal.
-    static func linkCompanies(
-        in db: Database,
-        at date: Date = Date(),
-        trackSync knownTrackSync: Bool? = nil
-    ) throws {
-        let trackSync: Bool
-        if let knownTrackSync {
-            trackSync = knownTrackSync
-        } else {
-            trackSync = try hasSyncItemsTriggers(in: db)
-        }
+    static func linkCompanies(in db: Database, at date: Date = Date()) throws {
         var created: [String: String] = [:]
-        let rows: [Row] = trackSync
-            ? try Row.fetchAll(db, sql: """
-                SELECT p.id, p.email, COALESCE(s.accountHash, '') AS owner
-                FROM people p
-                LEFT JOIN syncItems s ON s.kind = '\(ItemSyncKind.person)' AND s.id = p.id
-                WHERE p.companyID IS NULL AND p.companyManual = 0
-                """)
-            : try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
+        let rows = try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
         for row in rows {
             guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
             var company = created[domain]
             if company == nil { company = try String.fetchOne(db, sql: "SELECT companyID FROM companyDomains WHERE domain = ?", arguments: [domain]) }
             if company == nil {
                 let id = UUID().uuidString, stamp = timestamp(date)
-                // If this auto company is derived from a person owned by another account, bind its
-                // `syncItems` row to that person's owner before inserting so the domain never leaks.
-                if trackSync, let owner: String = row["owner"], !owner.isEmpty {
-                    try db.execute(
-                        sql: "INSERT OR IGNORE INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)",
-                        arguments: [ItemSyncKind.company, id, owner, stamp, stamp]
-                    )
-                }
                 try db.execute(sql: "INSERT INTO companies(id, auto, createdAt, updatedAt) VALUES (?, 1, ?, ?)", arguments: [id, stamp, stamp])
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id])
                 company = id; created[domain] = id
