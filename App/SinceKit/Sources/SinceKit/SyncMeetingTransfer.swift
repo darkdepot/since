@@ -523,12 +523,12 @@ public struct SyncMeetingTransfer: Sendable {
         } else {
             recordingFingerprints = nil
         }
-        let (personIDRemap, existingSync, localPeopleNames, externalPersonNames, manualDirtyPersonIDs) = try await database.writer.read {
-            db -> ([String: String], SyncMeetingRecord?, [String: String], [String: String], Set<String>) in
+        let (personIDRemap, existingSync, localPeopleNames, externalPersonNames, manualDirtyPersonVersions) = try await database.writer.read {
+            db -> ([String: String], SyncMeetingRecord?, [String: String], [String: String], [String: Int64]) in
             let remap = try Self.computePersonIDRemap(parsed.people, in: db)
             let sync = try AppDatabase.syncMeeting(package.metadata.noteID, in: db)
             let extNames = (sync?.origin == .received) ? (try AppDatabase.loadExternalPersonNames(in: db)) : [:]
-            let manualDirty = (sync?.origin == .received) ? (try AppDatabase.manualDirtyPersonIDs(in: db)) : []
+            let manualDirty = (sync?.origin == .received) ? (try AppDatabase.manualDirtyPersonVersions(in: db)) : [:]
             var names: [String: String] = [:]
             for entry in parsed.people {
                 let targetID = remap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -550,7 +550,7 @@ public struct SyncMeetingTransfer: Sendable {
                    localName: localName,
                    existingSync: existingSync,
                    externalPersonNames: externalPersonNames,
-                   manualDirtyPersonIDs: manualDirtyPersonIDs
+                   manualDirtyPersonVersions: manualDirtyPersonVersions
                ),
                untouched.exportedName == entry.name {
                 switch untouched {
@@ -1263,11 +1263,13 @@ public struct SyncMeetingTransfer: Sendable {
             }
             var step3ManualEdit = false
             var step3ManualPersonIDs: [String] = []
+            var step3SettledDirtyVersions: [String: Int64]? = nil
             if let pendingPeople = try AppDatabase.consumePendingImportPeopleState(forNoteID: noteID.uuidString, in: db) {
                 finalAccepted.peopleNames = pendingPeople.peopleNames
                 finalAccepted.preservedPeopleNames = (origin == .received) ? pendingPeople.preservedPeopleNames : nil
                 step3ManualEdit = pendingPeople.manualEditDetected
                 step3ManualPersonIDs = pendingPeople.manualEditPersonIDs ?? []
+                step3SettledDirtyVersions = (origin == .received) ? pendingPeople.settledDirtyPeopleVersions : nil
             }
 
             let shouldUploadMerged = baseShouldUploadMerged || step3ManualEdit
@@ -1308,6 +1310,7 @@ public struct SyncMeetingTransfer: Sendable {
             } else {
                 finalAccepted.pendingManualPeople = nil
             }
+            finalAccepted.settledDirtyPeopleVersions = step3SettledDirtyVersions
             let preservedAudioRefs: [SyncAudioRef] = (capturedTimelineOutcome == .keptLocal && !(current?.audioRefs.isEmpty ?? true))
                 ? (current?.audioRefs ?? meta.audio)
                 : meta.audio
@@ -1910,9 +1913,9 @@ public struct SyncMeetingTransfer: Sendable {
         let externalPersonNames = (existingSync?.origin == .received)
             ? (try AppDatabase.loadExternalPersonNames(in: db))
             : [:]
-        let manualDirtyPersonIDs = (existingSync?.origin == .received)
-            ? (try AppDatabase.manualDirtyPersonIDs(in: db))
-            : []
+        let manualDirtyPersonVersions = (existingSync?.origin == .received)
+            ? (try AppDatabase.manualDirtyPersonVersions(in: db))
+            : [:]
         var substitutedDisplayNames: [UUID: String?] = [:]
         var reRenderTranscript = false
         if !mentionedPeople.isEmpty {
@@ -1933,15 +1936,22 @@ public struct SyncMeetingTransfer: Sendable {
                         localName: localName,
                         existingSync: existingSync,
                         externalPersonNames: externalPersonNames,
-                        manualDirtyPersonIDs: manualDirtyPersonIDs
+                        manualDirtyPersonVersions: manualDirtyPersonVersions
                     )?.exportedName ?? localName
+                    let hasActiveManualDirty: Bool
+                    if let queueVer = manualDirtyPersonVersions[personID] {
+                        let settledVer = existingSync?.lastAccepted?.settledDirtyPeopleVersions?[personID] ?? -1
+                        hasActiveManualDirty = queueVer > settledVer
+                    } else {
+                        hasActiveManualDirty = false
+                    }
                     if exportedName != localName, let uuid = UUID(uuidString: personID) {
                         let display = exportedName.isEmpty ? PersonEmail.visible(email) : exportedName
                         substitutedDisplayNames[uuid] = display
                     } else if existingSync?.origin == .received,
                               externalPersonNames[personID] == localName,
                               (existingSync?.lastAccepted?.pendingManualPeople?[personID] != nil
-                                || manualDirtyPersonIDs.contains(personID)) {
+                                || hasActiveManualDirty) {
                         // An external write (e.g. calendar backfill) updated `people.name` while this
                         // meeting still had an unsent manual edit for `personID`; re-render the
                         // exported transcript so `people.name` and `notes.transcript` always match.
@@ -1997,11 +2007,17 @@ public struct SyncMeetingTransfer: Sendable {
         localName: String,
         existingSync: SyncMeetingRecord?,
         externalPersonNames: [String: String],
-        manualDirtyPersonIDs: Set<String>
+        manualDirtyPersonVersions: [String: Int64]
     ) -> UntouchedReceivedPersonExport? {
         guard let existingSync, existingSync.origin == .received else { return nil }
-        if existingSync.lastAccepted?.pendingManualPeople?[personID] != nil
-            || manualDirtyPersonIDs.contains(personID) {
+        let hasActiveManualDirty: Bool
+        if let queueVersion = manualDirtyPersonVersions[personID] {
+            let settledVersion = existingSync.lastAccepted?.settledDirtyPeopleVersions?[personID] ?? -1
+            hasActiveManualDirty = queueVersion > settledVersion
+        } else {
+            hasActiveManualDirty = false
+        }
+        if existingSync.lastAccepted?.pendingManualPeople?[personID] != nil || hasActiveManualDirty {
             return nil
         }
         if let preserved = Self.preservedPersonName(existingID: personID, existingSync: existingSync),
@@ -2321,10 +2337,12 @@ public struct SyncMeetingTransfer: Sendable {
         // 1. Mentioned people: match by email-derived ID; update only when empty (with no prior accepted
         // baseline) or when the local value still equals the last accepted value (U13).
         let externalPersonNames = isReceivedMeeting ? (try AppDatabase.loadExternalPersonNames(in: db)) : [:]
-        let manualDirtyPersonIDs = isReceivedMeeting ? (try AppDatabase.manualDirtyPersonIDs(in: db)) : []
+        let manualDirtyPersonVersions = isReceivedMeeting ? (try AppDatabase.manualDirtyPersonVersions(in: db)) : [:]
         var acceptedPeopleNames: [String: String] = [:]
         var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName] = [:]
         var manualEditPersonIDs = Set(pendingPeople?.manualEditPersonIDs ?? [])
+        var settledDirtyVersions = pendingPeople?.settledDirtyPeopleVersions
+            ?? (existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:])
         var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -2335,6 +2353,9 @@ public struct SyncMeetingTransfer: Sendable {
                 if existingName == entry.name {
                     acceptedPeopleNames[existingID] = entry.name
                     manualEditPersonIDs.remove(existingID)
+                    if isReceivedMeeting, let queueVer = manualDirtyPersonVersions[existingID] {
+                        settledDirtyVersions[existingID] = queueVer
+                    }
                 } else {
                     let decision = try Self.personNameDecision(
                         entry: entry,
@@ -2356,6 +2377,9 @@ public struct SyncMeetingTransfer: Sendable {
                         externalNameChanges.append((existingID, .external(newName: entry.name)))
                         acceptedPeopleNames[existingID] = entry.name
                         manualEditPersonIDs.remove(existingID)
+                        if isReceivedMeeting, let queueVer = manualDirtyPersonVersions[existingID] {
+                            settledDirtyVersions[existingID] = queueVer
+                        }
                         changed = true
                     } else {
                         switch decision.accepted {
@@ -2363,10 +2387,17 @@ public struct SyncMeetingTransfer: Sendable {
                             acceptedPeopleNames[existingID] = entry.name
                             if existingName != acceptedName {
                                 let externalMatchesCard = isReceivedMeeting && externalPersonNames[existingID] == existingName
+                                let hasActiveManualDirty: Bool
+                                if let queueVer = manualDirtyPersonVersions[existingID] {
+                                    let settledVer = settledDirtyVersions[existingID] ?? -1
+                                    hasActiveManualDirty = queueVer > settledVer
+                                } else {
+                                    hasActiveManualDirty = false
+                                }
                                 let hasUnsentManualForMeeting = isReceivedMeeting && (
                                     existingSync?.lastAccepted?.pendingManualPeople?[existingID] != nil
                                     || manualEditPersonIDs.contains(existingID)
-                                    || manualDirtyPersonIDs.contains(existingID)
+                                    || hasActiveManualDirty
                                 )
                                 // Treat an external card write as untouched unless this meeting still has
                                 // an unsent manual edit for this person AND the peer did not already change
@@ -2377,16 +2408,26 @@ public struct SyncMeetingTransfer: Sendable {
                                     preservedLocalPersonName = true
                                     if isReceivedMeeting {
                                         manualEditPersonIDs.insert(existingID)
+                                        settledDirtyVersions.removeValue(forKey: existingID)
+                                    }
+                                } else if isReceivedMeeting {
+                                    manualEditPersonIDs.remove(existingID)
+                                    if let queueVer = manualDirtyPersonVersions[existingID] {
+                                        settledDirtyVersions[existingID] = queueVer
                                     }
                                 }
+                            } else {
+                                manualEditPersonIDs.remove(existingID)
                             }
                         case .locallyCleared:
                             acceptedPeopleNames[existingID] = entry.name
                             preservedLocalPersonName = true
                             if isReceivedMeeting {
                                 manualEditPersonIDs.insert(existingID)
+                                settledDirtyVersions.removeValue(forKey: existingID)
                             }
                         case .preservedUntouched(let local):
+                            manualEditPersonIDs.remove(existingID)
                             if isReceivedMeeting {
                                 preservedPeopleNames[existingID] = SyncLastAccepted.PreservedPersonName(
                                     local: local,
@@ -2396,6 +2437,7 @@ public struct SyncMeetingTransfer: Sendable {
                                 acceptedPeopleNames[existingID] = entry.name
                             }
                         case .unknown:
+                            manualEditPersonIDs.remove(existingID)
                             if isReceivedMeeting {
                                 // Pre-existing local person with no accepted baseline in a received meeting:
                                 // record `(local, incoming)` so untouched later revisions and exports
@@ -2419,6 +2461,15 @@ public struct SyncMeetingTransfer: Sendable {
                 changed = true
             }
         }
+        let parsedPersonIDs = Set(acceptedPeopleNames.keys).union(preservedPeopleNames.keys)
+        manualEditPersonIDs.formIntersection(parsedPersonIDs)
+        settledDirtyVersions = settledDirtyVersions.filter { personID, settledVer in
+            guard !manualEditPersonIDs.contains(personID),
+                  let activeVer = manualDirtyPersonVersions[personID] else {
+                return false
+            }
+            return activeVer <= settledVer
+        }
         if !externalNameChanges.isEmpty {
             try AppDatabase.reconcilePreservedPeopleNames(
                 externalNameChanges,
@@ -2433,8 +2484,9 @@ public struct SyncMeetingTransfer: Sendable {
                 isReceived: isReceivedMeeting,
                 peopleNames: acceptedPeopleNames,
                 preservedPeopleNames: preservedPeopleNames.isEmpty ? nil : preservedPeopleNames,
-                manualEditDetected: pendingPeople?.manualEditDetected ?? false,
-                manualEditPersonIDs: manualEditPersonIDs.isEmpty ? nil : manualEditPersonIDs.sorted()
+                manualEditDetected: !manualEditPersonIDs.isEmpty,
+                manualEditPersonIDs: manualEditPersonIDs.isEmpty ? nil : manualEditPersonIDs.sorted(),
+                settledDirtyPeopleVersions: settledDirtyVersions.isEmpty ? nil : settledDirtyVersions
             ),
             forNoteID: noteID.uuidString,
             in: db

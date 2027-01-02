@@ -231,6 +231,8 @@ public actor CloudSyncService {
     private var failedTextDrainNoteIDsInCurrentPass: Set<UUID> = []
     private var deferredFetchFailureNoteIDsInCurrentPass: Set<UUID> = []
     private var deferredDirtyPeopleNoteIDsInCurrentPass: Set<UUID> = []
+    private var deferAllDirtyPeopleUploadsInCurrentPass = false
+    private var dirtyPeopleRetryDeferredToBackoffInCurrentPass = false
     private var inFlightAudioDownloads: [AudioDownloadKey: Task<Void, Error>] = [:]
     private var pendingPassTrigger: CloudSyncTrigger?
     private var consecutiveRetryCount = 0
@@ -1178,10 +1180,20 @@ public actor CloudSyncService {
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
         deferredDirtyPeopleNoteIDsInCurrentPass.removeAll()
+        deferAllDirtyPeopleUploadsInCurrentPass = false
+        dirtyPeopleRetryDeferredToBackoffInCurrentPass = false
 
         // 0. Resolve any renamed/deleted people into dirty own meetings referencing them in recordings.sqlite.
         if let store {
-            await drainDirtyPeople(store: store, generation: currentGen)
+            if case .retryWithBackoff = await drainDirtyPeople(store: store, generation: currentGen) {
+                if encounteredRetryableError == nil {
+                    encounteredRetryableError = CloudSyncTransportError(
+                        domain: "drainDirtyPeople",
+                        code: 1,
+                        category: .networkTransient
+                    )
+                }
+            }
         }
 
         guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
@@ -1539,6 +1551,8 @@ public actor CloudSyncService {
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
         deferredDirtyPeopleNoteIDsInCurrentPass.removeAll()
+        deferAllDirtyPeopleUploadsInCurrentPass = false
+        dirtyPeopleRetryDeferredToBackoffInCurrentPass = false
         await transport.resetState()
 
         // U14 / AC5: Durably re-queue all own meetings for this account and restart the 7-day
@@ -1786,21 +1800,43 @@ public actor CloudSyncService {
 
     private static let maxDirtyPeopleDrainPasses = 8
 
-    private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async {
+    private enum DrainDirtyPeopleOutcome {
+        case drained
+        case needsFollowUpPass
+        case retryWithBackoff
+    }
+
+    private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async -> DrainDirtyPeopleOutcome {
         var passes = 0
+        var reachedPassCap = false
+        var encounteredReadError = false
         while isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
-            guard let dirtyPeople = try? await database.pendingDirtyPeopleWithScope(), !dirtyPeople.isEmpty else { return }
-            guard let recordingPeople = try? await database.writer.read({ try AppDatabase.recordingPeople($0) }) else { return }
+            let dirtyPeople: [(personID: UUID, dirtyAt: String, ownOnly: Bool, version: Int64)]
+            do {
+                dirtyPeople = try await database.pendingDirtyPeopleWithScope()
+            } catch {
+                encounteredReadError = true
+                break
+            }
+            if dirtyPeople.isEmpty { return .drained }
+            let recordingPeopleNames: [UUID: String]
+            do {
+                recordingPeopleNames = try await database.writer.read { try AppDatabase.recordingPeople($0).names }
+            } catch {
+                encounteredReadError = true
+                break
+            }
             passes += 1
             var anyVersionChanged = false
             var anyRemoved = false
 
             for entry in dirtyPeople {
-                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return .drained }
                 let recordings: [UUID]
                 do {
                     recordings = try await store.meetingsReferencing(externalID: entry.personID.uuidString)
                 } catch {
+                    encounteredReadError = true
                     continue
                 }
                 if let hook = drainDirtyPersonLookupHook {
@@ -1809,20 +1845,27 @@ public actor CloudSyncService {
                 let localWriter = try? loadOrCreateWriterID()
                 let allowReceivedForEntry = receivedMeetingEditsEnabled && !entry.ownOnly
                 let personKey = entry.personID.uuidString
+                var settledNoteIDsForEntry: [UUID] = []
                 for recordingID in recordings {
-                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                    guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return .drained }
                     let noteID = RecordingNote.id(recordingID)
                     guard let sync = try? database.syncMeeting(noteID),
                           !sync.accountHash.isEmpty,
                           sync.stage != .needsUpdate,
                           !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
+                    let isSettledForEntry = sync.origin == .received
+                        && (sync.lastAccepted?.settledDirtyPeopleVersions?[personKey] ?? -1) >= entry.version
+                    if isSettledForEntry {
+                        settledNoteIDsForEntry.append(noteID)
+                    }
+                    let allowReceivedForSync = allowReceivedForEntry && !isSettledForEntry
                     let isPendingManualReceived = receivedMeetingEditsEnabled
                         && sync.origin == .received
                         && sync.revision > 0
                         && sync.stage == .pending
                         && sync.lastAccepted?.pendingManualPeople?[personKey] != nil
                     let shouldMarkDirty = sync.origin == .own
-                        || (allowReceivedForEntry && sync.origin == .received && sync.revision > 0)
+                        || (allowReceivedForSync && sync.origin == .received && sync.revision > 0)
                     guard shouldMarkDirty || isPendingManualReceived else { continue }
                     if let revision = try? await database.writer.read({ db -> Int64? in
                         guard try !AppDatabase.editLocked(noteID, in: db) else { return nil }
@@ -1834,7 +1877,7 @@ public actor CloudSyncService {
                        let recording = try? await store.recording(recordingID) {
                         if let text = try? await RecordingTranscript(
                             review: review,
-                            names: recordingPeople.names,
+                            names: recordingPeopleNames,
                             showVoiceNames: true
                         ).text() {
                             let seconds = Int(recording.durationUS / 1_000_000)
@@ -1846,8 +1889,8 @@ public actor CloudSyncService {
                             noteID,
                             dirtyAt: entry.dirtyAt,
                             now: now(),
-                            includeReceived: allowReceivedForEntry,
-                            manualPersonID: allowReceivedForEntry ? personKey : nil
+                            includeReceived: allowReceivedForSync,
+                            manualPersonID: allowReceivedForSync ? personKey : nil
                         )
                     }
                 }
@@ -1857,12 +1900,16 @@ public actor CloudSyncService {
                         dirtyAt: entry.dirtyAt,
                         now: now(),
                         includeReceived: true,
-                        manualPersonID: entry.personID.uuidString
+                        manualPersonID: personKey,
+                        dirtyPersonVersion: entry.version
                     )
                 }
                 if let removed = try? await database.removeDirtyPerson(entry.personID, ifVersion: entry.version) {
                     if removed {
                         anyRemoved = true
+                        if !settledNoteIDsForEntry.isEmpty {
+                            try? await database.clearSettledDirtyPersonVersion(personKey, forNoteIDs: settledNoteIDsForEntry)
+                        }
                     } else {
                         anyVersionChanged = true
                     }
@@ -1873,33 +1920,53 @@ public actor CloudSyncService {
                 break
             }
             if passes >= Self.maxDirtyPeopleDrainPasses {
-                if pendingPassTrigger == nil {
-                    pendingPassTrigger = .localChange
-                }
+                reachedPassCap = true
                 break
             }
         }
 
-        // If any people still remain queued in `syncDirtyPeople` after draining (e.g. after hitting
-        // `maxDirtyPeopleDrainPasses`), defer uploads of their referencing meetings to the follow-up
-        // pass so no package uploads with a newer `people.name` paired with an outdated transcript.
-        if isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled,
-           let remaining = try? await database.pendingDirtyPeopleWithScope(limit: 1000),
-           !remaining.isEmpty {
-            if pendingPassTrigger == nil {
-                pendingPassTrigger = .localChange
+        // If any people still remain queued in `syncDirtyPeople` after draining, defer uploads of ALL
+        // meetings referencing them so no package uploads with a newer `people.name` paired with an
+        // outdated transcript. When draining stalled on a read error (rather than hitting the pass cap
+        // with active progress), defer to the normal backoff retry loop instead of spinning `.localChange`.
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return .drained }
+        let remaining: [(personID: UUID, dirtyAt: String, ownOnly: Bool, version: Int64)]
+        do {
+            remaining = try await database.pendingDirtyPeopleWithScope(limit: nil)
+        } catch {
+            deferAllDirtyPeopleUploadsInCurrentPass = true
+            dirtyPeopleRetryDeferredToBackoffInCurrentPass = true
+            return .retryWithBackoff
+        }
+        guard !remaining.isEmpty else { return .drained }
+
+        for entry in remaining {
+            do {
+                let recordings = try await store.meetingsReferencing(externalID: entry.personID.uuidString)
+                for recordingID in recordings {
+                    deferredDirtyPeopleNoteIDsInCurrentPass.insert(RecordingNote.id(recordingID))
+                }
+            } catch {
+                deferAllDirtyPeopleUploadsInCurrentPass = true
+                encounteredReadError = true
             }
-            for entry in remaining {
-                if let recordings = try? await store.meetingsReferencing(externalID: entry.personID.uuidString) {
-                    for recordingID in recordings {
-                        deferredDirtyPeopleNoteIDsInCurrentPass.insert(RecordingNote.id(recordingID))
-                    }
-                }
-                if let calendarNoteIDs = try? await database.calendarSyncNoteIDs(forPerson: entry.personID) {
-                    deferredDirtyPeopleNoteIDsInCurrentPass.formUnion(calendarNoteIDs)
-                }
+            do {
+                let calendarNoteIDs = try await database.calendarSyncNoteIDs(forPerson: entry.personID)
+                deferredDirtyPeopleNoteIDsInCurrentPass.formUnion(calendarNoteIDs)
+            } catch {
+                deferAllDirtyPeopleUploadsInCurrentPass = true
+                encounteredReadError = true
             }
         }
+
+        if !reachedPassCap && encounteredReadError {
+            dirtyPeopleRetryDeferredToBackoffInCurrentPass = true
+            return .retryWithBackoff
+        }
+        if pendingPassTrigger == nil {
+            pendingPassTrigger = .localChange
+        }
+        return .needsFollowUpPass
     }
 
     private enum UploadMeetingOutcome: Equatable, Sendable {
@@ -1986,8 +2053,8 @@ public actor CloudSyncService {
                 guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
                 // Re-read the fresh row so any meeting already uploaded (or updated) by a nested
                 // `drainReadyTextUploads` during a prior item's audio pack never re-uploads with a stale revision.
-                if deferredDirtyPeopleNoteIDsInCurrentPass.contains(queued.noteID) {
-                    if pendingPassTrigger == nil {
+                if deferAllDirtyPeopleUploadsInCurrentPass || deferredDirtyPeopleNoteIDsInCurrentPass.contains(queued.noteID) {
+                    if !dirtyPeopleRetryDeferredToBackoffInCurrentPass && pendingPassTrigger == nil {
                         pendingPassTrigger = .localChange
                     }
                     continue
@@ -3261,6 +3328,7 @@ public actor CloudSyncService {
             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
             guard queued.noteID != excludingNoteID,
                   !failedTextDrainNoteIDsInCurrentPass.contains(queued.noteID),
+                  !deferAllDirtyPeopleUploadsInCurrentPass,
                   !deferredDirtyPeopleNoteIDsInCurrentPass.contains(queued.noteID) else { continue }
             guard let item = try? database.syncMeeting(queued.noteID),
                   (item.origin == .own || (receivedMeetingEditsEnabled && item.origin == .received && item.revision > 0 && item.dirtyAt != nil)),
