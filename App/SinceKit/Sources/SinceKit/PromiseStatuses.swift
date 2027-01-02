@@ -156,9 +156,9 @@ extension AppDatabase {
     /// Adds a status at the end of its stage; `name` is made unique («New status 2»).
     @discardableResult
     public func addPromiseStatus(stage: PromiseStage, name: String = "New status", at date: Date? = nil) throws -> PromiseStatus {
-        let trackSync = isItemSyncTrackingEnabled
         let now = date ?? syncClock()
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let all = try Self.promiseStatuses(in: db).ordered
             let base = try Self.statusName(name)
             var unique = base, index = 2
@@ -182,9 +182,9 @@ extension AppDatabase {
     /// nil leaves a field as it is; "" clears the colour (stage colour) or the description.
     @discardableResult
     public func updatePromiseStatus(_ id: String, name: String? = nil, color: String? = nil, description: String? = nil, at date: Date? = nil) throws -> PromiseStatus {
-        let trackSync = isItemSyncTrackingEnabled
         let now = date ?? syncClock()
         return try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             var status = try Self.requireStatus(id, in: db)
             var stampedFields: [String] = []
             if let name {
@@ -228,9 +228,9 @@ extension AppDatabase {
     }
     /// The status new promises start in; a closed stage cannot be the default.
     public func setDefaultPromiseStatus(_ id: String, at date: Date? = nil) throws {
-        let trackSync = isItemSyncTrackingEnabled
         let now = date ?? syncClock()
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let status = try Self.requireStatus(id, in: db)
             guard !status.isClosed else { throw PromiseStatusError.closedDefault }
             let previousDefaults = try String.fetchAll(
@@ -255,9 +255,9 @@ extension AppDatabase {
     }
     /// Moves a status to `index` inside its own stage (clamped) and renumbers the stage.
     public func movePromiseStatus(_ id: String, to index: Int, at date: Date? = nil) throws {
-        let trackSync = isItemSyncTrackingEnabled
         let now = date ?? syncClock()
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let status = try Self.requireStatus(id, in: db)
             var stage = try Self.promiseStatuses(in: db).ordered.filter { $0.stage == status.stage && $0.id != id }
             stage.insert(status, at: min(max(index, 0), stage.count))
@@ -272,8 +272,8 @@ extension AppDatabase {
     /// Deletes a status; its promises move to `replacement` with a status line in their
     /// history. The stage's last status and the default cannot be deleted.
     public func deletePromiseStatus(_ id: String, movingTo replacement: String, at date: Date = Date()) throws {
-        let trackSync = isItemSyncTrackingEnabled
         try writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             let status = try Self.requireStatus(id, in: db)
             let target = try Self.requireStatus(replacement, in: db)
             guard target.id != id else { throw PromiseStatusError.invalid("Choose another status for its promises.") }

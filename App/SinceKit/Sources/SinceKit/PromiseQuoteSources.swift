@@ -451,9 +451,9 @@ extension AppDatabase {
 
         guard !resolved.isEmpty else { return }
         let entries = resolved
-        let trackSync = isItemSyncTrackingEnabled
         let stampDate = syncClock()
         try await writer.write { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             // Moving text out of a promise is a card write; a card under an edit marker waits for the next pass.
             let editing = try Self.hasRecordingEdit(db)
             var titles: [UUID: String] = [:]

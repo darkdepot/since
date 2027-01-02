@@ -282,12 +282,21 @@ extension AppDatabase {
         let syncDirty = OSAllocatedUnfairLock(initialState: false)
         do {
             let dirty = try await writer.write { db in
-                try Self.applyReconcile(input, in: db, texts: CardTextTransaction(database: db, tables: tables, refusesTextChanges: true), profileColor: color, syncClock: clock)
+                let trackSync = try self.resolveItemSyncTracking(in: db)
+                return try Self.applyReconcile(
+                    input,
+                    in: db,
+                    texts: CardTextTransaction(database: db, tables: tables, refusesTextChanges: true),
+                    profileColor: color,
+                    syncClock: clock,
+                    syncTracking: trackSync
+                )
             }
             if dirty { syncDirty.withLock { $0 = true } }
         } catch is CardTextTransaction.NeedsEditorBoundary {
             try await notesModel.changeCards { db, texts in
-                if try Self.applyReconcile(input, in: db, texts: texts, profileColor: color, syncClock: clock) {
+                let trackSync = try self.resolveItemSyncTracking(in: db)
+                if try Self.applyReconcile(input, in: db, texts: texts, profileColor: color, syncClock: clock, syncTracking: trackSync) {
                     syncDirty.withLock { $0 = true }
                 }
             }
@@ -297,7 +306,8 @@ extension AppDatabase {
     @discardableResult
     private static func applyReconcile(_ input: ReconcileInput, in db: Database, texts: CardTextTransaction,
                                        profileColor: @Sendable () -> NoteTileColor,
-                                       syncClock: @Sendable () -> Date) throws -> Bool {
+                                       syncClock: @Sendable () -> Date,
+                                       syncTracking: Bool = false) throws -> Bool {
         var syncDirty = false
         let state = try fetchMeetingSnapshot(db)
         var next = MeetingReconciliation.apply(state, input)
@@ -305,7 +315,7 @@ extension AppDatabase {
         let missing = Set(state.meetings.map(\.id)).subtracting(next.meetings.map(\.id))
         next.meetings += state.meetings.filter { missing.contains($0.id) && pending.contains($0.id.uuidString) }
         // People first: the owner's addresses must be known before any link is written.
-        if try reconcilePeople(input.events, enabledIDs: input.enabledIDs, at: syncClock(), in: db) {
+        if try reconcilePeople(input.events, enabledIDs: input.enabledIDs, at: syncClock(), syncTracking: syncTracking, in: db) {
             syncDirty = true
         }
         let owner = try ownerEmails(in: db)
@@ -323,7 +333,7 @@ extension AppDatabase {
             try db.execute(sql: "DELETE FROM meetings WHERE id = ?", arguments: [meeting.id.uuidString])
         }
         for meeting in next.meetings {
-            if try store(meeting, in: db, profileColor: profileColor(), owner: owner, syncClock: syncClock) {
+            if try store(meeting, in: db, profileColor: profileColor(), owner: owner, syncClock: syncClock, syncTracking: syncTracking) {
                 syncDirty = true
             }
         }
@@ -341,7 +351,8 @@ extension AppDatabase {
     /// a card that already has a row keeps it.
     @discardableResult
     static func store(_ meeting: CalendarMeeting, in db: Database, profileColor: NoteTileColor,
-                      owner: Set<String>? = nil, syncClock: @Sendable () -> Date = { Date() }) throws -> Bool {
+                      owner: Set<String>? = nil, syncClock: @Sendable () -> Date = { Date() },
+                      syncTracking: Bool? = nil) throws -> Bool {
         let attendees = String(decoding: try JSONEncoder().encode(meeting.attendees), as: UTF8.self)
         let values: [(String, DatabaseValue)] = [("calendarItemExternalID", meeting.calendarItemExternalID.databaseValue), ("occurrenceStart", meeting.occurrenceStart.databaseValue), ("calendarID", meeting.calendarID.databaseValue), ("calendarTitle", meeting.calendarTitle.databaseValue), ("title", meeting.title.databaseValue), ("start", meeting.start.databaseValue), ("end", meeting.end.databaseValue), ("attendees", attendees.databaseValue)]
         let changed = try upsert(table: "meetings", key: "id", id: meeting.id, values: values, in: db)
@@ -355,7 +366,7 @@ extension AppDatabase {
         // Every path that stores a meeting from an event (reconcile, manual and
         // automatic links, agent writes on live events) rebuilds its people.
         if let participants = meeting.participants,
-           try storeMeetingPeople(meeting.id, participants, at: syncClock(), owner: owner, in: db) {
+           try storeMeetingPeople(meeting.id, participants, at: syncClock(), owner: owner, syncTracking: syncTracking, in: db) {
             syncDirty = true
         }
         if changed.inserted || changed.columns.contains("attendees") || changed.columns.contains("calendarID") {

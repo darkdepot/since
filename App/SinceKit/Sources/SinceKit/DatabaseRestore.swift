@@ -27,13 +27,26 @@ extension AppDatabase {
         }
         return { [writer] in
             try writer.write { db in
+                var restoredPersonSpaceIDs: [String] = []
                 for (index, part) in captured.enumerated() {
                     for row in part.rows {
                         let columns = Array(row.columnNames)
                         let verb = index == 0 ? "INSERT" : "INSERT OR IGNORE"
                         try db.execute(sql: "\(verb) INTO \(part.table) (\(columns.map { "\"\($0)\"" }.joined(separator: ", "))) VALUES (\(databaseQuestionMarks(count: columns.count)))",
                                        arguments: StatementArguments(Array(row.databaseValues)))
+                        if part.table == "personSpaces", db.changesCount > 0, let pid: String = row["personID"] {
+                            restoredPersonSpaceIDs.append(pid)
+                        }
                     }
+                }
+                if !restoredPersonSpaceIDs.isEmpty, try AppDatabase.hasSyncItemsTriggers(in: db) {
+                    try AppDatabase.recordSyncItemFieldStamps(
+                        kind: ItemSyncKind.person,
+                        ids: restoredPersonSpaceIDs,
+                        fields: ["spaceID"],
+                        at: writer.syncClock(),
+                        in: db
+                    )
                 }
             }
         }
@@ -46,9 +59,22 @@ extension AppDatabase {
         let links = ["spaceResources", "cardSpaces", "cardSpaceProposals", "personSpaces", "calendarSpaces"]
         return try deleteRestorably([DeletedRowsSelection(table: "spaces", filter: "id = ?", arguments: key)]
                                     + links.map { DeletedRowsSelection(table: $0, filter: "spaceID = ?", arguments: key) }) { db in
+            let trackSync = try self.resolveItemSyncTracking(in: db)
             guard try Self.space(id, in: db) != nil else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
+            let affectedPersonIDs = trackSync
+                ? try String.fetchAll(db, sql: "SELECT personID FROM personSpaces WHERE spaceID = ?", arguments: key)
+                : []
             for table in links { try db.execute(sql: "DELETE FROM \(table) WHERE spaceID = ?", arguments: key) }
             try db.execute(sql: "DELETE FROM spaces WHERE id = ?", arguments: key)
+            if trackSync && !affectedPersonIDs.isEmpty {
+                try Self.recordSyncItemFieldStamps(
+                    kind: ItemSyncKind.person,
+                    ids: affectedPersonIDs,
+                    fields: ["spaceID"],
+                    at: syncClock(),
+                    in: db
+                )
+            }
         }
     }
 

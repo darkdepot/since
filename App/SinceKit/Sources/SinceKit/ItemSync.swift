@@ -638,7 +638,7 @@ public enum ItemSyncMerge {
     /// - K2 `.edited` stamps (Tier 1) resolve by U5: later `updatedAt`, larger `writer`, larger canonical bytes.
     /// - Pre-K2 `.preSync` stamps (Tier 0) resolve by U11: filled > owner-chosen > has `updatedAt` > later `updatedAt` > larger bytes > larger `writer`.
     /// - Any K2 edit (Tier 1) beats an untouched pre-K2 value (Tier 0).
-    private static func fieldPrecedes(_ lhs: ItemField, _ rhs: ItemField) -> Bool {
+    static func fieldPrecedes(_ lhs: ItemField, _ rhs: ItemField) -> Bool {
         switch (lhs.stamp, rhs.stamp) {
         case (.preSync, .edited):
             return true
@@ -739,7 +739,13 @@ public enum ItemSyncMerge {
             appendOnly: strategy == .appendOnly
         )
         if case .byIDAndSecondaryKey(let secondaryField) = strategy {
+            if secondaryField == "urlKey" {
+                mergedRows = alignURLKeys(in: mergedRows)
+            }
             mergedRows = deduplicateBySecondaryKey(mergedRows, field: secondaryField)
+            if secondaryField == "urlKey" {
+                mergedRows = alignURLKeys(in: mergedRows)
+            }
         }
         guard !mergedRows.isEmpty else { return nil }
         return ItemChildCollection(strategy: strategy, rows: mergedRows)
@@ -805,6 +811,31 @@ public enum ItemSyncMerge {
         }
     }
 
+    /// Derives `urlKey` from each row's winning `url` before secondary-key deduplication so
+    /// concurrent URL edits never merge unrelated resources on a stale/diverged `urlKey` (AC7).
+    private static func alignURLKeys(in rows: [String: ItemChildRow]) -> [String: ItemChildRow] {
+        var aligned = rows
+        for (id, var row) in rows {
+            guard let urlField = row.fields["url"],
+                  case .string(let url) = urlField.value,
+                  !url.isEmpty,
+                  let existingKey = row.fields["urlKey"] else { continue }
+            let title: String
+            if let titleField = row.fields["title"], case .string(let s) = titleField.value {
+                title = s
+            } else {
+                title = ""
+            }
+            guard let normalized = try? NormalizedNoteLink.normalize(url, title: title) else { continue }
+            let expected = ItemSyncValue.string(normalized.urlKey)
+            if existingKey.value != expected || existingKey.stamp != urlField.stamp {
+                row.fields["urlKey"] = ItemField(value: expected, stamp: urlField.stamp)
+                aligned[id] = row
+            }
+        }
+        return aligned
+    }
+
     /// Deduplicates surviving rows that share the same non-empty secondary key (such as `urlKey`),
     /// converging deterministically to the lexicographically smallest row ID while merging fields (U5, U11).
     private static func deduplicateBySecondaryKey(
@@ -816,10 +847,22 @@ public enum ItemSyncMerge {
 
         for id in rows.keys.sorted(by: utf8Precedes) {
             guard let row = rows[id] else { continue }
+            let secondaryKey: String?
             if let keyField = row.fields[field],
                case .string(let key) = keyField.value,
                !key.isEmpty {
-                groups[key, default: []].append(row)
+                secondaryKey = key
+            } else if field == "urlKey",
+                      let urlField = row.fields["url"],
+                      case .string(let url) = urlField.value,
+                      !url.isEmpty,
+                      let normalized = try? NormalizedNoteLink.normalize(url, title: "") {
+                secondaryKey = normalized.urlKey
+            } else {
+                secondaryKey = nil
+            }
+            if let secondaryKey {
+                groups[secondaryKey, default: []].append(row)
             } else {
                 result[id] = row
             }

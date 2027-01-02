@@ -50,7 +50,7 @@ extension ValueObservation where Reducer.Value: Sendable {
     /// keep the synchronous first value.
     @MainActor func startOffMain(in database: AppDatabase, onError: @escaping @MainActor @Sendable (Error) -> Void,
                                  onChange: @escaping @MainActor @Sendable (Reducer.Value) -> Void) -> AnyDatabaseCancellable {
-        if database.writer is DatabasePool {
+        if database.writer.isPool {
             return start(in: database.writer, scheduling: .async(onQueue: .main), onError: onError, onChange: onChange)
         }
         return start(in: database.writer, scheduling: .immediate, onError: onError, onChange: onChange)
