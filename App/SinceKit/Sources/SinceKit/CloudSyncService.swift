@@ -260,8 +260,13 @@ public actor CloudSyncService {
     private var itemQuotaRetryTask: Task<Void, Never>?
     private var activePassTask: Task<Void, Never>?
     private var activePassGeneration: UInt64 = 0
+    private var activePassTrigger: CloudSyncTrigger?
     private var activeArchiveTask: Task<Void, Error>?
     private var cancelledPassTask: Task<Void, Never>?
+    private var activeAccountConfirmationTask: Task<Void, Never>?
+    private var accountConfirmationPending = false
+    private var pendingConfirmationPreviousHash: String?
+    private var pendingConfirmationResumeTrigger: CloudSyncTrigger?
     private var didResetKeysInCurrentPass = false
     private var didSweepArchivePackedAudio = false
     private var quotaExceededInCurrentPass = false
@@ -425,6 +430,7 @@ public actor CloudSyncService {
         }
         generation &+= 1
         let currentGen = generation
+        clearPendingAccountConfirmation()
         if !enabled {
             isEnabled = false
             disabledByRemoteDeletion = false
@@ -499,48 +505,103 @@ public actor CloudSyncService {
         }
     }
 
-    /// Handles `Notification.Name.CKAccountChanged` by querying the active transport's account state (U14).
+    /// Handles `Notification.Name.CKAccountChanged` by revoking prior account confirmation
+    /// synchronously before awaiting `currentAccount()`, cancelling any in-flight pass so neither
+    /// items nor meetings can transfer during the confirmation window, and resuming only after
+    /// confirmation completes (U14). A routine notification with no actual account change preserves
+    /// any interrupted work without scheduling an unnecessary extra full pass.
     public func accountStatusDidChange() async {
         guard isEnabled else { return }
-        let currentGen = generation
+        let previousConfirmedHash = activeAccountHash ?? pendingConfirmationPreviousHash
+        let interruptedTrigger = Self.mergedTrigger(
+            pendingConfirmationResumeTrigger,
+            Self.mergedTrigger(activePassTrigger, pendingPassTrigger)
+        )
+        generation &+= 1
+        let confirmGen = generation
+        accountConfirmationPending = true
+        pendingConfirmationPreviousHash = previousConfirmedHash
+        pendingConfirmationResumeTrigger = interruptedTrigger
+        accountState = .temporarilyUnavailable
+        activeAccountHash = nil
+        activeAccountConfirmationTask?.cancel()
+        cancelBackgroundTasks(includeActivePass: true)
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.completeAccountStatusConfirmation(generation: confirmGen)
+        }
+        activeAccountConfirmationTask = task
+        await task.value
+    }
+
+    private func completeAccountStatusConfirmation(generation confirmGen: UInt64) async {
+        defer {
+            if generation == confirmGen {
+                accountConfirmationPending = false
+                activeAccountConfirmationTask = nil
+            }
+        }
         let activeTransport = await resolvedTransport()
+        guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
         do {
             let state = try await activeTransport.currentAccount()
-            guard isEnabled, generation == currentGen else { return }
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let previousHash = pendingConfirmationPreviousHash
+            let resumeTrigger = Self.mergedTrigger(pendingConfirmationResumeTrigger, pendingPassTrigger)
+            accountConfirmationPending = false
+            activeAccountConfirmationTask = nil
+            pendingConfirmationPreviousHash = nil
+            pendingConfirmationResumeTrigger = nil
+            pendingPassTrigger = nil
+
             switch state {
             case .signedOut:
-                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
+                await handleAccountEvent(.signOut(previousAccountHash: previousHash))
             case .restricted:
                 applyRestricted()
             case .available(let hash):
-                await handleAccountEvent(.signIn(accountHash: hash))
+                guard !hash.isEmpty else { return }
+                if hash == previousHash, loadLastAccountHash() == hash {
+                    accountState = .available(accountHash: hash)
+                    activeAccountHash = hash
+                    startPollLoop(generation: confirmGen)
+                    if let resumeTrigger {
+                        schedulePass(trigger: resumeTrigger, generation: confirmGen)
+                    }
+                } else {
+                    await handleAccountEvent(.signIn(accountHash: hash))
+                }
             case .temporarilyUnavailable:
                 let error = CloudSyncTransportError(
                     domain: "ck",
                     code: CKError.accountTemporarilyUnavailable.rawValue,
                     category: .accountTemporarilyUnavailable
                 )
-                // CKAccountChanged means the account may have switched; clear any prior confirmed binding
-                // until `currentAccount()` succeeds again.
                 accountState = .temporarilyUnavailable
                 activeAccountHash = nil
                 transientWaitReason = CloudSyncStatus.waitingForICloudMessage
-                scheduleRetry(for: error, generation: currentGen)
+                scheduleRetry(for: error, generation: confirmGen)
                 publishStatus()
             }
         } catch is CancellationError {
             return
         } catch {
-            guard isEnabled, generation == currentGen else { return }
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let previousHash = pendingConfirmationPreviousHash
+            accountConfirmationPending = false
+            activeAccountConfirmationTask = nil
+            pendingConfirmationPreviousHash = nil
+            pendingConfirmationResumeTrigger = nil
+            pendingPassTrigger = nil
             let classified = CloudSyncTransportError.classify(error)
             if classified.category == .notAuthenticated {
-                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
+                await handleAccountEvent(.signOut(previousAccountHash: previousHash))
             } else if classified.isRetryable {
-                // Clear prior confirmed binding until `currentAccount()` verifies the post-notification account.
                 accountState = .temporarilyUnavailable
                 activeAccountHash = nil
                 transientWaitReason = waitReason(for: classified)
-                scheduleRetry(for: classified, generation: currentGen)
+                scheduleRetry(for: classified, generation: confirmGen)
                 publishStatus()
             }
         }
@@ -907,9 +968,13 @@ public actor CloudSyncService {
         await waitForIdle()
     }
 
-    /// Waits for any currently scheduled or cancelling pass to settle (helpful in tests).
+    /// Waits for any currently scheduled, confirming, or cancelling pass to settle (helpful in tests).
     public func waitForIdle() async {
         while true {
+            if let confirming = activeAccountConfirmationTask {
+                await confirming.value
+                continue
+            }
             if let cancelled = cancelledPassTask {
                 cancelledPassTask = nil
                 await cancelled.value
@@ -925,11 +990,27 @@ public actor CloudSyncService {
 
     // MARK: - Account Transitions (U14)
 
+    private func clearPendingAccountConfirmation() {
+        activeAccountConfirmationTask?.cancel()
+        activeAccountConfirmationTask = nil
+        accountConfirmationPending = false
+        pendingConfirmationPreviousHash = nil
+        pendingConfirmationResumeTrigger = nil
+    }
+
+    private static func mergedTrigger(_ lhs: CloudSyncTrigger?, _ rhs: CloudSyncTrigger?) -> CloudSyncTrigger? {
+        guard let lhs else { return rhs }
+        guard let rhs else { return lhs }
+        if includesFetch(lhs) && !includesFetch(rhs) { return lhs }
+        return rhs
+    }
+
     private func applySignedOut(resetTransportState: Bool, cancelActivePass: Bool = true) {
-        if accountState == .signedOut && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+        if accountState == .signedOut && activeAccountHash == nil && !accountConfirmationPending && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
             return
         }
         generation &+= 1
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: cancelActivePass)
         accountState = .signedOut
         activeAccountHash = nil
@@ -959,10 +1040,11 @@ public actor CloudSyncService {
     }
 
     private func applyRestricted(cancelActivePass: Bool = true) {
-        if accountState == .restricted && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+        if accountState == .restricted && activeAccountHash == nil && !accountConfirmationPending && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
             return
         }
         generation &+= 1
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: cancelActivePass)
         accountState = .restricted
         activeAccountHash = nil
@@ -983,6 +1065,7 @@ public actor CloudSyncService {
         }
         generation &+= 1
         let newGen = generation
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: true)
         let prior = previousHash ?? loadLastAccountHash()
         accountState = .available(accountHash: currentHash)
@@ -1029,6 +1112,7 @@ public actor CloudSyncService {
     private func applySignInSameOrInitialAccount(_ currentHash: String) async {
         generation &+= 1
         let newGen = generation
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: true)
         let hadPriorAccount = loadLastAccountHash() != nil
         accountState = .available(accountHash: currentHash)
@@ -1206,6 +1290,7 @@ public actor CloudSyncService {
         if includeActivePass {
             activePassTask?.cancel()
             activePassTask = nil
+            activePassTrigger = nil
         }
         if activeToCancel != nil || activeArchive != nil || !downloads.isEmpty {
             let previous = cancelledPassTask
@@ -1257,6 +1342,10 @@ public actor CloudSyncService {
 
     private func schedulePass(trigger: CloudSyncTrigger, generation currentGen: UInt64) {
         guard isEnabled, generation == currentGen else { return }
+        if accountConfirmationPending {
+            pendingPassTrigger = Self.mergedTrigger(pendingPassTrigger, trigger)
+            return
+        }
         if recordingActive {
             if shouldFetch(for: trigger) {
                 deferredFetchDuringRecording = true
@@ -1264,15 +1353,13 @@ public actor CloudSyncService {
             return
         }
         if activePassTask != nil {
-            if let existing = pendingPassTrigger, shouldFetch(for: existing), !shouldFetch(for: trigger) {
-                return
-            }
-            pendingPassTrigger = trigger
+            pendingPassTrigger = Self.mergedTrigger(pendingPassTrigger, trigger)
             return
         }
         let previous = cancelledPassTask
         cancelledPassTask = nil
         activePassGeneration = currentGen
+        activePassTrigger = trigger
         activePassTask = Task { [weak self] in
             guard let self else { return }
             await self.runPassLoop(initialTrigger: trigger, generation: currentGen, previousTask: previous)
@@ -1280,15 +1367,20 @@ public actor CloudSyncService {
     }
 
     private func runPassLoop(initialTrigger: CloudSyncTrigger, generation currentGen: UInt64, previousTask: Task<Void, Never>?) async {
-        await previousTask?.value
+        if let previousTask {
+            await previousTask.value
+            try? await database.recoverUploadingSyncMeetings(now: now())
+        }
         var nextTrigger: CloudSyncTrigger? = initialTrigger
-        while let trigger = nextTrigger, isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+        while let trigger = nextTrigger, isEnabled, !recordingActive, !accountConfirmationPending, generation == currentGen, !Task.isCancelled {
+            activePassTrigger = trigger
             pendingPassTrigger = nil
             await runPass(trigger: trigger, generation: currentGen)
             nextTrigger = pendingPassTrigger
         }
         if activePassGeneration == currentGen {
             activePassTask = nil
+            activePassTrigger = nil
         }
     }
 
@@ -1852,23 +1944,28 @@ public actor CloudSyncService {
         accountHash: String,
         using transport: any CloudSyncTransport,
         store: MeetingStore?,
-        trigger: CloudSyncTrigger
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
     ) async throws {
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         emitLog(.init(kind: .encryptedDataReset, triggerCode: trigger.rawValue))
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
         deferredDirtyPeopleNoteIDsInCurrentPass.removeAll()
         deferAllDirtyPeopleUploadsInCurrentPass = false
         await transport.resetState()
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
 
         // U14 / AC5: Durably re-queue all own meetings for this account and restart the 7-day
         // verification countdown BEFORE recreating zones so a transient network failure during
         // `ensureZones()` can never lose the re-upload queue.
         let requeued = try await database.requeueOwnSyncMeetingsAfterKeyReset(accountHash: accountHash, now: now())
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         if let store, !requeued.recordingIDs.isEmpty {
             try? await store.clearPackedAudioVerification(for: requeued.recordingIDs)
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         }
-        if isHomeItemAccount(accountHash) {
+        if isItemSyncAllowed(for: accountHash, generation: currentGen) {
             try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
         }
 
@@ -1883,7 +1980,9 @@ public actor CloudSyncService {
         itemRefetchTask = nil
         itemRefetchDeadline = nil
 
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         try await transport.ensureZones()
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
     }
 
@@ -1895,6 +1994,7 @@ public actor CloudSyncService {
         // without touching any local meetings, words, or audio files.
         let targetAccount = activeAccountHash ?? loadLastAccountHash()
         generation &+= 1
+        clearPendingAccountConfirmation()
         isEnabled = false
         disabledByRemoteDeletion = true
         cancelBackgroundTasks(includeActivePass: false)
@@ -1947,10 +2047,10 @@ public actor CloudSyncService {
         do {
             batch = try await transport.fetchChanges(resetState: resetForSchema)
         } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
-            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
             guard !didResetKeysInCurrentPass else { throw error }
             didResetKeysInCurrentPass = true
-            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
             batch = try await transport.fetchChanges(resetState: true)
         }
 
@@ -1959,9 +2059,7 @@ public actor CloudSyncService {
             await transport.rollbackFetchState()
             return false
         }
-        guard isEnabled, generation == currentGen, !Task.isCancelled,
-              accountState == .available(accountHash: accountHash),
-              activeAccountHash == accountHash else {
+        guard isConfirmedAccount(accountHash, generation: currentGen) else {
             await transport.rollbackFetchState()
             return false
         }
@@ -2087,9 +2185,7 @@ public actor CloudSyncService {
                 await transport.rollbackFetchState()
                 return false
             }
-            guard isEnabled, generation == currentGen, !Task.isCancelled,
-                  accountState == .available(accountHash: accountHash),
-                  activeAccountHash == accountHash else {
+            guard isConfirmedAccount(accountHash, generation: currentGen) else {
                 await transport.rollbackFetchState()
                 return false
             }
@@ -2528,7 +2624,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     shouldRestartAfterKeyReset = true
                     break
                 } catch is CancellationError {
@@ -2650,7 +2746,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     shouldRestartAfterKeyReset = true
                     break
                 } catch is CancellationError {
@@ -2850,10 +2946,17 @@ public actor CloudSyncService {
             if activeForcedAudioRefs == nil {
                 try await database.updateSyncMeetingStage(current.noteID, stage: .uploading, now: now())
                 // Re-check after async stage write so disabling before transport never transmits a meeting (AC1).
-                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else {
                     try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
                     return .stoppedForRemote
                 }
+            }
+
+            guard isConfirmedAccount(accountHash, generation: currentGen) else {
+                if activeForcedAudioRefs == nil {
+                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                }
+                return .stoppedForRemote
             }
 
             let outgoing = CloudSyncOutgoingMeeting(
@@ -2870,14 +2973,16 @@ public actor CloudSyncService {
                 throw CancellationError()
             } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
                 try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 try await transport.ensureZones()
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
                 if attempt < Self.maxConflictRetries {
                     continue
                 }
                 throw error
             } catch let error as CloudSyncTransportError where error.category == .quotaExceeded {
-                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else {
                     try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
                     throw CancellationError()
                 }
@@ -3474,11 +3579,14 @@ public actor CloudSyncService {
                 compressedContent: nil,
                 serverRecordArchive: serverArchive
             )
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
             let saveResult: CloudSyncSaveResult
             do {
                 saveResult = try await transport.saveMeeting(outgoing)
             } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 try await transport.ensureZones()
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
                 if attempt < Self.maxConflictRetries { continue }
                 throw error
@@ -3486,6 +3594,7 @@ public actor CloudSyncService {
                 try? await database.updateSyncMeetingStage(initial.noteID, stage: .quotaWait, now: now())
                 throw error
             }
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
 
             switch saveResult {
             case .saved(let savedArchive, let stateData):
@@ -3962,7 +4071,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     if pendingPassTrigger == nil { pendingPassTrigger = .retry }
                     return
                 }
@@ -4350,7 +4459,7 @@ public actor CloudSyncService {
                 // Zone keys were reset: re-queue own meetings for this account, wipe their verified state,
                 // recreate zones, and re-verify ALL tracks from Track 1 so no reference from the deleted
                 // zone can ever be published.
-                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                 if !didRecoverZoneReset {
                     didRecoverZoneReset = true
                     continue
@@ -4602,7 +4711,7 @@ public actor CloudSyncService {
                     }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     if (try? await database.hasPendingNewSyncMeetings(accountHash: accountHash)) == true {
                         pendingPassTrigger = .retry
                         return
@@ -5098,7 +5207,7 @@ public actor CloudSyncService {
                             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                             guard !didResetKeysInCurrentPass else { throw error }
                             didResetKeysInCurrentPass = true
-                            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                             if pendingPassTrigger == nil { pendingPassTrigger = .retry }
                             return
                         }
@@ -5377,12 +5486,29 @@ public actor CloudSyncService {
     }
 
     private func isHomeItemAccount(_ accountHash: String) -> Bool {
-        guard itemSyncEnabled,
-              !accountHash.isEmpty,
-              let home = loadItemHomeAccountHash() else {
+        itemSyncEnabled && !accountHash.isEmpty && loadItemHomeAccountHash() == accountHash
+    }
+
+    /// Single shared confirmation gate for both meetings and items: verifies sync is active,
+    /// not paused for recording or account re-confirmation, still on `currentGen`, and bound
+    /// to `expectedAccountHash`.
+    private func isConfirmedAccount(
+        _ expectedAccountHash: String,
+        generation currentGen: UInt64
+    ) -> Bool {
+        guard isEnabled,
+              !disabledByRemoteDeletion,
+              !recordingActive,
+              !accountConfirmationPending,
+              generation == currentGen,
+              !Task.isCancelled,
+              !expectedAccountHash.isEmpty,
+              case .available(let current) = accountState,
+              current == expectedAccountHash,
+              activeAccountHash == expectedAccountHash else {
             return false
         }
-        return home == accountHash
+        return true
     }
 
     /// Single centralized gate checked before every `Item` upload/apply and repeated after every `await`.
@@ -5390,36 +5516,14 @@ public actor CloudSyncService {
         for expectedAccountHash: String,
         generation currentGen: UInt64
     ) -> Bool {
-        guard itemSyncEnabled,
-              isEnabled,
-              !disabledByRemoteDeletion,
-              !recordingActive,
-              generation == currentGen,
-              !Task.isCancelled,
-              !expectedAccountHash.isEmpty,
-              case .available(let current) = accountState,
-              current == expectedAccountHash,
-              activeAccountHash == expectedAccountHash,
-              let home = loadItemHomeAccountHash(),
-              home == expectedAccountHash else {
-            return false
-        }
-        return true
+        isConfirmedAccount(expectedAccountHash, generation: currentGen) && isHomeItemAccount(expectedAccountHash)
     }
 
     private func isConfirmedForeignAccount(
         _ expectedAccountHash: String,
         generation currentGen: UInt64
     ) -> Bool {
-        guard isEnabled,
-              !disabledByRemoteDeletion,
-              !recordingActive,
-              generation == currentGen,
-              !Task.isCancelled,
-              !expectedAccountHash.isEmpty,
-              case .available(let current) = accountState,
-              current == expectedAccountHash,
-              activeAccountHash == expectedAccountHash,
+        guard isConfirmedAccount(expectedAccountHash, generation: currentGen),
               let home = loadItemHomeAccountHash() else {
             return false
         }
@@ -5669,7 +5773,7 @@ public actor CloudSyncService {
                 }
                 guard !didResetKeysInCurrentPass else { throw error }
                 didResetKeysInCurrentPass = true
-                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                 return
             } catch is CancellationError {
                 throw CancellationError()
@@ -5905,11 +6009,13 @@ public actor CloudSyncService {
             }
 
             let writerID = try loadOrCreateWriterID()
+            let hasForeignMeetings = try database.hasAnyForeignMeeting(homeAccount: accountHash)
             let itemStore = ItemSyncStore(
                 database: database,
                 writer: writerID,
                 accountHash: accountHash,
-                enabled: true
+                enabled: true,
+                hasForeignMeetings: hasForeignMeetings
             )
 
             let namingKey: Data
@@ -5941,7 +6047,8 @@ public actor CloudSyncService {
                         accountHash: accountHash,
                         using: transport,
                         store: store,
-                        trigger: trigger
+                        trigger: trigger,
+                        generation: currentGen
                     )
                     continue
                 }
@@ -5997,7 +6104,8 @@ public actor CloudSyncService {
                         accountHash: accountHash,
                         using: transport,
                         store: store,
-                        trigger: trigger
+                        trigger: trigger,
+                        generation: currentGen
                     )
                     shouldRestartAfterKeyReset = true
                     break

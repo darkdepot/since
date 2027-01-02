@@ -146,6 +146,46 @@ extension AppDatabase {
         return meetingAccountHash != homeAccount
     }
 
+    /// Single shared check for whether `noteID` belongs to a foreign-account meeting when item sync is enabled.
+    static func isForeignMeeting(
+        _ noteID: UUID,
+        itemSyncEnabled: Bool = ItemSync.enabled,
+        homeAccount: String? = nil,
+        in db: Database
+    ) throws -> Bool {
+        guard itemSyncEnabled else { return false }
+        let effectiveHome = try homeAccount ?? itemSyncHomeAccountHash(in: db)
+        guard let effectiveHome, !effectiveHome.isEmpty else { return false }
+        guard let accountHash = try String.fetchOne(
+            db,
+            sql: "SELECT accountHash FROM syncMeetings WHERE noteID = ?",
+            arguments: [noteID.uuidString]
+        ) else {
+            return false
+        }
+        return isForeignMeetingAccount(accountHash, homeAccount: effectiveHome)
+    }
+
+    static func hasAnyForeignMeeting(homeAccount: String, in db: Database) throws -> Bool {
+        guard !homeAccount.isEmpty else { return false }
+        return try Bool.fetchOne(
+            db,
+            sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings
+                    WHERE accountHash <> ''
+                      AND accountHash <> ?
+                      AND accountHash <> ?
+                )
+                """,
+            arguments: [pendingSyncAccountHash, homeAccount]
+        ) ?? false
+    }
+
+    func hasAnyForeignMeeting(homeAccount: String) throws -> Bool {
+        try writer.read { try Self.hasAnyForeignMeeting(homeAccount: homeAccount, in: $0) }
+    }
+
     /// Resets `syncItems` server baselines and cached `Item` record archives/naming key for
     /// `accountHash` after an iCloud encrypted data key reset (`CKErrorUserDidResetEncryptedDataKey`),
     /// zone deletion, or rotated naming key from a peer.
@@ -617,17 +657,20 @@ public struct ItemSyncStore: Sendable {
     public let writer: String
     public let accountHash: String
     public let enabled: Bool
+    private let cachedHasForeignMeetings: Bool?
 
     public init(
         database: AppDatabase,
         writer: String,
         accountHash: String,
-        enabled: Bool = ItemSync.enabled
+        enabled: Bool = ItemSync.enabled,
+        hasForeignMeetings: Bool? = nil
     ) {
         self.database = database
         self.writer = writer
         self.accountHash = accountHash
         self.enabled = enabled
+        self.cachedHasForeignMeetings = hasForeignMeetings
         if enabled, !database.isItemSyncTrackingEnabled {
             try? database.configureItemSyncTracking(enabled: true)
         }
@@ -654,10 +697,21 @@ public struct ItemSyncStore: Sendable {
             var keys = Set(rows.map { ItemSyncKey(kind: $0["kind"], id: $0["id"]) })
 
             // Promises referencing a meeting of another account remain strictly local and never upload.
-            if try Self.hasAnyForeignMeeting(homeAccount: effectiveHome, in: db) {
+            let hasForeign: Bool
+            if let cached = cachedHasForeignMeetings {
+                hasForeign = cached
+            } else {
+                hasForeign = try AppDatabase.hasAnyForeignMeeting(homeAccount: effectiveHome, in: db)
+            }
+            if hasForeign {
                 let candidatePromises = keys.filter { $0.kind == ItemSyncKind.promise }
                 for key in candidatePromises {
-                    if try Self.promiseReferencesForeignMeeting(key.id, homeAccount: effectiveHome, in: db) {
+                    if try Self.promiseReferencesForeignMeeting(
+                        key.id,
+                        homeAccount: effectiveHome,
+                        hasForeignMeetings: true,
+                        in: db
+                    ) {
                         keys.remove(key)
                     }
                 }
@@ -736,28 +790,17 @@ public struct ItemSyncStore: Sendable {
         uniqueKeysWithValues: PromiseStatus.defaults.map { ($0.id, $0) }
     )
 
-    private static func hasAnyForeignMeeting(homeAccount: String, in db: Database) throws -> Bool {
-        guard !homeAccount.isEmpty else { return false }
-        return try Bool.fetchOne(
-            db,
-            sql: """
-                SELECT EXISTS(
-                    SELECT 1 FROM syncMeetings
-                    WHERE accountHash <> ''
-                      AND accountHash <> ?
-                      AND accountHash <> ?
-                )
-                """,
-            arguments: [AppDatabase.pendingSyncAccountHash, homeAccount]
-        ) ?? false
-    }
-
     static func promiseReferencesForeignMeeting(
         _ promiseID: String,
         homeAccount: String,
+        hasForeignMeetings: Bool? = nil,
         in db: Database
     ) throws -> Bool {
-        guard try hasAnyForeignMeeting(homeAccount: homeAccount, in: db) else { return false }
+        if let hasForeignMeetings {
+            guard hasForeignMeetings else { return false }
+        } else {
+            guard try AppDatabase.hasAnyForeignMeeting(homeAccount: homeAccount, in: db) else { return false }
+        }
         var cardIDs: [String] = []
         if let cardID = try String.fetchOne(
             db,
@@ -885,7 +928,12 @@ public struct ItemSyncStore: Sendable {
                 return nil
             }
             if kind == ItemSyncKind.promise,
-               try Self.promiseReferencesForeignMeeting(id, homeAccount: homeAccount, in: db) {
+               try Self.promiseReferencesForeignMeeting(
+                id,
+                homeAccount: homeAccount,
+                hasForeignMeetings: cachedHasForeignMeetings,
+                in: db
+               ) {
                 return nil
             }
             let state = try Self.fetchState(kind: kind, id: id, in: db)

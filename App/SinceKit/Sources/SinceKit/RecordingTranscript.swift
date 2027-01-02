@@ -140,6 +140,54 @@ extension AppDatabase {
         return people
     }
 
+    /// Single shared check for speaker display names when rendering a meeting transcript.
+    /// For foreign-account meetings (when item sync is enabled), names come strictly from the
+    /// meeting itself (`lastAccepted` + `review.meeting.people`) and NEVER from `AppDatabase.people`,
+    /// and voice-memory names are disabled.
+    static func transcriptPeopleContext(
+        for noteID: UUID,
+        review: MeetingReview? = nil,
+        localNames: [UUID: String]? = nil,
+        showVoiceNames: Bool = true,
+        itemSyncEnabled: Bool = ItemSync.enabled,
+        homeAccount: String? = nil,
+        in db: Database
+    ) throws -> (names: [UUID: String], showVoiceNames: Bool, isForeign: Bool) {
+        if itemSyncEnabled,
+           let effectiveHome = try homeAccount ?? itemSyncHomeAccountHash(in: db),
+           !effectiveHome.isEmpty,
+           let sync = try syncMeeting(noteID, in: db),
+           isForeignMeetingAccount(sync.accountHash, homeAccount: effectiveHome) {
+            var meetingNames: [UUID: String] = [:]
+            if let acceptedPeople = sync.lastAccepted?.people {
+                for person in acceptedPeople {
+                    guard let uuid = UUID(uuidString: person.id) else { continue }
+                    let display = person.name.isEmpty ? PersonEmail.visible(person.email) : person.name
+                    if let display, !display.isEmpty { meetingNames[uuid] = display }
+                }
+            }
+            if let acceptedNames = sync.lastAccepted?.peopleNames {
+                for (id, name) in acceptedNames where !name.isEmpty {
+                    if let uuid = UUID(uuidString: id), meetingNames[uuid] == nil {
+                        meetingNames[uuid] = name
+                    }
+                }
+            }
+            if let review {
+                for participant in review.meeting.people {
+                    guard let external = participant.externalID,
+                          let uuid = UUID(uuidString: external),
+                          !participant.name.isEmpty,
+                          meetingNames[uuid] == nil else { continue }
+                    meetingNames[uuid] = participant.name
+                }
+            }
+            return (meetingNames, false, true)
+        }
+        let resolvedNames = try localNames ?? Self.recordingPeople(db).names
+        return (resolvedNames, showVoiceNames, false)
+    }
+
     @MainActor func observeRecordingPeople(onError: @escaping @MainActor @Sendable (Error) -> Void,
         onChange: @escaping @MainActor @Sendable (RecordingPeople) -> Void) -> AnyDatabaseCancellable {
         ValueObservation.tracking { db in

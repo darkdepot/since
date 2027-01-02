@@ -179,9 +179,10 @@ extension AppDatabase {
     @MainActor func applyRecordingEdit(_ edit: PendingSplit, in store: MeetingStore,
                                        calendar: (@MainActor (Date) async -> SplitCalendarContext)? = nil,
                                        showVoiceNames: Bool = false,
-                                       receivedMeetingEditsEnabled: Bool = ItemSync.enabled) async throws {
+                                       receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
+                                       itemSyncEnabled: Bool = ItemSync.enabled) async throws {
         if try await committedRecordingEdit(edit.operation) { return }
-        let names = try await writer.read { try Self.recordingPeople($0).names }
+        let localNames = try await writer.read { try Self.recordingPeople($0).names }
         let source = edit.source, second = edit.kind == .split ? edit.meetingID : nil
         let merged = edit.kind == .merge ? edit.meetingID : nil
         let position = try await store.recordingEditPosition(source)
@@ -194,7 +195,17 @@ extension AppDatabase {
             let run = try await store.analysisRun(for: id)
             guard run.status == .complete else { throw CardReadError.notFound }
             let review = try await store.review(run.key)
-            let text = try await RecordingTranscript(review: review, names: names, showVoiceNames: showVoiceNames).text()
+            let ctx = try await writer.read { db in
+                try Self.transcriptPeopleContext(
+                    for: RecordingNote.id(source),
+                    review: review,
+                    localNames: localNames,
+                    showVoiceNames: showVoiceNames,
+                    itemSyncEnabled: itemSyncEnabled,
+                    in: db
+                )
+            }
+            let text = try await RecordingTranscript(review: review, names: ctx.names, showVoiceNames: ctx.showVoiceNames).text()
             projections.append((id, text, Int(recording.durationUS / 1_000_000)))
         }
         // A piece can expire while the app is closed with the engine awaiting our decision.

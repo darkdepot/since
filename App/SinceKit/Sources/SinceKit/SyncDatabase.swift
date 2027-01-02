@@ -138,6 +138,12 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
         public var organizer: Bool
     }
 
+    public struct Person: Codable, Equatable, Hashable, Sendable {
+        public var id: String
+        public var email: String
+        public var name: String
+    }
+
     public struct Continuation: Codable, Equatable, Hashable, Sendable {
         public var recordingID: String
         public var offsetUS: Int64
@@ -174,6 +180,9 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// Last accepted display name per canonical local person ID, so renames on the origin Mac
     /// propagate to unmodified people on receiving Macs without overwriting local renames (U13).
     public var peopleNames: [String: String]?
+    /// Last accepted `(id, email, name)` rows for foreign-account meetings so re-exporting
+    /// preserves server `people` rows without ever reading home `AppDatabase.people` cards.
+    public var people: [Person]? = nil
     /// Pre-existing local person names kept unapplied during import alongside the latest incoming
     /// name from the meeting payload (nil when none exist or in older rows).
     public var preservedPeopleNames: [String: PreservedPersonName]? = nil

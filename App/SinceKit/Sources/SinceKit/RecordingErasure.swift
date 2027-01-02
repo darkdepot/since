@@ -57,7 +57,8 @@ extension AppDatabase {
     /// (not a failure; the caller retries silently without warning). Real errors still throw.
     @discardableResult
     func finishRecordingErasures(using store: MeetingStore? = nil, now: Date = Date(),
-                                 showVoiceNames: Bool = false) async throws -> Bool {
+                                 showVoiceNames: Bool = false,
+                                 itemSyncEnabled: Bool = ItemSync.enabled) async throws -> Bool {
         struct ErasureJob: Hashable, Sendable {
             let recordingID: String
             let piece: String
@@ -152,7 +153,8 @@ extension AppDatabase {
                             for job in stillReady {
                                 try Self.cleanBackup(copy, recording: job.recordingID, piece: job.piece,
                                                      live: db, backupData: backupData, names: names,
-                                                     showVoiceNames: showVoiceNames)
+                                                     showVoiceNames: showVoiceNames,
+                                                     itemSyncEnabled: itemSyncEnabled)
                             }
                             try copy.write { backup in
                                 if try backup.tableExists("noteBodies_fts") { try Self.rebuildSearchIndex(in: backup) }
@@ -177,7 +179,8 @@ extension AppDatabase {
 
     private static func cleanBackup(_ copy: DatabaseQueue, recording: String, piece: String, live: Database,
                                     backupData: [String: (baseUS: Int64, entries: [MeetingStore.BackupTranscriptEntry])],
-                                    names: [UUID: String], showVoiceNames: Bool) throws {
+                                    names: [UUID: String], showVoiceNames: Bool,
+                                    itemSyncEnabled: Bool = ItemSync.enabled) throws {
         // Walk splits missing from this generation backwards to find the old card.
         let known = try copy.read { db -> Set<String> in
             guard try db.tableExists("recordingEdits") else { return [] }
@@ -233,10 +236,35 @@ extension AppDatabase {
                 if $0.sourceStartUS != $1.sourceStartUS { return $0.sourceStartUS < $1.sourceStartUS }
                 return $0.turn.span.startUS < $1.turn.span.startUS
             }
+            let recordingUUID = UUID(uuidString: recording)
+            let backupPeopleContext: (names: [UUID: String], showVoiceNames: Bool, isForeign: Bool)
+            if let recordingUUID {
+                backupPeopleContext = try Self.transcriptPeopleContext(
+                    for: RecordingNote.id(recordingUUID),
+                    localNames: names,
+                    showVoiceNames: showVoiceNames,
+                    itemSyncEnabled: itemSyncEnabled,
+                    in: live
+                )
+            } else {
+                backupPeopleContext = (names, showVoiceNames, false)
+            }
+            var effectiveNames = backupPeopleContext.names
+            if backupPeopleContext.isForeign {
+                for entry in merged {
+                    if let participant = entry.participant,
+                       let external = participant.externalID,
+                       let uuid = UUID(uuidString: external),
+                       !participant.name.isEmpty,
+                       effectiveNames[uuid] == nil {
+                        effectiveNames[uuid] = participant.name
+                    }
+                }
+            }
             rebuilt = try merged.map { entry in
                 let speaker = RecordingTranscript.speaker(for: entry.turn, participant: entry.participant,
-                                                          voiceName: showVoiceNames ? entry.voiceName : nil,
-                                                          names: names).1
+                                                          voiceName: backupPeopleContext.showVoiceNames ? entry.voiceName : nil,
+                                                          names: effectiveNames).1
                 return try TranscriptFormat.line(speaker: speaker,
                                                  seconds: Double(max(0, entry.sourceStartUS - baseUS)) / 1_000_000,
                                                  text: entry.turn.text)

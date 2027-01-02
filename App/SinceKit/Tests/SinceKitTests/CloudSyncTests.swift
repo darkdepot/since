@@ -5207,6 +5207,8 @@ actor FakeCloudTransport: CloudSyncTransport {
     private var queuedEnsureZoneErrors: [CloudSyncTransportError] = []
     private var queuedConflict: CloudSyncIncomingRecord?
     private var fetchHook: (@Sendable () async throws -> Void)?
+    private var currentAccountHook: (@Sendable () async throws -> Void)?
+    private var ensureZonesHook: (@Sendable () async throws -> Void)?
     private var queuedSaveAudioErrors: [CloudSyncTransportError] = []
     private var queuedFetchAudioErrors: [CloudSyncTransportError] = []
     private var queuedDeleteAudioErrors: [CloudSyncTransportError] = []
@@ -5261,6 +5263,14 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func setFetchHook(_ hook: (@Sendable () async throws -> Void)?) {
         fetchHook = hook
+    }
+
+    func setCurrentAccountHook(_ hook: (@Sendable () async throws -> Void)?) {
+        currentAccountHook = hook
+    }
+
+    func setEnsureZonesHook(_ hook: (@Sendable () async throws -> Void)?) {
+        ensureZonesHook = hook
     }
 
     func queueAccountErrors(_ errors: [CloudSyncTransportError]) {
@@ -5343,6 +5353,10 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func currentAccount() async throws -> CloudSyncAccountState {
         try Task.checkCancellation()
+        if let hook = currentAccountHook {
+            try await hook()
+        }
+        try Task.checkCancellation()
         if !queuedAccountErrors.isEmpty {
             throw queuedAccountErrors.removeFirst()
         }
@@ -5356,6 +5370,10 @@ actor FakeCloudTransport: CloudSyncTransport {
     func ensureZones() async throws {
         try Task.checkCancellation()
         ensureZoneCalls += 1
+        if let hook = ensureZonesHook {
+            try await hook()
+        }
+        try Task.checkCancellation()
         if !queuedEnsureZoneErrors.isEmpty {
             throw queuedEnsureZoneErrors.removeFirst()
         }
@@ -5401,6 +5419,7 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func saveMeeting(_ outgoing: CloudSyncOutgoingMeeting) async throws -> CloudSyncSaveResult {
         try Task.checkCancellation()
+        let targetServer = server
         saveCalls.append(outgoing)
         if let hook = saveMeetingHook {
             try await hook(outgoing)
@@ -5420,7 +5439,7 @@ actor FakeCloudTransport: CloudSyncTransport {
             compressedContent: outgoing.compressedContent,
             serverRecordArchive: outgoing.serverRecordArchive
         )
-        await server.put(incoming)
+        await targetServer.put(incoming)
         return .saved(serverRecordArchive: outgoing.serverRecordArchive, stateSerialization: Data("cursor:\(clientID):\(committedCursor)".utf8))
     }
 
