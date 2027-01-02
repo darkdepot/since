@@ -755,14 +755,15 @@ public struct MeetingStore: Sendable {
     }
 
     /// Returns the stored recording-side speaker names (`people`) and recognized voice `externalID`s
-    /// (`voiceNames`) for `recordingID`.
+    /// (`voiceNames`) on the meeting's visible published run for `recordingID`.
     public func recordingSpeakerBaseline(for recordingID: UUID) async throws -> (names: [String: String], voiceNameIDs: Set<String>) {
         try await Self.io {
             try disk.db.read { db in
                 var names: [String: String] = [:]
                 for row in try Row.fetchAll(db, sql: """
                     SELECT externalID, name FROM people
-                    WHERE meeting = ? AND externalID IS NOT NULL
+                    WHERE meeting = ? AND externalID IS NOT NULL AND externalID <> ''
+                    ORDER BY rowid
                     """, arguments: [recordingID.uuidString]) {
                     if let ext: String = row["externalID"], let name: String = row["name"] {
                         names[ext] = name
@@ -770,8 +771,8 @@ public struct MeetingStore: Sendable {
                 }
                 let voiceNameIDs = Set(try String.fetchAll(db, sql: """
                     SELECT DISTINCT v.externalID FROM voiceNames v
-                    JOIN runs r ON r.id = v.run
-                    WHERE r.meeting = ? AND r.published = 1
+                    JOIN visibleRuns r ON r.id = v.run
+                    WHERE r.meeting = ?
                     """, arguments: [recordingID.uuidString]))
                 return (names, voiceNameIDs)
             }

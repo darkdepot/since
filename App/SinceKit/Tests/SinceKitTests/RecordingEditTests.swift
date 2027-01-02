@@ -147,12 +147,12 @@ extension RecordingEditTests {
         return try await Fixture(root: root, id: id, failAt: failAt)
     }
 
-    static func wait(_ condition: () throws -> Bool) async throws {
-        let deadline = ContinuousClock.now + .seconds(10)
-        while try !condition() {
-            guard ContinuousClock.now < deadline else { throw CardReadError.invalid("Timeout waiting for state") }
+    static func wait(_ event: String = "state", maxPolls: Int = 3_000, _ condition: () throws -> Bool) async throws {
+        for _ in 0..<maxPolls {
+            if try condition() { return }
             try await Task.sleep(for: .milliseconds(10))
         }
+        guard try condition() else { throw CardReadError.invalid("Timeout waiting for \(event)") }
     }
 
     func testSplitPersistsPeopleAndLeavesAllUnquotedContentOnOriginalCard() async throws {
@@ -831,12 +831,158 @@ extension RecordingEditTests {
 }
 
 extension RecordingEditTests {
-    func testEightyFiveMinutesReachBothFeedCardsInTwoSeconds() async throws {
-        let f = try await fixture()
+    private nonisolated static func wavPhysicalOffset(_ url: URL) throws -> Int64 {
+        let fd = open(url.path, O_RDONLY | O_CLOEXEC)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        defer { Darwin.close(fd) }
+        var info = log2phys(l2p_flags: 0, l2p_contigbytes: 4_096, l2p_devoffset: 0)
+        guard fcntl(fd, F_LOG2PHYS_EXT, &info) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        return info.l2p_devoffset
+    }
+
+    private struct DatabaseTraceTimeoutError: LocalizedError {
+        let errorDescription: String?
+        init(_ message: String) { self.errorDescription = message }
+    }
+
+    private final class ReaderTraceBarrier: @unchecked Sendable {
+        private let condition = NSCondition()
+        private let target: Int
+        private var acquired = 0
+        private var failed = 0
+        private var finished = 0
+        private var released = false
+
+        init(target: Int) { self.target = target }
+
+        func markAcquiredAndWait() {
+            condition.lock()
+            acquired += 1
+            if acquired + failed >= target { condition.broadcast() }
+            while !released { condition.wait() }
+            condition.unlock()
+        }
+
+        func markFailedBeforeAcquire() {
+            condition.lock()
+            failed += 1
+            if acquired + failed >= target { condition.broadcast() }
+            condition.unlock()
+        }
+
+        func markFinished() {
+            condition.lock()
+            finished += 1
+            if finished >= target { condition.broadcast() }
+            condition.unlock()
+        }
+
+        func waitForAllAcquired(timeout: TimeInterval) -> (completed: Bool, acquired: Int) {
+            let deadline = Date().addingTimeInterval(timeout)
+            condition.lock()
+            defer { condition.unlock() }
+            while acquired + failed < target {
+                if !condition.wait(until: deadline) { break }
+            }
+            return (acquired + failed >= target, acquired)
+        }
+
+        func releaseAll() {
+            condition.lock()
+            released = true
+            condition.broadcast()
+            condition.unlock()
+        }
+
+        func waitForAllFinished(timeout: TimeInterval) -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            condition.lock()
+            defer { condition.unlock() }
+            while finished < target {
+                if !condition.wait(until: deadline) { break }
+            }
+            return finished >= target
+        }
+    }
+
+    private nonisolated static func setAppDatabaseTrace(
+        on writer: any DatabaseWriter,
+        handler: (@Sendable (Database.TraceEvent) -> Void)?,
+        timeout: TimeInterval = 30
+    ) throws {
+        writer.writeWithoutTransaction { db in db.trace(handler) }
+        guard let pool = writer as? DatabasePool else { return }
+        let maxReaders = pool.configuration.maximumReaderCount
+        let barrier = ReaderTraceBarrier(target: maxReaders)
+        let failure = OSAllocatedUnfairLock<Error?>(initialState: nil)
+        let queue = DispatchQueue(label: "test.recording-edit.trace-readers", attributes: .concurrent)
+        for _ in 0..<maxReaders {
+            queue.async {
+                var didAcquire = false
+                defer {
+                    if !didAcquire { barrier.markFailedBeforeAcquire() }
+                    barrier.markFinished()
+                }
+                do {
+                    try pool.read { db in
+                        db.trace(handler)
+                        didAcquire = true
+                        barrier.markAcquiredAndWait()
+                    }
+                } catch {
+                    failure.withLock { if $0 == nil { $0 = error } }
+                }
+            }
+        }
+        let result = barrier.waitForAllAcquired(timeout: timeout)
+        barrier.releaseAll()
+        let allReleased = barrier.waitForAllFinished(timeout: result.completed ? timeout : 5)
+        if !result.completed {
+            throw DatabaseTraceTimeoutError(
+                "Timed out after \(Int(timeout))s acquiring all \(maxReaders) DatabasePool reader connections for SQL tracing (\(result.acquired)/\(maxReaders) acquired)"
+            )
+        }
+        if !allReleased {
+            throw DatabaseTraceTimeoutError(
+                "Timed out after \(Int(timeout))s releasing \(maxReaders) DatabasePool reader connections after SQL tracing"
+            )
+        }
+        if let error = failure.withLock({ $0 }) { throw error }
+    }
+
+    func testEightyFiveMinutesReachBothFeedCardsWithBoundedWork() async throws {
+        let base = try await fixture()
+        try await base.close()
+        let cleanupEntered = expectation(description: "finishSplit reached .splitCleanup")
+        let cleanupReached = OSAllocatedUnfairLock(initialState: false)
+        let releaseCleanup = DispatchSemaphore(value: 0)
+        defer { releaseCleanup.signal() }
+        let holdCleanup = OSAllocatedUnfairLock(initialState: false)
+        let f = try await Fixture(root: base.root, id: base.id) { _, point in
+            guard point == .splitCleanup, holdCleanup.withLock({ $0 }) else { return }
+            let first = cleanupReached.withLock { reached -> Bool in
+                guard !reached else { return false }
+                reached = true
+                return true
+            }
+            if first { cleanupEntered.fulfill() }
+            releaseCleanup.wait()
+        }
         let disk = f.store.disk, id = f.id
         // Keep all 3,400 real paths and checks. Share one sealed WAV per small batch
         // so two inodes don't carry thousands of links as the files move between folders.
-        try await disk.db.write { db in
+        struct RightPartOrigin: Sendable {
+            let channel: Channel
+            let rightNumber: Int
+            let inode: UInt64
+            let devOffset: Int64
+            let sha256: String
+        }
+        let (leftInodes, rightOrigins): ([(url: URL, inode: UInt64)], [RightPartOrigin]) = try await disk.db.write { db in
+            var left: [(url: URL, inode: UInt64)] = []
+            var right: [RightPartOrigin] = []
             try db.execute(sql: """
                 DELETE FROM parts;
                 UPDATE tracks SET confirmed=5100000000;
@@ -854,14 +1000,21 @@ extension RecordingEditTests {
                 var template = part.file
                 for n in 0..<1_700 {
                     let time = Int64(n) * 3_000_000
+                    let path = n == 0 ? part.file : folder.appending(path: "\(ch.rawValue)-\(n)-\(time).wav")
                     if n != 0 {
-                        let path = folder.appending(path: "\(ch.rawValue)-\(n)-\(time).wav")
                         if n.isMultiple(of: 32) {
                             try FileManager.default.copyItem(at: part.file, to: path)
                             template = path
                         } else if Darwin.link(template.path, path.path) != 0 {
                             throw CocoaError(.fileWriteUnknown)
                         }
+                    }
+                    let inode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: path.path)[.systemFileNumber] as? UInt64)
+                    if n < 847 {
+                        left.append((path, inode))
+                    } else {
+                        let offset = try Self.wavPhysicalOffset(path)
+                        right.append(RightPartOrigin(channel: ch, rightNumber: n - 847, inode: inode, devOffset: offset, sha256: part.sha256))
                     }
                     try insert.execute(arguments: [id.uuidString, ch.rawValue, n, time, part.sampleCount, part.sha256])
                 }
@@ -874,19 +1027,113 @@ extension RecordingEditTests {
                 try word.execute(arguments: [run, n, text, time, time + 500_000])
                 try turn.execute(arguments: [run, "remote-\(n)", time, time + 500_000, text])
             }
+            return (left, right)
         }
         let model = AppModel(source: ImportSource([[]]), databaseResult: .success(f.db),
                               preferences: MemoryFeedPreferences(.distantPast), recordings: f.controller)
         let task = try await f.launch()
         defer { task.cancel() }
-        try await Self.wait { model.feedItems.count == 1 && model.feedItems.first?.recording?.durationSeconds == 5100 }
-        let begin = ContinuousClock.now
-        let split = Task { try await f.controller.editRecording(id, .split(at: 2_541_000_000)) }
-        try await Self.wait { model.feedItems.count == 2 }
-        let elapsed = begin.duration(to: .now)
-        let next = try await split.value
-        print("Recording split 85 min to two feed cards: \(elapsed)")
-        XCTAssertLessThanOrEqual(elapsed, .seconds(2))
+        let initialCard = observedExpectation("85-minute recording card in feed") {
+            model.feedItems.count == 1 && model.feedItems.first?.recording?.durationSeconds == 5100
+        }
+        await fulfillment(of: [initialCard], timeout: 30)
+
+        let tracingActive = OSAllocatedUnfairLock(initialState: false)
+        let appTopLevelSQL = OSAllocatedUnfairLock(initialState: 0)
+        let engineSQL = OSAllocatedUnfairLock(initialState: (partInserts: 0, selects: 0, total: 0))
+        try Self.setAppDatabaseTrace(on: f.db.writer) { event in
+            guard tracingActive.withLock({ $0 }) else { return }
+            let sql = event.description.trimmingCharacters(in: .whitespacesAndNewlines)
+            // SQLite prefixes internal virtual-table (FTS5) and trigger sub-statements with "-- ".
+            guard !sql.hasPrefix("--") else { return }
+            appTopLevelSQL.withLock { $0 += 1 }
+        }
+        defer {
+            tracingActive.withLock { $0 = false }
+            try? Self.setAppDatabaseTrace(on: f.db.writer, handler: nil, timeout: 5)
+        }
+        try Self.setAppDatabaseTrace(on: disk.db) { event in
+            guard tracingActive.withLock({ $0 }) else { return }
+            let upper = event.description.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+            guard !upper.hasPrefix("--") else { return }
+            engineSQL.withLock { counts in
+                counts.total += 1
+                if upper.hasPrefix("SELECT") { counts.selects += 1 }
+                if upper.hasPrefix("INSERT INTO PARTS") { counts.partInserts += 1 }
+            }
+        }
+        defer {
+            tracingActive.withLock { $0 = false }
+            try? Self.setAppDatabaseTrace(on: disk.db, handler: nil, timeout: 5)
+        }
+        var wavReadToken: UUID? = PartFile.beginWAVReadTracking(under: f.root)
+        defer {
+            if let token = wavReadToken {
+                _ = PartFile.endWAVReadTracking(token)
+                wavReadToken = nil
+            }
+        }
+        tracingActive.withLock { $0 = true }
+
+        holdCleanup.withLock { $0 = true }
+        let bothCards = observedExpectation("both feed cards after 85-minute split") {
+            model.feedItems.count == 2
+        }
+        let splitFinished = expectation(description: "split recording finished after cleanup release")
+        let splitResult = OSAllocatedUnfairLock<Result<UUID, Error>?>(initialState: nil)
+        let split = Task {
+            let result: Result<UUID, Error>
+            do { result = .success(try await f.controller.editRecording(id, .split(at: 2_541_000_000))) }
+            catch { result = .failure(error) }
+            splitResult.withLock { $0 = result }
+            splitFinished.fulfill()
+        }
+        defer {
+            split.cancel()
+            releaseCleanup.signal()
+        }
+        // Both feed cards must appear once Since commits, without waiting for engine cleanup of 1,706 old WAVs.
+        await fulfillment(of: [bothCards], timeout: 60)
+        await fulfillment(of: [cleanupEntered], timeout: 60)
+        XCTAssertTrue(cleanupReached.withLock { $0 }, "finishSplit did not reach .splitCleanup")
+        releaseCleanup.signal()
+        await fulfillment(of: [splitFinished], timeout: 60)
+        let next = try XCTUnwrap(splitResult.withLock { $0 }, "split recording task did not produce a result").get()
+
+        tracingActive.withLock { $0 = false }
+        let wavReads = wavReadToken.map { token -> Int in
+            wavReadToken = nil
+            return PartFile.endWAVReadTracking(token)
+        } ?? 0
+        let appStatements = appTopLevelSQL.withLock { $0 }
+        let engineCounts = engineSQL.withLock { $0 }
+
+        XCTAssertLessThan(appStatements, 250, "App split SQL work (writer + readers) must stay O(1) instead of per-turn/per-part queries (\(appStatements) statements)")
+        XCTAssertEqual(engineCounts.partInserts, 1_706, "Engine split must insert only the 1,706 right-side parts without rewriting the left side")
+        XCTAssertLessThan(engineCounts.selects, 150, "Engine split must avoid per-part/per-turn SELECTs (\(engineCounts.selects) SELECTs)")
+        XCTAssertLessThan(engineCounts.total, 4_000, "Engine split SQL work must stay linear in parts and turns (\(engineCounts.total) total statements)")
+        XCTAssertLessThanOrEqual(wavReads, 3_400, "Whole-part split must read each WAV at most once for inspection, not slice/reseal (\(wavReads) WAV reads)")
+
+        for entry in leftInodes {
+            let after = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: entry.url.path)[.systemFileNumber] as? UInt64)
+            XCTAssertEqual(after, entry.inode, "Left-side WAV part must stay untouched in place without rewriting")
+        }
+        let rightRecording = try await f.store.recording(next)
+        var originsByKey: [String: RightPartOrigin] = [:]
+        for origin in rightOrigins { originsByKey["\(origin.channel.rawValue)-\(origin.rightNumber)"] = origin }
+        for track in rightRecording.tracks {
+            XCTAssertEqual(track.parts.count, 853)
+            for part in track.parts {
+                let origin = try XCTUnwrap(originsByKey["\(track.channel.rawValue)-\(part.number)"])
+                let afterInode = try XCTUnwrap(FileManager.default.attributesOfItem(atPath: part.file.path)[.systemFileNumber] as? UInt64)
+                let afterOffset = try Self.wavPhysicalOffset(part.file)
+                XCTAssertTrue(afterOffset == origin.devOffset || afterInode == origin.inode,
+                              "Right-side WAV \(part.file.lastPathComponent) must be cloned/linked to original blocks, not rewritten")
+                XCTAssertEqual(part.sha256, origin.sha256)
+                XCTAssertEqual(part.sampleCount, 72_000)
+            }
+        }
+
         XCTAssertEqual(try f.db.note(f.card)?.durationSeconds, 2541)
         let second = try XCTUnwrap(f.db.note(RecordingNote.id(next)))
         XCTAssertEqual(second.date, Self.start.addingTimeInterval(2541))

@@ -265,7 +265,12 @@ extension AppDatabase {
     /// Creates the person for `email`, or changes the existing one (`created: false`).
     /// The owner's addresses, rooms and groups are never people.
     @discardableResult
-    public func savePerson(email: String, _ changes: PersonChanges = PersonChanges(), at date: Date = Date()) throws -> (person: PersonRecord, created: Bool) {
+    public func savePerson(
+        email: String,
+        _ changes: PersonChanges = PersonChanges(),
+        originalName: String? = nil,
+        at date: Date = Date()
+    ) throws -> (person: PersonRecord, created: Bool) {
         let email = PersonEmail.normalize(email)
         guard PersonEmail.isValid(email) else { throw PersonError.invalid("Pass the person's email, like name@example.com.") }
         guard PersonEmail.isPerson(email) else { throw PersonError.invalid("This address is a room, resource or group, not a person.") }
@@ -297,11 +302,24 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: ["email", "createdAt"], at: date, in: db)
                 }
             }
-            let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            let applied = try Self.apply(
+                values,
+                changes,
+                originalName: originalName,
+                isForeignCard: isForeignCard,
+                to: id,
+                at: date,
+                recordStamps: trackSync,
+                in: db
+            )
             if !created && !applied.touched && isForeignCard {
                 return ((existingPerson!, false), false)
             }
-            let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            if applied.manualNameEdit || created {
+                let savedName = try Self.person(id, in: db)!.name
+                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: savedName))], in: db)
+            }
+            let dirty = applied.manualNameEdit ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
             if created {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
@@ -345,7 +363,12 @@ extension AppDatabase {
     }
     /// Partial UPDATE by id; email never changes. An empty change is a no-op read.
     @discardableResult
-    public func updatePerson(_ id: UUID, _ changes: PersonChanges, at date: Date = Date()) throws -> PersonRecord {
+    public func updatePerson(
+        _ id: UUID,
+        _ changes: PersonChanges,
+        originalName: String? = nil,
+        at date: Date = Date()
+    ) throws -> PersonRecord {
         let values = try Self.validated(changes)
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             let trackSync = try self.resolveItemSyncTracking(in: db)
@@ -361,11 +384,24 @@ extension AppDatabase {
             } else {
                 isForeignCard = false
             }
-            let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            let applied = try Self.apply(
+                values,
+                changes,
+                originalName: originalName,
+                isForeignCard: isForeignCard,
+                to: id,
+                at: date,
+                recordStamps: trackSync,
+                in: db
+            )
             if !applied.touched && isForeignCard {
                 return (existingPerson, false)
             }
-            let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            if applied.manualNameEdit {
+                let updatedName = try Self.person(id, in: db)!.name
+                try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: updatedName))], in: db)
+            }
+            let dirty = applied.manualNameEdit ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
             let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
             let isUnchangedManualLink = existingPerson.companyManual && changes.company == nil
             try Self.linkCompanies(
@@ -399,7 +435,7 @@ extension AppDatabase {
             guard let existingPerson = try Self.person(id, in: db) else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0
             guard links == 0 else { throw PersonError.hasMeetings(links) }
-            let dirty = try Self.erasePerson(id, at: syncClock(), in: db)
+            let dirty = try Self.erasePerson(id, at: syncClock(), isManual: true, in: db)
             if trackSync {
                 try ItemSyncStore.saveDeferredManualCompanyID(nil, for: id.uuidString, in: db)
             }
@@ -433,13 +469,17 @@ extension AppDatabase {
         var syncDirty = false
         var insertedEmails: Set<String> = []
         var desired: [String: (declined: Bool, organizer: Bool)] = [:]
+        var calendarNameChanges: [(personID: String, source: PersonNameChangeSource)] = []
         for participant in participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
-            let ensured = try ensurePerson(participant, at: date, in: db)
+            let ensured = try ensurePerson(participant, at: date, nameChanges: &calendarNameChanges, in: db)
             if ensured.syncDirty { syncDirty = true }
             if ensured.inserted { insertedEmails.insert(participant.email) }
             let key = personID(for: participant.email).uuidString
             let old = desired[key]
             desired[key] = (participant.declined && (old?.declined ?? true), participant.organizer || (old?.organizer ?? false))
+        }
+        if !calendarNameChanges.isEmpty {
+            try reconcilePreservedPeopleNames(calendarNameChanges, in: db)
         }
         // A list without a single person (only the owner, rooms or groups, or a
         // copy EventKit returned without guests) is no list: keep the links.
@@ -514,22 +554,26 @@ extension AppDatabase {
             guard isEmptyOwnerPerson(person, hasExplicitSpace: hasExplicitSpace) else { continue }
             if let cid = person.companyID { erasedCompanyIDs.insert(cid.uuidString) }
             if let domain = ItemSyncStore.syncWorkDomain(email: person.email) { erasedDomains.insert(domain) }
-            if try erasePerson(id, at: date, in: db) { syncDirty = true }
+            if try erasePerson(id, at: date, isManual: false, in: db) { syncDirty = true }
             erasedAny = true
         }
         var seenEmails: [String: Bool] = [:]
         var insertedEmails: Set<String> = []
+        var calendarNameChanges: [(personID: String, source: PersonNameChangeSource)] = []
         for event in events where enabledIDs.contains(event.calendarID) && event.isMeeting {
             for participant in event.participants where PersonEmail.isPerson(participant.email) && !owner.contains(participant.email) {
                 // Skip duplicate checks within the same reconcile pass once we've already seen this email with a name (or without one if this copy also has none).
                 if let hadName = seenEmails[participant.email], hadName || participant.name.isEmpty {
                     continue
                 }
-                let ensured = try ensurePerson(participant, at: date, in: db)
+                let ensured = try ensurePerson(participant, at: date, nameChanges: &calendarNameChanges, in: db)
                 if ensured.syncDirty { syncDirty = true }
                 if ensured.inserted { insertedEmails.insert(participant.email) }
                 seenEmails[participant.email] = (seenEmails[participant.email] ?? false) || !participant.name.isEmpty
             }
+        }
+        if !calendarNameChanges.isEmpty {
+            try reconcilePreservedPeopleNames(calendarNameChanges, in: db)
         }
         if !syncTracking || erasedAny || !insertedEmails.isEmpty {
             try linkCompanies(
@@ -551,7 +595,12 @@ extension AppDatabase {
     }
     /// INSERT OR IGNORE; a real calendar name fills only an empty name.
     @discardableResult
-    private static func ensurePerson(_ participant: CalendarParticipant, at date: Date, in db: Database) throws -> (inserted: Bool, syncDirty: Bool) {
+    private static func ensurePerson(
+        _ participant: CalendarParticipant,
+        at date: Date,
+        nameChanges: inout [(personID: String, source: PersonNameChangeSource)],
+        in db: Database
+    ) throws -> (inserted: Bool, syncDirty: Bool) {
         let personUUID = personID(for: participant.email)
         let id = personUUID.uuidString
         let lookupStmt = try db.cachedStatement(sql: "SELECT name FROM people WHERE id = ?")
@@ -560,7 +609,8 @@ extension AppDatabase {
                 try db.cachedStatement(sql: "UPDATE people SET name = ? WHERE id = ? AND name = ''")
                     .execute(arguments: [participant.name, id])
                 if db.changesCount > 0 {
-                    return (false, try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, in: db))
+                    nameChanges.append((id, .external(newName: participant.name)))
+                    return (false, try markOwnSyncMeetingsDirty(forPerson: personUUID, at: date, includeReceived: false, in: db))
                 }
             }
             return (false, false)
@@ -568,7 +618,11 @@ extension AppDatabase {
         let stamp = timestamp(date)
         try db.cachedStatement(sql: "INSERT OR IGNORE INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)")
             .execute(arguments: [id, participant.email, participant.name, stamp, stamp])
-        return (db.changesCount > 0, false)
+        let inserted = db.changesCount > 0
+        if inserted {
+            nameChanges.append((id, .external(newName: participant.name)))
+        }
+        return (inserted, false)
     }
     /// Photos of these people in one read (the feed and People avatars).
     static func personPhotos(_ ids: [UUID], in db: Database) throws -> [UUID: Data] {
@@ -584,8 +638,9 @@ extension AppDatabase {
         Set(try String.fetchAll(db, sql: "SELECT email FROM ownerEmails"))
     }
     @discardableResult
-    private static func erasePerson(_ id: UUID, at date: Date = Date(), in db: Database) throws -> Bool {
-        let syncDirty = try markOwnSyncMeetingsDirty(forPerson: id, at: date, in: db)
+    private static func erasePerson(_ id: UUID, at date: Date = Date(), isManual: Bool, in db: Database) throws -> Bool {
+        try reconcilePreservedPeopleNames([(id.uuidString, isManual ? .manualDelete : .externalDelete)], in: db)
+        let syncDirty = try markOwnSyncMeetingsDirty(forPerson: id, at: date, includeReceived: isManual, in: db)
         try setMarker(forgetPrefix + id.uuidString, in: db)
         try db.execute(sql: "DELETE FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString])
         try db.execute(sql: "DELETE FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
@@ -731,17 +786,44 @@ extension AppDatabase {
                     text(changes.about, "about", limit: PersonFieldLimit.about)].compactMap { $0 }
     }
     /// Writes only differing columns and stamps updatedAt when anything changed.
-    /// Reports whether anything changed (`touched`) and whether `people.name` changed (which
-    /// affects synced meeting payloads).
+    /// Reports whether anything changed (`touched`) and whether this call represents an explicit
+    /// manual name edit (`manualNameEdit`):
+    /// - if `originalName` is given (editor opened with that name), `submittedName != originalName`;
+    /// - if `originalName` is nil (direct API/agent call), any change to `name`, or a same-name save
+    ///   confirming a name currently written by an external source (never for an unmodified foreign-account card).
     @discardableResult
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> (touched: Bool, nameChanged: Bool) {
+    private static func apply(
+        _ values: [(String, String)],
+        _ changes: PersonChanges,
+        originalName: String? = nil,
+        isForeignCard: Bool = false,
+        to id: UUID,
+        at date: Date,
+        recordStamps: Bool,
+        in db: Database
+    ) throws -> (touched: Bool, manualNameEdit: Bool) {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
-        if PersonEmail.visible(row["email"]) == nil,
-           (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            throw PersonError.invalid("Enter a name for this person.")
+        let submittedName = values.first(where: { $0.0 == "name" })?.1
+        let manualNameEdit: Bool
+        if let submittedName {
+            if let originalName {
+                manualNameEdit = submittedName != originalName.trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                manualNameEdit = true
+            }
+        } else {
+            manualNameEdit = false
         }
-        var changed: [(String, DatabaseValueConvertible?)] = values.filter { (row[$0.0] as String) != $0.1 }.map { ($0.0, $0.1) }
-        let nameChanged = changed.contains { $0.0 == "name" }
+        if PersonEmail.visible(row["email"]) == nil {
+            let effectiveName = manualNameEdit ? (submittedName ?? "") : (row["name"] as String)
+            if effectiveName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                throw PersonError.invalid("Enter a name for this person.")
+            }
+        }
+        var changed: [(String, DatabaseValueConvertible?)] = values.filter { column, value in
+            if column == "name", !manualNameEdit { return false }
+            return (row[column] as String) != value
+        }.map { ($0.0, $0.1) }
         if let label = changes.label {
             let value = try resolveLabel(label, in: db)
             if (row["labelID"] as String?) != value { changed.append(("labelID", value)) }
@@ -794,12 +876,13 @@ extension AppDatabase {
             }
         case nil: break
         }
-        guard touched else { return (false, false) }
+        let effectiveManualNameEdit = !isForeignCard && manualNameEdit
+        guard touched else { return (false, effectiveManualNameEdit) }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
         if recordStamps {
             try recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: stampedFields, at: date, in: db)
         }
-        return (true, nameChanged)
+        return (true, manualNameEdit)
     }
 }

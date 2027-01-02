@@ -2,6 +2,7 @@
 """Check that no legacy product names exist in repository paths or file contents.
 
 Forbidden terms are assembled from parts so this script itself stays clean.
+Both text and binary files are scanned (UTF-8/ASCII, UTF-16 LE, and UTF-16 BE).
 Allowed exceptions:
 - Ordinary English words: meeting(s), and plain lowercase meet / meets
   in prose (not quoted or attached to identifier/path punctuation).
@@ -30,6 +31,22 @@ ALLOWED_EMAIL_DOMAINS = frozenset({
 ENGINE_RE = re.compile(re.escape(OLD_ENGINE), re.IGNORECASE)
 STORE_RE = re.compile(re.escape(OLD_STORE), re.IGNORECASE)
 APP_RE = re.compile(re.escape(OLD_APP), re.IGNORECASE)
+
+BINARY_ENCODINGS = ("utf-8", "utf-16-le", "utf-16-be")
+BINARY_CONTEXT_CHARS = 32
+LINE_BREAK_RE = re.compile(r"[\r\n\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _compile_byte_patterns(term: str) -> dict[str, re.Pattern[bytes]]:
+    return {
+        encoding: re.compile(re.escape(term.encode(encoding)), re.IGNORECASE)
+        for encoding in BINARY_ENCODINGS
+    }
+
+
+ENGINE_BYTE_RES = _compile_byte_patterns(OLD_ENGINE)
+STORE_BYTE_RES = _compile_byte_patterns(OLD_STORE)
+APP_BYTE_RES = _compile_byte_patterns(OLD_APP)
 
 GOOGLE_APP_RE = re.compile(
     r"(?:google[\s._-]?" + re.escape(OLD_APP) + r"\b|\b" + re.escape(OLD_APP) + r"\.google\.com\b)",
@@ -106,6 +123,74 @@ def check_line(rel_path: str, line_no: int, line: str) -> list[str]:
     return violations
 
 
+def _decode_binary_context(raw: bytes, start: int, end: int, encoding: str) -> tuple[str, int, int]:
+    """Decode a line-bounded context window aligned to the match's byte offset."""
+    unit = 1 if encoding == "utf-8" else 2
+    before_chars = min(start // unit, BINARY_CONTEXT_CHARS)
+    after_chars = min((len(raw) - end) // unit, BINARY_CONTEXT_CHARS)
+    win_start = start - before_chars * unit
+    win_end = end + after_chars * unit
+
+    before = raw[win_start:start].decode(encoding, errors="replace")
+    matched = raw[start:end].decode(encoding, errors="replace")
+    after = raw[end:win_end].decode(encoding, errors="replace")
+
+    if win_start > 0 and before_chars == 0:
+        before = "\ufffd"
+    if win_end < len(raw) and after_chars == 0:
+        after = "\ufffd"
+
+    before = LINE_BREAK_RE.split(before)[-1]
+    after = LINE_BREAK_RE.split(after, maxsplit=1)[0]
+    context = before + matched + after
+    rel_start = len(before)
+    return context, rel_start, rel_start + len(matched)
+
+
+def _format_binary_snippet(context: str) -> str:
+    cleaned = "".join(ch if ch.isprintable() else "." for ch in context)
+    return cleaned.strip()[:120]
+
+
+def _is_allowed_binary_app_match(raw: bytes, start: int, end: int, encoding: str) -> tuple[bool, str]:
+    context, rel_start, rel_end = _decode_binary_context(raw, start, end, encoding)
+    masked = _mask_allowed_app_uses(context)
+    if masked[rel_start:rel_end] == " " * (rel_end - rel_start):
+        return True, ""
+    if _is_plain_english_verb(masked, rel_start, rel_end):
+        return True, ""
+    return False, _format_binary_snippet(context)
+
+
+def check_binary_bytes(rel_path: str, raw: bytes) -> list[str]:
+    violations: list[str] = []
+
+    for label, patterns in (("engine", ENGINE_BYTE_RES), ("storage", STORE_BYTE_RES)):
+        best: tuple[int, int, str] | None = None
+        for encoding in BINARY_ENCODINGS:
+            match = patterns[encoding].search(raw)
+            if match is not None and (best is None or match.start() < best[0]):
+                best = (match.start(), match.end(), encoding)
+        if best is not None:
+            start, end, encoding = best
+            context, _, _ = _decode_binary_context(raw, start, end, encoding)
+            snippet = _format_binary_snippet(context)
+            violations.append(
+                f"{rel_path}: byte {start} ({encoding}): forbidden legacy {label} name: {snippet}"
+            )
+
+    for encoding in BINARY_ENCODINGS:
+        for match in APP_BYTE_RES[encoding].finditer(raw):
+            allowed, snippet = _is_allowed_binary_app_match(raw, match.start(), match.end(), encoding)
+            if not allowed:
+                violations.append(
+                    f"{rel_path}: byte {match.start()} ({encoding}): forbidden legacy app name: {snippet}"
+                )
+                break
+
+    return violations
+
+
 def _is_binary(raw: bytes) -> bool:
     return b"\x00" in raw[:8192]
 
@@ -139,11 +224,12 @@ def scan_repository(root: Path, *, use_git: bool = True) -> list[str]:
         if not full.is_file() or full.is_symlink():
             continue
         raw = full.read_bytes()
-        if _is_binary(raw):
-            continue
-        text = raw.decode("utf-8", errors="replace")
-        for line_no, line in enumerate(text.splitlines(), start=1):
-            violations.extend(check_line(rel_path, line_no, line))
+        if not _is_binary(raw):
+            text = raw.decode("utf-8", errors="replace")
+            for line_no, line in enumerate(text.splitlines(), start=1):
+                violations.extend(check_line(rel_path, line_no, line))
+        if b"\x00" in raw:
+            violations.extend(check_binary_bytes(rel_path, raw))
     return violations
 
 

@@ -108,7 +108,7 @@ extension MeetingSplitAudioTests {
         let store = try await MeetingStore.open(in: f.directory, deadlineClock: TestRecordingClock()) { _, point in
             if point == .splitStaged {
                 staged.continuation.finish()
-                #expect(release.wait(timeout: .now() + 5) == .success, "Checkpoint blocked by file staging")
+                release.wait()
             }
         }
         let key = try await call(store)
@@ -118,11 +118,19 @@ extension MeetingSplitAudioTests {
         try await withTestWatchdog("split file staging") { for await _ in staged.stream {} }
         #expect(try await other.accept([11, 12, 13], channel: .mic, startUS: 0) == .accepted)
         #expect(try await other.waitForCheckpoint(.mic) == 125)
-        #expect(try await store.pendingSplit() == nil)
-        await #expect(throws: MeetingAudioError.busy) { try await store.finishSplit(operation, appCommitted: false) }
+        #expect(try await withTestWatchdog("pendingSplit while staging is held") {
+            try await store.pendingSplit()
+        } == nil)
+        await #expect(throws: MeetingAudioError.busy) {
+            try await withTestWatchdog("finishSplit busy check while staging is held") {
+                try await store.finishSplit(operation, appCommitted: false)
+            }
+        }
         release.signal()
-        _ = try await split.value
-        try await store.finishSplit(operation, appCommitted: true)
+        _ = try await withTestWatchdog("split to finish after release") { try await split.value }
+        try await withTestWatchdog("final finishSplit after split release") {
+            try await store.finishSplit(operation, appCommitted: true)
+        }
         _ = try await other.waitForClose(endUS: 125)
         #expect(try await store.samples(other.id, channel: .mic, range: Span(0, 125)!) == [11, 12, 13])
         try await store.close()

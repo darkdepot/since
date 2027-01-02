@@ -1819,22 +1819,31 @@ func deferredOverlapAcrossQuarantinedPartReplaysForLiveWriterAndRecovery(reopen:
 
 /// Leaves both recordings `recording` with one registered part per track, as after a power loss.
 private func interruptTwoRecordings(_ f: Fixture) async throws -> (intact: UUID, damaged: UUID) {
-    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
-    let intact = try await store.createRecording()
-    let damaged = try await store.createRecording()
-    for (writer, sample) in [(intact, Int16(10)), (damaged, 40)] {
-        for ch in [Channel.mic, .remote] {
-            _ = try await writer.accept([sample, sample + 1, sample + 2], channel: ch, startUS: 0)
-            #expect(try await writer.waitForCheckpoint(ch) == 125)
+    weak var leakedDisk: MeetingDatabase?
+    let ids: (intact: UUID, damaged: UUID)
+    do {
+        let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+        leakedDisk = store.disk
+        let intact = try await store.createRecording()
+        let damaged = try await store.createRecording()
+        for (writer, sample) in [(intact, Int16(10)), (damaged, 40)] {
+            for ch in [Channel.mic, .remote] {
+                _ = try await writer.accept([sample, sample + 1, sample + 2], channel: ch, startUS: 0)
+                #expect(try await writer.waitForCheckpoint(ch) == 125)
+            }
         }
-    }
-    try await waitForTestEvent("both interrupted recordings to register their parts") {
-        for id in [intact.id, damaged.id] {
-            if try await store.recording(id).tracks.contains(where: { $0.parts.isEmpty }) { return false }
+        try await waitForTestEvent("both interrupted recordings to register their parts") {
+            for id in [intact.id, damaged.id] {
+                if try await store.recording(id).tracks.contains(where: { $0.parts.isEmpty }) { return false }
+            }
+            return true
         }
-        return true
+        ids = (intact.id, damaged.id)
     }
-    return (intact.id, damaged.id)
+    try await waitForTestEvent("interrupted store to release its database") {
+        leakedDisk == nil
+    }
+    return ids
 }
 
 private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
@@ -1920,14 +1929,16 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
         }
         try queue.close()
     }
-    await #expect(throws: MeetingAudioError.unavailable) { try await MeetingStore.open(in: f.dir) }
+    await #expect(throws: MeetingAudioError.unavailable) {
+        try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+    }
 
     do {
         let queue = try DatabaseQueue(path: path)
         try await queue.write { try $0.execute(sql: "DROP TRIGGER abort_recovery") }
         try queue.close()
     }
-    let reopened = try await MeetingStore.open(in: f.dir)
+    let reopened = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
     #expect(Set(reopened.takeRecoveredRecordings().map(\.id)) == [intact, damaged])
     try await reopened.close()
 }
@@ -1962,4 +1973,128 @@ private func expectNewRecordingSaves(_ store: MeetingStore) async throws {
     }
     #expect(try PartFile.inspect(saved.file, channel: .mic).sha256 == saved.sha256)
     #expect(try FileManager.default.contentsOfDirectory(atPath: folder.path) == [saved.file.lastPathComponent])
+}
+
+@Test func recordingSpeakerBaselineReadsPeopleAndVisibleRunVoiceNames() async throws {
+    let f = Fixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+
+    let writer = try await store.createRecording()
+    _ = try await writer.accept([100, -200, 300], channel: .remote, startUS: 0)
+    _ = try await writer.waitForClose(endUS: 125)
+    let recordingID = writer.id
+
+    let run1 = try await store.analysisRun(for: recordingID)
+    let mayaID = UUID().uuidString
+    let samID = UUID().uuidString
+    let trialOnlyID = UUID().uuidString
+    let publishedTrialID = UUID().uuidString
+    let unpublishedTrialRunID = UUID().uuidString
+    let publishedTrialRunID = UUID().uuidString
+
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            INSERT INTO people(id, meeting, name, externalID) VALUES (?, ?, ?, ?);
+            INSERT INTO people(id, meeting, name, externalID) VALUES (?, ?, ?, NULL);
+            INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 1, ?);
+            INSERT INTO runs(id, meeting, stoppedAt, status, kind, mode, publication)
+            VALUES (?, ?, 1, 'complete', 'trial', 'offline', NULL);
+            INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+            """, arguments: [
+                UUID().uuidString, recordingID.uuidString, "Maya Sato", mayaID,
+                UUID().uuidString, recordingID.uuidString, "Unlinked Guest",
+                run1.key.runID.uuidString, samID,
+                unpublishedTrialRunID, recordingID.uuidString,
+                unpublishedTrialRunID, trialOnlyID
+            ])
+    }
+
+    let firstBaseline = try await store.recordingSpeakerBaseline(for: recordingID)
+    #expect(firstBaseline.names == [mayaID: "Maya Sato"])
+    #expect(firstBaseline.voiceNameIDs == [samID])
+
+    // Publishing a newer run supersedes publication = 1; visibleRuns must only return the latest published run.
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            INSERT INTO runs(id, meeting, stoppedAt, status, kind, mode, publication)
+            VALUES (?, ?, 2, 'complete', 'trial', 'offline', 2);
+            INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 3, ?);
+            """, arguments: [
+                publishedTrialRunID, recordingID.uuidString,
+                publishedTrialRunID, publishedTrialID
+            ])
+    }
+
+    let updatedBaseline = try await store.recordingSpeakerBaseline(for: recordingID)
+    #expect(updatedBaseline.names == [mayaID: "Maya Sato"])
+    #expect(updatedBaseline.voiceNameIDs == [publishedTrialID])
+
+    // An absent recording cleanly returns an empty baseline without throwing.
+    let absentBaseline = try await store.recordingSpeakerBaseline(for: UUID())
+    #expect(absentBaseline.names.isEmpty)
+    #expect(absentBaseline.voiceNameIDs.isEmpty)
+    try await store.close()
+}
+
+@Test func matchesLegacyV24RecordingFingerprintsDistinguishesSchemaUpgradeFromChangedRecording() async throws {
+    let f = Fixture()
+    defer { f.remove() }
+    let store = try await MeetingStore.open(in: f.dir, deadlineClock: TestRecordingClock())
+
+    let writer = try await store.createRecording()
+    _ = try await writer.accept([100, -200, 300], channel: .remote, startUS: 0)
+    _ = try await writer.waitForClose(endUS: 125)
+    let recordingID = writer.id
+
+    let run = try await store.analysisRun(for: recordingID)
+    let mayaID = UUID().uuidString
+    let samID = UUID().uuidString
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            UPDATE runs SET status = 'complete', nextStep = 5 WHERE id = ?;
+            INSERT INTO people(id, meeting, name, externalID) VALUES ('p1', ?, 'Maya Sato', ?);
+            INSERT INTO assignments(id, run, voice, turn, person, transferred, editedAt, writer)
+            VALUES (1, ?, 1, NULL, 'p1', 0, 12345, 'mac-a');
+            INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+            """, arguments: [
+                run.key.runID.uuidString,
+                recordingID.uuidString, mayaID,
+                run.key.runID.uuidString,
+                run.key.runID.uuidString, samID
+            ])
+    }
+
+    let snapshot = try await store.exportSyncRecording(recordingID)
+    let modernFP = try await store.recordingFingerprints(for: snapshot)
+    let legacyFP = try await store.disk.db.read { db in
+        try MeetingDatabase.legacyV24Fingerprints(for: snapshot, in: db)
+    }
+
+    // Modern v26 hashes include meetingTimeline, voiceFingerprints, and assignment edit stamps, so they differ from v24.
+    #expect(modernFP.contentSHA256 != legacyFP.contentSHA256)
+    #expect(modernFP.assignmentsSHA256 != legacyFP.assignmentsSHA256)
+
+    // Matching the same snapshot against its v24 hashes succeeds even if voiceFingerprints are added later.
+    #expect(try await store.matchesLegacyV24RecordingFingerprints(
+        snapshot,
+        contentSHA256: legacyFP.contentSHA256,
+        assignmentsSHA256: legacyFP.assignmentsSHA256
+    ))
+
+    // Changing speaker assignments produces a genuine mismatch so crash-retry detection still fires.
+    try await store.disk.db.write { db in
+        try db.execute(sql: """
+            INSERT INTO people(id, meeting, name, externalID) VALUES ('p2', ?, 'Owen Lee', ?);
+            INSERT INTO assignments(id, run, voice, turn, person, transferred, editedAt, writer)
+            VALUES (2, ?, 2, NULL, 'p2', 0, 12346, 'mac-a');
+            """, arguments: [recordingID.uuidString, UUID().uuidString, run.key.runID.uuidString])
+    }
+    let changedSnapshot = try await store.exportSyncRecording(recordingID)
+    #expect(!(try await store.matchesLegacyV24RecordingFingerprints(
+        changedSnapshot,
+        contentSHA256: legacyFP.contentSHA256,
+        assignmentsSHA256: legacyFP.assignmentsSHA256
+    )))
+    try await store.close()
 }

@@ -418,9 +418,36 @@ public struct SyncMeetingTransfer: Sendable {
                     badParts = try await store.unreadableParts(for: recordingID)
                 }
                 let firstRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts, writer: writer)
-                let appTables = try await database.writer.read { db in
+                let exportedApp = try await database.writer.read { db in
                     try Self.exportAppTables(noteID: noteID, requireReady: true,
-                                              extraPersonIDs: firstRecording.mentionedExternalPersonIDs, in: db)
+                                             extraPersonIDs: firstRecording.mentionedExternalPersonIDs, in: db)
+                }
+                var appTables = exportedApp.tables
+                if !exportedApp.substitutedDisplayNames.isEmpty || exportedApp.reRenderTranscript {
+                    let run = try await store.analysisRun(for: recordingID)
+                    if run.status == .complete {
+                        let review = try await store.review(run.key)
+                        var names = try await database.writer.read { try AppDatabase.recordingPeople($0).names }
+                        for (id, display) in exportedApp.substitutedDisplayNames {
+                            if let display, !display.isEmpty {
+                                names[id] = display
+                            } else {
+                                names[id] = nil
+                            }
+                        }
+                        let gaps = try await database.recordingContinuations(completedFor: recordingID).filter { $0.offsetUS > 0 }
+                        let rendered = try await RecordingTranscript(
+                            review: review,
+                            names: names,
+                            gaps: gaps,
+                            showVoiceNames: true
+                        ).text()
+                        if var noteRow = appTables["notes"]?.first {
+                            noteRow["transcript"] = .string(rendered)
+                            noteRow["transcriptSHA256"] = .string(Self.textSHA256(rendered))
+                            appTables["notes"] = [noteRow]
+                        }
+                    }
                 }
                 let verifyRecording = try await store.exportSyncRecording(recordingID, unreadableParts: badParts, writer: writer)
                 if firstRecording == verifyRecording {
@@ -457,7 +484,7 @@ public struct SyncMeetingTransfer: Sendable {
             // PLAUD card without audio recording (U3, AC6).
             guard initial.status == .ready || initial.status == .none else { throw SyncTransferError.notReady }
             let appTables = try await database.writer.read { db in
-                try Self.exportAppTables(noteID: noteID, requireReady: false, extraPersonIDs: [], in: db)
+                try Self.exportAppTables(noteID: noteID, requireReady: false, extraPersonIDs: [], in: db).tables
             }
             let content = SyncMeetingContent(
                 format: format,
@@ -496,13 +523,48 @@ public struct SyncMeetingTransfer: Sendable {
         } else {
             recordingFingerprints = nil
         }
-        let personIDRemap = try await database.writer.read { db in
-            try Self.computePersonIDRemap(parsed.people, in: db)
+        let (personIDRemap, existingSync, localPeopleNames, externalPersonNames, manualDirtyPersonVersions) = try await database.writer.read {
+            db -> ([String: String], SyncMeetingRecord?, [String: String], [String: String], [String: Int64]) in
+            let remap = try Self.computePersonIDRemap(parsed.people, in: db)
+            let sync = try AppDatabase.syncMeeting(package.metadata.noteID, in: db)
+            let extNames = (sync?.origin == .received) ? (try AppDatabase.loadExternalPersonNames(in: db)) : [:]
+            let manualDirty = (sync?.origin == .received) ? (try AppDatabase.manualDirtyPersonVersions(in: db)) : [:]
+            var names: [String: String] = [:]
+            for entry in parsed.people {
+                let targetID = remap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
+                if let row = try Row.fetchOne(db, sql: "SELECT id, name FROM people WHERE id = ? OR email = ? LIMIT 1",
+                                              arguments: [targetID, entry.email]) {
+                    names[row["id"]] = row["name"]
+                }
+            }
+            return (remap, sync, names, extNames, manualDirty)
         }
         var acceptedPeopleNames: [String: String] = [:]
+        var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName] = [:]
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
-            acceptedPeopleNames[targetID] = entry.name
+            if let localName = localPeopleNames[targetID],
+               localName != entry.name,
+               let untouched = Self.untouchedReceivedPersonExport(
+                   personID: targetID,
+                   localName: localName,
+                   existingSync: existingSync,
+                   externalPersonNames: externalPersonNames,
+                   manualDirtyPersonVersions: manualDirtyPersonVersions
+               ),
+               untouched.exportedName == entry.name {
+                switch untouched {
+                case .preservedPair:
+                    preservedPeopleNames[targetID] = SyncLastAccepted.PreservedPersonName(
+                        local: localName,
+                        incoming: entry.name
+                    )
+                case .externalMarker:
+                    acceptedPeopleNames[targetID] = entry.name
+                }
+            } else {
+                acceptedPeopleNames[targetID] = entry.name
+            }
         }
         var seen = existingSeenRevisions
         let meta = package.metadata
@@ -517,6 +579,7 @@ public struct SyncMeetingTransfer: Sendable {
             recordingFingerprints: recordingFingerprints,
             fallback: nil,
             peopleNames: acceptedPeopleNames,
+            preservedPeopleNames: preservedPeopleNames.isEmpty ? nil : preservedPeopleNames,
             seenRevisions: seen
         )
     }
@@ -552,6 +615,7 @@ public struct SyncMeetingTransfer: Sendable {
         recordingFingerprints: SyncRecordingFingerprints?,
         fallback: SyncLastAccepted?,
         peopleNames: [String: String],
+        preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName]? = nil,
         seenRevisions: [String: Int64]
     ) -> SyncLastAccepted {
         SyncLastAccepted(
@@ -570,6 +634,7 @@ public struct SyncMeetingTransfer: Sendable {
             recordingSourceLineEditDigests: recordingFingerprints?.sourceLineEditDigests ?? fallback?.recordingSourceLineEditDigests,
             recordingVoiceRejectionDigests: recordingFingerprints?.voiceRejectionDigests ?? fallback?.recordingVoiceRejectionDigests,
             peopleNames: peopleNames,
+            preservedPeopleNames: preservedPeopleNames,
             seenRevisions: seenRevisions
         )
     }
@@ -773,19 +838,15 @@ public struct SyncMeetingTransfer: Sendable {
         } else {
             hasLocalAudioOnDisk = false
         }
-        let adoptingForeignUnpublishedPlaud = recordingID == nil
-            && existingSync?.archive == true
-            && existingSync?.revision == 0
-            && localWriter != nil
-            && meta.writer != localWriter
-        let isOwnOrigin: Bool
-        if let existingSync {
-            isOwnOrigin = !adoptingForeignUnpublishedPlaud && existingSync.origin == .own
-        } else if recordingID != nil {
-            isOwnOrigin = noteExistedBeforeImport && hasLocalAudioOnDisk
-        } else {
-            isOwnOrigin = localWriter != nil && meta.writer == localWriter && noteExistedBeforeImport
-        }
+        let initialOriginInfo = Self.resolvedImportOrigin(
+            current: existingSync,
+            recordingID: recordingID,
+            localWriter: localWriter,
+            metaWriter: meta.writer,
+            noteExistedBeforeImport: noteExistedBeforeImport,
+            hasLocalAudioOnDisk: hasLocalAudioOnDisk
+        )
+        let isOwnOrigin = initialOriginInfo.origin == .own
         let isOwnCopy: Bool
         if let localWriter {
             isOwnCopy = meta.writer == localWriter
@@ -807,7 +868,7 @@ public struct SyncMeetingTransfer: Sendable {
         let preStep1SpeakerBaseline: (names: [String: String], voiceNameIDs: Set<String>)
         if let recordingID, let store,
            let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil {
-            preStep1SpeakerBaseline = (try? await store.recordingSpeakerBaseline(for: recordingID)) ?? ([:], [])
+            preStep1SpeakerBaseline = try await store.recordingSpeakerBaseline(for: recordingID)
         } else {
             preStep1SpeakerBaseline = ([:], [])
         }
@@ -891,9 +952,25 @@ public struct SyncMeetingTransfer: Sendable {
         let step1AlreadyAppliedDifferentIncoming: Bool
         if let accepted = existingSync?.lastAccepted, accepted.peopleNames == nil,
            !recordingChanged, let fp = recordingFingerprints {
-            step1AlreadyAppliedDifferentIncoming =
-                fp.contentSHA256 != accepted.recordingContentSHA256
-                || fp.assignmentsSHA256 != accepted.recordingAssignmentsSHA256
+            let matchesCurrentHashes =
+                fp.contentSHA256 == accepted.recordingContentSHA256
+                && fp.assignmentsSHA256 == accepted.recordingAssignmentsSHA256
+            if matchesCurrentHashes {
+                step1AlreadyAppliedDifferentIncoming = false
+            } else if let recordingTables = content.recording, let store {
+                // Legacy pre-1.1.0 `lastAccepted` rows without `peopleNames` also stored v24 recording
+                // hashes (before `meetingTimeline`, `voiceFingerprints`, and speaker edit-stamp columns).
+                // Distinguish a hash-format upgrade on an unchanged recording from a crash-retry after Step 1.
+                let matchesLegacyHashes = try await store.matchesLegacyV24RecordingFingerprints(
+                    SyncRecordingSnapshot(tables: recordingTables),
+                    personIDRemap: personIDRemap,
+                    contentSHA256: accepted.recordingContentSHA256,
+                    assignmentsSHA256: accepted.recordingAssignmentsSHA256
+                )
+                step1AlreadyAppliedDifferentIncoming = !matchesLegacyHashes
+            } else {
+                step1AlreadyAppliedDifferentIncoming = true
+            }
         } else {
             step1AlreadyAppliedDifferentIncoming = false
         }
@@ -908,8 +985,10 @@ public struct SyncMeetingTransfer: Sendable {
         let recordingPayloadUpdated = existingSync?.lastAccepted?.recordingContentSHA256 != recordingFingerprints?.contentSHA256
         if content.recording != nil, let recordingID, let store {
             let (localTranscriptDiverged, localPersonNameDiverged) = try await database.writer.read { db -> (Bool, Bool) in
+                let freshSync = try AppDatabase.syncMeeting(noteID, in: db)
+                let pendingPeople = try AppDatabase.pendingImportPeopleState(forNoteID: noteID.uuidString, in: db)
                 let transcriptDiverged: Bool
-                if let acceptedHash = existingSync?.lastAccepted?.note.transcriptBodySHA256,
+                if let acceptedHash = freshSync?.lastAccepted?.note.transcriptBodySHA256,
                    let current = try String.fetchOne(db, sql: "SELECT transcript FROM notes WHERE id = ?",
                                                        arguments: [noteID.uuidString]) {
                     transcriptDiverged = Self.textSHA256(current) != acceptedHash
@@ -919,22 +998,25 @@ public struct SyncMeetingTransfer: Sendable {
                 var personDiverged = false
                 for entry in parsed.people {
                     let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
-                    guard let existing = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+                    guard let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                           arguments: [targetID, entry.email]) else { continue }
+                    let existingID: String = existing["id"]
                     let existingName: String = existing["name"]
                     if existingName != entry.name,
                        !(try Self.evaluateIncomingPersonName(
-                           entry: entry,
-                           existingID: existing["id"],
-                           targetID: targetID,
-                           existingName: existingName,
-                           existingCreatedAt: existing["createdAt"],
-                           existingUpdatedAt: existing["updatedAt"],
-                           existingSync: existingSync,
-                           legacySpeakerNames: legacySpeakerNames,
-                           legacyVoiceNameIDs: legacyVoiceNameIDs,
-                           in: db
-                       )) {
+                        entry: entry,
+                        existingID: existingID,
+                        existingEmail: existing["email"],
+                        targetID: targetID,
+                        existingName: existingName,
+                        existingCreatedAt: existing["createdAt"],
+                        existingUpdatedAt: existing["updatedAt"],
+                        existingSync: freshSync,
+                        pendingPeople: pendingPeople,
+                        legacySpeakerNames: legacySpeakerNames,
+                        legacyVoiceNameIDs: legacyVoiceNameIDs,
+                        in: db
+                    )) {
                         personDiverged = true
                         break
                     }
@@ -945,15 +1027,15 @@ public struct SyncMeetingTransfer: Sendable {
             switch timelineOutcome {
             case .keptLocal:
                 // Only re-render when incoming speaker edits or person renames merged onto local winning timeline.
-                shouldRenderLocalTranscript = recordingChanged || localPersonNameDiverged
+                shouldRenderLocalTranscript = recordingChanged || localPersonNameDiverged || localTranscriptDiverged
             case .replacedByIncoming:
-                shouldRenderLocalTranscript = hadLocalSpeakerEdits || localPersonNameDiverged
+                shouldRenderLocalTranscript = hadLocalSpeakerEdits || localPersonNameDiverged || localTranscriptDiverged
             case .unchanged:
                 shouldRenderLocalTranscript =
                     localPersonNameDiverged
+                    || localTranscriptDiverged
                     || ((recordingChanged || recordingPayloadUpdated) && (
                         hadLocalSpeakerEdits
-                        || localTranscriptDiverged
                         || (!preserveOwnLocal && recordingPayloadUpdated && noteExistedBeforeImport && existingSync?.lastAccepted == nil)
                     ))
             }
@@ -962,22 +1044,26 @@ public struct SyncMeetingTransfer: Sendable {
                 if run.status == .complete {
                     let review = try await store.review(run.key)
                     let mergedNames = try await database.writer.read { db -> [UUID: String] in
+                        let freshSync = try AppDatabase.syncMeeting(noteID, in: db)
+                        let pendingPeople = try AppDatabase.pendingImportPeopleState(forNoteID: noteID.uuidString, in: db)
                         let recordingPeople = try AppDatabase.recordingPeople(db)
                         var names = recordingPeople.names
                         for entry in parsed.people {
                             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
                             guard let uuid = UUID(uuidString: targetID), !recordingPeople.removed.contains(uuid) else { continue }
-                            let existingRow = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+                            let existingRow = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                                arguments: [targetID, entry.email])
                             if let existingRow {
                                 if try Self.evaluateIncomingPersonName(
                                     entry: entry,
                                     existingID: existingRow["id"],
+                                    existingEmail: existingRow["email"],
                                     targetID: targetID,
                                     existingName: existingRow["name"],
                                     existingCreatedAt: existingRow["createdAt"],
                                     existingUpdatedAt: existingRow["updatedAt"],
-                                    existingSync: existingSync,
+                                    existingSync: freshSync,
+                                    pendingPeople: pendingPeople,
                                     legacySpeakerNames: legacySpeakerNames,
                                     legacyVoiceNameIDs: legacyVoiceNameIDs,
                                     in: db
@@ -1083,13 +1169,43 @@ public struct SyncMeetingTransfer: Sendable {
         let capturedSurvivingCutPieces = survivingCutPieceIDs
         let capturedLosingSplits = losingSplitTargets
 
+        // Decide own vs received ONCE before Step 2 so Step 2 and Step 3 always agree
+        // (including unpublished PLAUD archive conflicts where `current.origin == .own` is adopted as `.received`).
+        let preStep2Sync = try database.syncMeeting(noteID)
+        let resolvedOriginInfo = Self.resolvedImportOrigin(
+            current: preStep2Sync,
+            recordingID: recordingID,
+            localWriter: localWriter,
+            metaWriter: meta.writer,
+            noteExistedBeforeImport: noteExistedBeforeImport,
+            hasLocalAudioOnDisk: hasLocalAudioOnDisk
+        )
+        let resolvedOrigin = resolvedOriginInfo.origin
+        let adoptingForeignPlaud = resolvedOriginInfo.adoptingForeignPlaud
+
         let (appChanged, accepted, appNeedsUpload, retiredSplitRecordings) = try await database.writer.write { db in
-            try Self.applyAppTables(
+            let freshSync = try AppDatabase.syncMeeting(noteID, in: db)
+            let priorPending = try AppDatabase.pendingImportPeopleState(forNoteID: noteID.uuidString, in: db)
+            var step2Seen = seenRevisions
+            if let freshSync {
+                if let freshSeen = freshSync.lastAccepted?.seenRevisions {
+                    for (writerKey, rev) in freshSeen {
+                        step2Seen[writerKey] = max(step2Seen[writerKey] ?? -1, rev)
+                    }
+                }
+                step2Seen[freshSync.writer] = max(step2Seen[freshSync.writer] ?? -1, freshSync.revision)
+                if let bw = freshSync.baseWriter, let br = freshSync.baseRevision {
+                    step2Seen[bw] = max(step2Seen[bw] ?? -1, br)
+                }
+            }
+            return try Self.applyAppTables(
                 parsed,
                 noteID: noteID,
                 recordingID: recordingID,
                 personIDRemap: personIDRemap,
-                existingSync: existingSync,
+                existingSync: freshSync,
+                pendingPeople: priorPending,
+                isReceivedMeeting: resolvedOrigin == .received,
                 legacySpeakerNames: legacySpeakerNames,
                 legacyVoiceNameIDs: legacyVoiceNameIDs,
                 recordingFingerprints: capturedRecordingFingerprints,
@@ -1099,7 +1215,7 @@ public struct SyncMeetingTransfer: Sendable {
                 losingSplitTargets: capturedLosingSplits,
                 receivedMeetingEditsEnabled: capturedReceivedEditsEnabled,
                 clearResetTombstone: isResetReimport,
-                seenRevisions: seenRevisions,
+                seenRevisions: step2Seen,
                 profileColor: database.profileColor,
                 now: now,
                 in: db
@@ -1115,15 +1231,12 @@ public struct SyncMeetingTransfer: Sendable {
         try beforeStep?(.afterAppDB)
 
         // Step 3: Write `syncMeetings` version LAST (U13).
-        let shouldUploadMerged = recordingNeedsUpload || appNeedsUpload
+        // Consume the transactional pending-import person state maintained by `reconcilePreservedPeopleNames`
+        // so manual vs non-manual edits during `.afterAppDB` are known exactly without name-comparison guesses.
+        let baseShouldUploadMerged = recordingNeedsUpload || appNeedsUpload
         let allowReceivedUploads = receivedMeetingEditsEnabled
         let syncChanged = try await database.writer.write { db -> Bool in
             let current = try AppDatabase.syncMeeting(noteID, in: db)
-            let adoptingForeignPlaud = recordingID == nil
-                && current?.archive == true
-                && current?.revision == 0
-                && localWriter != nil
-                && meta.writer != localWriter
             // Once the origin Mac has already published its own archived meeting to cloud,
             // receiving a K2 peer edit no longer represents an initial-migration foreign conflict:
             // clear `archive` so the origin Mac stays able to publish future speaker edits.
@@ -1136,10 +1249,30 @@ public struct SyncMeetingTransfer: Sendable {
                     || (current?.lastAccepted?.seenRevisions[localWriter!] ?? 0) > 0
                     || (meta.baseWriter == localWriter && (meta.baseRevision ?? 0) > 0)
                 )
-            let origin: SyncMeetingOrigin = (!adoptingForeignPlaud && (current?.origin == .own || isOwnOrigin)) ? .own : .received
-            let adoptedForeignArchive = (current == nil && isOwnOrigin && localWriter != nil && meta.writer != localWriter)
+            let origin = resolvedOrigin
+            let adoptedForeignArchive = (current == nil && origin == .own && localWriter != nil && meta.writer != localWriter)
             let isArchive = (adoptingForeignPlaud || ownAlreadyPublishedArchive) ? false : (current?.archive ?? adoptedForeignArchive)
             let isForeignArchive = isArchive && localWriter != nil && meta.writer != localWriter
+            let stampNow = AppDatabase.timestamp(now)
+
+            var finalAccepted = accepted
+            if let currentSeen = current?.lastAccepted?.seenRevisions {
+                for (writerKey, rev) in currentSeen {
+                    finalAccepted.seenRevisions[writerKey] = max(finalAccepted.seenRevisions[writerKey] ?? -1, rev)
+                }
+            }
+            var step3ManualEdit = false
+            var step3ManualPersonIDs: [String] = []
+            var step3SettledDirtyVersions: [String: Int64]? = nil
+            if let pendingPeople = try AppDatabase.consumePendingImportPeopleState(forNoteID: noteID.uuidString, in: db) {
+                finalAccepted.peopleNames = pendingPeople.peopleNames
+                finalAccepted.preservedPeopleNames = (origin == .received) ? pendingPeople.preservedPeopleNames : nil
+                step3ManualEdit = pendingPeople.manualEditDetected
+                step3ManualPersonIDs = pendingPeople.manualEditPersonIDs ?? []
+                step3SettledDirtyVersions = (origin == .received) ? pendingPeople.settledDirtyPeopleVersions : nil
+            }
+
+            let shouldUploadMerged = baseShouldUploadMerged || step3ManualEdit
             let canPushMerged = shouldUploadMerged && (
                 (origin == .own && !isForeignArchive)
                 || (origin == .received && allowReceivedUploads)
@@ -1153,7 +1286,6 @@ public struct SyncMeetingTransfer: Sendable {
                 preservedStage = .synced
             }
             let effectiveMinReader = max(meta.minReader, current?.minReader ?? SyncMeetingFormat.legacy)
-            let stampNow = AppDatabase.timestamp(now)
             let nextDirtySeq: Int64
             let nextDirtyAt: String?
             if canPushMerged {
@@ -1169,6 +1301,16 @@ public struct SyncMeetingTransfer: Sendable {
                 nextDirtySeq = 0
                 nextDirtyAt = nil
             }
+            if origin == .received && preservedStage == .pending && !step3ManualPersonIDs.isEmpty {
+                var nextPendingManual: [String: Int64] = [:]
+                for personID in step3ManualPersonIDs {
+                    nextPendingManual[personID] = nextDirtySeq
+                }
+                finalAccepted.pendingManualPeople = nextPendingManual
+            } else {
+                finalAccepted.pendingManualPeople = nil
+            }
+            finalAccepted.settledDirtyPeopleVersions = step3SettledDirtyVersions
             let preservedAudioRefs: [SyncAudioRef] = (capturedTimelineOutcome == .keptLocal && !(current?.audioRefs.isEmpty ?? true))
                 ? (current?.audioRefs ?? meta.audio)
                 : meta.audio
@@ -1185,7 +1327,7 @@ public struct SyncMeetingTransfer: Sendable {
                 minReader: effectiveMinReader,
                 stage: preservedStage,
                 deletedAt: nil,
-                lastAccepted: accepted,
+                lastAccepted: finalAccepted,
                 sortTime: parsed.note.start,
                 updatedAt: stampNow,
                 audioRefs: preservedAudioRefs,
@@ -1426,6 +1568,7 @@ public struct SyncMeetingTransfer: Sendable {
                             archive: false
                         )
                         try AppDatabase.saveSyncMeeting(record, in: db)
+                        try AppDatabase.removePendingImportPeopleStates(forNoteIDs: [meta.noteID.uuidString], in: db)
                         return true
                     }
                     guard retired else {
@@ -1466,6 +1609,7 @@ public struct SyncMeetingTransfer: Sendable {
                 archive: existing?.archive ?? false
             )
             try AppDatabase.saveSyncMeeting(record, in: db)
+            try AppDatabase.removePendingImportPeopleStates(forNoteIDs: [meta.noteID.uuidString], in: db)
             return .deletedNotShown(noteID: meta.noteID)
         }
     }
@@ -1523,6 +1667,7 @@ public struct SyncMeetingTransfer: Sendable {
         }
         let stamp = AppDatabase.timestamp(now)
         try await database.writer.write { db in
+            var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
             for entry in parsed.people {
                 let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
                 if let existing = try Row.fetchOne(db, sql: "SELECT id, name FROM people WHERE id = ? OR email = ? LIMIT 1",
@@ -1532,12 +1677,17 @@ public struct SyncMeetingTransfer: Sendable {
                     if existingName.isEmpty && !entry.name.isEmpty {
                         try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
                                        arguments: [entry.name, stamp, existingID])
+                        externalNameChanges.append((existingID, .external(newName: entry.name)))
                     }
                 } else {
                     try db.execute(sql: """
                         INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
                         """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
+                    externalNameChanges.append((targetID, .external(newName: entry.name)))
                 }
+            }
+            if !externalNameChanges.isEmpty {
+                try AppDatabase.reconcilePreservedPeopleNames(externalNameChanges, in: db)
             }
         }
 
@@ -1695,7 +1845,7 @@ public struct SyncMeetingTransfer: Sendable {
     private static func exportAppTables(noteID: UUID,
                                          requireReady: Bool,
                                          extraPersonIDs: Set<UUID>,
-                                         in db: Database) throws -> [String: [SyncRow]] {
+                                         in db: Database) throws -> (tables: [String: [SyncRow]], substitutedDisplayNames: [UUID: String?], reRenderTranscript: Bool) {
         let key = noteID.uuidString
         guard let noteRow = try Row.fetchOne(db, sql: """
             SELECT id, plaudID, title, start, durationSeconds, transcriptStatus, transcript, transcriptSHA256, callApp
@@ -1757,21 +1907,128 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // U5: mentioned people carry ONLY (id, email, name).
+        // For an untouched pre-existing or externally-written local person name on a received meeting,
+        // export the latest accepted/incoming name from the meeting rather than leaking the local card name.
+        let existingSync = try AppDatabase.syncMeeting(noteID, in: db)
+        let externalPersonNames = (existingSync?.origin == .received)
+            ? (try AppDatabase.loadExternalPersonNames(in: db))
+            : [:]
+        let manualDirtyPersonVersions = (existingSync?.origin == .received)
+            ? (try AppDatabase.manualDirtyPersonVersions(in: db))
+            : [:]
+        var substitutedDisplayNames: [UUID: String?] = [:]
+        var reRenderTranscript = false
         if !mentionedPeople.isEmpty {
             let sortedIDs = mentionedPeople.map(\.uuidString).sorted()
             var peopleRows: [SyncRow] = []
             for start in stride(from: 0, to: sortedIDs.count, by: 500) {
                 let batch = Array(sortedIDs[start..<min(start + 500, sortedIDs.count)])
                 let placeholders = Array(repeating: "?", count: batch.count).joined(separator: ",")
-                peopleRows += try Row.fetchAll(db, sql: """
+                let rows = try Row.fetchAll(db, sql: """
                     SELECT id, email, name FROM people WHERE id IN (\(placeholders)) ORDER BY id
-                    """, arguments: StatementArguments(batch)).map(syncRow)
+                    """, arguments: StatementArguments(batch))
+                for row in rows {
+                    let personID: String = row["id"]
+                    let email: String = row["email"]
+                    let localName: String = row["name"]
+                    let exportedName = Self.untouchedReceivedPersonExport(
+                        personID: personID,
+                        localName: localName,
+                        existingSync: existingSync,
+                        externalPersonNames: externalPersonNames,
+                        manualDirtyPersonVersions: manualDirtyPersonVersions
+                    )?.exportedName ?? localName
+                    let hasActiveManualDirty: Bool
+                    if let queueVer = manualDirtyPersonVersions[personID] {
+                        let settledVer = existingSync?.lastAccepted?.settledDirtyPeopleVersions?[personID] ?? -1
+                        hasActiveManualDirty = queueVer > settledVer
+                    } else {
+                        hasActiveManualDirty = false
+                    }
+                    if exportedName != localName, let uuid = UUID(uuidString: personID) {
+                        let display = exportedName.isEmpty ? PersonEmail.visible(email) : exportedName
+                        substitutedDisplayNames[uuid] = display
+                    } else if existingSync?.origin == .received,
+                              externalPersonNames[personID] == localName,
+                              (existingSync?.lastAccepted?.pendingManualPeople?[personID] != nil
+                                || hasActiveManualDirty) {
+                        // An external write (e.g. calendar backfill) updated `people.name` while this
+                        // meeting still had an unsent manual edit for `personID`; re-render the
+                        // exported transcript so `people.name` and `notes.transcript` always match.
+                        reRenderTranscript = true
+                    }
+                    peopleRows.append([
+                        "id": .string(personID),
+                        "email": .string(email),
+                        "name": .string(exportedName)
+                    ])
+                }
             }
             tables["people"] = peopleRows
         } else {
             tables["people"] = []
         }
-        return tables
+        return (tables, substitutedDisplayNames, reRenderTranscript)
+    }
+
+    private enum UntouchedReceivedPersonExport: Equatable {
+        case preservedPair(incoming: String)
+        case externalMarker(accepted: String)
+
+        var exportedName: String {
+            switch self {
+            case .preservedPair(let incoming): return incoming
+            case .externalMarker(let accepted): return accepted
+            }
+        }
+    }
+
+    private static func preservedPersonName(
+        existingID: String,
+        targetID: String? = nil,
+        existingSync: SyncMeetingRecord?
+    ) -> SyncLastAccepted.PreservedPersonName? {
+        guard let existingSync,
+              existingSync.origin == .received,
+              let preservedMap = existingSync.lastAccepted?.preservedPeopleNames else {
+            return nil
+        }
+        return preservedMap[existingID] ?? targetID.flatMap { preservedMap[$0] }
+    }
+
+    /// Single export/baseline rule for received meetings: when a person's card was not manually
+    /// edited for this meeting — either via an untouched pre-existing preserved pair or via a
+    /// non-manual write recorded in `sync_external_person_names` — substitute the meeting's
+    /// accepted/incoming name instead of leaking the local card name into packages or transcripts.
+    /// If this meeting still has an unsent manual edit for `personID` (in `pendingManualPeople`
+    /// or `syncDirtyPeople` with `ownOnly == false`), export the current card name instead.
+    private static func untouchedReceivedPersonExport(
+        personID: String,
+        localName: String,
+        existingSync: SyncMeetingRecord?,
+        externalPersonNames: [String: String],
+        manualDirtyPersonVersions: [String: Int64]
+    ) -> UntouchedReceivedPersonExport? {
+        guard let existingSync, existingSync.origin == .received else { return nil }
+        let hasActiveManualDirty: Bool
+        if let queueVersion = manualDirtyPersonVersions[personID] {
+            let settledVersion = existingSync.lastAccepted?.settledDirtyPeopleVersions?[personID] ?? -1
+            hasActiveManualDirty = queueVersion > settledVersion
+        } else {
+            hasActiveManualDirty = false
+        }
+        if existingSync.lastAccepted?.pendingManualPeople?[personID] != nil || hasActiveManualDirty {
+            return nil
+        }
+        if let preserved = Self.preservedPersonName(existingID: personID, existingSync: existingSync),
+           localName == preserved.local {
+            return .preservedPair(incoming: preserved.incoming)
+        }
+        if externalPersonNames[personID] == localName,
+           let accepted = existingSync.lastAccepted?.peopleNames?[personID] {
+            return .externalMarker(accepted: accepted)
+        }
+        return nil
     }
 
     private static func syncRow(_ row: Row) -> SyncRow {
@@ -2003,11 +2260,37 @@ public struct SyncMeetingTransfer: Sendable {
         return remap
     }
 
+    private static func resolvedImportOrigin(
+        current: SyncMeetingRecord?,
+        recordingID: UUID?,
+        localWriter: String?,
+        metaWriter: String,
+        noteExistedBeforeImport: Bool,
+        hasLocalAudioOnDisk: Bool
+    ) -> (origin: SyncMeetingOrigin, adoptingForeignPlaud: Bool) {
+        let adoptingForeignPlaud = recordingID == nil
+            && current?.archive == true
+            && current?.revision == 0
+            && localWriter != nil
+            && metaWriter != localWriter
+        let isOwn: Bool
+        if let current {
+            isOwn = !adoptingForeignPlaud && current.origin == .own
+        } else if recordingID != nil {
+            isOwn = noteExistedBeforeImport && hasLocalAudioOnDisk
+        } else {
+            isOwn = localWriter != nil && metaWriter == localWriter && noteExistedBeforeImport
+        }
+        return (isOwn ? .own : .received, adoptingForeignPlaud)
+    }
+
     private static func applyAppTables(_ parsed: ParsedAppPayload,
                                         noteID: UUID,
                                         recordingID: UUID?,
                                         personIDRemap: [String: String],
                                         existingSync: SyncMeetingRecord?,
+                                        pendingPeople: AppDatabase.PendingImportPeopleState?,
+                                        isReceivedMeeting: Bool,
                                         legacySpeakerNames: [String: String],
                                         legacyVoiceNameIDs: Set<String>,
                                         recordingFingerprints: SyncRecordingFingerprints?,
@@ -2053,44 +2336,169 @@ public struct SyncMeetingTransfer: Sendable {
 
         // 1. Mentioned people: match by email-derived ID; update only when empty (with no prior accepted
         // baseline) or when the local value still equals the last accepted value (U13).
+        let externalPersonNames = isReceivedMeeting ? (try AppDatabase.loadExternalPersonNames(in: db)) : [:]
+        let manualDirtyPersonVersions = isReceivedMeeting ? (try AppDatabase.manualDirtyPersonVersions(in: db)) : [:]
         var acceptedPeopleNames: [String: String] = [:]
+        var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName] = [:]
+        // Rule 2: When an in-flight `pendingPeople` state exists from an interrupted Step 2, it is the
+        // sole source of per-meeting pending manual marks and settled dirty versions for this import;
+        // never re-read superseded marks from `existingSync`.
+        var manualEditPersonIDs: Set<String>
+        var settledDirtyVersions: [String: Int64]
+        if let pendingPeople {
+            manualEditPersonIDs = Set(pendingPeople.manualEditPersonIDs ?? [])
+            settledDirtyVersions = pendingPeople.settledDirtyPeopleVersions ?? [:]
+        } else {
+            manualEditPersonIDs = Set((existingSync?.lastAccepted?.pendingManualPeople ?? [:]).keys)
+            settledDirtyVersions = existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:]
+        }
+        var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
-            if let existing = try Row.fetchOne(db, sql: "SELECT id, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
+            if let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
                                                arguments: [targetID, entry.email]) {
                 let existingID: String = existing["id"]
                 let existingName: String = existing["name"]
-                acceptedPeopleNames[existingID] = entry.name
-                if try Self.evaluateIncomingPersonName(
-                    entry: entry,
-                    existingID: existingID,
-                    targetID: targetID,
-                    existingName: existingName,
-                    existingCreatedAt: existing["createdAt"],
-                    existingUpdatedAt: existing["updatedAt"],
-                    existingSync: existingSync,
-                    legacySpeakerNames: legacySpeakerNames,
-                    legacyVoiceNameIDs: legacyVoiceNameIDs,
-                    in: db
-                ) {
-                    try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
-                                   arguments: [entry.name, stamp, existingID])
-                    changed = true
-                } else if existingName != entry.name,
-                          lastAccepted?.peopleNames?[existingID] != nil || lastAccepted?.peopleNames?[targetID] != nil {
-                    // Only treat a preserved local person name as an unsent edit when this meeting
-                    // already has an accepted person-name baseline (never on first import when Mac B
-                    // simply had an older calendar name for the same email).
-                    preservedLocalPersonName = true
+                if existingName == entry.name {
+                    acceptedPeopleNames[existingID] = entry.name
+                    manualEditPersonIDs.remove(existingID)
+                    if isReceivedMeeting, let queueVer = manualDirtyPersonVersions[existingID] {
+                        settledDirtyVersions[existingID] = queueVer
+                    }
+                } else {
+                    let decision = try Self.personNameDecision(
+                        entry: entry,
+                        existingID: existingID,
+                        existingEmail: existing["email"],
+                        targetID: targetID,
+                        existingName: existingName,
+                        existingCreatedAt: existing["createdAt"],
+                        existingUpdatedAt: existing["updatedAt"],
+                        existingSync: existingSync,
+                        pendingPeople: pendingPeople,
+                        legacySpeakerNames: legacySpeakerNames,
+                        legacyVoiceNameIDs: legacyVoiceNameIDs,
+                        in: db
+                    )
+                    if decision.shouldApply {
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
+                        externalNameChanges.append((existingID, .external(newName: entry.name)))
+                        acceptedPeopleNames[existingID] = entry.name
+                        manualEditPersonIDs.remove(existingID)
+                        if isReceivedMeeting, let queueVer = manualDirtyPersonVersions[existingID] {
+                            settledDirtyVersions[existingID] = queueVer
+                        }
+                        changed = true
+                    } else {
+                        switch decision.accepted {
+                        case .known(let acceptedName):
+                            acceptedPeopleNames[existingID] = entry.name
+                            if existingName != acceptedName {
+                                let externalMatchesCard = isReceivedMeeting && externalPersonNames[existingID] == existingName
+                                let hasActiveManualDirty: Bool
+                                if let queueVer = manualDirtyPersonVersions[existingID] {
+                                    let settledVer = settledDirtyVersions[existingID] ?? -1
+                                    hasActiveManualDirty = queueVer > settledVer
+                                } else {
+                                    hasActiveManualDirty = false
+                                }
+                                let hasUnsentManualForMeeting = isReceivedMeeting && (
+                                    manualEditPersonIDs.contains(existingID)
+                                    || hasActiveManualDirty
+                                )
+                                // Treat an external card write as untouched unless this meeting still has
+                                // an unsent manual edit for this person AND the peer did not already change
+                                // this person's name (`entry.name == acceptedName`).
+                                let isExternalUntouched = externalMatchesCard
+                                    && (!hasUnsentManualForMeeting || entry.name != acceptedName)
+                                if !isExternalUntouched {
+                                    preservedLocalPersonName = true
+                                    if isReceivedMeeting {
+                                        manualEditPersonIDs.insert(existingID)
+                                        settledDirtyVersions.removeValue(forKey: existingID)
+                                    }
+                                } else if isReceivedMeeting {
+                                    manualEditPersonIDs.remove(existingID)
+                                    if let queueVer = manualDirtyPersonVersions[existingID] {
+                                        settledDirtyVersions[existingID] = queueVer
+                                    }
+                                }
+                            } else {
+                                manualEditPersonIDs.remove(existingID)
+                            }
+                        case .locallyCleared:
+                            acceptedPeopleNames[existingID] = entry.name
+                            preservedLocalPersonName = true
+                            if isReceivedMeeting {
+                                manualEditPersonIDs.insert(existingID)
+                                settledDirtyVersions.removeValue(forKey: existingID)
+                            }
+                        case .preservedUntouched(let local):
+                            manualEditPersonIDs.remove(existingID)
+                            if isReceivedMeeting {
+                                preservedPeopleNames[existingID] = SyncLastAccepted.PreservedPersonName(
+                                    local: local,
+                                    incoming: entry.name
+                                )
+                            } else {
+                                acceptedPeopleNames[existingID] = entry.name
+                            }
+                        case .unknown:
+                            manualEditPersonIDs.remove(existingID)
+                            if isReceivedMeeting {
+                                // Pre-existing local person with no accepted baseline in a received meeting:
+                                // record `(local, incoming)` so untouched later revisions and exports
+                                // keep the server's name, while any local rename or clear is uploaded.
+                                preservedPeopleNames[existingID] = SyncLastAccepted.PreservedPersonName(
+                                    local: existingName,
+                                    incoming: entry.name
+                                )
+                            } else {
+                                acceptedPeopleNames[existingID] = entry.name
+                            }
+                        }
+                    }
                 }
             } else {
                 acceptedPeopleNames[targetID] = entry.name
                 try db.execute(sql: """
                     INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
                     """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
+                externalNameChanges.append((targetID, .external(newName: entry.name)))
                 changed = true
             }
         }
+        let parsedPersonIDs = Set(acceptedPeopleNames.keys).union(preservedPeopleNames.keys)
+        manualEditPersonIDs.formIntersection(parsedPersonIDs)
+        settledDirtyVersions = settledDirtyVersions.filter { personID, settledVer in
+            guard !manualEditPersonIDs.contains(personID),
+                  let activeVer = manualDirtyPersonVersions[personID] else {
+                return false
+            }
+            return activeVer <= settledVer
+        }
+        if !externalNameChanges.isEmpty {
+            try AppDatabase.reconcilePreservedPeopleNames(
+                externalNameChanges,
+                excludingNoteID: noteID.uuidString,
+                in: db
+            )
+        }
+        // Persist in-flight person-name state in the same transaction so any concurrent write
+        // between Step 2 and Step 3 updates it with its exact source (manual vs external).
+        try AppDatabase.savePendingImportPeopleState(
+            AppDatabase.PendingImportPeopleState(
+                isReceived: isReceivedMeeting,
+                peopleNames: acceptedPeopleNames,
+                preservedPeopleNames: preservedPeopleNames.isEmpty ? nil : preservedPeopleNames,
+                manualEditDetected: !manualEditPersonIDs.isEmpty,
+                manualEditPersonIDs: manualEditPersonIDs.isEmpty ? nil : manualEditPersonIDs.sorted(),
+                settledDirtyPeopleVersions: settledDirtyVersions.isEmpty ? nil : settledDirtyVersions
+            ),
+            forNoteID: noteID.uuidString,
+            in: db
+        )
 
         // 2. Calendar meeting (if present).
         var meetingWasNew = false
@@ -2513,6 +2921,7 @@ public struct SyncMeetingTransfer: Sendable {
             recordingFingerprints: recordingFingerprints,
             fallback: lastAccepted,
             peopleNames: acceptedPeopleNames,
+            preservedPeopleNames: preservedPeopleNames.isEmpty ? nil : preservedPeopleNames,
             seenRevisions: seenRevisions
         )
         return (changed, accepted, preservedLocalPersonName || preservedLocalTitle, retiredSplitRecordings)
@@ -2521,24 +2930,58 @@ public struct SyncMeetingTransfer: Sendable {
     private enum AcceptedPersonBaseline: Equatable {
         case known(String)
         case locallyCleared
+        case preservedUntouched(local: String)
         case unknown
     }
 
     private static func evaluateIncomingPersonName(
         entry: ParsedAppPayload.PersonEntry,
         existingID: String,
+        existingEmail: String,
         targetID: String,
         existingName: String,
         existingCreatedAt: String,
         existingUpdatedAt: String,
         existingSync: SyncMeetingRecord?,
+        pendingPeople: AppDatabase.PendingImportPeopleState? = nil,
         legacySpeakerNames: [String: String],
         legacyVoiceNameIDs: Set<String>,
         in db: Database
     ) throws -> Bool {
-        guard existingName != entry.name else { return false }
+        try Self.personNameDecision(
+            entry: entry,
+            existingID: existingID,
+            existingEmail: existingEmail,
+            targetID: targetID,
+            existingName: existingName,
+            existingCreatedAt: existingCreatedAt,
+            existingUpdatedAt: existingUpdatedAt,
+            existingSync: existingSync,
+            pendingPeople: pendingPeople,
+            legacySpeakerNames: legacySpeakerNames,
+            legacyVoiceNameIDs: legacyVoiceNameIDs,
+            in: db
+        ).shouldApply
+    }
+
+    private static func personNameDecision(
+        entry: ParsedAppPayload.PersonEntry,
+        existingID: String,
+        existingEmail: String,
+        targetID: String,
+        existingName: String,
+        existingCreatedAt: String,
+        existingUpdatedAt: String,
+        existingSync: SyncMeetingRecord?,
+        pendingPeople: AppDatabase.PendingImportPeopleState? = nil,
+        legacySpeakerNames: [String: String],
+        legacyVoiceNameIDs: Set<String>,
+        in db: Database
+    ) throws -> (shouldApply: Bool, accepted: AcceptedPersonBaseline) {
+        guard existingName != entry.name else { return (false, .known(entry.name)) }
         let matchesReceivedSyncTimestamp: Bool
-        if let existingSync, let lastAccepted = existingSync.lastAccepted, lastAccepted.peopleNames == nil {
+        if pendingPeople == nil,
+           let existingSync, let lastAccepted = existingSync.lastAccepted, lastAccepted.peopleNames == nil {
             matchesReceivedSyncTimestamp = try Self.matchesReceivedSyncTimestamp(
                 existingUpdatedAt,
                 existingSync: existingSync,
@@ -2551,19 +2994,43 @@ public struct SyncMeetingTransfer: Sendable {
             existingID: existingID,
             targetID: targetID,
             existingName: existingName,
+            emails: [existingEmail, entry.email],
             existingCreatedAt: existingCreatedAt,
             existingUpdatedAt: existingUpdatedAt,
             matchesReceivedSyncTimestamp: matchesReceivedSyncTimestamp,
-            lastAccepted: existingSync?.lastAccepted,
+            existingSync: existingSync,
+            pendingPeople: pendingPeople,
             legacySpeakerNames: legacySpeakerNames,
             legacyVoiceNameIDs: legacyVoiceNameIDs
         )
-        return Self.shouldApplyIncomingPersonName(
+        let shouldApply = Self.shouldApplyIncomingPersonName(
             existingName: existingName,
             incomingName: entry.name,
             email: entry.email,
             accepted: accepted
         )
+        return (shouldApply, accepted)
+    }
+
+    /// Returns a recording-side speaker name only when it proves a real prior name existed.
+    /// `MeetingRecording.assign` writes `PersonRecord.displayName` into `recordings.sqlite.people.name`,
+    /// so an unnamed person's visible email or the `"Unnamed person"` placeholder is not proof of a name.
+    private static func realLegacySpeakerName(_ raw: String?, emails: [String]) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.caseInsensitiveCompare("Unnamed person") == .orderedSame {
+            return nil
+        }
+        for email in emails {
+            let normalizedEmail = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let visible = PersonEmail.visible(normalizedEmail),
+               !visible.isEmpty,
+               trimmed.caseInsensitiveCompare(visible) == .orderedSame {
+                return nil
+            }
+        }
+        return raw
     }
 
     private static func matchesReceivedSyncTimestamp(
@@ -2589,14 +3056,38 @@ public struct SyncMeetingTransfer: Sendable {
         existingID: String,
         targetID: String,
         existingName: String,
+        emails: [String],
         existingCreatedAt: String,
         existingUpdatedAt: String,
         matchesReceivedSyncTimestamp: Bool,
-        lastAccepted: SyncLastAccepted?,
+        existingSync: SyncMeetingRecord?,
+        pendingPeople: AppDatabase.PendingImportPeopleState? = nil,
         legacySpeakerNames: [String: String],
         legacyVoiceNameIDs: Set<String>
     ) -> AcceptedPersonBaseline {
-        guard let lastAccepted else { return .unknown }
+        if let pendingPeople {
+            if pendingPeople.isReceived,
+               let preserved = pendingPeople.preservedPeopleNames?[existingID] ?? pendingPeople.preservedPeopleNames?[targetID] {
+                if existingName == preserved.local {
+                    return .preservedUntouched(local: preserved.local)
+                }
+                return .known(preserved.incoming)
+            }
+            if let name = pendingPeople.peopleNames[existingID] ?? pendingPeople.peopleNames[targetID] {
+                return .known(name)
+            }
+        }
+        guard let lastAccepted = existingSync?.lastAccepted else { return .unknown }
+        if let preserved = Self.preservedPersonName(
+            existingID: existingID,
+            targetID: targetID,
+            existingSync: existingSync
+        ) {
+            if existingName == preserved.local {
+                return .preservedUntouched(local: preserved.local)
+            }
+            return .known(preserved.incoming)
+        }
         if let recorded = lastAccepted.peopleNames {
             if let name = recorded[existingID] ?? recorded[targetID] {
                 return .known(name)
@@ -2605,7 +3096,10 @@ public struct SyncMeetingTransfer: Sendable {
         }
 
         // Legacy v31 `lastAccepted` lacked `peopleNames`.
-        let speakerName = legacySpeakerNames[existingID] ?? legacySpeakerNames[targetID]
+        let speakerName = Self.realLegacySpeakerName(
+            legacySpeakerNames[existingID] ?? legacySpeakerNames[targetID],
+            emails: emails
+        )
         let isLegacyParticipant = lastAccepted.meetingPeople.contains {
             $0.personID == existingID || $0.personID == targetID
         }
@@ -2656,7 +3150,7 @@ public struct SyncMeetingTransfer: Sendable {
         case .known(let acceptedName):
             guard existingName == acceptedName else { return false }
             return !incomingName.isEmpty || PersonEmail.visible(email) != nil
-        case .locallyCleared:
+        case .locallyCleared, .preservedUntouched:
             return false
         case .unknown:
             return existingName.isEmpty && !incomingName.isEmpty

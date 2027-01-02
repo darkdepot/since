@@ -108,17 +108,20 @@ import GRDB
     }
     public func apply(_ edit: PersonEdit, to personID: UUID) throws {
         var changes = PersonChanges()
+        var originalName: String?
         var limit = PersonFieldLimit.text
         do {
             switch edit {
-            case .name(let value): changes.name = value ?? ""
+            case .name(let value, let original):
+                changes.name = value ?? ""
+                originalName = original
             case .label(let value): changes.label = value.map(PersonLabelChange.id) ?? PersonLabelChange.none
             case .role(let value): changes.role = value ?? ""
             case .company(let value): changes.company = value; limit = CompanyFieldLimit.name
             case .about(let value): changes.about = value ?? ""; limit = PersonFieldLimit.about
             case .photo(let data): changes.photo = try data.map { .set(try PersonPhoto.jpeg($0)) } ?? .remove
             }
-            try database.updatePerson(personID, changes)
+            try database.updatePerson(personID, changes, originalName: originalName)
         }
         // PersonError messages are written for agents (Russian, field names); the owner reads English.
         catch PersonError.notFound { throw PeopleStoreError.personNotFound }
