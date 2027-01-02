@@ -468,6 +468,9 @@ extension AppDatabase {
             let removedDomains = Set(remove.filter { preEffectiveClaimed.contains($0) })
             let affectedDomains = preEffectiveClaimed.union(nextClaimed)
             let changedClaimDomains = addedDomains.union(removedDomains).union(old.auto ? affectedDomains : [])
+            let directAffectedPeople: Set<String> = (trackSync && droppedAnyDomain)
+                ? Set(try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ? AND companyManual = 0", arguments: [id.uuidString]))
+                : []
             try Self.linkCompanies(
                 in: db,
                 at: date,
@@ -477,7 +480,12 @@ extension AppDatabase {
                     domains: affectedDomains,
                     domainsWithChangedClaims: changedClaimDomains,
                     companyIDs: [id.uuidString],
+                    personIDs: directAffectedPeople,
                     companiesWithDroppedDomains: droppedAnyDomain ? [id.uuidString] : []
+                ),
+                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                    directCompanyIDs: [id.uuidString],
+                    directPersonIDs: directAffectedPeople
                 )
             )
             return try Self.company(id, in: db)!
@@ -544,6 +552,7 @@ extension AppDatabase {
             let mergeChangedClaimDomains = Set(movedDomains)
                 .union(source.domains)
                 .union(target.auto ? mergeAffectedDomains : [])
+            let mergeDirectPeople = Set(movedManualPeople).union(movedAutoPeople)
             try Self.linkCompanies(
                 in: db,
                 at: date,
@@ -553,8 +562,12 @@ extension AppDatabase {
                     domains: mergeAffectedDomains,
                     domainsWithChangedClaims: mergeChangedClaimDomains,
                     companyIDs: [into.uuidString, from.uuidString],
-                    personIDs: Set(movedManualPeople).union(movedAutoPeople),
+                    personIDs: mergeDirectPeople,
                     companiesWithDroppedDomains: [from.uuidString]
+                ),
+                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                    directCompanyIDs: [into.uuidString, from.uuidString],
+                    directPersonIDs: mergeDirectPeople
                 )
             )
             return try Self.company(into, in: db)!
@@ -588,6 +601,9 @@ extension AppDatabase {
                             domainsWithChangedClaims: affectedDomains,
                             companyIDs: [id.uuidString],
                             companiesWithDroppedDomains: [id.uuidString]
+                        ),
+                        foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                            directCompanyIDs: [id.uuidString]
                         )
                     )
                 }
@@ -686,14 +702,15 @@ extension AppDatabase {
         syncTracking: Bool = false,
         userInitiated: Bool = true,
         createMissingAutoCompanies: AutoCompanyCreationMode = .allUnlinked,
-        scope: ItemSyncStore.CompanyReconcileScope? = nil
+        scope: ItemSyncStore.CompanyReconcileScope? = nil,
+        foreignTargets: ItemSyncStore.LocalActionForeignTargets = ItemSyncStore.LocalActionForeignTargets()
     ) throws {
         if syncTracking {
             var effectiveScope = scope ?? ItemSyncStore.CompanyReconcileScope()
             effectiveScope.createMissingAutoCompanies = createMissingAutoCompanies
             let mode: ItemSyncStore.ReconcileMode
             if userInitiated {
-                mode = .localUserAction
+                mode = .localUserAction(foreignTargets)
             } else {
                 let effectiveAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
                 mode = .backgroundSync(activeAccount: effectiveAccount)

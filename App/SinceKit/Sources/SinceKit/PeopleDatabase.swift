@@ -299,6 +299,10 @@ extension AppDatabase {
                         domains: ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? [],
                         companyIDs: newCompanyID.map { [$0] } ?? [],
                         personIDs: [id.uuidString]
+                    ),
+                    foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                        directPersonIDs: [id.uuidString],
+                        allowReadOnlyForeignCompanyFallback: true
                     )
                 )
             } else if changes.company != nil {
@@ -312,6 +316,10 @@ extension AppDatabase {
                         domains: ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? [],
                         companyIDs: Set([existingPerson?.companyID?.uuidString, newCompanyID].compactMap { $0 }),
                         personIDs: [id.uuidString]
+                    ),
+                    foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                        directPersonIDs: [id.uuidString],
+                        orphanCleanupCompanyIDs: existingPerson?.companyID.map { [$0.uuidString] } ?? []
                     )
                 )
             }
@@ -340,6 +348,10 @@ extension AppDatabase {
                         domains: ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? [],
                         companyIDs: Set([existingPerson.companyID?.uuidString, newCompanyID].compactMap { $0 }),
                         personIDs: [id.uuidString]
+                    ),
+                    foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                        directPersonIDs: [id.uuidString],
+                        orphanCleanupCompanyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? []
                     )
                 )
             }
@@ -370,6 +382,9 @@ extension AppDatabase {
                 scope: ItemSyncStore.CompanyReconcileScope(
                     domains: ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? [],
                     companyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? []
+                ),
+                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                    orphanCleanupCompanyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? []
                 )
             )
             return dirty

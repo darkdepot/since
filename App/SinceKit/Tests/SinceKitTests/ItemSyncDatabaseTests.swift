@@ -4786,23 +4786,62 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
                 let fromCo = try dbA.createCompany(name: "OA From \(seed)", domains: [dom1], at: baseTime)
                 let intoCo = try dbA.createCompany(name: "OA Into \(seed)", at: baseTime)
-                let keepCo = try dbA.createCompany(name: "OA Keep \(seed)", domains: [domKeep], at: baseTime)
+                let keepCo: CompanyRecord
+                let empKeep: PersonRecord
+                if rng.bool() {
+                    // Named company in X on `domKeep` + noted employee.
+                    keepCo = try dbA.createCompany(name: "OA Keep \(seed)", domains: [domKeep], at: baseTime)
+                    empKeep = try dbA.savePerson(
+                        email: "oakeep-\(seed)@\(domKeep)",
+                        PersonChanges(name: "OA Keep Emp", about: "Secret X note \(seed)"),
+                        at: baseTime
+                    ).person
+                } else {
+                    // Auto company in X on `domKeep` + noted employee.
+                    empKeep = try dbA.savePerson(
+                        email: "oakeep-\(seed)@\(domKeep)",
+                        PersonChanges(name: "OA Keep Emp", about: "Secret X note \(seed)"),
+                        at: baseTime
+                    ).person
+                    keepCo = try XCTUnwrap(dbA.company(try XCTUnwrap(empKeep.companyID)))
+                }
                 let empFrom = try dbA.savePerson(email: "oafrom-\(seed)@\(dom1)", PersonChanges(name: "OA From Emp"), at: baseTime).person
-                let empKeep = try dbA.savePerson(email: "oakeep-\(seed)@\(domKeep)", PersonChanges(name: "OA Keep Emp"), at: baseTime).person
                 let empAuto = try dbA.savePerson(email: "oaauto-\(seed)@\(domAuto)", PersonChanges(name: "OA Auto Emp"), at: baseTime).person
                 let autoCoID = try XCTUnwrap(empAuto.companyID)
                 try serverX.push(from: storeAX)
 
-                func snapshotUntouchedX(_ db: AppDatabase) throws -> (String?, String?, String?) {
+                func snapshotUntouchedX(_ db: AppDatabase) throws -> ([String], [String], [String], [String], [String]) {
                     try db.writer.read { rawDB in
-                        let c = try Row.fetchOne(rawDB, sql: "SELECT id, name, description, auto, updatedAt FROM companies WHERE id = ?", arguments: [keepCo.id.uuidString])
-                            .map { "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["updatedAt"] as String)" }
-                        let p = try Row.fetchOne(rawDB, sql: "SELECT id, email, name, companyID, companyManual, updatedAt FROM people WHERE id = ?", arguments: [empKeep.id.uuidString])
-                            .map { "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["updatedAt"] as String)" }
-                        let s = try Row.fetchAll(rawDB, sql: "SELECT kind, id, accountHash, serverRevision, dirty, pendingDelete FROM syncItems WHERE id IN (?, ?) ORDER BY kind, id", arguments: [keepCo.id.uuidString, empKeep.id.uuidString])
-                            .map { "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["dirty"] as Int)|\($0["pendingDelete"] as Int)" }
-                            .joined(separator: ";")
-                        return (c, p, s)
+                        let people = try Row.fetchAll(rawDB, sql: """
+                            SELECT id, email, name, role, about, labelID, companyID, companyManual, createdAt, updatedAt
+                            FROM people WHERE id = ? ORDER BY id
+                            """, arguments: [empKeep.id.uuidString]).map {
+                            "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["role"] as String)|\($0["about"] as String)|\($0["labelID"] as String? ?? "nil")|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                        }
+                        let companies = try Row.fetchAll(rawDB, sql: """
+                            SELECT id, name, description, auto, createdAt, updatedAt
+                            FROM companies WHERE id = ? ORDER BY id
+                            """, arguments: [keepCo.id.uuidString]).map {
+                            "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                        }
+                        let domains = try Row.fetchAll(rawDB, sql: """
+                            SELECT domain, companyID FROM companyDomains WHERE companyID = ? ORDER BY domain, companyID
+                            """, arguments: [keepCo.id.uuidString]).map {
+                            "\($0["domain"] as String)|\($0["companyID"] as String)"
+                        }
+                        let claims = try Row.fetchAll(rawDB, sql: """
+                            SELECT domain, companyID, position FROM syncCompanyDomainClaims WHERE companyID = ? ORDER BY domain, companyID
+                            """, arguments: [keepCo.id.uuidString]).map {
+                            "\($0["domain"] as String)|\($0["companyID"] as String)|\($0["position"] as Int)"
+                        }
+                        let syncRows = try Row.fetchAll(rawDB, sql: """
+                            SELECT kind, id, accountHash, serverRevision, serverWriter, pendingDelete, dirty, dirtyAt, fieldStamps,
+                                   COALESCE(acceptedSnapshot, '') AS acc, COALESCE(pendingUpload, '') AS pend
+                            FROM syncItems WHERE id IN (?, ?) ORDER BY kind, id
+                            """, arguments: [keepCo.id.uuidString, empKeep.id.uuidString]).map {
+                            "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["serverWriter"] as String)|\($0["pendingDelete"] as Int)|\($0["dirty"] as Int)|\($0["dirtyAt"] as String)|\($0["fieldStamps"] as String)|\($0["acc"] as String)|\($0["pend"] as String)"
+                        }
+                        return (people, companies, domains, claims, syncRows)
                     }
                 }
                 let keepBefore = try snapshotUntouchedX(dbA)
@@ -4811,11 +4850,26 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 let storeBY = ItemSyncStore(database: dbBY, writer: "mac-by", accountHash: "acct-y", enabled: true)
                 try storeBY.activateAccount()
 
+                // Half the time Account Y ALSO has its own company on `domKeep` (shared domain with X's untouched card!).
+                let shareKeepDomainWithY = rng.bool()
+                var yKeepCoID: UUID?
+                var yKeepEmpID: UUID?
+                if shareKeepDomainWithY {
+                    let yKeepCo = try dbBY.createCompany(name: "Y Keep \(seed)", domains: [domKeep], at: baseTime)
+                    yKeepCoID = yKeepCo.id
+                    let yKeepEmp = try dbBY.savePerson(email: "ykeep-\(seed)@\(domKeep)", PersonChanges(name: "Y Keep Emp"), at: baseTime).person
+                    yKeepEmpID = yKeepEmp.id
+                    try serverY.push(from: storeBY)
+                }
+
                 let storeAY = ItemSyncStore(database: dbA, writer: "mac-a", accountHash: "acct-y", enabled: true)
                 try storeAY.activateAccount()
+                if shareKeepDomainWithY {
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                }
 
                 let actionTime = baseTime.addingTimeInterval(5)
-                let actionKind = (seedIndex / 10) % 5
+                let actionKind = (seedIndex / 10) % 7
                 var createdPersonID: UUID?
                 switch actionKind {
                 case 0:
@@ -4829,12 +4883,24 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     try dbA.deleteCompany(intoCo.id)
                     XCTAssertNil(try dbA.company(intoCo.id))
                 case 3:
-                    let np = try dbA.savePerson(email: "oanew-\(seed)@\(dom1)", PersonChanges(name: "OA New"), at: actionTime).person
+                    // Add new contact on `domKeep` (tests shared-domain AND X-only-domain without touching empKeep/keepCo!).
+                    let np = try dbA.savePerson(email: "oanew-\(seed)@\(domKeep)", PersonChanges(name: "OA New"), at: actionTime).person
                     createdPersonID = np.id
-                    XCTAssertEqual(np.companyID, fromCo.id)
-                default:
+                    XCTAssertEqual(np.companyID, shareKeepDomainWithY ? yKeepCoID : keepCo.id)
+                case 4:
                     try dbA.deletePerson(empAuto.id)
                     XCTAssertNil(try dbA.company(autoCoID))
+                case 5:
+                    // Delete Y contact on `domKeep` (or create another-domain company in Y).
+                    if let yEmpID = yKeepEmpID {
+                        try dbA.deletePerson(yEmpID)
+                    } else {
+                        _ = try dbA.createCompany(name: "Y Fresh \(seed)", domains: ["yfresh-\(seed).example"], at: actionTime)
+                    }
+                default:
+                    // Create company in Y on another domain and add another domain to it.
+                    let yCo = try dbA.createCompany(name: "Y Other \(seed)", domains: ["yother1-\(seed).example"], at: actionTime)
+                    _ = try dbA.updateCompany(yCo.id, CompanyChanges(addDomains: ["yother2-\(seed).example"]), at: actionTime.addingTimeInterval(1))
                 }
 
                 // Zero dangling companyIDs on Mac A immediately after the action.
@@ -4868,17 +4934,23 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 case 2:
                     XCTAssertNil(try dbBY.company(intoCo.id))
                 case 3:
-                    XCTAssertNotNil(try dbBY.person(try XCTUnwrap(createdPersonID)))
-                    XCTAssertNil(try dbBY.company(fromCo.id), "untouched X company must not leak into Y")
-                default:
+                    let pid = try XCTUnwrap(createdPersonID)
+                    XCTAssertNotNil(try dbBY.person(pid))
+                    XCTAssertEqual(try dbBY.person(pid)?.companyID, shareKeepDomainWithY ? yKeepCoID : nil)
+                    XCTAssertNil(try dbBY.company(keepCo.id), "untouched X company must not leak into Y")
+                case 4:
                     XCTAssertNil(try dbBY.company(autoCoID))
+                default:
+                    break
                 }
 
-                // Untouched X sentinel cards remain bit-for-bit unchanged and absent from Y.
+                // Untouched X sentinel cards remain bit-for-bit unchanged across ALL 5 tables and absent from Y.
                 let keepAfter = try snapshotUntouchedX(dbA)
-                XCTAssertEqual(keepAfter.0, keepBefore.0, "seed=\(seed): untouched X company mutated")
-                XCTAssertEqual(keepAfter.1, keepBefore.1, "seed=\(seed): untouched X person mutated")
-                XCTAssertEqual(keepAfter.2, keepBefore.2, "seed=\(seed): untouched X syncItems mutated")
+                XCTAssertEqual(keepAfter.0, keepBefore.0, "seed=\(seed) action=\(actionKind): untouched X people mutated")
+                XCTAssertEqual(keepAfter.1, keepBefore.1, "seed=\(seed) action=\(actionKind): untouched X companies mutated")
+                XCTAssertEqual(keepAfter.2, keepBefore.2, "seed=\(seed) action=\(actionKind): untouched X companyDomains mutated")
+                XCTAssertEqual(keepAfter.3, keepBefore.3, "seed=\(seed) action=\(actionKind): untouched X syncCompanyDomainClaims mutated")
+                XCTAssertEqual(keepAfter.4, keepBefore.4, "seed=\(seed) action=\(actionKind): untouched X syncItems mutated")
                 XCTAssertNil(try dbBY.company(keepCo.id))
                 XCTAssertNil(try dbBY.person(empKeep.id))
                 XCTAssertEqual(try serverY.converge([storeAY, storeBY], reversePullOrder: true), 0)
@@ -4889,8 +4961,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 let calYDomain = rng.bool() ? domKeep : "caly-shared-\(seed).example"
                 var expectedCalYCompanyID: UUID?
                 if calYDomain == domKeep {
-                    // X-only domain: Y has no company for domKeep -> participant stays nil on both Macs.
-                    expectedCalYCompanyID = nil
+                    expectedCalYCompanyID = shareKeepDomainWithY ? yKeepCoID : nil
                 } else {
                     // Shared domain: X has a company + noted employee on calYDomain, Y has its own company.
                     try storeAX.activateAccount()
@@ -4926,22 +4997,24 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     XCTAssertEqual(try dbBY.person(newYID)?.companyID, expectedCalYCompanyID)
                 }
                 if calYDomain == domKeep {
-                    let calXOnlyEvt = peopleEvent(
+                    let calDomKeepEvt = peopleEvent(
                         "fuzz-cal-y-xonly-\(seed)",
                         baseTime.addingTimeInterval(-200),
-                        participants: [person("newy-xonly-\(seed)@\(domKeep)", "New Y XOnly")],
+                        participants: [person("newy-xonly-\(seed)@\(domKeep)", "New Y KeepDom")],
                         owner: ["owner@own.example"]
                     )
-                    _ = try await MeetingReconciler(source: MeetingTestSource([calXOnlyEvt]), database: dbA).reconcile(context)
+                    _ = try await MeetingReconciler(source: MeetingTestSource([calDomKeepEvt]), database: dbA).reconcile(context)
                     try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
                     let newYID = AppDatabase.personID(for: "newy-xonly-\(seed)@\(domKeep)")
-                    XCTAssertNil(try dbA.person(newYID)?.companyID, "seed=\(seed): background calendar in Y must not link participant to X-only company")
-                    XCTAssertNil(try dbBY.person(newYID)?.companyID)
+                    XCTAssertEqual(try dbA.person(newYID)?.companyID, expectedCalYCompanyID, "seed=\(seed): background calendar in Y must respect account boundary")
+                    XCTAssertEqual(try dbBY.person(newYID)?.companyID, expectedCalYCompanyID)
                 }
                 let keepAfterCal = try snapshotUntouchedX(dbA)
-                XCTAssertEqual(keepAfterCal.0, keepBefore.0, "seed=\(seed): calendar in Y mutated untouched X company")
-                XCTAssertEqual(keepAfterCal.1, keepBefore.1, "seed=\(seed): calendar in Y mutated untouched X person")
-                XCTAssertEqual(keepAfterCal.2, keepBefore.2, "seed=\(seed): calendar in Y mutated untouched X syncItems")
+                XCTAssertEqual(keepAfterCal.0, keepBefore.0, "seed=\(seed): calendar in Y mutated untouched X people")
+                XCTAssertEqual(keepAfterCal.1, keepBefore.1, "seed=\(seed): calendar in Y mutated untouched X companies")
+                XCTAssertEqual(keepAfterCal.2, keepBefore.2, "seed=\(seed): calendar in Y mutated untouched X companyDomains")
+                XCTAssertEqual(keepAfterCal.3, keepBefore.3, "seed=\(seed): calendar in Y mutated untouched X syncCompanyDomainClaims")
+                XCTAssertEqual(keepAfterCal.4, keepBefore.4, "seed=\(seed): calendar in Y mutated untouched X syncItems")
                 calendarInOtherAccountTrialsCount += 1
                 otherAccountLocalActionsTrialsCount += 1
             }
@@ -7870,6 +7943,249 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertTrue(empOnMac1.companyManual)
         XCTAssertTrue(empOnMac2.companyManual)
         XCTAssertEqual(try serverX.converge([store1X, store2X]), 0)
+    }
+
+    func testLocalActionInAccountBIsolatesAllUnnamedAccountACardsMatrix() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        enum ActionInB: String, CaseIterable {
+            case addNewContactSameDomain
+            case deleteContactSameDomain
+            case createCompanyOtherDomain
+            case addDomainToCompanyB
+            case mergeTwoOtherCompaniesInA
+            case removeDomainFromOtherCompanyInA
+            case deleteOtherCompanyInA
+            case editOtherPersonInA
+        }
+
+        struct FiveTableSnapshot: Equatable {
+            let people: [String]
+            let companies: [String]
+            let companyDomains: [String]
+            let domainClaims: [String]
+            let syncItems: [String]
+        }
+
+        func snapshotAccountACards(
+            _ db: AppDatabase,
+            companyIDs: Set<String>,
+            personIDs: Set<String>
+        ) throws -> FiveTableSnapshot {
+            let cList = companyIDs.sorted()
+            let pList = personIDs.sorted()
+            let allIDs = (cList + pList).sorted()
+            return try db.writer.read { rawDB in
+                let people: [String] = try pList.compactMap { pid in
+                    try Row.fetchOne(rawDB, sql: """
+                        SELECT id, email, name, role, about, labelID, companyID, companyManual, createdAt, updatedAt
+                        FROM people WHERE id = ?
+                        """, arguments: [pid]).map {
+                        "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["role"] as String)|\($0["about"] as String)|\($0["labelID"] as String? ?? "nil")|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                    }
+                }
+                let companies: [String] = try cList.compactMap { cid in
+                    try Row.fetchOne(rawDB, sql: """
+                        SELECT id, name, description, auto, createdAt, updatedAt
+                        FROM companies WHERE id = ?
+                        """, arguments: [cid]).map {
+                        "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                    }
+                }
+                var companyDomains: [String] = []
+                for cid in cList {
+                    for row in try Row.fetchAll(rawDB, sql: "SELECT domain, companyID FROM companyDomains WHERE companyID = ? ORDER BY domain, companyID", arguments: [cid]) {
+                        companyDomains.append("\(row["domain"] as String)|\(row["companyID"] as String)")
+                    }
+                }
+                var domainClaims: [String] = []
+                for cid in cList {
+                    for row in try Row.fetchAll(rawDB, sql: "SELECT domain, companyID, position FROM syncCompanyDomainClaims WHERE companyID = ? ORDER BY domain, companyID", arguments: [cid]) {
+                        domainClaims.append("\(row["domain"] as String)|\(row["companyID"] as String)|\(row["position"] as Int)")
+                    }
+                }
+                var syncItems: [String] = []
+                for itemID in allIDs {
+                    for row in try Row.fetchAll(rawDB, sql: """
+                        SELECT kind, id, accountHash, serverRevision, serverWriter, pendingDelete, dirty, dirtyAt, fieldStamps,
+                               COALESCE(acceptedSnapshot, '') AS acc, COALESCE(pendingUpload, '') AS pend
+                        FROM syncItems WHERE id = ? ORDER BY kind, id
+                        """, arguments: [itemID]) {
+                        syncItems.append(
+                            "\(row["kind"] as String)|\(row["id"] as String)|\(row["accountHash"] as String)|\(row["serverRevision"] as Int64)|\(row["serverWriter"] as String)|\(row["pendingDelete"] as Int)|\(row["dirty"] as Int)|\(row["dirtyAt"] as String)|\(row["fieldStamps"] as String)|\(row["acc"] as String)|\(row["pend"] as String)"
+                        )
+                    }
+                }
+                return FiveTableSnapshot(
+                    people: people,
+                    companies: companies,
+                    companyDomains: companyDomains,
+                    domainClaims: domainClaims,
+                    syncItems: syncItems
+                )
+            }
+        }
+
+        for action in ActionInB.allCases {
+            for namedCompanyInA in [false, true] {
+                for sharedDomainWithB in [false, true] {
+                    let ctx = "action=\(action.rawValue) namedInA=\(namedCompanyInA) sharedWithB=\(sharedDomainWithB)"
+                    let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                    let db2A = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                    let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+                    let serverA = MemoryItemServer()
+                    let serverB = MemoryItemServer()
+
+                    let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+                    let store2A = ItemSyncStore(database: db2A, writer: "mac-2a", accountHash: "acct-a", enabled: true)
+                    let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+                    try store1A.activateAccount()
+                    try store2A.activateAccount()
+                    try store2B.activateAccount()
+
+                    // Account A: auto or named company on `alpha.example` + employee `ann@alpha.example` with personal note.
+                    let coAID: UUID
+                    let annID: UUID
+                    if namedCompanyInA {
+                        let coA = try db1.createCompany(name: "Alpha A", domains: ["alpha.example"], at: t0)
+                        coAID = coA.id
+                        let ann = try db1.savePerson(
+                            email: "ann@alpha.example",
+                            PersonChanges(name: "Ann A", about: "Personal private note"),
+                            at: t0
+                        ).person
+                        annID = ann.id
+                        XCTAssertEqual(ann.companyID, coAID)
+                    } else {
+                        let ann = try db1.savePerson(
+                            email: "ann@alpha.example",
+                            PersonChanges(name: "Ann A", about: "Personal private note"),
+                            at: t0
+                        ).person
+                        annID = ann.id
+                        coAID = try XCTUnwrap(ann.companyID)
+                    }
+                    // Extra Account A cards ONLY used when action directly targets them (merge/removeDomain/delete/edit).
+                    let extraFromA = try db1.createCompany(name: "ExtraFrom A", domains: ["extra-a.example"], at: t0)
+                    let extraIntoA = try db1.createCompany(name: "ExtraInto A", at: t0)
+                    let extraEmptyA = try db1.createCompany(name: "ExtraEmpty A", domains: ["empty-a.example"], at: t0)
+                    let extraEmpA = try db1.savePerson(email: "ex@extra-a.example", PersonChanges(name: "Extra Emp"), at: t0).person
+                    try serverA.converge([store1A, store2A])
+
+                    // Account B on Mac 2: optional shared-domain company `Alpha B` + contact, plus a second company `Beta B`.
+                    let betaB = try db2B.createCompany(name: "Beta B", domains: ["beta-b.example"], at: t0)
+                    var alphaBID: UUID?
+                    var bEmpAlphaID: UUID?
+                    if sharedDomainWithB {
+                        let alphaB = try db2B.createCompany(name: "Alpha B", domains: ["alpha.example"], at: t0)
+                        alphaBID = alphaB.id
+                        let bEmp = try db2B.savePerson(email: "bemp@alpha.example", PersonChanges(name: "B Emp"), at: t0).person
+                        bEmpAlphaID = bEmp.id
+                    } else {
+                        let bEmp = try db2B.savePerson(email: "bemp@beta-b.example", PersonChanges(name: "B Emp"), at: t0).person
+                        bEmpAlphaID = bEmp.id
+                    }
+                    try serverB.push(from: store2B)
+
+                    // Mac 1 switches to Account B and pulls B's state.
+                    let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+                    try store1B.activateAccount()
+                    try serverB.converge([store1B, store2B])
+
+                    // Determine the exact set of UNNAMED Account A cards (never touched by this action).
+                    var unnamedACompanies: Set<String> = [coAID.uuidString]
+                    var unnamedAPeople: Set<String> = [annID.uuidString]
+                    switch action {
+                    case .addNewContactSameDomain, .deleteContactSameDomain, .createCompanyOtherDomain, .addDomainToCompanyB:
+                        unnamedACompanies.insert(extraFromA.id.uuidString)
+                        unnamedACompanies.insert(extraIntoA.id.uuidString)
+                        unnamedACompanies.insert(extraEmptyA.id.uuidString)
+                        unnamedAPeople.insert(extraEmpA.id.uuidString)
+                    case .mergeTwoOtherCompaniesInA:
+                        unnamedACompanies.insert(extraEmptyA.id.uuidString)
+                    case .removeDomainFromOtherCompanyInA:
+                        unnamedACompanies.insert(extraIntoA.id.uuidString)
+                        unnamedACompanies.insert(extraEmptyA.id.uuidString)
+                    case .deleteOtherCompanyInA:
+                        unnamedACompanies.insert(extraFromA.id.uuidString)
+                        unnamedACompanies.insert(extraIntoA.id.uuidString)
+                        unnamedAPeople.insert(extraEmpA.id.uuidString)
+                    case .editOtherPersonInA:
+                        unnamedACompanies.insert(extraFromA.id.uuidString)
+                        unnamedACompanies.insert(extraIntoA.id.uuidString)
+                        unnamedACompanies.insert(extraEmptyA.id.uuidString)
+                    }
+                    let snapBefore = try snapshotAccountACards(db1, companyIDs: unnamedACompanies, personIDs: unnamedAPeople)
+
+                    // Perform the user action in Account B on Mac 1.
+                    var cidPersonID: UUID?
+                    switch action {
+                    case .addNewContactSameDomain:
+                        let cid = try db1.savePerson(email: "cid@alpha.example", PersonChanges(name: "Cid B"), at: t1).person
+                        cidPersonID = cid.id
+                        XCTAssertEqual(cid.companyID, sharedDomainWithB ? alphaBID : coAID, "\(ctx): new contact must link to B's company when present or fall back read-only to A's")
+                    case .deleteContactSameDomain:
+                        try db1.deletePerson(try XCTUnwrap(bEmpAlphaID))
+                    case .createCompanyOtherDomain:
+                        _ = try db1.createCompany(name: "Gamma B", domains: ["gamma-b.example"], at: t1)
+                    case .addDomainToCompanyB:
+                        let targetCompanyID = alphaBID ?? betaB.id
+                        _ = try db1.updateCompany(targetCompanyID, CompanyChanges(addDomains: ["delta-b.example"]), at: t1)
+                    case .mergeTwoOtherCompaniesInA:
+                        _ = try db1.mergeCompanies(into: extraIntoA.id, from: extraFromA.id, at: t1)
+                        XCTAssertEqual(try db1.person(extraEmpA.id)?.companyID, extraIntoA.id)
+                    case .removeDomainFromOtherCompanyInA:
+                        _ = try db1.updateCompany(extraFromA.id, CompanyChanges(removeDomains: ["extra-a.example"]), at: t1)
+                        XCTAssertNil(try db1.person(extraEmpA.id)?.companyID)
+                    case .deleteOtherCompanyInA:
+                        try db1.deleteCompany(extraEmptyA.id)
+                        XCTAssertNil(try db1.company(extraEmptyA.id))
+                    case .editOtherPersonInA:
+                        _ = try db1.updatePerson(extraEmpA.id, PersonChanges(role: "Edited Role"), at: t1)
+                        XCTAssertEqual(try db1.person(extraEmpA.id)?.role, "Edited Role")
+                    }
+
+                    // Sync Account B between Mac 1 and Mac 2.
+                    try serverB.converge([store1B, store2B])
+
+                    // 1. Every unnamed Account A card must be bit-for-bit identical across all 5 tables.
+                    let snapAfter = try snapshotAccountACards(db1, companyIDs: unnamedACompanies, personIDs: unnamedAPeople)
+                    XCTAssertEqual(snapAfter.people, snapBefore.people, "\(ctx): unnamed A people mutated")
+                    XCTAssertEqual(snapAfter.companies, snapBefore.companies, "\(ctx): unnamed A companies mutated")
+                    XCTAssertEqual(snapAfter.companyDomains, snapBefore.companyDomains, "\(ctx): unnamed A companyDomains mutated")
+                    XCTAssertEqual(snapAfter.domainClaims, snapBefore.domainClaims, "\(ctx): unnamed A syncCompanyDomainClaims mutated")
+                    XCTAssertEqual(snapAfter.syncItems, snapBefore.syncItems, "\(ctx): unnamed A syncItems mutated")
+
+                    // Company A must NEVER lose its visible domain in `companyDomains` while in B.
+                    XCTAssertEqual(try db1.company(coAID)?.domains, ["alpha.example"], "\(ctx): company A must keep its visible alpha.example domain")
+
+                    // 2. Unnamed Account A cards must NOT appear on serverB or Mac 2B.
+                    XCTAssertNil(serverB.records[ItemSyncKey(kind: ItemSyncKind.person, id: annID.uuidString)], "\(ctx): ann leaked to serverB")
+                    XCTAssertNil(serverB.records[ItemSyncKey(kind: ItemSyncKind.company, id: coAID.uuidString)], "\(ctx): coA leaked to serverB")
+                    XCTAssertNil(try db2B.person(annID), "\(ctx): ann leaked to Mac 2B")
+                    XCTAssertNil(try db2B.company(coAID), "\(ctx): coA leaked to Mac 2B")
+                    if let cidPersonID {
+                        if sharedDomainWithB {
+                            XCTAssertEqual(try db2B.person(cidPersonID)?.companyID, alphaBID, "\(ctx): cid must link to B's company on Mac 2B")
+                        } else {
+                            XCTAssertNotEqual(try db2B.person(cidPersonID)?.companyID, coAID, "\(ctx): cid on Mac 2B must not reference leaked A company")
+                        }
+                    }
+
+                    // 3. Return Mac 1 to Account A and converge with Mac 2A -> both Macs in A must match on A's cards.
+                    try store1A.activateAccount()
+                    try serverA.converge([store1A, store2A])
+                    XCTAssertEqual(try db1.person(annID)?.companyID, coAID, "\(ctx): ann must remain linked to coA on Mac 1")
+                    XCTAssertEqual(try db2A.person(annID)?.companyID, coAID, "\(ctx): ann must remain linked to coA on Mac 2A")
+                    XCTAssertEqual(try db1.person(annID)?.about, "Personal private note")
+                    XCTAssertEqual(try db2A.person(annID)?.about, "Personal private note")
+                    XCTAssertEqual(try db1.company(coAID)?.domains, ["alpha.example"])
+                    XCTAssertEqual(try db2A.company(coAID)?.domains, ["alpha.example"])
+                    XCTAssertEqual(try serverA.converge([store1A, store2A]), 0, "\(ctx): returning to A must not echo-upload")
+                }
+            }
+        }
     }
 }
 
