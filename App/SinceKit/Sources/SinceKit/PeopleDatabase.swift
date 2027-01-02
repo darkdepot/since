@@ -332,6 +332,7 @@ extension AppDatabase {
     }
     /// Only a person without meetings can be deleted (`has_meetings` otherwise).
     public func deletePerson(_ id: UUID) throws {
+        let trackSync = isItemSyncTrackingEnabled
         let syncDirty = try writer.write { db -> Bool in
             guard try Self.person(id, in: db) != nil else { throw PersonError.notFound }
             let links = try Int.fetchOne(db, sql: "SELECT count(*) FROM meetingPeople WHERE personID = ?", arguments: [id.uuidString]) ?? 0

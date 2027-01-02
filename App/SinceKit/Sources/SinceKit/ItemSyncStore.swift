@@ -3,6 +3,7 @@ import GRDB
 
 /// Syncable item kinds implemented in `syncItems` (U1, U2, U4, U12).
 public enum ItemSyncKind {
+    public static let namingKey = "namingKey"
     public static let person = "person"
     public static let company = "company"
     public static let label = "label"
@@ -55,10 +56,9 @@ public struct ItemSyncKey: Codable, Equatable, Hashable, Sendable, Comparable {
 }
 
 /// Local sync metadata stored per `(kind, id)` in `syncItems` (U4, U13).
-public struct SyncItemState: Equatable, Sendable {
+public struct SyncItemState: Codable, Equatable, Sendable {
     public var kind: String
     public var id: String
-    public var accountHash: String
     public var serverRevision: Int64
     public var serverWriter: String
     public var baseline: ItemSyncBaseline?
@@ -83,15 +83,238 @@ public struct ItemApplyResult: Equatable, Sendable {
 
 extension AppDatabase {
     static let syncItemsApplyingKey = "sync_items_applying"
-    public static let syncItemsAccountKey = "sync_items_account"
+    /// Persisted once to the single home account hash that owns `Item` sync on this Mac.
+    public static let itemSyncHomeAccountHashKey = "sync_items_home_account"
 
-    /// Records the active iCloud account hash for `syncItems` dirty tracking (U13).
-    /// Pass `nil` on sign-out. Never deletes or modifies local data or existing `syncItems` baselines.
-    public func setActiveItemSyncAccount(_ accountHash: String?) throws {
-        if let accountHash, !accountHash.isEmpty {
-            try setSyncStateValue(Data(accountHash.utf8), forKey: Self.syncItemsAccountKey)
+    /// Reads the single home account for `Item` sync on this Mac (read-only):
+    /// persisted home account, else saved archive account, else last synced account.
+    static func itemSyncHomeAccountHash(in db: Database) throws -> String? {
+        for key in [itemSyncHomeAccountHashKey, archiveSyncAccountHashKey, lastSyncAccountHashKey] {
+            if let data = try Data.fetchOne(db, sql: "SELECT value FROM syncState WHERE key = ?", arguments: [key]),
+               let text = String(data: data, encoding: .utf8),
+               !text.isEmpty {
+                return text
+            }
+        }
+        return nil
+    }
+
+    public func itemSyncHomeAccountHash() -> String? {
+        try? writer.read { try Self.itemSyncHomeAccountHash(in: $0) }
+    }
+
+    /// Resolves and persists the single home account for `Item` sync once, never changing it afterward.
+    /// Priority: already-persisted home account -> `archiveSyncAccountHashKey` -> `lastSyncAccountHashKey`
+    /// -> `candidate` (first confirmed account).
+    @discardableResult
+    static func resolveOrPersistItemSyncHomeAccount(_ candidate: String?, in db: Database) throws -> String? {
+        if let data = try Data.fetchOne(db, sql: "SELECT value FROM syncState WHERE key = ?", arguments: [itemSyncHomeAccountHashKey]),
+           let existing = String(data: data, encoding: .utf8),
+           !existing.isEmpty {
+            return existing
+        }
+        let chosen: String?
+        if let prior = try itemSyncHomeAccountHash(in: db) {
+            chosen = prior
+        } else if let candidate, !candidate.isEmpty {
+            chosen = candidate
         } else {
-            try setSyncStateValue(nil, forKey: Self.syncItemsAccountKey)
+            chosen = nil
+        }
+        if let chosen {
+            try db.execute(
+                sql: "INSERT INTO syncState(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING",
+                arguments: [itemSyncHomeAccountHashKey, Data(chosen.utf8)]
+            )
+        }
+        return chosen
+    }
+
+    @discardableResult
+    public func resolveOrPersistItemSyncHomeAccount(_ candidate: String? = nil) throws -> String? {
+        try writer.write { try Self.resolveOrPersistItemSyncHomeAccount(candidate, in: $0) }
+    }
+
+    /// Returns `true` when `meetingAccountHash` belongs to a known account other than `homeAccount`.
+    /// Empty and `pendingSyncAccountHash` meetings stay non-foreign until bound to another account.
+    static func isForeignMeetingAccount(_ meetingAccountHash: String, homeAccount: String?) -> Bool {
+        guard let homeAccount, !homeAccount.isEmpty,
+              !meetingAccountHash.isEmpty,
+              meetingAccountHash != pendingSyncAccountHash else {
+            return false
+        }
+        return meetingAccountHash != homeAccount
+    }
+
+    /// Single shared check for whether `noteID` belongs to a foreign-account meeting when item sync is enabled.
+    static func isForeignMeeting(
+        _ noteID: UUID,
+        itemSyncEnabled: Bool = ItemSync.enabled,
+        homeAccount: String? = nil,
+        in db: Database
+    ) throws -> Bool {
+        guard itemSyncEnabled else { return false }
+        let effectiveHome = try homeAccount ?? itemSyncHomeAccountHash(in: db)
+        guard let effectiveHome, !effectiveHome.isEmpty else { return false }
+        guard let accountHash = try String.fetchOne(
+            db,
+            sql: "SELECT accountHash FROM syncMeetings WHERE noteID = ?",
+            arguments: [noteID.uuidString]
+        ) else {
+            return false
+        }
+        return isForeignMeetingAccount(accountHash, homeAccount: effectiveHome)
+    }
+
+    static func hasAnyForeignMeeting(homeAccount: String, in db: Database) throws -> Bool {
+        guard !homeAccount.isEmpty else { return false }
+        return try Bool.fetchOne(
+            db,
+            sql: """
+                SELECT EXISTS(
+                    SELECT 1 FROM syncMeetings
+                    WHERE accountHash <> ''
+                      AND accountHash <> ?
+                      AND accountHash <> ?
+                )
+                """,
+            arguments: [pendingSyncAccountHash, homeAccount]
+        ) ?? false
+    }
+
+    func hasAnyForeignMeeting(homeAccount: String) throws -> Bool {
+        try writer.read { try Self.hasAnyForeignMeeting(homeAccount: homeAccount, in: $0) }
+    }
+
+    /// Resets `syncItems` server baselines and cached `Item` record archives/naming key for
+    /// `accountHash` after an iCloud encrypted data key reset (`CKErrorUserDidResetEncryptedDataKey`),
+    /// zone deletion, or rotated naming key from a peer.
+    /// Does nothing if `accountHash` is not this Mac's home `Item` account.
+    /// Preserves per-field timestamps from `acceptedSnapshot` into `fieldStamps` so untouched fields
+    /// keep their true pre-reset timestamps when merging against a peer's recreated-zone upload.
+    /// When `markAllDirty` is `false`, only items that already had local changes (`dirty = 1` or
+    /// `pendingUpload IS NOT NULL`) remain queued for upload.
+    /// When `preserveDeferredItems` is `true`, durably held `sync_deferred_item` rows are preserved
+    /// so adopting a rotated key from the deferred queue cannot lose remaining deferred records.
+    /// When `newNamingKey` is provided (32 bytes), it is persisted atomically in the same transaction.
+    public func requeueSyncItemsAfterKeyReset(
+        accountHash: String,
+        markAllDirty: Bool = true,
+        preserveDeferredItems: Bool = false,
+        newNamingKey: Data? = nil,
+        now: Date = Date()
+    ) throws {
+        guard !accountHash.isEmpty else { return }
+        let stamp = Self.timestamp(now)
+        let supported = ItemSyncKind.supportedKinds.sorted()
+        let placeholders = Array(repeating: "?", count: supported.count).joined(separator: ", ")
+        try writer.write { db in
+            if let home = try Self.itemSyncHomeAccountHash(in: db), home != accountHash {
+                return
+            }
+            // Carry per-field stamps from each row's acceptedSnapshot into fieldStamps (without
+            // overwriting newer local edits already recorded in fieldStamps) before clearing baselines.
+            let rows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT * FROM syncItems
+                    WHERE kind IN (\(placeholders))
+                    """,
+                arguments: StatementArguments(supported)
+            )
+            for row in rows {
+                let state = ItemSyncStore.decodeState(from: row)
+                var mergedStamps = state.fieldStamps
+                for sourceSnapshot in [state.baseline?.pendingUpload?.snapshot, state.baseline?.accepted] {
+                    guard let snapshot = sourceSnapshot else { continue }
+                    for (fieldName, field) in snapshot.content.fields where mergedStamps[fieldName] == nil {
+                        mergedStamps[fieldName] = field.stamp
+                    }
+                    for (collection, childCollection) in snapshot.content.children {
+                        for (rowID, childRow) in childCollection.rows {
+                            for (fieldName, field) in childRow.fields {
+                                let key = "\(collection).\(rowID).\(fieldName)"
+                                if mergedStamps[key] == nil {
+                                    mergedStamps[key] = field.stamp
+                                }
+                            }
+                        }
+                    }
+                }
+                let encodedStamps = (try? Self.encodeSyncJSON(mergedStamps)) ?? "{}"
+                let keepDirty = markAllDirty || state.dirty || state.baseline?.pendingUpload != nil
+                let dirtyAtValue = keepDirty ? (state.dirtyAt.isEmpty ? stamp : state.dirtyAt) : ""
+                try db.execute(
+                    sql: """
+                        UPDATE syncItems
+                        SET serverRevision = 0,
+                            serverWriter = '',
+                            acceptedSnapshot = NULL,
+                            lastLiveContent = NULL,
+                            pendingUpload = NULL,
+                            dirty = ?,
+                            dirtyAt = ?,
+                            fieldStamps = ?,
+                            updatedAt = ?
+                        WHERE kind = ? AND id = ?
+                        """,
+                    arguments: [keepDirty ? 1 : 0, dirtyAtValue, encodedStamps, stamp, state.kind, state.id]
+                )
+            }
+            var unknownArgs: [any DatabaseValueConvertible] = [stamp]
+            unknownArgs.append(contentsOf: supported)
+            try db.execute(
+                sql: """
+                    UPDATE syncItems
+                    SET serverRevision = 0,
+                        serverWriter = '',
+                        acceptedSnapshot = NULL,
+                        lastLiveContent = NULL,
+                        pendingUpload = NULL,
+                        dirty = 0,
+                        dirtyAt = '',
+                        updatedAt = ?
+                    WHERE kind NOT IN (\(placeholders))
+                    """,
+                arguments: StatementArguments(unknownArgs)
+            )
+            if preserveDeferredItems {
+                try db.execute(
+                    sql: """
+                        DELETE FROM syncState
+                        WHERE key = ?
+                           OR key = ?
+                           OR key LIKE ?
+                        """,
+                    arguments: [
+                        "sync_item_naming_key:\(accountHash)",
+                        "sync_item_refetch_queue:\(accountHash)",
+                        "item_server_record:\(accountHash):%"
+                    ]
+                )
+            } else {
+                try db.execute(
+                    sql: """
+                        DELETE FROM syncState
+                        WHERE key = ?
+                           OR key = ?
+                           OR key LIKE ?
+                           OR key LIKE ?
+                        """,
+                    arguments: [
+                        "sync_item_naming_key:\(accountHash)",
+                        "sync_item_refetch_queue:\(accountHash)",
+                        "item_server_record:\(accountHash):%",
+                        "sync_deferred_item:\(accountHash):%"
+                    ]
+                )
+            }
+            if let newNamingKey, newNamingKey.count == 32 {
+                try db.execute(
+                    sql: "INSERT INTO syncState(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    arguments: ["sync_item_naming_key:\(accountHash)", newNamingKey]
+                )
+            }
         }
     }
 
@@ -126,7 +349,6 @@ extension AppDatabase {
                 CREATE TABLE syncItems (
                     kind TEXT NOT NULL,
                     id TEXT NOT NULL,
-                    accountHash TEXT NOT NULL DEFAULT '',
                     serverRevision INTEGER NOT NULL DEFAULT 0 CHECK(serverRevision >= 0),
                     serverWriter TEXT NOT NULL DEFAULT '',
                     acceptedSnapshot TEXT,
@@ -139,7 +361,7 @@ extension AppDatabase {
                     updatedAt TEXT NOT NULL DEFAULT '',
                     PRIMARY KEY(kind, id)
                 ) STRICT;
-                CREATE INDEX syncItems_dirty ON syncItems(dirty, accountHash, kind, id);
+                CREATE INDEX syncItems_dirty ON syncItems(dirty, kind, id);
                 """)
         }
     }
@@ -212,26 +434,18 @@ extension AppDatabase {
     private static func createSyncItemsTriggers(in db: Database) throws {
         let guardClause = "WHEN NOT EXISTS (SELECT 1 FROM syncState WHERE key = '\(syncItemsApplyingKey)')"
         let nowSQL = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')"
-        let activeAccountSQL = "COALESCE((SELECT CAST(value AS TEXT) FROM syncState WHERE key = '\(syncItemsAccountKey)'), '')"
-        let accountChangedExpr = "excluded.accountHash <> '' AND syncItems.accountHash <> '' AND syncItems.accountHash <> excluded.accountHash"
 
         let conflictUpdateSQL = """
             ON CONFLICT(kind, id) DO UPDATE SET
-                accountHash = CASE WHEN excluded.accountHash <> '' THEN excluded.accountHash ELSE syncItems.accountHash END,
-                serverRevision = CASE WHEN \(accountChangedExpr) THEN 0 ELSE syncItems.serverRevision END,
-                serverWriter = CASE WHEN \(accountChangedExpr) THEN '' ELSE syncItems.serverWriter END,
-                acceptedSnapshot = CASE WHEN \(accountChangedExpr) THEN NULL ELSE syncItems.acceptedSnapshot END,
-                lastLiveContent = CASE WHEN \(accountChangedExpr) THEN NULL ELSE syncItems.lastLiveContent END,
-                pendingUpload = CASE WHEN \(accountChangedExpr) THEN NULL ELSE syncItems.pendingUpload END,
                 dirty = 1,
-                dirtyAt = CASE WHEN syncItems.dirty = 0 OR syncItems.dirtyAt = '' OR (\(accountChangedExpr)) THEN excluded.dirtyAt ELSE syncItems.dirtyAt END,
+                dirtyAt = CASE WHEN syncItems.dirty = 0 OR syncItems.dirtyAt = '' THEN excluded.dirtyAt ELSE syncItems.dirtyAt END,
                 updatedAt = excluded.updatedAt;
             """
 
         func markSQL(kind: String, idExpr: String, timeExpr: String) -> String {
             """
-            INSERT INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt)
-            VALUES ('\(kind)', \(idExpr), \(activeAccountSQL), 1, \(timeExpr), \(timeExpr))
+            INSERT INTO syncItems(kind, id, dirty, dirtyAt, updatedAt)
+            VALUES ('\(kind)', \(idExpr), 1, \(timeExpr), \(timeExpr))
             \(conflictUpdateSQL)
             """
         }
@@ -277,8 +491,8 @@ extension AppDatabase {
         for (table, kind, ownerCol, hasUpdatedAt) in children {
             let newTime = hasUpdatedAt ? "new.updatedAt" : nowSQL
             let oldMoveSQL = """
-                INSERT INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt)
-                SELECT '\(kind)', old.\(ownerCol), \(activeAccountSQL), 1, \(nowSQL), \(nowSQL)
+                INSERT INTO syncItems(kind, id, dirty, dirtyAt, updatedAt)
+                SELECT '\(kind)', old.\(ownerCol), 1, \(nowSQL), \(nowSQL)
                 WHERE old.\(ownerCol) <> new.\(ownerCol)
                 \(conflictUpdateSQL)
                 """
@@ -312,8 +526,8 @@ extension AppDatabase {
         }
         func markQuoteSourceSQL(_ prefix: String) -> String {
             """
-            INSERT INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt)
-            SELECT '\(ItemSyncKind.promise)', resolvedID, \(activeAccountSQL), 1, \(nowSQL), \(nowSQL)
+            INSERT INTO syncItems(kind, id, dirty, dirtyAt, updatedAt)
+            SELECT '\(ItemSyncKind.promise)', resolvedID, 1, \(nowSQL), \(nowSQL)
             FROM (SELECT \(quoteSourceOwnerExpr(prefix)) AS resolvedID)
             WHERE resolvedID IS NOT NULL
             \(conflictUpdateSQL)
@@ -384,7 +598,7 @@ extension AppDatabase {
         in db: Database
     ) throws {
         guard !fields.isEmpty else { return }
-        // Never record stamps during remote apply.
+        // Never write into `syncItems` while applying remote changes.
         let applying = try Bool.fetchOne(
             db,
             sql: "SELECT EXISTS(SELECT 1 FROM syncState WHERE key = ?)",
@@ -392,50 +606,32 @@ extension AppDatabase {
         ) ?? false
         guard !applying else { return }
 
-        let activeAccount: String = (try Data.fetchOne(
-            db,
-            sql: "SELECT value FROM syncState WHERE key = ?",
-            arguments: [syncItemsAccountKey]
-        )).flatMap { String(data: $0, encoding: .utf8) } ?? ""
-
         let micros = syncMicroseconds(date)
         let iso = timestamp(date)
         let stamp = ItemFieldStamp.edited(updatedAt: micros, writer: "")
         var existing: [String: ItemFieldStamp] = [:]
-        if let row = try Row.fetchOne(
+        if let raw = try String.fetchOne(
             db,
-            sql: "SELECT accountHash, fieldStamps FROM syncItems WHERE kind = ? AND id = ?",
+            sql: "SELECT fieldStamps FROM syncItems WHERE kind = ? AND id = ?",
             arguments: [kind, id]
-        ) {
-            let rowAccount: String = row["accountHash"]
-            let switchedAccount = !activeAccount.isEmpty && !rowAccount.isEmpty && rowAccount != activeAccount
-            if !switchedAccount,
-               let raw: String = row["fieldStamps"],
-               let data = raw.data(using: .utf8),
-               let decoded = try? JSONDecoder().decode([String: ItemFieldStamp].self, from: data) {
-                existing = decoded
-            }
+        ),
+        let data = raw.data(using: .utf8),
+        let decoded = try? JSONDecoder().decode([String: ItemFieldStamp].self, from: data) {
+            existing = decoded
         }
         for field in fields {
             existing[field] = stamp
         }
         let encoded = try encodeSyncJSON(existing)
-        let acctChanged = "excluded.accountHash <> '' AND syncItems.accountHash <> '' AND syncItems.accountHash <> excluded.accountHash"
         try db.execute(sql: """
-            INSERT INTO syncItems(kind, id, accountHash, dirty, dirtyAt, fieldStamps, updatedAt)
-            VALUES (?, ?, ?, 1, ?, ?, ?)
+            INSERT INTO syncItems(kind, id, dirty, dirtyAt, fieldStamps, updatedAt)
+            VALUES (?, ?, 1, ?, ?, ?)
             ON CONFLICT(kind, id) DO UPDATE SET
-                accountHash = CASE WHEN excluded.accountHash <> '' THEN excluded.accountHash ELSE syncItems.accountHash END,
-                serverRevision = CASE WHEN \(acctChanged) THEN 0 ELSE syncItems.serverRevision END,
-                serverWriter = CASE WHEN \(acctChanged) THEN '' ELSE syncItems.serverWriter END,
-                acceptedSnapshot = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.acceptedSnapshot END,
-                lastLiveContent = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.lastLiveContent END,
-                pendingUpload = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.pendingUpload END,
                 dirty = 1,
-                dirtyAt = CASE WHEN syncItems.dirty = 0 OR syncItems.dirtyAt = '' OR (\(acctChanged)) THEN excluded.dirtyAt ELSE syncItems.dirtyAt END,
+                dirtyAt = CASE WHEN syncItems.dirty = 0 OR syncItems.dirtyAt = '' THEN excluded.dirtyAt ELSE syncItems.dirtyAt END,
                 fieldStamps = excluded.fieldStamps,
                 updatedAt = excluded.updatedAt
-            """, arguments: [kind, id, activeAccount, iso, encoded, iso])
+            """, arguments: [kind, id, iso, encoded, iso])
     }
 
     static func encodeSyncJSON<T: Encodable>(_ value: T) throws -> String {
@@ -461,17 +657,20 @@ public struct ItemSyncStore: Sendable {
     public let writer: String
     public let accountHash: String
     public let enabled: Bool
+    private let cachedHasForeignMeetings: Bool?
 
     public init(
         database: AppDatabase,
         writer: String,
         accountHash: String,
-        enabled: Bool = ItemSync.enabled
+        enabled: Bool = ItemSync.enabled,
+        hasForeignMeetings: Bool? = nil
     ) {
         self.database = database
         self.writer = writer
         self.accountHash = accountHash
         self.enabled = enabled
+        self.cachedHasForeignMeetings = hasForeignMeetings
         if enabled, !database.isItemSyncTrackingEnabled {
             try? database.configureItemSyncTracking(enabled: true)
         }
@@ -479,29 +678,44 @@ public struct ItemSyncStore: Sendable {
 
     // MARK: - Public Exchange Surface
 
-    /// Marks `accountHash` as the active account for subsequent local edits (U13).
-    /// Does not modify or delete any local data or prior account baselines.
-    public func activateAccount() throws {
-        guard enabled, !accountHash.isEmpty else { return }
-        if !database.isItemSyncTrackingEnabled {
-            try database.configureItemSyncTracking(enabled: true)
-        }
-        try database.setActiveItemSyncAccount(accountHash)
-    }
-
-    /// Dirty items eligible for upload under `accountHash` (including unbound local edits,
-    /// unconfirmed in-flight uploads belonging to `accountHash`, and any never-synced
-    /// company/label/space dependencies referenced by queued people).
-    /// Returns `[]` while `enabled` is `false` (U13, U15, AC2).
+    /// Dirty items eligible for upload to this Mac's home `Item` account (including unconfirmed
+    /// in-flight uploads and any never-synced company/label/space/status/person dependencies).
+    /// Returns `[]` while `enabled` is `false` or when `accountHash` is not this Mac's home account.
+    /// Promises referencing a foreign-account meeting stay local and are excluded.
     public func dirtyItemKeys() throws -> [ItemSyncKey] {
         guard enabled, !accountHash.isEmpty else { return [] }
         return try database.writer.read { db in
+            let homeAccount = try AppDatabase.itemSyncHomeAccountHash(in: db)
+            if let homeAccount, homeAccount != accountHash {
+                return []
+            }
+            let effectiveHome = homeAccount ?? accountHash
             let rows = try Row.fetchAll(db, sql: """
                 SELECT kind, id FROM syncItems
-                WHERE (accountHash = ? AND (dirty = 1 OR pendingUpload IS NOT NULL))
-                   OR (accountHash = '' AND dirty = 1)
-                """, arguments: [accountHash])
+                WHERE dirty = 1 OR pendingUpload IS NOT NULL
+                """)
             var keys = Set(rows.map { ItemSyncKey(kind: $0["kind"], id: $0["id"]) })
+
+            // Promises referencing a meeting of another account remain strictly local and never upload.
+            let hasForeign: Bool
+            if let cached = cachedHasForeignMeetings {
+                hasForeign = cached
+            } else {
+                hasForeign = try AppDatabase.hasAnyForeignMeeting(homeAccount: effectiveHome, in: db)
+            }
+            if hasForeign {
+                let candidatePromises = keys.filter { $0.kind == ItemSyncKind.promise }
+                for key in candidatePromises {
+                    if try Self.promiseReferencesForeignMeeting(
+                        key.id,
+                        homeAccount: effectiveHome,
+                        hasForeignMeetings: true,
+                        in: db
+                    ) {
+                        keys.remove(key)
+                    }
+                }
+            }
 
             // Ensure a migrated or edited promise brings its never-synced custom/edited status
             // (both current and historical statuses referenced in `promiseEvents`) and referenced
@@ -517,7 +731,7 @@ public struct ItemSyncStore: Sendable {
                     let statusID: String = row["status"]
                     referencedStatuses.insert(statusID)
                     if let personID: String = row["personID"],
-                       try Self.needsDependencyUpload(kind: ItemSyncKind.person, id: personID, table: "people", accountHash: accountHash, in: db) {
+                       try Self.needsDependencyUpload(kind: ItemSyncKind.person, id: personID, table: "people", in: db) {
                         keys.insert(ItemSyncKey(kind: ItemSyncKind.person, id: personID))
                     }
                 }
@@ -536,7 +750,7 @@ public struct ItemSyncStore: Sendable {
                 )
                 referencedStatuses.formUnion(historyStatuses)
                 for statusID in referencedStatuses {
-                    if try Self.needsPromiseStatusDependencyUpload(id: statusID, accountHash: accountHash, in: db) {
+                    if try Self.needsPromiseStatusDependencyUpload(id: statusID, in: db) {
                         keys.insert(ItemSyncKey(kind: ItemSyncKind.promiseStatus, id: statusID))
                     }
                 }
@@ -552,11 +766,11 @@ public struct ItemSyncStore: Sendable {
                     arguments: [personID]
                 ) {
                     if let companyID: String = row["companyID"],
-                       try Self.needsDependencyUpload(kind: ItemSyncKind.company, id: companyID, table: "companies", accountHash: accountHash, in: db) {
+                       try Self.needsDependencyUpload(kind: ItemSyncKind.company, id: companyID, table: "companies", in: db) {
                         keys.insert(ItemSyncKey(kind: ItemSyncKind.company, id: companyID))
                     }
                     if let labelID: String = row["labelID"],
-                       try Self.needsDependencyUpload(kind: ItemSyncKind.label, id: labelID, table: "labels", accountHash: accountHash, in: db) {
+                       try Self.needsDependencyUpload(kind: ItemSyncKind.label, id: labelID, table: "labels", in: db) {
                         keys.insert(ItemSyncKey(kind: ItemSyncKind.label, id: labelID))
                     }
                 }
@@ -564,7 +778,7 @@ public struct ItemSyncStore: Sendable {
                     db,
                     sql: "SELECT spaceID FROM personSpaces WHERE personID = ?",
                     arguments: [personID]
-                ), try Self.needsDependencyUpload(kind: ItemSyncKind.space, id: spaceID, table: "spaces", accountHash: accountHash, in: db) {
+                ), try Self.needsDependencyUpload(kind: ItemSyncKind.space, id: spaceID, table: "spaces", in: db) {
                     keys.insert(ItemSyncKey(kind: ItemSyncKind.space, id: spaceID))
                 }
             }
@@ -576,16 +790,90 @@ public struct ItemSyncStore: Sendable {
         uniqueKeysWithValues: PromiseStatus.defaults.map { ($0.id, $0) }
     )
 
+    static func promiseReferencesForeignMeeting(
+        _ promiseID: String,
+        homeAccount: String,
+        hasForeignMeetings: Bool? = nil,
+        in db: Database
+    ) throws -> Bool {
+        if let hasForeignMeetings {
+            guard hasForeignMeetings else { return false }
+        } else {
+            guard try AppDatabase.hasAnyForeignMeeting(homeAccount: homeAccount, in: db) else { return false }
+        }
+        var cardIDs: [String] = []
+        if let cardID = try String.fetchOne(
+            db,
+            sql: "SELECT cardID FROM promises WHERE id = ? AND cardID IS NOT NULL",
+            arguments: [promiseID]
+        ) {
+            cardIDs.append(cardID)
+        }
+        let eventCardIDs = try String.fetchAll(
+            db,
+            sql: "SELECT DISTINCT cardID FROM promiseEvents WHERE promiseID = ? AND cardID IS NOT NULL",
+            arguments: [promiseID]
+        )
+        cardIDs.append(contentsOf: eventCardIDs)
+
+        var recordingIDs = try String.fetchAll(
+            db,
+            sql: """
+                SELECT DISTINCT recordingID FROM promiseQuoteSources
+                WHERE recordingID IS NOT NULL
+                  AND (
+                      (ownerKind = 'promise' AND ownerID = ?)
+                      OR (ownerKind = 'event' AND ownerID IN (SELECT CAST(id AS TEXT) FROM promiseEvents WHERE promiseID = ?))
+                  )
+                """,
+            arguments: [promiseID, promiseID]
+        )
+        let cutRecordingIDs = try String.fetchAll(
+            db,
+            sql: "SELECT DISTINCT recordingID FROM recordingCutQuotes WHERE promiseID = ? AND recordingID <> ''",
+            arguments: [promiseID]
+        )
+        recordingIDs.append(contentsOf: cutRecordingIDs)
+
+        var noteKeys = Set<String>()
+        var calendarMeetingKeys = Set<String>()
+        for raw in cardIDs where !raw.isEmpty {
+            noteKeys.insert(raw)
+            calendarMeetingKeys.insert(raw)
+        }
+        for raw in recordingIDs where !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw) {
+                noteKeys.insert(RecordingNote.id(uuid).uuidString)
+            }
+        }
+        for meetingKey in calendarMeetingKeys {
+            let linkedNotes = try String.fetchAll(
+                db,
+                sql: "SELECT noteID FROM noteMeetings WHERE meetingID = ?",
+                arguments: [meetingKey]
+            )
+            noteKeys.formUnion(linkedNotes)
+        }
+        for noteKey in noteKeys {
+            if let acct = try String.fetchOne(
+                db,
+                sql: "SELECT accountHash FROM syncMeetings WHERE noteID = ?",
+                arguments: [noteKey]
+            ), AppDatabase.isForeignMeetingAccount(acct, homeAccount: homeAccount) {
+                return true
+            }
+        }
+        return false
+    }
+
     private static func needsPromiseStatusDependencyUpload(
         id: String,
-        accountHash: String,
         in db: Database
     ) throws -> Bool {
         guard try needsDependencyUpload(
             kind: ItemSyncKind.promiseStatus,
             id: id,
             table: "promiseStatuses",
-            accountHash: accountHash,
             in: db
         ) else { return false }
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM promiseStatuses WHERE id = ?", arguments: [id]) else {
@@ -610,42 +898,45 @@ public struct ItemSyncStore: Sendable {
         kind: String,
         id: String,
         table: String,
-        accountHash: String,
         in db: Database
     ) throws -> Bool {
         let exists = try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM \(table) WHERE id = ?)", arguments: [id]) ?? false
         guard exists else { return false }
         guard let row = try Row.fetchOne(
             db,
-            sql: "SELECT accountHash, acceptedSnapshot FROM syncItems WHERE kind = ? AND id = ?",
+            sql: "SELECT acceptedSnapshot FROM syncItems WHERE kind = ? AND id = ?",
             arguments: [kind, id]
         ) else {
             // Pre-migration / never-synced dependency: include it with the person upload.
             return true
         }
-        let rowAccount: String = row["accountHash"]
         let accepted: String? = row["acceptedSnapshot"]
-        // Never leak an untouched item that belongs to another account (U13).
-        if !rowAccount.isEmpty && rowAccount != accountHash {
-            return false
-        }
         return accepted == nil
     }
 
     /// Builds and records the next outgoing `ItemRecord` for `(kind, id)`.
-    /// Returns `nil` when `enabled` is `false`, the item belongs to another account (U13),
-    /// or there is no difference from the accepted baseline.
+    /// Returns `nil` when `enabled` is `false`, `accountHash` is not this Mac's home account,
+    /// the item is a promise referencing a foreign meeting, or there is no difference from baseline.
     public func prepareUpload(kind: String, id: String) throws -> ItemRecord? {
         guard enabled, !accountHash.isEmpty, !writer.isEmpty else { return nil }
         if !database.isItemSyncTrackingEnabled {
             try database.configureItemSyncTracking(enabled: true)
         }
         return try database.writer.write { db in
-            let state = try Self.fetchState(kind: kind, id: id, in: db)
-            if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
-                // Items bound to another account are never uploaded until edited after switching (U13).
+            guard let homeAccount = try AppDatabase.resolveOrPersistItemSyncHomeAccount(accountHash, in: db),
+                  homeAccount == accountHash else {
                 return nil
             }
+            if kind == ItemSyncKind.promise,
+               try Self.promiseReferencesForeignMeeting(
+                id,
+                homeAccount: homeAccount,
+                hasForeignMeetings: cachedHasForeignMeetings,
+                in: db
+               ) {
+                return nil
+            }
+            let state = try Self.fetchState(kind: kind, id: id, in: db)
             let effectiveBaseline: ItemSyncBaseline? = state?.baseline
 
             // Preserve an unconfirmed in-flight upload attempt unchanged.
@@ -662,13 +953,14 @@ public struct ItemSyncStore: Sendable {
             }
 
             let fieldStamps = state?.fieldStamps ?? [:]
-            guard let local = try buildLocalRecord(
+            let local = try buildLocalRecord(
                 kind: kind,
                 id: id,
                 baseline: effectiveBaseline,
                 fieldStamps: fieldStamps,
                 in: db
-            ) else {
+            )
+            guard let local else {
                 // Row vanished locally without an explicit tombstone (U8) or is an empty owner card (U12).
                 if var state {
                     state.dirty = false
@@ -686,7 +978,6 @@ public struct ItemSyncStore: Sendable {
             ) else {
                 // Local state already equals accepted snapshot: clear dirty flag without uploading.
                 if var state {
-                    state.accountHash = accountHash
                     state.dirty = false
                     state.dirtyAt = ""
                     state.fieldStamps = [:]
@@ -701,14 +992,10 @@ public struct ItemSyncStore: Sendable {
             let nextState = SyncItemState(
                 kind: kind,
                 id: id,
-                accountHash: accountHash,
                 serverRevision: effectiveBaseline?.accepted?.version?.revision ?? 0,
                 serverWriter: effectiveBaseline?.accepted?.version?.writer ?? "",
                 baseline: nextBaseline,
                 pendingDelete: state?.pendingDelete ?? false,
-                // Clear dirty while this exact snapshot is in flight under `accountHash`;
-                // `pendingUpload` keeps it queued for `accountHash` without leaking to another account (U13),
-                // and any subsequent local edit sets `dirty = 1` again.
                 dirty: false,
                 dirtyAt: "",
                 fieldStamps: fieldStamps,
@@ -740,10 +1027,11 @@ public struct ItemSyncStore: Sendable {
             try database.configureItemSyncTracking(enabled: true)
         }
         try database.writer.write { db in
-            let state = try Self.fetchState(kind: uploaded.kind, id: uploaded.id, in: db)
-            if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
+            guard let homeAccount = try AppDatabase.resolveOrPersistItemSyncHomeAccount(accountHash, in: db),
+                  homeAccount == accountHash else {
                 return
             }
+            let state = try Self.fetchState(kind: uploaded.kind, id: uploaded.id, in: db)
             let effectiveBaseline: ItemSyncBaseline? = state?.baseline
             let confirmedBaseline = ItemSyncMerge.confirmUpload(baseline: effectiveBaseline, uploaded: uploaded)
 
@@ -751,21 +1039,22 @@ public struct ItemSyncStore: Sendable {
             var stillDirty = false
             var remainingStamps: [String: ItemFieldStamp] = [:]
 
-            if ItemSyncKind.supportedKinds.contains(uploaded.kind),
-               let currentLocal = try buildLocalRecord(
-                   kind: uploaded.kind,
-                   id: uploaded.id,
-                   baseline: confirmedBaseline,
-                   fieldStamps: existingStamps,
-                   in: db
-               ) {
-                // If local DB still differs from confirmed `uploaded` (edit made while in flight),
-                // retain dirty=1 and the stamps for those newer fields so the next upload sends them.
-                if ItemSyncMerge.prepareUpload(
+            if ItemSyncKind.supportedKinds.contains(uploaded.kind) {
+                let currentLocal = try buildLocalRecord(
+                    kind: uploaded.kind,
+                    id: uploaded.id,
                     baseline: confirmedBaseline,
-                    local: currentLocal,
-                    writer: writer
-                ) != nil {
+                    fieldStamps: existingStamps,
+                    in: db
+                )
+                if let currentLocal,
+                   ItemSyncMerge.prepareUpload(
+                       baseline: confirmedBaseline,
+                       local: currentLocal,
+                       writer: writer
+                   ) != nil {
+                    // If local DB still differs from confirmed `uploaded` (edit made while in flight),
+                    // retain dirty=1 and the stamps for those newer fields so the next upload sends them.
                     stillDirty = true
                     remainingStamps = Self.differingFieldStamps(
                         local: currentLocal.content,
@@ -778,7 +1067,6 @@ public struct ItemSyncStore: Sendable {
             let nextState = SyncItemState(
                 kind: uploaded.kind,
                 id: uploaded.id,
-                accountHash: accountHash,
                 serverRevision: uploaded.version?.revision ?? 0,
                 serverWriter: uploaded.version?.writer ?? "",
                 baseline: confirmedBaseline,
@@ -794,23 +1082,41 @@ public struct ItemSyncStore: Sendable {
 
     /// Merges a remote `ItemRecord` with local state and applies the result in a single
     /// SQLite transaction with dirty triggers suppressed (U1, U2, U4, U5, U12, U15).
+    /// When `isCanonicalServerRecord` is `false` (for example, a record fetched or held under a
+    /// previous naming key whose recordName does not match the current key), the incoming record
+    /// never becomes the server baseline or revision: its fields merge with local state strictly
+    /// by field timestamp, and any newer values stay local and are marked dirty so they upload
+    /// under the current naming key.
     @discardableResult
-    public func applyRemote(_ server: ItemRecord) throws -> ItemApplyResult {
-        try applyRemoteBatch([server]).first ?? ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+    public func applyRemote(_ server: ItemRecord, isCanonicalServerRecord: Bool = true) throws -> ItemApplyResult {
+        try applyRemoteBatch(entries: [(record: server, isCanonicalServerRecord: isCanonicalServerRecord)]).first
+            ?? ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
     }
 
     /// Merges a batch of remote `ItemRecord`s in a single SQLite transaction with dirty triggers
     /// suppressed, reconciling `preservedPeopleNames` once for the entire batch.
     @discardableResult
-    public func applyRemoteBatch(_ servers: [ItemRecord]) throws -> [ItemApplyResult] {
-        guard !servers.isEmpty else { return [] }
+    public func applyRemoteBatch(_ servers: [ItemRecord], isCanonicalServerRecord: Bool = true) throws -> [ItemApplyResult] {
+        try applyRemoteBatch(entries: servers.map { (record: $0, isCanonicalServerRecord: isCanonicalServerRecord) })
+    }
+
+    /// Merges a batch of remote `ItemRecord`s (each with its own `isCanonicalServerRecord` flag)
+    /// in a single SQLite transaction with dirty triggers suppressed, reconciling
+    /// `preservedPeopleNames` once for the entire batch.
+    @discardableResult
+    public func applyRemoteBatch(entries: [(record: ItemRecord, isCanonicalServerRecord: Bool)]) throws -> [ItemApplyResult] {
+        guard !entries.isEmpty else { return [] }
         guard enabled, !accountHash.isEmpty else {
-            return Array(repeating: ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false), count: servers.count)
+            return Array(repeating: ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false), count: entries.count)
         }
         if !database.isItemSyncTrackingEnabled {
             try database.configureItemSyncTracking(enabled: true)
         }
         return try database.writer.write { db in
+            guard let homeAccount = try AppDatabase.resolveOrPersistItemSyncHomeAccount(accountHash, in: db),
+                  homeAccount == accountHash else {
+                return Array(repeating: ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false), count: entries.count)
+            }
             try db.execute(
                 sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
                 arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
@@ -823,10 +1129,15 @@ public struct ItemSyncStore: Sendable {
             }
 
             var results: [ItemApplyResult] = []
-            results.reserveCapacity(servers.count)
+            results.reserveCapacity(entries.count)
             var personNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
-            for server in servers {
-                results.append(try applyRemoteInTransaction(server, personNameChanges: &personNameChanges, in: db))
+            for entry in entries {
+                results.append(try applyRemoteInTransaction(
+                    entry.record,
+                    isCanonicalServerRecord: entry.isCanonicalServerRecord,
+                    personNameChanges: &personNameChanges,
+                    in: db
+                ))
             }
             if !personNameChanges.isEmpty {
                 try AppDatabase.reconcilePreservedPeopleNames(personNameChanges, in: db)
@@ -837,21 +1148,22 @@ public struct ItemSyncStore: Sendable {
 
     private func applyRemoteInTransaction(
         _ server: ItemRecord,
+        isCanonicalServerRecord: Bool,
         personNameChanges: inout [(personID: String, source: AppDatabase.PersonNameChangeSource)],
         in db: Database
     ) throws -> ItemApplyResult {
             let state = try Self.fetchState(kind: server.kind, id: server.id, in: db)
-            if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
-                // Local item belongs to a prior account and was not edited after switching:
-                // never overwrite local data and never merge prior-account data into the new account (R8, U13).
-                return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
-            }
             let effectiveBaseline: ItemSyncBaseline? = state?.baseline
             let existingStamps = state?.fieldStamps ?? [:]
             let nowStamp = AppDatabase.timestamp(database.syncClock())
 
             // Unknown item kinds are stored verbatim in `syncItems` and never applied (U1).
+            // Non-canonical (old-key) unknown-kind records must never overwrite the canonical
+            // current-key baseline in `syncItems`.
             guard ItemSyncKind.supportedKinds.contains(server.kind) else {
+                guard isCanonicalServerRecord else {
+                    return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                }
                 let outcome = ItemSyncMerge.merge(
                     baseline: effectiveBaseline,
                     local: effectiveBaseline?.accepted,
@@ -860,7 +1172,6 @@ public struct ItemSyncStore: Sendable {
                 let nextState = SyncItemState(
                     kind: server.kind,
                     id: server.id,
-                    accountHash: accountHash,
                     serverRevision: outcome.baseline?.accepted?.version?.revision ?? server.version?.revision ?? 0,
                     serverWriter: outcome.baseline?.accepted?.version?.writer ?? server.version?.writer ?? "",
                     baseline: outcome.baseline,
@@ -885,6 +1196,85 @@ public struct ItemSyncStore: Sendable {
                 fieldStamps: existingStamps,
                 in: db
             )
+
+            if !isCanonicalServerRecord {
+                // Stale-key record: compare by field timestamps without baseline revision rules
+                // so a stale-key card can never become the server baseline, never clobber a newer
+                // edit, and never drop a genuinely newer edit that only exists in the stale-key record.
+                let outcome = ItemSyncMerge.merge(
+                    baseline: nil,
+                    local: local,
+                    server: server
+                )
+                var merged = outcome.merged
+                if !merged.isDeleted, merged.kind == ItemSyncKind.promise {
+                    let nowMicros = AppDatabase.syncMicroseconds(database.syncClock())
+                    _ = Self.promoteOrphanedCommentReplies(
+                        in: &merged,
+                        writer: writer,
+                        nowMicros: nowMicros
+                    )
+                    _ = Self.enforceCutOrDeletedQuotes(
+                        in: &merged,
+                        local: local,
+                        server: server,
+                        writer: writer,
+                        nowMicros: nowMicros
+                    )
+                }
+                if let local {
+                    let normalizedLocal = ItemSyncMerge.normalizedRecord(local)
+                    guard ItemSyncMerge.recordDiffers(merged, normalizedLocal) else {
+                        return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                    }
+                } else if merged.isDeleted {
+                    return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                }
+
+                if !merged.isDeleted {
+                    let suppressedOwnerPerson = try applyMergedRecord(
+                        merged,
+                        personNameChanges: &personNameChanges,
+                        in: db
+                    )
+                    if suppressedOwnerPerson {
+                        return ItemApplyResult(applied: false, needsUpload: false, recognizedPendingUpload: false)
+                    }
+                }
+
+                let accepted = effectiveBaseline?.accepted
+                let needsUpload: Bool
+                if let accepted {
+                    needsUpload = ItemSyncMerge.recordDiffers(merged, ItemSyncMerge.normalizedRecord(accepted))
+                        || (state?.dirty ?? false)
+                        || effectiveBaseline?.pendingUpload != nil
+                } else {
+                    needsUpload = !merged.isDeleted
+                }
+                let nextFieldStamps = Self.differingFieldStamps(
+                    local: merged.content,
+                    accepted: accepted?.content
+                )
+                let nextState = SyncItemState(
+                    kind: server.kind,
+                    id: server.id,
+                    serverRevision: state?.serverRevision ?? 0,
+                    serverWriter: state?.serverWriter ?? "",
+                    baseline: effectiveBaseline,
+                    pendingDelete: state?.pendingDelete ?? false,
+                    dirty: needsUpload,
+                    dirtyAt: needsUpload ? ((state?.dirtyAt.isEmpty == false) ? state!.dirtyAt : nowStamp) : "",
+                    fieldStamps: nextFieldStamps,
+                    updatedAt: nowStamp
+                )
+                try Self.saveState(nextState, in: db)
+                return ItemApplyResult(
+                    applied: true,
+                    needsUpload: needsUpload,
+                    recognizedPendingUpload: false
+                )
+            }
+
             let outcome = ItemSyncMerge.merge(
                 baseline: effectiveBaseline,
                 local: local,
@@ -975,7 +1365,6 @@ public struct ItemSyncStore: Sendable {
             let nextState = SyncItemState(
                 kind: server.kind,
                 id: server.id,
-                accountHash: accountHash,
                 serverRevision: accepted?.version?.revision ?? server.version?.revision ?? 0,
                 serverWriter: accepted?.version?.writer ?? server.version?.writer ?? "",
                 baseline: effectiveBaselineToSave,
@@ -1002,7 +1391,10 @@ public struct ItemSyncStore: Sendable {
             sql: "SELECT * FROM syncItems WHERE kind = ? AND id = ?",
             arguments: [kind, id]
         ) else { return nil }
+        return decodeState(from: row)
+    }
 
+    static func decodeState(from row: Row) -> SyncItemState {
         let decoder = JSONDecoder()
         let accepted: ItemRecord? = (row["acceptedSnapshot"] as String?).flatMap {
             try? decoder.decode(ItemRecord.self, from: Data($0.utf8))
@@ -1026,7 +1418,6 @@ public struct ItemSyncStore: Sendable {
         return SyncItemState(
             kind: row["kind"],
             id: row["id"],
-            accountHash: row["accountHash"],
             serverRevision: row["serverRevision"],
             serverWriter: row["serverWriter"],
             baseline: baseline,
@@ -1038,7 +1429,7 @@ public struct ItemSyncStore: Sendable {
         )
     }
 
-    private static func saveState(_ state: SyncItemState, in db: Database) throws {
+    static func saveState(_ state: SyncItemState, in db: Database) throws {
         let acceptedJSON = try state.baseline?.accepted.map(AppDatabase.encodeSyncJSON)
         let lastLiveJSON = try state.baseline?.lastLiveContent.map(AppDatabase.encodeSyncJSON)
         let pendingJSON = try state.baseline?.pendingUpload.map(AppDatabase.encodeSyncJSON)
@@ -1046,12 +1437,11 @@ public struct ItemSyncStore: Sendable {
 
         try db.execute(sql: """
             INSERT INTO syncItems(
-                kind, id, accountHash, serverRevision, serverWriter,
+                kind, id, serverRevision, serverWriter,
                 acceptedSnapshot, lastLiveContent, pendingUpload,
                 pendingDelete, dirty, dirtyAt, fieldStamps, updatedAt
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(kind, id) DO UPDATE SET
-                accountHash = excluded.accountHash,
                 serverRevision = excluded.serverRevision,
                 serverWriter = excluded.serverWriter,
                 acceptedSnapshot = excluded.acceptedSnapshot,
@@ -1065,7 +1455,6 @@ public struct ItemSyncStore: Sendable {
             """, arguments: [
                 state.kind,
                 state.id,
-                state.accountHash,
                 state.serverRevision,
                 state.serverWriter,
                 acceptedJSON,
@@ -1240,7 +1629,8 @@ public struct ItemSyncStore: Sendable {
             id: id,
             version: accepted?.version,
             incorporatedVersions: accepted?.incorporatedVersions ?? [:],
-            content: content
+            content: content,
+            unknownSections: accepted?.unknownSections ?? [:]
         )
     }
 
@@ -1356,7 +1746,8 @@ public struct ItemSyncStore: Sendable {
             id: id,
             version: accepted?.version,
             incorporatedVersions: accepted?.incorporatedVersions ?? [:],
-            content: content
+            content: content,
+            unknownSections: accepted?.unknownSections ?? [:]
         )
     }
 
@@ -1425,7 +1816,8 @@ public struct ItemSyncStore: Sendable {
             id: id,
             version: accepted?.version,
             incorporatedVersions: accepted?.incorporatedVersions ?? [:],
-            content: content
+            content: content,
+            unknownSections: accepted?.unknownSections ?? [:]
         )
     }
 
@@ -1571,7 +1963,8 @@ public struct ItemSyncStore: Sendable {
             id: id,
             version: accepted?.version,
             incorporatedVersions: accepted?.incorporatedVersions ?? [:],
-            content: content
+            content: content,
+            unknownSections: accepted?.unknownSections ?? [:]
         )
     }
 
@@ -1612,7 +2005,8 @@ public struct ItemSyncStore: Sendable {
             id: id,
             version: accepted?.version,
             incorporatedVersions: accepted?.incorporatedVersions ?? [:],
-            content: content
+            content: content,
+            unknownSections: accepted?.unknownSections ?? [:]
         )
     }
 
@@ -3268,7 +3662,8 @@ public struct ItemSyncStore: Sendable {
         return ItemContent(
             fields: accepted.fields.filter { !knownFields.contains($0.key) },
             texts: accepted.texts.filter { !knownTexts.contains($0.key) },
-            children: accepted.children.filter { !knownChildren.contains($0.key) }
+            children: accepted.children.filter { !knownChildren.contains($0.key) },
+            unknownSections: accepted.unknownSections
         )
     }
 

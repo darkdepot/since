@@ -719,8 +719,9 @@ public final class AppDatabase: Sendable {
                     INSERT OR IGNORE INTO syncResetTombstones (plaudID)
                     SELECT plaudID FROM deletedPlaudIDs WHERE plaudID GLOB '\(localGlob)'
                     """)
+                let trackSync = self.isItemSyncTrackingEnabled
                 for source in try String.fetchAll(db, sql: "SELECT plaudID FROM notes WHERE plaudID GLOB '\(localGlob)'") {
-                    if let id = RecordingNote.recordingID(source) { try Self.eraseRecordingHistory(id.uuidString, at: resetDate, in: db) }
+                    if let id = RecordingNote.recordingID(source) { try Self.eraseRecordingHistory(id.uuidString, at: resetDate, trackSync: trackSync, in: db) }
                 }
                 try texts.eraseAll()
                 try db.execute(sql: """
@@ -767,7 +768,7 @@ public final class AppDatabase: Sendable {
             if note.plaudID.hasPrefix(RecordingNote.prefix) {
                 try Self.checkCanDeleteRecording(note.id, in: db)
                 if let id = RecordingNote.recordingID(note.plaudID) {
-                    try Self.eraseRecordingHistory(id.uuidString, at: date, in: db)
+                    try Self.eraseRecordingHistory(id.uuidString, at: date, trackSync: self.isItemSyncTrackingEnabled, in: db)
                 }
             }
             let ids = try String.fetchAll(db, sql: "SELECT id FROM notes WHERE plaudID = ?", arguments: [note.plaudID]).compactMap(UUID.init(uuidString:))

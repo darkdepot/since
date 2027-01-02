@@ -566,7 +566,8 @@ extension AppDatabase {
     /// person or a domain appears; never touches a manual link or removal.
     static func linkCompanies(in db: Database, at date: Date = Date()) throws {
         var created: [String: String] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0") {
+        let rows = try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
+        for row in rows {
             guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
             var company = created[domain]
             if company == nil { company = try String.fetchOne(db, sql: "SELECT companyID FROM companyDomains WHERE domain = ?", arguments: [domain]) }
@@ -578,10 +579,12 @@ extension AppDatabase {
             }
             try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, row["id"] as String])
         }
-        let orphan = "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)"
-        try db.execute(sql: "DELETE FROM companyDomains WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companyLogos WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companies WHERE id IN (\(orphan))")
+        let orphanIDs = try String.fetchAll(db, sql: "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)")
+        for orphanID in orphanIDs {
+            try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [orphanID])
+            try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
+            try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [orphanID])
+        }
     }
 
     // MARK: Person fields (called from the People write layer)

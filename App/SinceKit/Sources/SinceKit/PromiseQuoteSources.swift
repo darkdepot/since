@@ -937,53 +937,71 @@ extension AppDatabase {
             """, arguments: [cardID.uuidString]) ?? ""
     }
 
-    static func applyQuoteEditPlan(_ plan: QuoteEditPlan, in db: Database) throws {
-        let trackSync = try hasSyncItemsTriggers(in: db)
-        let stampDate = Date()
+    static func applyQuoteEditPlan(
+        _ plan: QuoteEditPlan,
+        at stampDate: Date = Date(),
+        trackSync knownTrackSync: Bool? = nil,
+        in db: Database
+    ) throws {
+        let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
 
-        // 1. Update active quotes (shifts, part transfers, wordCount updates).
+        // 1. Update active quotes (shifts, part transfers, wordCount updates) only when values actually change.
         for update in plan.activeUpdates {
+            let newRecID = update.newRecordingID.uuidString
             try db.execute(sql: """
                 UPDATE promiseQuoteSources SET recordingID = ?, startUS = ?, wordCount = ?
                 WHERE ownerKind = ? AND ownerID = ?
-                """, arguments: [update.newRecordingID.uuidString, update.newStartUS, update.newWordCount,
-                                 update.ownerKind, update.ownerID])
-            if trackSync {
+                  AND (recordingID IS NOT ? OR startUS IS NOT ? OR wordCount IS NOT ?)
+                """, arguments: [newRecID, update.newStartUS, update.newWordCount,
+                                 update.ownerKind, update.ownerID,
+                                 newRecID, update.newStartUS, update.newWordCount])
+            if trackSync && db.changesCount > 0 {
                 try recordQuoteSourceSyncStamps(ownerKind: update.ownerKind, ownerID: update.ownerID, at: stampDate, in: db)
             }
             if update.ownerKind == "promise" {
                 let createdAt = update.createdEventSeparate ? update.createdEventQuoteAt : update.newQuoteAt
                 if let targetCard = update.moveCardTo {
-                    try db.execute(sql: "UPDATE promises SET cardID = ?, quoteAt = ? WHERE id = ?",
-                                   arguments: [targetCard.uuidString, update.newQuoteAt, update.ownerID])
-                    try db.execute(sql: "UPDATE promiseEvents SET cardID = ?, quoteAt = ? WHERE promiseID = ? AND kind = 'created'",
-                                   arguments: [targetCard.uuidString, createdAt, update.ownerID])
-                    if trackSync {
+                    let targetKey = targetCard.uuidString
+                    try db.execute(sql: """
+                        UPDATE promises SET cardID = ?, quoteAt = ?
+                        WHERE id = ? AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, update.newQuoteAt, update.ownerID, targetKey, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
+                    }
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, quoteAt = ?
+                        WHERE promiseID = ? AND kind = 'created' AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, createdAt, update.ownerID, targetKey, createdAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
                     }
                 } else {
-                    try db.execute(sql: "UPDATE promises SET quoteAt = ? WHERE id = ?",
-                                   arguments: [update.newQuoteAt, update.ownerID])
-                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE promiseID = ? AND kind = 'created'",
-                                   arguments: [createdAt, update.ownerID])
-                    if trackSync {
+                    try db.execute(sql: "UPDATE promises SET quoteAt = ? WHERE id = ? AND quoteAt IS NOT ?",
+                                   arguments: [update.newQuoteAt, update.ownerID, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
+                    }
+                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE promiseID = ? AND kind = 'created' AND quoteAt IS NOT ?",
+                                   arguments: [createdAt, update.ownerID, createdAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
                     }
                 }
-            } else {
-                guard let eventID = Int64(update.ownerID) else { continue }
+            } else if let eventID = Int64(update.ownerID) {
                 if let targetCard = update.moveCardTo {
-                    try db.execute(sql: "UPDATE promiseEvents SET cardID = ?, quoteAt = ? WHERE id = ?",
-                                   arguments: [targetCard.uuidString, update.newQuoteAt, eventID])
-                    if trackSync {
+                    let targetKey = targetCard.uuidString
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, quoteAt = ?
+                        WHERE id = ? AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, update.newQuoteAt, eventID, targetKey, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordEventRowSyncStamps(localEventID: eventID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
                     }
                 } else {
-                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE id = ?",
-                                   arguments: [update.newQuoteAt, eventID])
-                    if trackSync {
+                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE id = ? AND quoteAt IS NOT ?",
+                                   arguments: [update.newQuoteAt, eventID, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
                         try recordEventRowSyncStamps(localEventID: eventID, fields: ["quoteAt"], at: stampDate, in: db)
                     }
                 }
@@ -1078,9 +1096,11 @@ extension AppDatabase {
                 UPDATE recordingCutQuotes SET recordingID = ?, sourceTitle = COALESCE(NULLIF(?, ''), sourceTitle)
                 WHERE recordingID = ? AND state = 'cut'
                 """, arguments: [into.uuidString, title, merged.uuidString])
-            let affected = trackSync ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [merged.uuidString]) : []
-            try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE recordingID = ?",
-                           arguments: [into.uuidString, merged.uuidString])
+            let affected = trackSync
+                ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ? AND recordingID IS NOT ?", arguments: [merged.uuidString, into.uuidString])
+                : []
+            try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE recordingID = ? AND recordingID IS NOT ?",
+                           arguments: [into.uuidString, merged.uuidString, into.uuidString])
             for row in affected {
                 try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: stampDate, in: db)
             }
@@ -1095,18 +1115,22 @@ extension AppDatabase {
                     UPDATE recordingCutQuotes SET recordingID = ?, sourceTitle = COALESCE(NULLIF(?, ''), sourceTitle)
                     WHERE piece = ? AND state = 'cut'
                     """, arguments: [secondKey, secondTitle, pieceKey])
-                let affected = trackSync ? try Row.fetchAll(db, sql: """
-                    SELECT ownerKind, ownerID FROM promiseQuoteSources
-                    WHERE (ownerKind, ownerID) IN (
-                        SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
-                    )
-                    """, arguments: [pieceKey]) : []
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: """
+                        SELECT ownerKind, ownerID FROM promiseQuoteSources
+                        WHERE recordingID IS NOT ?
+                          AND (ownerKind, ownerID) IN (
+                            SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
+                        )
+                        """, arguments: [secondKey, pieceKey])
+                    : []
                 try db.execute(sql: """
                     UPDATE promiseQuoteSources SET recordingID = ?
-                    WHERE (ownerKind, ownerID) IN (
+                    WHERE recordingID IS NOT ?
+                      AND (ownerKind, ownerID) IN (
                         SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
                     )
-                    """, arguments: [secondKey, pieceKey])
+                    """, arguments: [secondKey, secondKey, pieceKey])
                 for row in affected {
                     try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: stampDate, in: db)
                 }
@@ -1116,7 +1140,13 @@ extension AppDatabase {
 
     /// Marks stored cut quotes of an erased piece or deleted recording as permanently deleted,
     /// wiping all quote text immediately while preserving the source meeting title and deletion date.
-    static func eraseCutQuotes(_ recording: String, piece: String, at date: Date, in db: Database) throws {
+    static func eraseCutQuotes(
+        _ recording: String,
+        piece: String,
+        at date: Date,
+        trackSync knownTrackSync: Bool? = nil,
+        in db: Database
+    ) throws {
         guard try db.tableExists("recordingCutQuotes") else { return }
         let stamp = timestamp(date)
         let liveTitle = (UUID(uuidString: recording).flatMap { try? cardDisplayTitle(forRecording: $0, in: db) }) ?? ""
@@ -1133,8 +1163,10 @@ extension AppDatabase {
                 WHERE recordingID = ? AND state = 'cut'
                 """, arguments: [stamp, liveTitle, recording])
             if try db.tableExists("promiseQuoteSources") {
-                let trackSync = try hasSyncItemsTriggers(in: db)
-                let affected = trackSync ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [recording]) : []
+                let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [recording])
+                    : []
                 // Unresolved, not removed: a later pass must not bind the quote to another recording.
                 try db.execute(sql: """
                     UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
@@ -1156,11 +1188,13 @@ extension AppDatabase {
                 WHERE piece = ? AND state = 'cut'
                 """, arguments: [stamp, liveTitle, piece])
             if try db.tableExists("promiseQuoteSources") {
-                let trackSync = try hasSyncItemsTriggers(in: db)
-                let affected = trackSync ? try Row.fetchAll(db, sql: """
-                    SELECT ownerKind, ownerID FROM promiseQuoteSources
-                    WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)
-                    """, arguments: [piece]) : []
+                let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: """
+                        SELECT ownerKind, ownerID FROM promiseQuoteSources
+                        WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)
+                        """, arguments: [piece])
+                    : []
                 try db.execute(sql: """
                     UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
                     WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)

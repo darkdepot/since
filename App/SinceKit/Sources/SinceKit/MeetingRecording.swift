@@ -42,6 +42,7 @@ extension CallRecording: MeetingCapture {
     let settings: RecordingSettings
     let database: AppDatabase
     let receivedMeetingEditsEnabled: Bool
+    let itemSyncEnabled: Bool
     private let request: () async -> RecordingDevices
     private let capture: (UInt32, MeetingStore, UUID) async throws -> any MeetingCapture
     private let now: () -> SuspendingClock.Instant
@@ -129,6 +130,7 @@ extension CallRecording: MeetingCapture {
 
     init(database: AppDatabase, settings: RecordingSettings,
          receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
+         itemSyncEnabled: Bool = ItemSync.enabled,
          now: @escaping () -> SuspendingClock.Instant = { .now },
          microphoneUpdates: (() async -> AsyncStream<MicrophoneSample>)? = nil,
          request: @escaping () async -> RecordingDevices = {
@@ -141,6 +143,7 @@ extension CallRecording: MeetingCapture {
         self.database = database
         self.settings = settings
         self.receivedMeetingEditsEnabled = receivedMeetingEditsEnabled
+        self.itemSyncEnabled = itemSyncEnabled
         seenStopRestarts = settings.preferences.stopRestarts
         self.now = now
         self.microphoneUpdates = microphoneUpdates
@@ -841,7 +844,7 @@ extension CallRecording: MeetingCapture {
             catch { complete = false }
         }
         do {
-            if !(try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled)) {
+            if !(try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled, itemSyncEnabled: itemSyncEnabled)) {
                 waitingForTranscript = true
             }
         } catch {
@@ -909,15 +912,31 @@ extension CallRecording: MeetingCapture {
         failedRuns[id] = run.status == .failed ? run : nil
         switch run.status {
         case .complete:
-            let showVoiceNames = settings.voiceNamingEnabled
             let review = try await store.review(run.key)
-            var linked = Set(review.meeting.people.compactMap { $0.externalID.flatMap(UUID.init(uuidString:)) })
-            if showVoiceNames {
-                linked.formUnion(review.voiceNames.values.compactMap(UUID.init(uuidString:)))
+            let localNames = directory.names
+            let voiceNamingEnabled = settings.voiceNamingEnabled
+            let isItemSync = itemSyncEnabled
+            let peopleContext = try await database.writer.read { db in
+                try AppDatabase.transcriptPeopleContext(
+                    for: RecordingNote.id(id),
+                    review: review,
+                    localNames: localNames,
+                    showVoiceNames: voiceNamingEnabled,
+                    itemSyncEnabled: isItemSync,
+                    in: db
+                )
             }
-            linkedPeople[id] = linked
-            let text = try await RecordingTranscript(review: review, names: directory.names,
-                                                     showVoiceNames: showVoiceNames).text()
+            if peopleContext.isForeign {
+                linkedPeople[id] = nil
+            } else {
+                var linked = Set(review.meeting.people.compactMap { $0.externalID.flatMap(UUID.init(uuidString:)) })
+                if peopleContext.showVoiceNames {
+                    linked.formUnion(review.voiceNames.values.compactMap(UUID.init(uuidString:)))
+                }
+                linkedPeople[id] = linked
+            }
+            let text = try await RecordingTranscript(review: review, names: peopleContext.names,
+                                                     showVoiceNames: peopleContext.showVoiceNames).text()
             try await database.updateRecording(id, status: .ready, seconds: seconds, text: text, revision: revision)
             transcriptVersions[id, default: 0] += 1
             onRecordingReady?(RecordingNote.id(id))
@@ -983,8 +1002,13 @@ extension CallRecording: MeetingCapture {
             do {
                 let affected = try await store.forget(externalID: id.uuidString)
                 for recordingID in affected {
+                    let noteID = RecordingNote.id(recordingID)
+                    let isForeign = (try? await database.writer.read { db in
+                        try AppDatabase.isForeignMeeting(noteID, itemSyncEnabled: itemSyncEnabled, in: db)
+                    }) ?? false
+                    if isForeign { continue }
                     _ = try? await database.markSyncMeetingDirty(
-                        RecordingNote.id(recordingID),
+                        noteID,
                         includeReceived: receivedMeetingEditsEnabled
                     )
                 }
@@ -1015,17 +1039,31 @@ extension CallRecording: MeetingCapture {
         let run = try await store.analysisRun(for: id)
         guard run.status == .complete else { throw MeetingAudioError.unavailable }
         let review = try await store.review(run.key)
-        let after = try await database.writer.read { db -> Int64? in
-            guard try !AppDatabase.editLocked(RecordingNote.id(id), in: db) else { return nil }
-            return try AppDatabase.recordingRevision(id, in: db)
+        let localNames = directory.names
+        let voiceNamingEnabled = settings.voiceNamingEnabled
+        let isItemSync = itemSyncEnabled
+        let (after, peopleContext) = try await database.writer.read { db -> (Int64?, (names: [UUID: String], showVoiceNames: Bool, isForeign: Bool)) in
+            guard try !AppDatabase.editLocked(RecordingNote.id(id), in: db) else {
+                return (nil, ([:], false, false))
+            }
+            let rev = try AppDatabase.recordingRevision(id, in: db)
+            let ctx = try AppDatabase.transcriptPeopleContext(
+                for: RecordingNote.id(id),
+                review: review,
+                localNames: localNames,
+                showVoiceNames: voiceNamingEnabled,
+                itemSyncEnabled: isItemSync,
+                in: db
+            )
+            return (rev, ctx)
         }
         guard after == before, !Self.affects(try await store.pendingSplit(), meeting: id, includeCommitted: false) else {
             throw CardReadError.invalid(AppDatabase.editInProgress)
         }
         // A gap at 0:00 is already in the card's start: a split or a cut at a continuation put it there.
         let gaps = try await database.recordingContinuations(completedFor: id).filter { $0.offsetUS > 0 }
-        return try await RecordingTranscript(review: review, names: directory.names, gaps: gaps, revision: before,
-                                             showVoiceNames: settings.voiceNamingEnabled)
+        return try await RecordingTranscript(review: review, names: peopleContext.names, gaps: gaps, revision: before,
+                                             showVoiceNames: peopleContext.showVoiceNames)
     }
 
     enum AssignmentError: Error { case personCreated }
@@ -1225,7 +1263,8 @@ extension MeetingRecording {
             guard !edit.appRejected else { throw CardReadError.notFound }
             try await database.applyRecordingEdit(edit, in: store, calendar: calendarContext,
                                                   showVoiceNames: settings.voiceNamingEnabled,
-                                                  receivedMeetingEditsEnabled: receivedMeetingEditsEnabled)
+                                                  receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                                                  itemSyncEnabled: itemSyncEnabled)
         } catch {
             // A transient write failure leaves both journals intact for launch recovery.
             let retry = (error as? DatabaseError).map {
@@ -1275,7 +1314,8 @@ extension MeetingRecording {
         }
         let remaining = try await store.remainingCutPieces()
         try await database.expireRecordingPieces(now: now, store: store, skipping: remaining,
-                                                 showVoiceNames: settings.voiceNamingEnabled)
+                                                 showVoiceNames: settings.voiceNamingEnabled,
+                                                 itemSyncEnabled: itemSyncEnabled)
         if let engineError { throw engineError }
     }
 

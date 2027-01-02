@@ -1827,8 +1827,13 @@ public struct SearchScrollRequest: Identifiable, Equatable, Sendable {
                 guard let service else { return }
                 Task { await service.localMeetingsChanged() }
             }
+            database?.notesModel.onTypingActivity = { [weak service] in
+                guard let service else { return }
+                Task { await service.recordTypingActivity() }
+            }
         } else {
             database?.setSyncDirtyNotifier(nil)
+            database?.notesModel.onTypingActivity = nil
         }
     }
     private func currentRecordingStore() -> MeetingStore? {

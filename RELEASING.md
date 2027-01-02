@@ -37,7 +37,7 @@ During a release build, `script/release.sh` validates the profile before archivi
 
 ### 2. Deploy the CloudKit schema to Production
 
-Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the `Meeting` and `Audio` record types must exist in Production before the first iCloud-enabled release. Since stores records only in each user's private database (in custom zones `content` and `audio` created automatically by the app).
+Signed iCloud releases explicitly set `com.apple.developer.icloud-container-environment` to `Production`, so the `Meeting`, `Audio`, and `Item` record types must exist in Production before the first iCloud-enabled release. Since stores records only in each user's private database (in custom zones `content` and `audio` created automatically by the app).
 
 1. Create a CloudKit Management Token in **CloudKit Console** (**Tokens › CloudKit Management Tokens**) and save it locally:
 
@@ -82,6 +82,26 @@ DEFINE SCHEMA
         frames          ENCRYPTED INT64,
         sha256          ENCRYPTED STRING
     );
+
+    RECORD TYPE Item (
+        "___createTime" TIMESTAMP,
+        "___createdBy"  REFERENCE,
+        "___etag"       STRING,
+        "___modTime"    TIMESTAMP,
+        "___modifiedBy" REFERENCE,
+        "___recordID"   REFERENCE QUERYABLE,
+        baseRevision    ENCRYPTED INT64,
+        baseWriter      ENCRYPTED STRING,
+        content         ASSET,
+        contentSHA256   ENCRYPTED STRING,
+        deletedAt       ENCRYPTED STRING,
+        format          ENCRYPTED INT64,
+        kind            ENCRYPTED STRING,
+        minReader       ENCRYPTED INT64,
+        payload         ENCRYPTED BYTES,
+        revision        ENCRYPTED INT64,
+        writer          ENCRYPTED STRING
+    );
 ```
 
 3. Import the schema into **Development** with `cktool`:
@@ -95,7 +115,7 @@ xcrun cktool import-schema \
   --file since-schema.ckdb
 ```
 
-4. Open **CloudKit Console** for your container, verify both `Meeting` and `Audio` record types in **Development**, and choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
+4. Open **CloudKit Console** for your container, verify `Meeting`, `Audio`, and `Item` record types in **Development**, and choose **Deploy Schema Changes…** to copy the schema from **Development** to **Production**.
 5. Repeat these steps whenever a future release introduces new record types or fields (CloudKit Production schema deployments are additive).
 
 ## How to cut a release

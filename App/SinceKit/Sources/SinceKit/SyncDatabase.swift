@@ -138,6 +138,12 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
         public var organizer: Bool
     }
 
+    public struct Person: Codable, Equatable, Hashable, Sendable {
+        public var id: String
+        public var email: String
+        public var name: String
+    }
+
     public struct Continuation: Codable, Equatable, Hashable, Sendable {
         public var recordingID: String
         public var offsetUS: Int64
@@ -174,6 +180,9 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// Last accepted display name per canonical local person ID, so renames on the origin Mac
     /// propagate to unmodified people on receiving Macs without overwriting local renames (U13).
     public var peopleNames: [String: String]?
+    /// Last accepted `(id, email, name)` rows for foreign-account meetings so re-exporting
+    /// preserves server `people` rows without ever reading home `AppDatabase.people` cards.
+    public var people: [Person]? = nil
     /// Pre-existing local person names kept unapplied during import alongside the latest incoming
     /// name from the meeting payload (nil when none exist or in older rows).
     public var preservedPeopleNames: [String: PreservedPersonName]? = nil
@@ -1373,6 +1382,7 @@ extension AppDatabase {
         recordingNoteIDs: [UUID],
         receivedMeetingEditsEnabled: Bool,
         localWriter: String?,
+        excludedForeignHomeAccount: String? = nil,
         now: Date? = nil
     ) async throws -> DirtyPersonDrainCommitResult {
         let effectiveDate = now ?? syncClock()
@@ -1404,6 +1414,7 @@ extension AppDatabase {
             for noteID in recordingNoteIDs where processedNoteIDs.insert(noteID).inserted {
                 guard let sync = try Self.syncMeeting(noteID, in: db),
                       !sync.accountHash.isEmpty,
+                      !Self.isForeignMeetingAccount(sync.accountHash, homeAccount: excludedForeignHomeAccount),
                       sync.stage != .needsUpdate,
                       !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else {
                     continue
@@ -1443,6 +1454,7 @@ extension AppDatabase {
                           processedNoteIDs.insert(noteUUID).inserted,
                           let existing = try Self.syncMeeting(noteUUID, in: db),
                           !existing.accountHash.isEmpty,
+                          !Self.isForeignMeetingAccount(existing.accountHash, homeAccount: excludedForeignHomeAccount),
                           existing.stage != .needsUpdate,
                           !(existing.archive && !existing.writer.isEmpty && existing.writer != localWriter) else {
                         continue
@@ -1968,6 +1980,14 @@ extension AppDatabase {
                     JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
                     WHERE mp.personID = ?
                 )
+                AND NOT EXISTS (
+                    SELECT 1 FROM syncState h
+                    WHERE h.key = '\(Self.itemSyncHomeAccountHashKey)'
+                      AND CAST(h.value AS TEXT) <> ''
+                      AND syncMeetings.accountHash <> ''
+                      AND syncMeetings.accountHash <> '\(Self.pendingSyncAccountHash)'
+                      AND syncMeetings.accountHash <> CAST(h.value AS TEXT)
+                )
                 """,
             filterArgument: personID.uuidString,
             dirtyAt: stamp,
@@ -2313,6 +2333,38 @@ extension AppDatabase {
                     """, arguments: [key, value])
             } else {
                 try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [key])
+            }
+        }
+    }
+
+    public func setSyncStateValues(_ entries: [(key: String, value: Data?)]) throws {
+        guard !entries.isEmpty else { return }
+        try writer.write { db in
+            for (key, value) in entries {
+                if let value {
+                    try db.execute(sql: """
+                        INSERT INTO syncState(key, value) VALUES (?, ?)
+                        ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                        """, arguments: [key, value])
+                } else {
+                    try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [key])
+                }
+            }
+        }
+    }
+
+    public func syncStateValues(withPrefix prefix: String) throws -> [(key: String, value: Data)] {
+        try writer.read { db in
+            let rows = try Row.fetchAll(
+                db,
+                sql: "SELECT key, value FROM syncState WHERE key LIKE ? ORDER BY key ASC",
+                arguments: ["\(prefix)%"]
+            )
+            return rows.compactMap { row in
+                guard let key: String = row["key"],
+                      key.hasPrefix(prefix),
+                      let value: Data = row["value"] else { return nil }
+                return (key: key, value: value)
             }
         }
     }

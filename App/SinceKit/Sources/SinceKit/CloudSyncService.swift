@@ -15,6 +15,8 @@ public enum CloudSyncTrigger: Int, Equatable, Sendable {
     case accountChange = 8
     case localChange = 9
     case editCoalesced = 10
+    case itemTypingSettled = 11
+    case itemRefetch = 12
 }
 
 public enum CloudSyncLogKind: String, Equatable, Sendable {
@@ -51,6 +53,14 @@ public enum CloudSyncLogKind: String, Equatable, Sendable {
     case archiveAdoptedRemote
     case archiveSkippedTombstone
     case archivePackedEvicted
+    case itemKeyEnsured
+    case itemKeyAdopted
+    case itemUploaded
+    case itemConflict
+    case itemUploadFailed
+    case itemApplied
+    case itemChecksumMismatch
+    case itemDeferredTyping
 }
 
 /// Privacy-safe sync log event (U15): strictly numeric fields and static enum tags.
@@ -145,7 +155,20 @@ public struct CloudSyncStatus: Equatable, Sendable {
 
 private struct SyncSchemaWatermark: Codable, Equatable, Sendable {
     var maxFormat: Int
+    var maxItemFormat: Int?
     var recordTypes: [String]
+}
+
+private struct SyncItemRefetchEntry: Codable, Equatable, Sendable {
+    let recordName: String
+    var attemptCount: Int
+    var nextRetryAt: Double
+}
+
+private struct SyncDeferredIncomingItem: Codable, Equatable, Sendable {
+    let recordName: String
+    let item: CloudSyncIncomingItem?
+    let serverRecordArchive: Data?
 }
 
 /// Coordinates manual-mode iCloud meeting text sync (U2, U4, U6, U8, U14, U15).
@@ -160,9 +183,12 @@ public actor CloudSyncService {
     public static let needsUpdateIDsKey = "sync_needs_update_ids"
     public static let lastAccountHashKey = AppDatabase.lastSyncAccountHashKey
     public static let archiveAccountHashKey = AppDatabase.archiveSyncAccountHashKey
+    public static let itemHomeAccountHashKey = AppDatabase.itemSyncHomeAccountHashKey
     public static let defaultPollInterval: Duration = .seconds(300)
     /// Coalescing window for bursts of local edits on already-synced meetings (AC2).
     public static let defaultEditCoalesceSeconds: Double = 60.0
+    /// Quiet period after typing before `Item` exchange resumes (U7, R10).
+    public static let defaultItemTypingPauseSeconds: Double = 10.0
     public static let defaultQuotaRetrySeconds: Double = 3600.0
     /// Minimum free disk reserve required for automatic background audio downloads (R4, AE1).
     public static let minimumFreeDiskBytes: Int64 = 1_073_741_824
@@ -199,8 +225,11 @@ public actor CloudSyncService {
     private let retryMaxSeconds: Double
     private let quotaRetrySeconds: Double
     private let supportedFormat: Int
+    private let supportedItemFormat: Int
     private let supportedRecordTypes: Set<String>
     private let receivedMeetingEditsEnabled: Bool
+    private let itemSyncEnabled: Bool
+    private let itemTypingPauseSeconds: Double
     private let acceptedModelVersion: String
     private let tempDirectory: URL
     private let availableDiskBytes: @Sendable (URL) -> Int64?
@@ -215,19 +244,33 @@ public actor CloudSyncService {
     private var disabledByRemoteDeletion = false
     private var recordingActive = false
     private var processingActive = false
+    private var typingActive = false
+    private var lastTypingActivityAt: Date?
     private var generation: UInt64 = 0
     private var pollTask: Task<Void, Never>?
     private var retryTask: Task<Void, Never>?
     private var coalesceTask: Task<Void, Never>?
     private var coalesceDeadline: Date?
+    private var itemTypingTask: Task<Void, Never>?
+    private var itemTypingDeadline: Date?
+    private var itemRefetchTask: Task<Void, Never>?
+    private var itemRefetchDeadline: Date?
+    private var deferredFetchDuringRecording = false
     private var quotaRetryTask: Task<Void, Never>?
+    private var itemQuotaRetryTask: Task<Void, Never>?
     private var activePassTask: Task<Void, Never>?
     private var activePassGeneration: UInt64 = 0
+    private var activePassTrigger: CloudSyncTrigger?
     private var activeArchiveTask: Task<Void, Error>?
     private var cancelledPassTask: Task<Void, Never>?
+    private var activeAccountConfirmationTask: Task<Void, Never>?
+    private var accountConfirmationPending = false
+    private var pendingConfirmationPreviousHash: String?
+    private var pendingConfirmationResumeTrigger: CloudSyncTrigger?
     private var didResetKeysInCurrentPass = false
     private var didSweepArchivePackedAudio = false
     private var quotaExceededInCurrentPass = false
+    private var itemQuotaExceededInCurrentPass = false
     private var failedTextDrainNoteIDsInCurrentPass: Set<UUID> = []
     private var deferredFetchFailureNoteIDsInCurrentPass: Set<UUID> = []
     private var deferredDirtyPeopleNoteIDsInCurrentPass: Set<UUID> = []
@@ -237,6 +280,7 @@ public actor CloudSyncService {
     private var consecutiveRetryCount = 0
     private var retryNotBefore: Date?
     private var quotaRetryNotBefore: Date?
+    private var itemQuotaRetryNotBefore: Date?
     private var accountState: CloudSyncAccountState?
     private var activeAccountHash: String?
     private var needsUpdateIDs: Set<String> = []
@@ -258,8 +302,11 @@ public actor CloudSyncService {
         retryMaxSeconds: Double = 300.0,
         quotaRetrySeconds: Double = CloudSyncService.defaultQuotaRetrySeconds,
         supportedFormat: Int = SyncMeetingFormat.current,
-        supportedRecordTypes: Set<String> = [CloudSyncSchema.meetingRecordType],
+        supportedItemFormat: Int = SyncItemFormat.current,
+        supportedRecordTypes: Set<String>? = nil,
         receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
+        itemSyncEnabled: Bool = ItemSync.enabled,
+        itemTypingPauseSeconds: Double = CloudSyncService.defaultItemTypingPauseSeconds,
         acceptedModelVersion: String = VoiceMemory.modelVersion,
         tempDirectory: URL = FileManager.default.temporaryDirectory,
         availableDiskBytes: @escaping @Sendable (URL) -> Int64? = { CloudSyncService.systemAvailableDiskBytes(at: $0) },
@@ -279,8 +326,15 @@ public actor CloudSyncService {
         self.retryMaxSeconds = max(retryBaseSeconds, retryMaxSeconds)
         self.quotaRetrySeconds = max(0.01, quotaRetrySeconds)
         self.supportedFormat = max(1, supportedFormat)
-        self.supportedRecordTypes = supportedRecordTypes
+        self.supportedItemFormat = max(1, supportedItemFormat)
+        var resolvedTypes = supportedRecordTypes ?? [CloudSyncSchema.meetingRecordType]
+        if itemSyncEnabled {
+            resolvedTypes.insert(CloudSyncSchema.itemRecordType)
+        }
+        self.supportedRecordTypes = resolvedTypes
         self.receivedMeetingEditsEnabled = receivedMeetingEditsEnabled
+        self.itemSyncEnabled = itemSyncEnabled
+        self.itemTypingPauseSeconds = max(0, itemTypingPauseSeconds)
         self.acceptedModelVersion = acceptedModelVersion
         self.tempDirectory = tempDirectory
         self.availableDiskBytes = availableDiskBytes
@@ -335,7 +389,7 @@ public actor CloudSyncService {
         if !needsUpdateIDs.isEmpty {
             return CloudSyncStatus(waitReason: CloudSyncStatus.updateRequiredMessage, activeAccountHash: verifiedHash)
         }
-        if quotaRetryNotBefore != nil {
+        if quotaRetryNotBefore != nil || itemQuotaRetryNotBefore != nil {
             return CloudSyncStatus(waitReason: CloudSyncStatus.storageFullMessage, activeAccountHash: verifiedHash)
         }
         return CloudSyncStatus(waitReason: transientWaitReason, activeAccountHash: verifiedHash)
@@ -376,6 +430,7 @@ public actor CloudSyncService {
         }
         generation &+= 1
         let currentGen = generation
+        clearPendingAccountConfirmation()
         if !enabled {
             isEnabled = false
             disabledByRemoteDeletion = false
@@ -387,6 +442,7 @@ public actor CloudSyncService {
             consecutiveRetryCount = 0
             retryNotBefore = nil
             quotaRetryNotBefore = nil
+            itemQuotaRetryNotBefore = nil
             emitLog(.init(kind: .stopped))
             publishStatus()
             return
@@ -400,10 +456,17 @@ public actor CloudSyncService {
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
         if let lastHash = loadLastAccountHash() {
             loadPersistedNeedsUpdate(for: lastHash)
         } else {
             loadLegacyPersistedNeedsUpdate()
+        }
+        if itemSyncEnabled {
+            ensureItemHomeAccountHash(confirmedAccountHash: nil)
+            if !database.isItemSyncTrackingEnabled {
+                try? database.configureItemSyncTracking(enabled: true)
+            }
         }
         try? await database.recoverUploadingSyncMeetings(now: now())
         emitLog(.init(kind: .started, triggerCode: trigger.rawValue))
@@ -425,7 +488,7 @@ public actor CloudSyncService {
             if let prior = previousHash ?? loadLastAccountHash(), !prior.isEmpty {
                 persistArchiveAccountHashIfUnset(prior)
             }
-            await applyAccountSwitch(to: currentHash)
+            await applyAccountSwitch(to: currentHash, previousHash: previousHash)
 
         case .signIn(let currentHash):
             guard !currentHash.isEmpty else { return }
@@ -435,58 +498,145 @@ public actor CloudSyncService {
                 return
             }
             if let lastKnown = loadLastAccountHash(), lastKnown != currentHash {
-                await applyAccountSwitch(to: currentHash)
+                await applyAccountSwitch(to: currentHash, previousHash: lastKnown)
             } else {
                 await applySignInSameOrInitialAccount(currentHash)
             }
         }
     }
 
-    /// Handles `Notification.Name.CKAccountChanged` by querying the active transport's account state (U14).
+    /// Handles `Notification.Name.CKAccountChanged` by revoking prior account confirmation
+    /// synchronously before awaiting `currentAccount()`, cancelling any in-flight pass so neither
+    /// items nor meetings can transfer during the confirmation window, and resuming only after
+    /// confirmation completes (U14). A routine notification with no actual account change preserves
+    /// any interrupted work without scheduling an unnecessary extra full pass.
     public func accountStatusDidChange() async {
         guard isEnabled else { return }
-        let currentGen = generation
+        let previousConfirmedHash = activeAccountHash ?? pendingConfirmationPreviousHash
+        let interruptedTrigger = Self.mergedTrigger(
+            pendingConfirmationResumeTrigger,
+            Self.mergedTrigger(activePassTrigger, pendingPassTrigger)
+        )
+        generation &+= 1
+        let confirmGen = generation
+        accountConfirmationPending = true
+        pendingConfirmationPreviousHash = previousConfirmedHash
+        pendingConfirmationResumeTrigger = interruptedTrigger
+        accountState = .temporarilyUnavailable
+        activeAccountHash = nil
+        activeAccountConfirmationTask?.cancel()
+        cancelBackgroundTasks(includeActivePass: true)
+
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.completeAccountStatusConfirmation(generation: confirmGen)
+        }
+        activeAccountConfirmationTask = task
+        await task.value
+    }
+
+    private func completeAccountStatusConfirmation(generation confirmGen: UInt64) async {
+        defer {
+            if generation == confirmGen {
+                accountConfirmationPending = false
+                activeAccountConfirmationTask = nil
+            }
+        }
         let activeTransport = await resolvedTransport()
+        guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
         do {
             let state = try await activeTransport.currentAccount()
-            guard isEnabled, generation == currentGen else { return }
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let previousHash = pendingConfirmationPreviousHash
+            let resumeTrigger = Self.mergedTrigger(pendingConfirmationResumeTrigger, pendingPassTrigger)
+            accountConfirmationPending = false
+            activeAccountConfirmationTask = nil
+            pendingConfirmationPreviousHash = nil
+            pendingConfirmationResumeTrigger = nil
+            pendingPassTrigger = nil
+
             switch state {
             case .signedOut:
-                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
+                await handleAccountEvent(.signOut(previousAccountHash: previousHash))
             case .restricted:
                 applyRestricted()
             case .available(let hash):
-                await handleAccountEvent(.signIn(accountHash: hash))
+                guard !hash.isEmpty else {
+                    let error = CloudSyncTransportError(
+                        domain: "ck",
+                        code: CKError.accountTemporarilyUnavailable.rawValue,
+                        category: .accountTemporarilyUnavailable
+                    )
+                    deferAccountConfirmation(for: error, generation: confirmGen)
+                    return
+                }
+                if hash == previousHash, loadLastAccountHash() == hash {
+                    accountState = .available(accountHash: hash)
+                    activeAccountHash = hash
+                    consecutiveRetryCount = 0
+                    retryNotBefore = nil
+                    transientWaitReason = nil
+                    startPollLoop(generation: confirmGen)
+                    if let resumeTrigger {
+                        schedulePass(trigger: resumeTrigger, generation: confirmGen)
+                    }
+                } else {
+                    await handleAccountEvent(.signIn(accountHash: hash))
+                }
             case .temporarilyUnavailable:
                 let error = CloudSyncTransportError(
                     domain: "ck",
                     code: CKError.accountTemporarilyUnavailable.rawValue,
                     category: .accountTemporarilyUnavailable
                 )
-                // CKAccountChanged means the account may have switched; clear any prior confirmed binding
-                // until `currentAccount()` succeeds again.
-                accountState = .temporarilyUnavailable
-                activeAccountHash = nil
-                transientWaitReason = CloudSyncStatus.waitingForICloudMessage
-                scheduleRetry(for: error, generation: currentGen)
-                publishStatus()
+                deferAccountConfirmation(for: error, generation: confirmGen)
             }
         } catch is CancellationError {
-            return
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let error = CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.accountTemporarilyUnavailable.rawValue,
+                category: .accountTemporarilyUnavailable
+            )
+            deferAccountConfirmation(for: error, generation: confirmGen)
         } catch {
-            guard isEnabled, generation == currentGen else { return }
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let previousHash = pendingConfirmationPreviousHash
             let classified = CloudSyncTransportError.classify(error)
             if classified.category == .notAuthenticated {
-                await handleAccountEvent(.signOut(previousAccountHash: activeAccountHash))
-            } else if classified.isRetryable {
-                // Clear prior confirmed binding until `currentAccount()` verifies the post-notification account.
-                accountState = .temporarilyUnavailable
-                activeAccountHash = nil
-                transientWaitReason = waitReason(for: classified)
-                scheduleRetry(for: classified, generation: currentGen)
-                publishStatus()
+                accountConfirmationPending = false
+                activeAccountConfirmationTask = nil
+                pendingConfirmationPreviousHash = nil
+                pendingConfirmationResumeTrigger = nil
+                pendingPassTrigger = nil
+                await handleAccountEvent(.signOut(previousAccountHash: previousHash))
+            } else {
+                deferAccountConfirmation(for: classified, generation: confirmGen)
             }
         }
+    }
+
+    /// Keeps polling alive and schedules a backed-off retry after any non-auth account-confirmation
+    /// outcome (temporary outage, unknown error, empty hash, or inner cancellation), so sync always
+    /// recovers automatically without tight-loop retries while `setEnabled(false)` still stops everything.
+    private func deferAccountConfirmation(
+        for error: CloudSyncTransportError,
+        generation confirmGen: UInt64
+    ) {
+        guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+        accountConfirmationPending = false
+        activeAccountConfirmationTask = nil
+        pendingConfirmationPreviousHash = nil
+        pendingConfirmationResumeTrigger = nil
+        pendingPassTrigger = nil
+        accountState = .temporarilyUnavailable
+        activeAccountHash = nil
+        transientWaitReason = waitReason(for: error)
+        if pollTask == nil {
+            startPollLoop(generation: confirmGen)
+        }
+        scheduleRetry(for: error, generation: confirmGen)
+        publishStatus()
     }
 
     public func recordingStoreReady() async {
@@ -497,6 +647,54 @@ public actor CloudSyncService {
     public func localMeetingsChanged() async {
         guard isEnabled else { return }
         schedulePass(trigger: .localChange, generation: generation)
+    }
+
+    public func localItemsChanged() async {
+        guard isEnabled, itemSyncEnabled else { return }
+        if let active = activeAccount(), !isHomeItemAccount(active) { return }
+        schedulePass(trigger: .localChange, generation: generation)
+    }
+
+    /// Pauses `Item` sync while the owner is actively typing in an editor and resumes
+    /// `itemTypingPauseSeconds` (10 s) after typing stops (U7, R10).
+    public func setTypingActive(_ active: Bool) async {
+        if typingActive == active { return }
+        typingActive = active
+        lastTypingActivityAt = now()
+        if active {
+            itemTypingTask?.cancel()
+            itemTypingTask = nil
+            itemTypingDeadline = nil
+        } else if isEnabled, itemSyncEnabled, !recordingActive {
+            if itemTypingPauseSeconds <= 0 {
+                schedulePass(trigger: .itemTypingSettled, generation: generation)
+            } else {
+                scheduleItemTypingWake(
+                    until: now().addingTimeInterval(itemTypingPauseSeconds),
+                    generation: generation
+                )
+            }
+        }
+    }
+
+    /// Records a typing keystroke/edit event so `Item` exchange waits until `itemTypingPauseSeconds`
+    /// (10 s) have elapsed with no further typing (U7, R10).
+    public func recordTypingActivity() async {
+        lastTypingActivityAt = now()
+        guard isEnabled, itemSyncEnabled, !recordingActive, !typingActive else { return }
+        if itemTypingPauseSeconds <= 0 {
+            schedulePass(trigger: .itemTypingSettled, generation: generation)
+        } else {
+            scheduleItemTypingWake(
+                until: now().addingTimeInterval(itemTypingPauseSeconds),
+                generation: generation
+            )
+        }
+    }
+
+    /// Returns the locally persisted 256-bit `Item` naming key for `accountHash`, if established (U3).
+    public func itemNamingKey(forAccountHash accountHash: String) -> Data? {
+        loadItemNamingKey(for: accountHash)
     }
 
     public func recordingBecameReady(noteID: UUID) async {
@@ -609,7 +807,9 @@ public actor CloudSyncService {
                                 let transfer = SyncMeetingTransfer(
                                     database: database,
                                     store: store,
-                                    receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+                                    receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                                    itemSyncEnabled: itemSyncEnabled,
+                                    itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
                                 )
                                 if let exported = try? await transfer.exportPackage(
                                     noteID: noteID,
@@ -661,6 +861,12 @@ public actor CloudSyncService {
             coalesceTask?.cancel()
             coalesceTask = nil
             coalesceDeadline = nil
+            itemTypingTask?.cancel()
+            itemTypingTask = nil
+            itemTypingDeadline = nil
+            itemRefetchTask?.cancel()
+            itemRefetchTask = nil
+            itemRefetchDeadline = nil
             pendingPassTrigger = nil
             let downloads = cancelInFlightAudioDownloads()
             let activeArchive = activeArchiveTask
@@ -681,7 +887,9 @@ public actor CloudSyncService {
                 }
             }
         } else if isEnabled {
-            schedulePass(trigger: .recordingReady, generation: generation)
+            let resumeTrigger: CloudSyncTrigger = deferredFetchDuringRecording ? .wake : .recordingReady
+            deferredFetchDuringRecording = false
+            schedulePass(trigger: resumeTrigger, generation: generation)
         }
     }
 
@@ -792,9 +1000,13 @@ public actor CloudSyncService {
         await waitForIdle()
     }
 
-    /// Waits for any currently scheduled or cancelling pass to settle (helpful in tests).
+    /// Waits for any currently scheduled, confirming, or cancelling pass to settle (helpful in tests).
     public func waitForIdle() async {
         while true {
+            if let confirming = activeAccountConfirmationTask {
+                await confirming.value
+                continue
+            }
             if let cancelled = cancelledPassTask {
                 cancelledPassTask = nil
                 await cancelled.value
@@ -810,11 +1022,27 @@ public actor CloudSyncService {
 
     // MARK: - Account Transitions (U14)
 
+    private func clearPendingAccountConfirmation() {
+        activeAccountConfirmationTask?.cancel()
+        activeAccountConfirmationTask = nil
+        accountConfirmationPending = false
+        pendingConfirmationPreviousHash = nil
+        pendingConfirmationResumeTrigger = nil
+    }
+
+    private static func mergedTrigger(_ lhs: CloudSyncTrigger?, _ rhs: CloudSyncTrigger?) -> CloudSyncTrigger? {
+        guard let lhs else { return rhs }
+        guard let rhs else { return lhs }
+        if includesFetch(lhs) && !includesFetch(rhs) { return lhs }
+        return rhs
+    }
+
     private func applySignedOut(resetTransportState: Bool, cancelActivePass: Bool = true) {
-        if accountState == .signedOut && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+        if accountState == .signedOut && activeAccountHash == nil && !accountConfirmationPending && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
             return
         }
         generation &+= 1
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: cancelActivePass)
         accountState = .signedOut
         activeAccountHash = nil
@@ -822,6 +1050,7 @@ public actor CloudSyncService {
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
 
         if resetTransportState {
             let previousCancelled = cancelledPassTask
@@ -843,10 +1072,11 @@ public actor CloudSyncService {
     }
 
     private func applyRestricted(cancelActivePass: Bool = true) {
-        if accountState == .restricted && activeAccountHash == nil && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
+        if accountState == .restricted && activeAccountHash == nil && !accountConfirmationPending && pollTask == nil && (!cancelActivePass || activePassTask == nil) {
             return
         }
         generation &+= 1
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: cancelActivePass)
         accountState = .restricted
         activeAccountHash = nil
@@ -854,11 +1084,12 @@ public actor CloudSyncService {
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
         emitLog(.init(kind: .accountRestricted))
         publishStatus()
     }
 
-    private func applyAccountSwitch(to currentHash: String) async {
+    private func applyAccountSwitch(to currentHash: String, previousHash: String? = nil) async {
         if accountState == .available(accountHash: currentHash),
            activeAccountHash == currentHash,
            loadLastAccountHash() == currentHash {
@@ -866,11 +1097,19 @@ public actor CloudSyncService {
         }
         generation &+= 1
         let newGen = generation
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: true)
+        let prior = previousHash ?? loadLastAccountHash()
         accountState = .available(accountHash: currentHash)
         activeAccountHash = currentHash
-        if let prior = loadLastAccountHash(), !prior.isEmpty {
+        if let prior, !prior.isEmpty {
             persistArchiveAccountHashIfUnset(prior)
+        }
+        if itemSyncEnabled {
+            ensureItemHomeAccountHash(confirmedAccountHash: prior ?? currentHash)
+            if !database.isItemSyncTrackingEnabled {
+                try? database.configureItemSyncTracking(enabled: true)
+            }
         }
         persistLastAccountHash(currentHash)
         loadPersistedNeedsUpdate(for: currentHash)
@@ -878,6 +1117,7 @@ public actor CloudSyncService {
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
 
         let previousCancelled = cancelledPassTask
         let currentTransport = transport
@@ -904,17 +1144,25 @@ public actor CloudSyncService {
     private func applySignInSameOrInitialAccount(_ currentHash: String) async {
         generation &+= 1
         let newGen = generation
+        clearPendingAccountConfirmation()
         cancelBackgroundTasks(includeActivePass: true)
         let hadPriorAccount = loadLastAccountHash() != nil
         accountState = .available(accountHash: currentHash)
         activeAccountHash = currentHash
         persistArchiveAccountHashIfUnset(currentHash)
+        if itemSyncEnabled {
+            ensureItemHomeAccountHash(confirmedAccountHash: currentHash)
+            if !database.isItemSyncTrackingEnabled {
+                try? database.configureItemSyncTracking(enabled: true)
+            }
+        }
         persistLastAccountHash(currentHash)
         loadPersistedNeedsUpdate(for: currentHash, migrateLegacy: !hadPriorAccount)
         transientWaitReason = nil
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
 
         emitLog(.init(kind: .accountSignedIn))
         publishStatus()
@@ -951,10 +1199,24 @@ public actor CloudSyncService {
             )
 
         case .available(let accountHash):
-            guard !accountHash.isEmpty else { return nil }
+            guard !accountHash.isEmpty else {
+                accountState = .temporarilyUnavailable
+                activeAccountHash = nil
+                throw CloudSyncTransportError(
+                    domain: "ck",
+                    code: CKError.accountTemporarilyUnavailable.rawValue,
+                    category: .accountTemporarilyUnavailable
+                )
+            }
             let lastKnown = loadLastAccountHash()
             if lastKnown == nil {
                 persistArchiveAccountHashIfUnset(accountHash)
+                if itemSyncEnabled {
+                    ensureItemHomeAccountHash(confirmedAccountHash: accountHash)
+                    if !database.isItemSyncTrackingEnabled {
+                        try? database.configureItemSyncTracking(enabled: true)
+                    }
+                }
                 persistLastAccountHash(accountHash)
                 accountState = .available(accountHash: accountHash)
                 activeAccountHash = accountHash
@@ -969,6 +1231,12 @@ public actor CloudSyncService {
                 if let lastKnown, !lastKnown.isEmpty {
                     persistArchiveAccountHashIfUnset(lastKnown)
                 }
+                if itemSyncEnabled {
+                    ensureItemHomeAccountHash(confirmedAccountHash: lastKnown)
+                    if !database.isItemSyncTrackingEnabled {
+                        try? database.configureItemSyncTracking(enabled: true)
+                    }
+                }
                 try? await database.recoverUploadingSyncMeetings(now: now())
                 await transport.resetState()
                 persistLastAccountHash(accountHash)
@@ -981,6 +1249,9 @@ public actor CloudSyncService {
                 quotaRetryNotBefore = nil
                 quotaRetryTask?.cancel()
                 quotaRetryTask = nil
+                itemQuotaRetryNotBefore = nil
+                itemQuotaRetryTask?.cancel()
+                itemQuotaRetryTask = nil
                 emitLog(.init(kind: .accountSwitched))
                 if pollTask == nil {
                     startPollLoop(generation: currentGen)
@@ -988,6 +1259,12 @@ public actor CloudSyncService {
                 publishStatus()
             } else if accountState != .available(accountHash: accountHash) || activeAccountHash != accountHash {
                 persistArchiveAccountHashIfUnset(accountHash)
+                if itemSyncEnabled {
+                    ensureItemHomeAccountHash(confirmedAccountHash: accountHash)
+                    if !database.isItemSyncTrackingEnabled {
+                        try? database.configureItemSyncTracking(enabled: true)
+                    }
+                }
                 accountState = .available(accountHash: accountHash)
                 activeAccountHash = accountHash
                 loadPersistedNeedsUpdate(for: accountHash)
@@ -1000,6 +1277,11 @@ public actor CloudSyncService {
                     startPollLoop(generation: currentGen)
                 }
                 publishStatus()
+            } else if itemSyncEnabled {
+                ensureItemHomeAccountHash(confirmedAccountHash: accountHash)
+                if !database.isItemSyncTrackingEnabled {
+                    try? database.configureItemSyncTracking(enabled: true)
+                }
             }
             guard isEnabled, generation == currentGen, !Task.isCancelled else { return nil }
             _ = try? await database.claimPendingAccountSyncMeetings(for: accountHash, now: now())
@@ -1027,8 +1309,17 @@ public actor CloudSyncService {
         coalesceTask?.cancel()
         coalesceTask = nil
         coalesceDeadline = nil
+        itemTypingTask?.cancel()
+        itemTypingTask = nil
+        itemTypingDeadline = nil
+        itemRefetchTask?.cancel()
+        itemRefetchTask = nil
+        itemRefetchDeadline = nil
+        deferredFetchDuringRecording = false
         quotaRetryTask?.cancel()
         quotaRetryTask = nil
+        itemQuotaRetryTask?.cancel()
+        itemQuotaRetryTask = nil
         let downloads = cancelInFlightAudioDownloads()
         let activeArchive = includeActivePass ? activeArchiveTask : nil
         if includeActivePass {
@@ -1039,6 +1330,7 @@ public actor CloudSyncService {
         if includeActivePass {
             activePassTask?.cancel()
             activePassTask = nil
+            activePassTrigger = nil
         }
         if activeToCancel != nil || activeArchive != nil || !downloads.isEmpty {
             let previous = cancelledPassTask
@@ -1077,21 +1369,37 @@ public actor CloudSyncService {
     }
 
     private static func includesFetch(_ trigger: CloudSyncTrigger) -> Bool {
-        trigger != .recordingReady && trigger != .localChange && trigger != .editCoalesced
+        trigger != .recordingReady
+            && trigger != .localChange
+            && trigger != .editCoalesced
+            && trigger != .itemTypingSettled
+            && trigger != .itemRefetch
+    }
+
+    private func shouldFetch(for trigger: CloudSyncTrigger) -> Bool {
+        Self.includesFetch(trigger)
     }
 
     private func schedulePass(trigger: CloudSyncTrigger, generation currentGen: UInt64) {
-        guard isEnabled, !recordingActive, generation == currentGen else { return }
-        if activePassTask != nil {
-            if let existing = pendingPassTrigger, Self.includesFetch(existing), !Self.includesFetch(trigger) {
-                return
+        guard isEnabled, generation == currentGen else { return }
+        if accountConfirmationPending {
+            pendingPassTrigger = Self.mergedTrigger(pendingPassTrigger, trigger)
+            return
+        }
+        if recordingActive {
+            if shouldFetch(for: trigger) {
+                deferredFetchDuringRecording = true
             }
-            pendingPassTrigger = trigger
+            return
+        }
+        if activePassTask != nil {
+            pendingPassTrigger = Self.mergedTrigger(pendingPassTrigger, trigger)
             return
         }
         let previous = cancelledPassTask
         cancelledPassTask = nil
         activePassGeneration = currentGen
+        activePassTrigger = trigger
         activePassTask = Task { [weak self] in
             guard let self else { return }
             await self.runPassLoop(initialTrigger: trigger, generation: currentGen, previousTask: previous)
@@ -1099,15 +1407,20 @@ public actor CloudSyncService {
     }
 
     private func runPassLoop(initialTrigger: CloudSyncTrigger, generation currentGen: UInt64, previousTask: Task<Void, Never>?) async {
-        await previousTask?.value
+        if let previousTask {
+            await previousTask.value
+            try? await database.recoverUploadingSyncMeetings(now: now())
+        }
         var nextTrigger: CloudSyncTrigger? = initialTrigger
-        while let trigger = nextTrigger, isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled {
+        while let trigger = nextTrigger, isEnabled, !recordingActive, !accountConfirmationPending, generation == currentGen, !Task.isCancelled {
+            activePassTrigger = trigger
             pendingPassTrigger = nil
             await runPass(trigger: trigger, generation: currentGen)
             nextTrigger = pendingPassTrigger
         }
         if activePassGeneration == currentGen {
             activePassTask = nil
+            activePassTrigger = nil
         }
     }
 
@@ -1120,6 +1433,9 @@ public actor CloudSyncService {
             quotaRetryNotBefore = nil
             quotaRetryTask?.cancel()
             quotaRetryTask = nil
+            itemQuotaRetryNotBefore = nil
+            itemQuotaRetryTask?.cancel()
+            itemQuotaRetryTask = nil
         }
         if let deadline = retryNotBefore {
             let remaining = deadline.timeIntervalSince(now())
@@ -1153,6 +1469,18 @@ public actor CloudSyncService {
             }
             accountHash = resolved
         } catch is CancellationError {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let error = CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.accountTemporarilyUnavailable.rawValue,
+                category: .accountTemporarilyUnavailable
+            )
+            transientWaitReason = waitReason(for: error)
+            if pollTask == nil {
+                startPollLoop(generation: currentGen)
+            }
+            scheduleRetry(for: error, generation: currentGen)
+            publishStatus()
             return
         } catch {
             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
@@ -1162,12 +1490,11 @@ public actor CloudSyncService {
                 applySignedOut(resetTransportState: false, cancelActivePass: false)
                 return
             }
-            if classified.isRetryable {
-                transientWaitReason = waitReason(for: classified)
-                scheduleRetry(for: classified, generation: currentGen)
-            } else {
-                transientWaitReason = waitReason(for: classified)
+            transientWaitReason = waitReason(for: classified)
+            if pollTask == nil {
+                startPollLoop(generation: currentGen)
             }
+            scheduleRetry(for: classified, generation: currentGen)
             publishStatus()
             return
         }
@@ -1176,6 +1503,7 @@ public actor CloudSyncService {
         var encounteredWaitReason: String?
         didResetKeysInCurrentPass = false
         quotaExceededInCurrentPass = false
+        itemQuotaExceededInCurrentPass = false
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
         deferredDirtyPeopleNoteIDsInCurrentPass.removeAll()
@@ -1199,16 +1527,18 @@ public actor CloudSyncService {
         // 1. Fetch incoming changes (skipped when triggered solely by local recording/edit events).
         var didFetchInCurrentPass = false
         var fetchFailedInCurrentPass = false
-        if Self.includesFetch(trigger) {
+        var fetchDeferredInCurrentPass = false
+        if shouldFetch(for: trigger) {
             do {
-                try await performFetch(
+                let committed = try await performFetch(
                     using: activeTransport,
                     store: store,
                     accountHash: accountHash,
                     trigger: trigger,
                     generation: currentGen
                 )
-                didFetchInCurrentPass = true
+                didFetchInCurrentPass = committed
+                fetchDeferredInCurrentPass = !committed
             } catch is CancellationError {
                 return
             } catch {
@@ -1240,6 +1570,54 @@ public actor CloudSyncService {
                     encounteredRetryableError = classified
                 }
                 encounteredWaitReason = waitReason(for: classified)
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
+        // 1.5. Drain durably held `Item` records (deferred during typing or restart) and re-fetch any
+        //      corrupted `Item` records individually with backoff without blocking meetings (U1, U7).
+        if isItemSyncAllowed(for: accountHash, generation: currentGen) {
+            do {
+                try await drainDeferredItems(
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+                try await drainItemRefetchQueue(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                )
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .fetchFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.isRetryable && encounteredRetryableError == nil {
+                    encounteredRetryableError = classified
+                }
+                if encounteredWaitReason == nil {
+                    encounteredWaitReason = waitReason(for: classified)
+                }
             }
         }
 
@@ -1313,6 +1691,74 @@ public actor CloudSyncService {
 
         guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
 
+        // 2.5. Upload pending `Item` records (people, companies, labels, spaces, ownerEmails) using the
+        //      shared per-account HMAC key, yielding to active typing and 10 s quiet window (U1, U3, U7, U15).
+        //      Item quota cooldown is isolated from meeting text/audio uploads.
+        var attemptedItemUploads = false
+        let inItemQuotaCooldown: Bool
+        if let itemQuotaDeadline = itemQuotaRetryNotBefore {
+            let remaining = itemQuotaDeadline.timeIntervalSince(now())
+            if remaining > 0 {
+                if itemQuotaRetryTask == nil {
+                    scheduleItemQuotaRetryWake(after: remaining, generation: currentGen)
+                }
+                inItemQuotaCooldown = true
+            } else {
+                itemQuotaRetryNotBefore = nil
+                inItemQuotaCooldown = false
+            }
+        } else {
+            inItemQuotaCooldown = false
+        }
+
+        if isItemSyncAllowed(for: accountHash, generation: currentGen), !inItemQuotaCooldown, !inQuotaCooldown, !quotaExceededInCurrentPass {
+            attemptedItemUploads = true
+            do {
+                if let perItemError = try await performItemUploads(
+                    using: activeTransport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen
+                ), encounteredWaitReason == nil {
+                    encounteredWaitReason = waitReason(for: perItemError)
+                }
+            } catch is CancellationError {
+                return
+            } catch {
+                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                emitLog(.init(
+                    kind: .itemUploadFailed,
+                    errorDomain: classified.domain,
+                    errorCode: classified.code,
+                    errorCategory: classified.category,
+                    triggerCode: trigger.rawValue
+                ))
+                if classified.category == .userDeletedZone {
+                    await handleUserDeletedZone(using: activeTransport, trigger: trigger)
+                    return
+                }
+                if classified.category == .notAuthenticated {
+                    await activeTransport.resetState()
+                    applySignedOut(resetTransportState: false, cancelActivePass: false)
+                    return
+                }
+                if classified.category == .quotaExceeded {
+                    scheduleItemQuotaRetry(for: classified, generation: currentGen)
+                } else {
+                    if classified.isRetryable && encounteredRetryableError == nil {
+                        encounteredRetryableError = classified
+                    }
+                    if encounteredWaitReason == nil {
+                        encounteredWaitReason = waitReason(for: classified)
+                    }
+                }
+            }
+        }
+
+        guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+
         // 3. Pack, upload, readback-verify, and publish verified audio for own new meetings newest-first (U10, U14).
         if let store, !inQuotaCooldown, !quotaExceededInCurrentPass {
             do {
@@ -1360,8 +1806,8 @@ public actor CloudSyncService {
         guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
 
         // 4. Delete superseded `Audio` records only after their replacement `Meeting` revision is saved (U10, U14)
-        //    and only when server state has been freshly fetched (never delete on stale state after a failed fetch).
-        if !fetchFailedInCurrentPass {
+        //    and only when server state has been freshly fetched (never delete on stale state after a failed or deferred fetch).
+        if !fetchFailedInCurrentPass && !fetchDeferredInCurrentPass {
             do {
                 try await performAudioDeletions(
                     using: activeTransport,
@@ -1448,13 +1894,14 @@ public actor CloudSyncService {
         // 6. Migrate old local meetings one at a time, newest-first, strictly after new meetings (U1-U6, U9).
         if !inQuotaCooldown, !quotaExceededInCurrentPass, !processingActive,
            isArchiveAllowed(for: accountHash) {
+            let allowArchiveAudioDeletions = !fetchFailedInCurrentPass && !fetchDeferredInCurrentPass
             let archiveTask = Task<Void, Error> { [weak self] in
                 guard let self else { return }
                 try await self.performArchiveMigration(
                     using: activeTransport,
                     store: store,
                     accountHash: accountHash,
-                    allowAudioDeletions: !fetchFailedInCurrentPass,
+                    allowAudioDeletions: allowArchiveAudioDeletions,
                     trigger: trigger,
                     generation: currentGen
                 )
@@ -1512,6 +1959,11 @@ public actor CloudSyncService {
             quotaRetryTask?.cancel()
             quotaRetryTask = nil
         }
+        if attemptedItemUploads && !itemQuotaExceededInCurrentPass && encounteredRetryableError == nil && encounteredWaitReason == nil {
+            itemQuotaRetryNotBefore = nil
+            itemQuotaRetryTask?.cancel()
+            itemQuotaRetryTask = nil
+        }
 
         if let retryable = encounteredRetryableError {
             transientWaitReason = encounteredWaitReason ?? waitReason(for: retryable)
@@ -1521,7 +1973,7 @@ public actor CloudSyncService {
             retryNotBefore = nil
             retryTask?.cancel()
             retryTask = nil
-        } else if quotaExceededInCurrentPass || quotaRetryNotBefore != nil {
+        } else if quotaExceededInCurrentPass || quotaRetryNotBefore != nil || itemQuotaExceededInCurrentPass || itemQuotaRetryNotBefore != nil {
             consecutiveRetryCount = 0
             retryNotBefore = nil
             retryTask?.cancel()
@@ -1543,29 +1995,45 @@ public actor CloudSyncService {
         accountHash: String,
         using transport: any CloudSyncTransport,
         store: MeetingStore?,
-        trigger: CloudSyncTrigger
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
     ) async throws {
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         emitLog(.init(kind: .encryptedDataReset, triggerCode: trigger.rawValue))
         failedTextDrainNoteIDsInCurrentPass.removeAll()
         deferredFetchFailureNoteIDsInCurrentPass.removeAll()
         deferredDirtyPeopleNoteIDsInCurrentPass.removeAll()
         deferAllDirtyPeopleUploadsInCurrentPass = false
         await transport.resetState()
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
 
         // U14 / AC5: Durably re-queue all own meetings for this account and restart the 7-day
         // verification countdown BEFORE recreating zones so a transient network failure during
         // `ensureZones()` can never lose the re-upload queue.
         let requeued = try await database.requeueOwnSyncMeetingsAfterKeyReset(accountHash: accountHash, now: now())
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         if let store, !requeued.recordingIDs.isEmpty {
             try? await store.clearPackedAudioVerification(for: requeued.recordingIDs)
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
+        }
+        if isItemSyncAllowed(for: accountHash, generation: currentGen) {
+            try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
         }
 
         // Clear any stale quota cooldown so re-uploads start immediately into the recreated zone.
         quotaRetryNotBefore = nil
         quotaRetryTask?.cancel()
         quotaRetryTask = nil
+        itemQuotaRetryNotBefore = nil
+        itemQuotaRetryTask?.cancel()
+        itemQuotaRetryTask = nil
+        itemRefetchTask?.cancel()
+        itemRefetchTask = nil
+        itemRefetchDeadline = nil
 
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         try await transport.ensureZones()
+        guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
         emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
     }
 
@@ -1575,16 +2043,30 @@ public actor CloudSyncService {
     ) async {
         // U14: When the owner deletes app data in iCloud Settings, turn sync OFF
         // without touching any local meetings, words, or audio files.
+        let targetAccount = activeAccountHash ?? loadLastAccountHash()
         generation &+= 1
+        clearPendingAccountConfirmation()
         isEnabled = false
         disabledByRemoteDeletion = true
         cancelBackgroundTasks(includeActivePass: false)
+        if let targetAccount, isHomeItemAccount(targetAccount) {
+            // Clear stale item naming key and server baselines/archives while keeping untouched
+            // items clean (`markAllDirty: false`) so edits after re-enabling sync negotiate a
+            // fresh insert-only naming key cleanly without hitting stale server change tags.
+            try? database.requeueSyncItemsAfterKeyReset(
+                accountHash: targetAccount,
+                markAllDirty: false,
+                preserveDeferredItems: false,
+                now: now()
+            )
+        }
         accountState = nil
         activeAccountHash = nil
         transientWaitReason = nil
         consecutiveRetryCount = 0
         retryNotBefore = nil
         quotaRetryNotBefore = nil
+        itemQuotaRetryNotBefore = nil
         try? await database.recoverUploadingSyncMeetings(now: now())
         await transport.resetState()
         emitLog(.init(kind: .userDeletedZone, triggerCode: trigger.rawValue))
@@ -1593,6 +2075,7 @@ public actor CloudSyncService {
 
     // MARK: - Fetch
 
+    @discardableResult
     private func performFetch(
         using transport: any CloudSyncTransport,
         store: MeetingStore?,
@@ -1600,8 +2083,12 @@ public actor CloudSyncService {
         trigger: CloudSyncTrigger,
         generation currentGen: UInt64,
         forceReset: Bool = false
-    ) async throws {
-        guard isEnabled, generation == currentGen, !Task.isCancelled else { return }
+    ) async throws -> Bool {
+        guard isEnabled, generation == currentGen, !Task.isCancelled else { return false }
+        if recordingActive {
+            deferredFetchDuringRecording = true
+            return false
+        }
         let resetForSchema = forceReset || needsSchemaResetFetch(for: accountHash)
         if resetForSchema && !forceReset {
             emitLog(.init(kind: .fetchResetForSchema, format: supportedFormat, triggerCode: trigger.rawValue))
@@ -1611,16 +2098,21 @@ public actor CloudSyncService {
         do {
             batch = try await transport.fetchChanges(resetState: resetForSchema)
         } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
-            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
             guard !didResetKeysInCurrentPass else { throw error }
             didResetKeysInCurrentPass = true
-            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
             batch = try await transport.fetchChanges(resetState: true)
         }
 
-        guard isEnabled, generation == currentGen, !Task.isCancelled else {
+        if recordingActive {
+            deferredFetchDuringRecording = true
             await transport.rollbackFetchState()
-            return
+            return false
+        }
+        guard isConfirmedAccount(accountHash, generation: currentGen) else {
+            await transport.rollbackFetchState()
+            return false
         }
 
         let writerID: String
@@ -1633,28 +2125,123 @@ public actor CloudSyncService {
         let transfer = SyncMeetingTransfer(
             database: database,
             store: store,
-            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+            itemSyncEnabled: itemSyncEnabled,
+            itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
         )
         var appliedCount = 0
         var unknownTypeCount = 0
         var seenNeedsUpdateInFullReset: Set<String> = []
         var sawLocalImportFailure = false
 
-        // Process non-tombstone records before tombstones so a merged parent recording arrives
-        // before a retired split child's tombstone in the same fetch batch.
-        let orderedRecords = batch.records.filter {
-            $0.metadata?.deletedAt == nil || $0.metadata?.deletedAt?.isEmpty == true
-        } + batch.records.filter {
-            if let d = $0.metadata?.deletedAt { return !d.isEmpty }
-            return false
+        // Apply `Item` records (naming key first, then dependency order) ONLY when the active
+        // confirmed account is this Mac's single home account (U1, U3, U7, U15).
+        // On a confirmed foreign account, incoming `Item` records are ignored so meetings keep working
+        // as in `main`; if the account switches away or becomes unconfirmed, roll back the fetch cursor
+        // so home `Item` records are never skipped.
+        let incomingItems = batch.records.filter {
+            $0.zoneName == CloudSyncZones.contentZoneName && $0.recordType == CloudSyncSchema.itemRecordType
+        }
+        if !incomingItems.isEmpty {
+            if !itemSyncEnabled || !supportedRecordTypes.contains(CloudSyncSchema.itemRecordType) {
+                unknownTypeCount += incomingItems.count
+            } else if isItemSyncAllowed(for: accountHash, generation: currentGen) {
+                if let holdDeadline = typingHoldDeadline(at: now()) {
+                    do {
+                        try persistDeferredIncomingItems(incomingItems, accountHash: accountHash)
+                        if !typingActive {
+                            scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                        }
+                        emitLog(.init(kind: .itemDeferredTyping, count: incomingItems.count, triggerCode: trigger.rawValue))
+                    } catch {
+                        // Cursor MUST NOT advance before held items are durably persisted to disk.
+                        sawLocalImportFailure = true
+                        let classified = CloudSyncTransportError.classify(error)
+                        emitLog(.init(
+                            kind: .fetchFailed,
+                            errorDomain: classified.domain,
+                            errorCode: classified.code,
+                            errorCategory: classified.category,
+                            triggerCode: trigger.rawValue
+                        ))
+                    }
+                } else {
+                    let orderedItems = Self.orderedIncomingItems(incomingItems)
+                    let itemStore = ItemSyncStore(
+                        database: database,
+                        writer: writerID,
+                        accountHash: accountHash,
+                        enabled: true
+                    )
+
+                    for record in orderedItems {
+                        if recordingActive {
+                            deferredFetchDuringRecording = true
+                            await transport.rollbackFetchState()
+                            return false
+                        }
+                        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                            await transport.rollbackFetchState()
+                            return false
+                        }
+                        let outcome = applyIncomingItemRecord(
+                            record,
+                            itemStore: itemStore,
+                            accountHash: accountHash,
+                            trigger: trigger
+                        )
+                        switch outcome {
+                        case .applied:
+                            appliedCount += 1
+                            removeItemRefetch(recordName: record.recordName, accountHash: accountHash)
+                        case .unchanged:
+                            removeItemRefetch(recordName: record.recordName, accountHash: accountHash)
+                        case .requiresUpdate(let recordName):
+                            seenNeedsUpdateInFullReset.insert(recordName)
+                            removeItemRefetch(recordName: recordName, accountHash: accountHash)
+                        case .corruptPayload:
+                            // Do NOT roll back the batch; queue only this recordName for targeted re-fetch.
+                            enqueueItemRefetch(recordName: record.recordName, accountHash: accountHash, generation: currentGen)
+                        case .localWriteFailure:
+                            sawLocalImportFailure = true
+                        }
+                        if sawLocalImportFailure { break }
+                    }
+                }
+            } else if isConfirmedForeignAccount(accountHash, generation: currentGen) {
+                // Confirmed foreign account: ignore foreign `Item` records completely and let B's
+                // meetings advance normally.
+                unknownTypeCount += incomingItems.count
+            } else {
+                // Account switched away, signed out, or unconfirmed: never advance cursor past skipped Items.
+                await transport.rollbackFetchState()
+                return false
+            }
         }
 
+        // Process non-tombstone records before tombstones so a merged parent recording arrives
+        // before a retired split child's tombstone in the same fetch batch.
+        let orderedRecords = sawLocalImportFailure ? [] : (
+            batch.records.filter {
+                $0.metadata?.deletedAt == nil || $0.metadata?.deletedAt?.isEmpty == true
+            } + batch.records.filter {
+                if let d = $0.metadata?.deletedAt { return !d.isEmpty }
+                return false
+            }
+        )
+
         for record in orderedRecords {
-            guard isEnabled, generation == currentGen, !Task.isCancelled else {
+            if recordingActive {
+                deferredFetchDuringRecording = true
                 await transport.rollbackFetchState()
-                return
+                return false
+            }
+            guard isConfirmedAccount(accountHash, generation: currentGen) else {
+                await transport.rollbackFetchState()
+                return false
             }
             guard record.zoneName == CloudSyncZones.contentZoneName else { continue }
+            if record.recordType == CloudSyncSchema.itemRecordType { continue }
             guard supportedRecordTypes.contains(record.recordType) else {
                 unknownTypeCount += 1
                 continue
@@ -1770,12 +2357,19 @@ public actor CloudSyncService {
             }
         }
 
-        guard isEnabled, generation == currentGen, !Task.isCancelled, !sawLocalImportFailure else {
+        if recordingActive {
+            deferredFetchDuringRecording = true
+            await transport.rollbackFetchState()
+            return false
+        }
+        guard isEnabled, generation == currentGen, !Task.isCancelled, !sawLocalImportFailure,
+              accountState == .available(accountHash: accountHash),
+              activeAccountHash == accountHash else {
             await transport.rollbackFetchState()
             if sawLocalImportFailure {
                 throw CloudSyncTransportError(domain: "transfer", code: 2, category: .networkTransient)
             }
-            return
+            return false
         }
 
         if resetForSchema {
@@ -1791,6 +2385,7 @@ public actor CloudSyncService {
             emitLog(.init(kind: .fetchSkippedUnknownType, count: unknownTypeCount, triggerCode: trigger.rawValue))
         }
         emitLog(.init(kind: .fetchCompleted, count: appliedCount, triggerCode: trigger.rawValue))
+        return true
     }
 
     // MARK: - Dirty People Resolution & Upload
@@ -1804,6 +2399,7 @@ public actor CloudSyncService {
     }
 
     private func drainDirtyPeople(store: MeetingStore, generation currentGen: UInt64) async -> DrainDirtyPeopleOutcome {
+        let homeAccountForFilter = itemSyncEnabled ? loadItemHomeAccountHash() : nil
         var passes = 0
         var reachedPassCap = false
         var madeProgress = false
@@ -1872,6 +2468,7 @@ public actor CloudSyncService {
                     let noteID = RecordingNote.id(recordingID)
                     guard let sync = syncByNoteID[noteID],
                           !sync.accountHash.isEmpty,
+                          !AppDatabase.isForeignMeetingAccount(sync.accountHash, homeAccount: homeAccountForFilter),
                           sync.stage != .needsUpdate,
                           !(sync.archive && !sync.writer.isEmpty && sync.writer != localWriter) else { continue }
                     let isSettledForEntry: Bool
@@ -1936,6 +2533,7 @@ public actor CloudSyncService {
                         recordingNoteIDs: recordingNoteIDs,
                         receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
                         localWriter: localWriter,
+                        excludedForeignHomeAccount: homeAccountForFilter,
                         now: now()
                     )
                     switch outcome {
@@ -2050,7 +2648,9 @@ public actor CloudSyncService {
             let transfer = SyncMeetingTransfer(
                 database: database,
                 store: store,
-                receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+                receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                itemSyncEnabled: itemSyncEnabled,
+                itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
             )
             earliestReadyAt = nil
 
@@ -2075,7 +2675,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     shouldRestartAfterKeyReset = true
                     break
                 } catch is CancellationError {
@@ -2197,7 +2797,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     shouldRestartAfterKeyReset = true
                     break
                 } catch is CancellationError {
@@ -2397,10 +2997,17 @@ public actor CloudSyncService {
             if activeForcedAudioRefs == nil {
                 try await database.updateSyncMeetingStage(current.noteID, stage: .uploading, now: now())
                 // Re-check after async stage write so disabling before transport never transmits a meeting (AC1).
-                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else {
                     try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
                     return .stoppedForRemote
                 }
+            }
+
+            guard isConfirmedAccount(accountHash, generation: currentGen) else {
+                if activeForcedAudioRefs == nil {
+                    try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                }
+                return .stoppedForRemote
             }
 
             let outgoing = CloudSyncOutgoingMeeting(
@@ -2417,14 +3024,16 @@ public actor CloudSyncService {
                 throw CancellationError()
             } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
                 try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 try await transport.ensureZones()
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
                 if attempt < Self.maxConflictRetries {
                     continue
                 }
                 throw error
             } catch let error as CloudSyncTransportError where error.category == .quotaExceeded {
-                guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else {
                     try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
                     throw CancellationError()
                 }
@@ -2608,7 +3217,7 @@ public actor CloudSyncService {
                             // CloudKit serverRecordChanged may omit CKAsset bytes: fetch the full server record
                             // instead of ever caching its change tag or writing over it.
                             try? await database.updateSyncMeetingStage(current.noteID, stage: rollbackStage, now: now())
-                            try? await performFetch(
+                            _ = try? await performFetch(
                                 using: transport,
                                 store: store,
                                 accountHash: accountHash,
@@ -2617,7 +3226,7 @@ public actor CloudSyncService {
                                 forceReset: false
                             )
                             if (try? database.syncMeeting(current.noteID))?.stage != .synced {
-                                try? await performFetch(
+                                _ = try? await performFetch(
                                     using: transport,
                                     store: store,
                                     accountHash: accountHash,
@@ -3021,11 +3630,14 @@ public actor CloudSyncService {
                 compressedContent: nil,
                 serverRecordArchive: serverArchive
             )
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
             let saveResult: CloudSyncSaveResult
             do {
                 saveResult = try await transport.saveMeeting(outgoing)
             } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 try await transport.ensureZones()
+                guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
                 emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
                 if attempt < Self.maxConflictRetries { continue }
                 throw error
@@ -3033,6 +3645,7 @@ public actor CloudSyncService {
                 try? await database.updateSyncMeetingStage(initial.noteID, stage: .quotaWait, now: now())
                 throw error
             }
+            guard isConfirmedAccount(accountHash, generation: currentGen) else { throw CancellationError() }
 
             switch saveResult {
             case .saved(let savedArchive, let stateData):
@@ -3105,13 +3718,16 @@ public actor CloudSyncService {
                             let transfer = SyncMeetingTransfer(
                                 database: database,
                                 store: store,
-                                receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+                                receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+                                itemSyncEnabled: itemSyncEnabled,
+                                itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
                             )
                             let latePkg = SyncMeetingPackage(metadata: serverMeta, compressedContent: compressed)
                             do {
                                 if let parentCard = try await transfer.absorbLateSpeakersFromRetiredSplitChild(
                                     latePkg,
                                     existingChildSync: initial,
+                                    accountHash: accountHash,
                                     localWriter: writerID,
                                     now: now()
                                 ) {
@@ -3345,7 +3961,9 @@ public actor CloudSyncService {
         let transfer = SyncMeetingTransfer(
             database: database,
             store: store,
-            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+            itemSyncEnabled: itemSyncEnabled,
+            itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
         )
         var earliestReadyAt: Date?
 
@@ -3465,7 +4083,9 @@ public actor CloudSyncService {
         let transfer = SyncMeetingTransfer(
             database: database,
             store: store,
-            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+            itemSyncEnabled: itemSyncEnabled,
+            itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
         )
         let pageSize = 100
         var cursor: (sortTime: String, noteID: UUID)?
@@ -3502,7 +4122,7 @@ public actor CloudSyncService {
                     guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     if pendingPassTrigger == nil { pendingPassTrigger = .retry }
                     return
                 }
@@ -3890,7 +4510,7 @@ public actor CloudSyncService {
                 // Zone keys were reset: re-queue own meetings for this account, wipe their verified state,
                 // recreate zones, and re-verify ALL tracks from Track 1 so no reference from the deleted
                 // zone can ever be published.
-                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                 if !didRecoverZoneReset {
                     didRecoverZoneReset = true
                     continue
@@ -3997,7 +4617,9 @@ public actor CloudSyncService {
         let transfer = SyncMeetingTransfer(
             database: database,
             store: store,
-            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
+            itemSyncEnabled: itemSyncEnabled,
+            itemHomeAccountHash: itemSyncEnabled ? loadItemHomeAccountHash() : nil
         )
         var skippedInPass = Set<UUID>()
         var firstError: Error?
@@ -4140,7 +4762,7 @@ public actor CloudSyncService {
                     }
                     guard !didResetKeysInCurrentPass else { throw error }
                     didResetKeysInCurrentPass = true
-                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                    try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                     if (try? await database.hasPendingNewSyncMeetings(accountHash: accountHash)) == true {
                         pendingPassTrigger = .retry
                         return
@@ -4427,14 +5049,14 @@ public actor CloudSyncService {
         // Refresh from the server before deleting queued Audio records whenever this pass skipped fetch
         // or ran uploads, so an audio record re-referenced by another Mac is never deleted on stale state.
         if needsPreDeleteFetch {
-            try await performFetch(
+            let committed = try await performFetch(
                 using: transport,
                 store: store,
                 accountHash: accountHash,
                 trigger: trigger,
                 generation: currentGen
             )
-            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            guard committed, isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
             deletions = try await database.pendingAudioDeletions()
             guard !deletions.isEmpty else { return }
         }
@@ -4636,7 +5258,7 @@ public actor CloudSyncService {
                             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { throw CancellationError() }
                             guard !didResetKeysInCurrentPass else { throw error }
                             didResetKeysInCurrentPass = true
-                            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger)
+                            try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
                             if pendingPassTrigger == nil { pendingPassTrigger = .retry }
                             return
                         }
@@ -4839,6 +5461,1239 @@ public actor CloudSyncService {
         schedulePass(trigger: .editCoalesced, generation: currentGen)
     }
 
+    private func typingHoldDeadline(at currentTime: Date) -> Date? {
+        if typingActive { return .distantFuture }
+        guard itemTypingPauseSeconds > 0, let last = lastTypingActivityAt else { return nil }
+        let deadline = last.addingTimeInterval(itemTypingPauseSeconds)
+        return deadline > currentTime ? deadline : nil
+    }
+
+    private func scheduleItemTypingWake(until deadline: Date, generation currentGen: UInt64) {
+        if let currentDeadline = itemTypingDeadline,
+           itemTypingTask != nil,
+           abs(currentDeadline.timeIntervalSince(deadline)) < 0.001 {
+            return
+        }
+        itemTypingTask?.cancel()
+        itemTypingDeadline = deadline
+        let delaySeconds = max(0.001, deadline.timeIntervalSince(now()))
+        let duration = Duration.seconds(delaySeconds)
+        let sleeper = sleep
+        itemTypingTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.itemTypingTick(generation: currentGen)
+        }
+    }
+
+    private func itemTypingTick(generation currentGen: UInt64) async {
+        guard isEnabled, itemSyncEnabled, generation == currentGen else { return }
+        itemTypingTask = nil
+        itemTypingDeadline = nil
+        if let remainingDeadline = typingHoldDeadline(at: now()) {
+            if !typingActive {
+                scheduleItemTypingWake(until: remainingDeadline, generation: currentGen)
+            }
+            return
+        }
+        schedulePass(trigger: .itemTypingSettled, generation: currentGen)
+    }
+
+    // MARK: - Item Sync (U1, U3, U7, U13, U15)
+
+    private enum ItemApplyOutcome {
+        case applied
+        case unchanged
+        case requiresUpdate(recordName: String)
+        case corruptPayload
+        case localWriteFailure
+    }
+
+    private static func orderedIncomingItems(_ records: [CloudSyncIncomingRecord]) -> [CloudSyncIncomingRecord] {
+        records.sorted { lhs, rhs in
+            let lIsKey = lhs.recordName == CloudSyncSchema.namingKeyRecordName
+                && lhs.item?.metadata.kind == ItemSyncKind.namingKey
+            let rIsKey = rhs.recordName == CloudSyncSchema.namingKeyRecordName
+                && rhs.item?.metadata.kind == ItemSyncKind.namingKey
+            if lIsKey != rIsKey { return lIsKey }
+            let lRank = ItemSyncKind.sortRank(lhs.item?.metadata.kind ?? "")
+            let rRank = ItemSyncKind.sortRank(rhs.item?.metadata.kind ?? "")
+            if lRank != rRank { return lRank < rRank }
+            return lhs.recordName < rhs.recordName
+        }
+    }
+
+    private func loadItemHomeAccountHash() -> String? {
+        database.itemSyncHomeAccountHash()
+    }
+
+    @discardableResult
+    private func ensureItemHomeAccountHash(confirmedAccountHash: String?) -> String? {
+        try? database.resolveOrPersistItemSyncHomeAccount(confirmedAccountHash)
+    }
+
+    private func isHomeItemAccount(_ accountHash: String) -> Bool {
+        itemSyncEnabled && !accountHash.isEmpty && loadItemHomeAccountHash() == accountHash
+    }
+
+    /// Single shared confirmation gate for both meetings and items: verifies sync is active,
+    /// not paused for recording or account re-confirmation, still on `currentGen`, and bound
+    /// to `expectedAccountHash`.
+    private func isConfirmedAccount(
+        _ expectedAccountHash: String,
+        generation currentGen: UInt64
+    ) -> Bool {
+        guard isEnabled,
+              !disabledByRemoteDeletion,
+              !recordingActive,
+              !accountConfirmationPending,
+              generation == currentGen,
+              !Task.isCancelled,
+              !expectedAccountHash.isEmpty,
+              case .available(let current) = accountState,
+              current == expectedAccountHash,
+              activeAccountHash == expectedAccountHash else {
+            return false
+        }
+        return true
+    }
+
+    /// Single centralized gate checked before every `Item` upload/apply and repeated after every `await`.
+    private func isItemSyncAllowed(
+        for expectedAccountHash: String,
+        generation currentGen: UInt64
+    ) -> Bool {
+        isConfirmedAccount(expectedAccountHash, generation: currentGen) && isHomeItemAccount(expectedAccountHash)
+    }
+
+    private func isConfirmedForeignAccount(
+        _ expectedAccountHash: String,
+        generation currentGen: UInt64
+    ) -> Bool {
+        guard isConfirmedAccount(expectedAccountHash, generation: currentGen),
+              let home = loadItemHomeAccountHash() else {
+            return false
+        }
+        return home != expectedAccountHash
+    }
+
+    private func persistDeferredIncomingItems(
+        _ records: [CloudSyncIncomingRecord],
+        accountHash: String
+    ) throws {
+        var entries: [(key: String, value: Data?)] = []
+        entries.reserveCapacity(records.count)
+        for record in records {
+            let deferred = SyncDeferredIncomingItem(
+                recordName: record.recordName,
+                item: record.item,
+                serverRecordArchive: record.serverRecordArchive
+            )
+            let data = try Self.encodeItemJSON(deferred)
+            entries.append((
+                key: Self.deferredItemKey(accountHash: accountHash, recordName: record.recordName),
+                value: data
+            ))
+        }
+        try database.setSyncStateValues(entries)
+    }
+
+    private func drainDeferredItems(
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+            return
+        }
+        let prefix = Self.deferredItemPrefix(accountHash: accountHash)
+        let stored = try database.syncStateValues(withPrefix: prefix)
+        guard !stored.isEmpty else { return }
+
+        if let holdDeadline = typingHoldDeadline(at: now()) {
+            if !typingActive {
+                scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+            }
+            emitLog(.init(kind: .itemDeferredTyping, count: stored.count, triggerCode: trigger.rawValue))
+            return
+        }
+
+        let decoder = JSONDecoder()
+        var decodedRecords: [(storageKey: String, record: CloudSyncIncomingRecord)] = []
+        var malformedKeys: [String] = []
+        for (storageKey, data) in stored {
+            if let deferred = try? decoder.decode(SyncDeferredIncomingItem.self, from: data) {
+                let record = CloudSyncIncomingRecord(
+                    recordName: deferred.recordName,
+                    recordType: CloudSyncSchema.itemRecordType,
+                    zoneName: CloudSyncZones.contentZoneName,
+                    item: deferred.item,
+                    serverRecordArchive: deferred.serverRecordArchive
+                )
+                decodedRecords.append((storageKey: storageKey, record: record))
+            } else {
+                malformedKeys.append(storageKey)
+            }
+        }
+        if !malformedKeys.isEmpty {
+            try? database.setSyncStateValues(malformedKeys.map { ($0, nil) })
+        }
+        guard !decodedRecords.isEmpty else { return }
+
+        let writerID = try loadOrCreateWriterID()
+        let itemStore = ItemSyncStore(
+            database: database,
+            writer: writerID,
+            accountHash: accountHash,
+            enabled: true
+        )
+        let keyByRecordName = Dictionary(uniqueKeysWithValues: decodedRecords.map { ($0.record.recordName, $0.storageKey) })
+        let ordered = Self.orderedIncomingItems(decodedRecords.map(\.record))
+
+        for record in ordered {
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return }
+            if let holdDeadline = typingHoldDeadline(at: now()) {
+                if !typingActive {
+                    scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                }
+                emitLog(.init(kind: .itemDeferredTyping, triggerCode: trigger.rawValue))
+                return
+            }
+            let outcome = applyIncomingItemRecord(
+                record,
+                itemStore: itemStore,
+                accountHash: accountHash,
+                trigger: trigger
+            )
+            switch outcome {
+            case .applied, .unchanged, .requiresUpdate:
+                removeItemRefetch(recordName: record.recordName, accountHash: accountHash)
+                if let storageKey = keyByRecordName[record.recordName] {
+                    try? database.setSyncStateValue(nil, forKey: storageKey)
+                }
+            case .corruptPayload:
+                enqueueItemRefetch(recordName: record.recordName, accountHash: accountHash, generation: currentGen)
+                if let storageKey = keyByRecordName[record.recordName] {
+                    try? database.setSyncStateValue(nil, forKey: storageKey)
+                }
+            case .localWriteFailure:
+                throw CloudSyncTransportError(domain: "transfer", code: 2, category: .networkTransient)
+            }
+        }
+    }
+
+    private func loadItemRefetchQueue(for accountHash: String) -> [String: SyncItemRefetchEntry] {
+        guard let data = try? database.syncStateValue(forKey: Self.itemRefetchQueueKey(for: accountHash)),
+              let decoded = try? JSONDecoder().decode([SyncItemRefetchEntry].self, from: data) else {
+            return [:]
+        }
+        return Dictionary(uniqueKeysWithValues: decoded.map { ($0.recordName, $0) })
+    }
+
+    private func saveItemRefetchQueue(_ queue: [String: SyncItemRefetchEntry], for accountHash: String) {
+        let key = Self.itemRefetchQueueKey(for: accountHash)
+        if queue.isEmpty {
+            try? database.setSyncStateValue(nil, forKey: key)
+            return
+        }
+        let sorted = queue.values.sorted { $0.recordName < $1.recordName }
+        if let data = try? Self.encodeItemJSON(sorted) {
+            try? database.setSyncStateValue(data, forKey: key)
+        }
+    }
+
+    private func enqueueItemRefetch(
+        recordName: String,
+        accountHash: String,
+        generation currentGen: UInt64
+    ) {
+        guard !recordName.isEmpty else { return }
+        var queue = loadItemRefetchQueue(for: accountHash)
+        let nextAttempt = (queue[recordName]?.attemptCount ?? 0) + 1
+        let delay = min(retryBaseSeconds * pow(2.0, Double(max(0, nextAttempt - 1))), retryMaxSeconds)
+        let nextAt = now().addingTimeInterval(delay)
+        queue[recordName] = SyncItemRefetchEntry(
+            recordName: recordName,
+            attemptCount: nextAttempt,
+            nextRetryAt: nextAt.timeIntervalSince1970
+        )
+        saveItemRefetchQueue(queue, for: accountHash)
+        scheduleItemRefetchWake(until: nextAt, generation: currentGen)
+    }
+
+    private func removeItemRefetch(recordName: String, accountHash: String) {
+        var queue = loadItemRefetchQueue(for: accountHash)
+        guard queue.removeValue(forKey: recordName) != nil else { return }
+        saveItemRefetchQueue(queue, for: accountHash)
+    }
+
+    private func scheduleItemRefetchWake(until deadline: Date, generation currentGen: UInt64) {
+        if let currentDeadline = itemRefetchDeadline,
+           itemRefetchTask != nil,
+           currentDeadline <= deadline {
+            return
+        }
+        itemRefetchTask?.cancel()
+        itemRefetchDeadline = deadline
+        let delaySeconds = max(0.001, deadline.timeIntervalSince(now()))
+        let duration = Duration.seconds(delaySeconds)
+        let sleeper = sleep
+        itemRefetchTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.itemRefetchTick(generation: currentGen)
+        }
+    }
+
+    private func itemRefetchTick(generation currentGen: UInt64) async {
+        guard isEnabled, itemSyncEnabled, generation == currentGen else { return }
+        let deadline = itemRefetchDeadline
+        itemRefetchTask = nil
+        itemRefetchDeadline = nil
+        if let deadline, now() < deadline {
+            scheduleItemRefetchWake(until: deadline, generation: currentGen)
+            return
+        }
+        schedulePass(trigger: .itemRefetch, generation: currentGen)
+    }
+
+    private func drainItemRefetchQueue(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws {
+        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+            return
+        }
+        var queue = loadItemRefetchQueue(for: accountHash)
+        guard !queue.isEmpty else { return }
+        if let holdDeadline = typingHoldDeadline(at: now()) {
+            if !typingActive {
+                scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+            }
+            return
+        }
+
+        let writerID = try loadOrCreateWriterID()
+        let itemStore = ItemSyncStore(
+            database: database,
+            writer: writerID,
+            accountHash: accountHash,
+            enabled: true
+        )
+
+        let entries = queue.values.sorted { lhs, rhs in
+            if lhs.recordName == CloudSyncSchema.namingKeyRecordName { return true }
+            if rhs.recordName == CloudSyncSchema.namingKeyRecordName { return false }
+            return lhs.recordName < rhs.recordName
+        }
+
+        var earliestRemaining: Date?
+        for entry in entries {
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return }
+            if let holdDeadline = typingHoldDeadline(at: now()) {
+                if !typingActive {
+                    scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                }
+                return
+            }
+            let dueDate = Date(timeIntervalSince1970: entry.nextRetryAt)
+            if dueDate > now() {
+                if earliestRemaining == nil || dueDate < earliestRemaining! {
+                    earliestRemaining = dueDate
+                }
+                continue
+            }
+
+            let fetched: CloudSyncIncomingRecord?
+            do {
+                fetched = try await transport.fetchItem(recordName: entry.recordName)
+            } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                guard !didResetKeysInCurrentPass else { throw error }
+                didResetKeysInCurrentPass = true
+                try await handleEncryptedDataReset(accountHash: accountHash, using: transport, store: store, trigger: trigger, generation: currentGen)
+                return
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return }
+                let classified = CloudSyncTransportError.classify(error)
+                if Self.isPassWideUploadError(classified) {
+                    throw classified
+                }
+                let nextAttempt = entry.attemptCount + 1
+                let delay = min(retryBaseSeconds * pow(2.0, Double(max(0, nextAttempt - 1))), retryMaxSeconds)
+                let nextDate = now().addingTimeInterval(delay)
+                queue[entry.recordName] = SyncItemRefetchEntry(
+                    recordName: entry.recordName,
+                    attemptCount: nextAttempt,
+                    nextRetryAt: nextDate.timeIntervalSince1970
+                )
+                saveItemRefetchQueue(queue, for: accountHash)
+                if earliestRemaining == nil || nextDate < earliestRemaining! {
+                    earliestRemaining = nextDate
+                }
+                continue
+            }
+
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return }
+            guard let record = fetched else {
+                queue.removeValue(forKey: entry.recordName)
+                saveItemRefetchQueue(queue, for: accountHash)
+                continue
+            }
+
+            let outcome = applyIncomingItemRecord(
+                record,
+                itemStore: itemStore,
+                accountHash: accountHash,
+                trigger: trigger
+            )
+            switch outcome {
+            case .applied, .unchanged, .requiresUpdate:
+                queue.removeValue(forKey: entry.recordName)
+                saveItemRefetchQueue(queue, for: accountHash)
+            case .corruptPayload:
+                let nextAttempt = entry.attemptCount + 1
+                let delay = min(retryBaseSeconds * pow(2.0, Double(max(0, nextAttempt - 1))), retryMaxSeconds)
+                let nextDate = now().addingTimeInterval(delay)
+                queue[entry.recordName] = SyncItemRefetchEntry(
+                    recordName: entry.recordName,
+                    attemptCount: nextAttempt,
+                    nextRetryAt: nextDate.timeIntervalSince1970
+                )
+                saveItemRefetchQueue(queue, for: accountHash)
+                if earliestRemaining == nil || nextDate < earliestRemaining! {
+                    earliestRemaining = nextDate
+                }
+            case .localWriteFailure:
+                throw CloudSyncTransportError(domain: "transfer", code: 2, category: .networkTransient)
+            }
+        }
+
+        if let earliestRemaining {
+            scheduleItemRefetchWake(until: earliestRemaining, generation: currentGen)
+        }
+    }
+
+    private func applyIncomingItemRecord(
+        _ record: CloudSyncIncomingRecord,
+        itemStore: ItemSyncStore,
+        accountHash: String,
+        trigger: CloudSyncTrigger
+    ) -> ItemApplyOutcome {
+        guard let incomingItem = record.item else {
+            emitLog(.init(kind: .fetchFailed, triggerCode: trigger.rawValue))
+            return .corruptPayload
+        }
+        switch CloudSyncSchema.resolveItemPayload(from: incomingItem, maxSupportedFormat: supportedItemFormat) {
+        case .requiresUpdate(let minReader):
+            needsUpdateIDs.insert(record.recordName)
+            persistNeedsUpdate(for: accountHash)
+            emitLog(.init(kind: .fetchNeedsUpdate, minReader: minReader, triggerCode: trigger.rawValue))
+            return .requiresUpdate(recordName: record.recordName)
+
+        case .checksumMismatch:
+            emitLog(.init(kind: .itemChecksumMismatch, triggerCode: trigger.rawValue))
+            return .corruptPayload
+
+        case .invalid:
+            emitLog(.init(kind: .fetchFailed, triggerCode: trigger.rawValue))
+            return .corruptPayload
+
+        case .payload(let payloadData):
+            if incomingItem.metadata.kind == ItemSyncKind.namingKey {
+                guard record.recordName == CloudSyncSchema.namingKeyRecordName,
+                      let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: payloadData),
+                      let keyData = decoded.keyData else {
+                    emitLog(.init(kind: .fetchFailed, triggerCode: trigger.rawValue))
+                    return .corruptPayload
+                }
+                let existingKey = loadItemNamingKey(for: accountHash)
+                if existingKey != keyData {
+                    if existingKey != nil {
+                        // Server naming key rotated (e.g. peer Mac recovered from encryptedDataReset
+                        // and recreated the zone): atomically reset stale per-account item baselines
+                        // and persist the new key while preserving any remaining durably deferred
+                        // items in `sync_deferred_item` so crash or write failure mid-drain never loses them.
+                        do {
+                            try database.requeueSyncItemsAfterKeyReset(
+                                accountHash: accountHash,
+                                markAllDirty: true,
+                                preserveDeferredItems: true,
+                                newNamingKey: keyData,
+                                now: now()
+                            )
+                        } catch {
+                            let classified = CloudSyncTransportError.classify(error)
+                            emitLog(.init(
+                                kind: .fetchFailed,
+                                errorDomain: classified.domain,
+                                errorCode: classified.code,
+                                errorCategory: classified.category,
+                                triggerCode: trigger.rawValue
+                            ))
+                            return .localWriteFailure
+                        }
+                    } else {
+                        persistItemNamingKey(keyData, for: accountHash)
+                    }
+                    emitLog(.init(kind: .itemKeyAdopted, triggerCode: trigger.rawValue))
+                }
+                if let archive = record.serverRecordArchive {
+                    persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: record.recordName)
+                }
+                needsUpdateIDs.remove(record.recordName)
+                return .unchanged
+            }
+
+            if ItemSyncKind.supportedKinds.contains(incomingItem.metadata.kind) {
+                guard var itemRecord = try? JSONDecoder().decode(ItemRecord.self, from: payloadData),
+                      itemRecord.kind == incomingItem.metadata.kind,
+                      !itemRecord.id.isEmpty else {
+                    emitLog(.init(kind: .fetchFailed, triggerCode: trigger.rawValue))
+                    return .corruptPayload
+                }
+                itemRecord.version = ItemSyncVersion(
+                    revision: incomingItem.metadata.revision,
+                    writer: incomingItem.metadata.writer
+                )
+                let currentKey = loadItemNamingKey(for: accountHash)
+                let isCanonicalRecord = currentKey.map {
+                    CloudSyncSchema.itemRecordName(kind: itemRecord.kind, id: itemRecord.id, key: $0) == record.recordName
+                } ?? false
+                do {
+                    let result = try itemStore.applyRemote(itemRecord, isCanonicalServerRecord: isCanonicalRecord)
+                    if result.applied {
+                        if isCanonicalRecord, let archive = record.serverRecordArchive {
+                            persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: record.recordName)
+                        }
+                        needsUpdateIDs.remove(record.recordName)
+                        emitLog(.init(
+                            kind: .itemApplied,
+                            revision: incomingItem.metadata.revision,
+                            triggerCode: trigger.rawValue
+                        ))
+                        return .applied
+                    }
+                    return .unchanged
+                } catch {
+                    let classified = CloudSyncTransportError.classify(error)
+                    emitLog(.init(
+                        kind: .fetchFailed,
+                        errorDomain: classified.domain,
+                        errorCode: classified.code,
+                        errorCategory: classified.category,
+                        triggerCode: trigger.rawValue
+                    ))
+                    return .localWriteFailure
+                }
+            }
+
+            // Unknown item kind: preserve verbatim without applying or overwriting (U1).
+            // Non-canonical (old-key) unknown-kind records preserve their raw payload under their
+            // own recordName without overwriting the canonical current-key record in `syncItems`.
+            var isCanonicalUnknown = false
+            if var itemRecord = try? JSONDecoder().decode(ItemRecord.self, from: payloadData),
+               itemRecord.kind == incomingItem.metadata.kind,
+               !itemRecord.id.isEmpty {
+                itemRecord.version = ItemSyncVersion(
+                    revision: incomingItem.metadata.revision,
+                    writer: incomingItem.metadata.writer
+                )
+                if let currentKey = loadItemNamingKey(for: accountHash),
+                   CloudSyncSchema.itemRecordName(kind: itemRecord.kind, id: itemRecord.id, key: currentKey) == record.recordName {
+                    isCanonicalUnknown = true
+                    do {
+                        _ = try itemStore.applyRemote(itemRecord, isCanonicalServerRecord: true)
+                    } catch {
+                        return .localWriteFailure
+                    }
+                }
+            }
+            try? database.setSyncStateValue(
+                payloadData,
+                forKey: Self.unknownItemPayloadKey(accountHash: accountHash, recordName: record.recordName)
+            )
+            if isCanonicalUnknown, let archive = record.serverRecordArchive {
+                persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: record.recordName)
+            }
+            needsUpdateIDs.remove(record.recordName)
+            return .unchanged
+        }
+    }
+
+    @discardableResult
+    private func performItemUploads(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws -> CloudSyncTransportError? {
+        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return nil }
+        var firstPerItemError: CloudSyncTransportError?
+
+        while true {
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                return firstPerItemError
+            }
+            if let holdDeadline = typingHoldDeadline(at: now()) {
+                if !typingActive {
+                    scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                }
+                emitLog(.init(kind: .itemDeferredTyping, triggerCode: trigger.rawValue))
+                return firstPerItemError
+            }
+
+            let writerID = try loadOrCreateWriterID()
+            let hasForeignMeetings = try database.hasAnyForeignMeeting(homeAccount: accountHash)
+            let itemStore = ItemSyncStore(
+                database: database,
+                writer: writerID,
+                accountHash: accountHash,
+                enabled: true,
+                hasForeignMeetings: hasForeignMeetings
+            )
+
+            let namingKey: Data
+            if let existing = loadItemNamingKey(for: accountHash) {
+                namingKey = existing
+            } else {
+                do {
+                    guard let resolved = try await ensureItemNamingKey(
+                        using: transport,
+                        store: store,
+                        accountHash: accountHash,
+                        writerID: writerID,
+                        trigger: trigger,
+                        generation: currentGen
+                    ) else {
+                        return firstPerItemError
+                    }
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        return firstPerItemError
+                    }
+                    namingKey = resolved
+                } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        throw CancellationError()
+                    }
+                    guard !didResetKeysInCurrentPass else { throw error }
+                    didResetKeysInCurrentPass = true
+                    try await handleEncryptedDataReset(
+                        accountHash: accountHash,
+                        using: transport,
+                        store: store,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                    continue
+                }
+            }
+
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                return firstPerItemError
+            }
+            let dirtyKeys = try itemStore.dirtyItemKeys()
+            guard !dirtyKeys.isEmpty else { return firstPerItemError }
+
+            var shouldRestartAfterKeyReset = false
+            for key in dirtyKeys {
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    return firstPerItemError
+                }
+                if let holdDeadline = typingHoldDeadline(at: now()) {
+                    if !typingActive {
+                        scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                    }
+                    emitLog(.init(kind: .itemDeferredTyping, triggerCode: trigger.rawValue))
+                    return firstPerItemError
+                }
+                let recordName = CloudSyncSchema.itemRecordName(kind: key.kind, id: key.id, key: namingKey)
+                guard !needsUpdateIDs.contains(recordName) else { continue }
+
+                do {
+                    let itemUploadOutcome = try await uploadOneItem(
+                        key: key,
+                        recordName: recordName,
+                        itemStore: itemStore,
+                        writerID: writerID,
+                        accountHash: accountHash,
+                        transport: transport,
+                        store: store,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        return firstPerItemError
+                    }
+                    if itemUploadOutcome == .keyRotated {
+                        shouldRestartAfterKeyReset = true
+                        break
+                    }
+                } catch let error as CloudSyncTransportError where error.category == .encryptedDataReset {
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        throw CancellationError()
+                    }
+                    guard !didResetKeysInCurrentPass else { throw error }
+                    didResetKeysInCurrentPass = true
+                    try await handleEncryptedDataReset(
+                        accountHash: accountHash,
+                        using: transport,
+                        store: store,
+                        trigger: trigger,
+                        generation: currentGen
+                    )
+                    shouldRestartAfterKeyReset = true
+                    break
+                } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        throw CancellationError()
+                    }
+                    // Recreate missing zone and reset stale item baselines/key before re-uploading.
+                    try database.requeueSyncItemsAfterKeyReset(accountHash: accountHash, now: now())
+                    try await transport.ensureZones()
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        throw CancellationError()
+                    }
+                    emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
+                    if !didResetKeysInCurrentPass {
+                        didResetKeysInCurrentPass = true
+                        shouldRestartAfterKeyReset = true
+                        break
+                    }
+                    throw error
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                        return firstPerItemError
+                    }
+                    let classified = CloudSyncTransportError.classify(error)
+                    if Self.isPassWideUploadError(classified) {
+                        throw classified
+                    }
+                    // Per-item rejection stays isolated so remaining healthy items still upload.
+                    emitLog(.init(
+                        kind: .itemUploadFailed,
+                        errorDomain: classified.domain,
+                        errorCode: classified.code,
+                        errorCategory: classified.category,
+                        triggerCode: trigger.rawValue
+                    ))
+                    if firstPerItemError == nil {
+                        firstPerItemError = classified
+                    }
+                }
+            }
+            if !shouldRestartAfterKeyReset {
+                break
+            }
+        }
+        return firstPerItemError
+    }
+
+    /// Obtains or creates the shared per-account HMAC key (`item-key`) via insert-only save
+    /// so the first saved key always wins concurrent launches (U3, AC2).
+    private func ensureItemNamingKey(
+        using transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        accountHash: String,
+        writerID: String,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws -> Data? {
+        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return nil }
+        if let existing = loadItemNamingKey(for: accountHash) {
+            return existing
+        }
+        guard !needsUpdateIDs.contains(CloudSyncSchema.namingKeyRecordName) else { return nil }
+
+        let candidateKey = CloudSyncSchema.generateNamingKey()
+        let payloadData = try Self.encodeItemJSON(SyncItemNamingKeyPayload(key: candidateKey))
+        let metadata = SyncItemMetadata(
+            recordName: CloudSyncSchema.namingKeyRecordName,
+            format: SyncItemFormat.current,
+            minReader: SyncItemFormat.current,
+            revision: 1,
+            writer: writerID,
+            baseRevision: nil,
+            baseWriter: nil,
+            deletedAt: nil,
+            kind: ItemSyncKind.namingKey,
+            contentSHA256: nil
+        )
+        let outgoing = CloudSyncOutgoingItem(
+            metadata: metadata,
+            payloadData: payloadData,
+            serverRecordArchive: nil
+        )
+
+        for attempt in 0...Self.maxConflictRetries {
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                throw CancellationError()
+            }
+            if let holdDeadline = typingHoldDeadline(at: now()) {
+                if !typingActive {
+                    scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                }
+                emitLog(.init(kind: .itemDeferredTyping, triggerCode: trigger.rawValue))
+                return nil
+            }
+            let result: CloudSyncSaveResult
+            do {
+                result = try await transport.saveItem(outgoing)
+            } catch let error as CloudSyncTransportError where error.category == .zoneNotFound {
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                try await transport.ensureZones()
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                emitLog(.init(kind: .zonesEnsured, triggerCode: trigger.rawValue))
+                if attempt < Self.maxConflictRetries { continue }
+                throw error
+            }
+
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                throw CancellationError()
+            }
+
+            switch result {
+            case .saved(let savedArchive, let stateData):
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                persistItemNamingKey(candidateKey, for: accountHash)
+                if let savedArchive {
+                    persistItemServerRecordArchive(
+                        savedArchive,
+                        accountHash: accountHash,
+                        recordName: CloudSyncSchema.namingKeyRecordName
+                    )
+                }
+                emitLog(.init(kind: .itemKeyEnsured, triggerCode: trigger.rawValue))
+                return candidateKey
+
+            case .conflict(let serverRecord, let stateData):
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                if let incomingItem = serverRecord.item {
+                    switch CloudSyncSchema.resolveItemPayload(from: incomingItem, maxSupportedFormat: supportedItemFormat) {
+                    case .requiresUpdate(let minReader):
+                        needsUpdateIDs.insert(CloudSyncSchema.namingKeyRecordName)
+                        persistNeedsUpdate(for: accountHash)
+                        emitLog(.init(kind: .fetchNeedsUpdate, minReader: minReader, triggerCode: trigger.rawValue))
+                        return nil
+
+                    case .payload(let serverPayload):
+                        if let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: serverPayload),
+                           let adoptedKey = decoded.keyData {
+                            persistItemNamingKey(adoptedKey, for: accountHash)
+                            if let archive = serverRecord.serverRecordArchive {
+                                persistItemServerRecordArchive(
+                                    archive,
+                                    accountHash: accountHash,
+                                    recordName: CloudSyncSchema.namingKeyRecordName
+                                )
+                            }
+                            emitLog(.init(kind: .itemKeyAdopted, triggerCode: trigger.rawValue))
+                            return adoptedKey
+                        }
+
+                    case .checksumMismatch, .invalid:
+                        break
+                    }
+                }
+                // Fallback when serverRecordChanged omitted payload/asset: fetch the key from server.
+                try await performFetch(
+                    using: transport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen,
+                    forceReset: false
+                )
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                if let adopted = loadItemNamingKey(for: accountHash) {
+                    return adopted
+                }
+                try await performFetch(
+                    using: transport,
+                    store: store,
+                    accountHash: accountHash,
+                    trigger: trigger,
+                    generation: currentGen,
+                    forceReset: true
+                )
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                if let adopted = loadItemNamingKey(for: accountHash) {
+                    return adopted
+                }
+                throw CloudSyncTransportError(
+                    domain: "ck",
+                    code: CKError.serviceUnavailable.rawValue,
+                    category: .networkTransient,
+                    retryAfterSeconds: 5.0
+                )
+            }
+        }
+        return nil
+    }
+
+    private enum ItemUploadOutcome {
+        case done
+        case keyRotated
+    }
+
+    private func uploadOneItem(
+        key: ItemSyncKey,
+        recordName: String,
+        itemStore: ItemSyncStore,
+        writerID: String,
+        accountHash: String,
+        transport: any CloudSyncTransport,
+        store: MeetingStore?,
+        trigger: CloudSyncTrigger,
+        generation currentGen: UInt64
+    ) async throws -> ItemUploadOutcome {
+        for attempt in 0...Self.maxConflictRetries {
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return .done }
+            guard !needsUpdateIDs.contains(recordName) else { return .done }
+            if let holdDeadline = typingHoldDeadline(at: now()) {
+                if !typingActive {
+                    scheduleItemTypingWake(until: holdDeadline, generation: currentGen)
+                }
+                emitLog(.init(kind: .itemDeferredTyping, triggerCode: trigger.rawValue))
+                return .done
+            }
+
+            guard let outgoingRecord = try itemStore.prepareUpload(kind: key.kind, id: key.id) else {
+                return .done
+            }
+            let state = try database.syncItemState(kind: key.kind, id: key.id)
+            let baseVersion = state?.baseline?.accepted?.version
+            let payloadData = try Self.encodeItemJSON(outgoingRecord)
+            let contentSHA256 = payloadData.count > CloudSyncSchema.itemInlinePayloadLimit
+                ? CloudSyncSchema.sha256Hex(payloadData)
+                : nil
+            let metadata = SyncItemMetadata(
+                recordName: recordName,
+                format: SyncItemFormat.current,
+                minReader: SyncItemFormat.current,
+                revision: outgoingRecord.version?.revision ?? 1,
+                writer: outgoingRecord.version?.writer ?? writerID,
+                baseRevision: baseVersion?.revision,
+                baseWriter: baseVersion?.writer,
+                deletedAt: outgoingRecord.tombstone.map { AppDatabase.syncTimestamp(microseconds: $0.deletedAt) },
+                kind: outgoingRecord.kind,
+                contentSHA256: contentSHA256
+            )
+            // Never attach a cached change tag when no accepted baseline exists (e.g. after returning
+            // to an account whose local baseline was cleared): insert-only forces a conflict + merge
+            // instead of overwriting a higher server revision with revision 1.
+            let serverArchive: Data? = baseVersion != nil
+                ? loadItemServerRecordArchive(accountHash: accountHash, recordName: recordName)
+                : nil
+            let outgoing = CloudSyncOutgoingItem(
+                metadata: metadata,
+                payloadData: payloadData,
+                serverRecordArchive: serverArchive
+            )
+
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return .done }
+
+            let saveResult: CloudSyncSaveResult
+            do {
+                saveResult = try await transport.saveItem(outgoing)
+            } catch let error as CloudSyncTransportError where error.category == .unknownItem && serverArchive != nil {
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                // Cached server record vanished (for example, another Mac recreated the zone after
+                // an encrypted data key reset or iCloud data deletion).
+                // Verify `item-key` on the server BEFORE clearing `item_server_record` so any
+                // transient fetch error propagates cleanly and never permits a duplicate insert
+                // under the stale key (even after an app restart).
+                let serverKeyRecord = try await transport.fetchItem(recordName: CloudSyncSchema.namingKeyRecordName)
+                guard isItemSyncAllowed(for: accountHash, generation: currentGen) else {
+                    throw CancellationError()
+                }
+                guard let serverKeyRecord else {
+                    // Server explicitly confirmed `item-key` is absent (`CKError.unknownItem`) alongside
+                    // this previously synced item (e.g. after iCloud data deletion and re-enable):
+                    // reset stale baselines/archives while keeping pending/dirty items queued, then
+                    // restart the upload pass to recreate `item-key` insert-only (first saved wins).
+                    try database.requeueSyncItemsAfterKeyReset(
+                        accountHash: accountHash,
+                        markAllDirty: false,
+                        preserveDeferredItems: true,
+                        now: now()
+                    )
+                    return .keyRotated
+                }
+                guard let serverKeyItem = serverKeyRecord.item,
+                      case .payload(let keyPayload) = CloudSyncSchema.resolveItemPayload(from: serverKeyItem, maxSupportedFormat: supportedItemFormat),
+                      let decoded = try? JSONDecoder().decode(SyncItemNamingKeyPayload.self, from: keyPayload),
+                      let keyData = decoded.keyData else {
+                    throw CloudSyncTransportError(
+                        domain: "ck",
+                        code: CKError.serviceUnavailable.rawValue,
+                        category: .networkTransient,
+                        retryAfterSeconds: 5.0
+                    )
+                }
+                if loadItemNamingKey(for: accountHash) != keyData {
+                    try database.requeueSyncItemsAfterKeyReset(
+                        accountHash: accountHash,
+                        markAllDirty: true,
+                        preserveDeferredItems: true,
+                        newNamingKey: keyData,
+                        now: now()
+                    )
+                    if let archive = serverKeyRecord.serverRecordArchive {
+                        persistItemServerRecordArchive(
+                            archive,
+                            accountHash: accountHash,
+                            recordName: CloudSyncSchema.namingKeyRecordName
+                        )
+                    }
+                    emitLog(.init(kind: .itemKeyAdopted, triggerCode: trigger.rawValue))
+                    _ = try await performFetch(
+                        using: transport,
+                        store: store,
+                        accountHash: accountHash,
+                        trigger: trigger,
+                        generation: currentGen,
+                        forceReset: true
+                    )
+                    return .keyRotated
+                }
+                // Key is confirmed unchanged; only this record was missing on the server, so clear
+                // its stale archive and retry insert-only under the verified key.
+                try? database.setSyncStateValue(nil, forKey: Self.itemServerRecordKey(accountHash: accountHash, recordName: recordName))
+                if attempt < Self.maxConflictRetries {
+                    continue
+                }
+                throw error
+            }
+
+            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return .done }
+
+            switch saveResult {
+            case .saved(let savedArchive, let stateData):
+                if let savedArchive {
+                    persistItemServerRecordArchive(savedArchive, accountHash: accountHash, recordName: recordName)
+                }
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                try itemStore.confirmUpload(outgoingRecord)
+                emitLog(.init(
+                    kind: .itemUploaded,
+                    revision: metadata.revision,
+                    bytes: Int64(payloadData.count),
+                    triggerCode: trigger.rawValue
+                ))
+                // If local edits landed while the upload was in flight, upload the follow-up right away.
+                if (try? database.syncItemState(kind: key.kind, id: key.id)?.dirty) == true,
+                   attempt < Self.maxConflictRetries {
+                    continue
+                }
+                return .done
+
+            case .conflict(let serverRecord, let stateData):
+                if let stateData {
+                    try? database.setSyncStateValue(stateData, forKey: Self.engineStateKey)
+                }
+                emitLog(.init(kind: .itemConflict, revision: metadata.revision, triggerCode: trigger.rawValue))
+
+                if let incomingItem = serverRecord.item {
+                    switch CloudSyncSchema.resolveItemPayload(from: incomingItem, maxSupportedFormat: supportedItemFormat) {
+                    case .requiresUpdate(let minReader):
+                        needsUpdateIDs.insert(recordName)
+                        persistNeedsUpdate(for: accountHash)
+                        emitLog(.init(kind: .fetchNeedsUpdate, minReader: minReader, triggerCode: trigger.rawValue))
+                        return .done
+
+                    case .payload(let serverPayload):
+                        guard var serverItem = try? JSONDecoder().decode(ItemRecord.self, from: serverPayload),
+                              serverItem.kind == key.kind,
+                              serverItem.id == key.id else {
+                            throw CloudSyncTransportError(domain: "ck", code: 14, category: .networkTransient, retryAfterSeconds: 5.0)
+                        }
+                        serverItem.version = ItemSyncVersion(
+                            revision: incomingItem.metadata.revision,
+                            writer: incomingItem.metadata.writer
+                        )
+                        let applyResult = try itemStore.applyRemote(serverItem)
+                        guard applyResult.applied else {
+                            return .done
+                        }
+                        if let archive = serverRecord.serverRecordArchive {
+                            persistItemServerRecordArchive(archive, accountHash: accountHash, recordName: recordName)
+                        }
+                        if !applyResult.needsUpload {
+                            return .done
+                        }
+                        continue
+
+                    case .checksumMismatch:
+                        emitLog(.init(kind: .itemChecksumMismatch, triggerCode: trigger.rawValue))
+                        // CloudKit conflict error may omit CKAsset bytes or return a corrupt asset:
+                        // fetch the full server record before retrying so we never overwrite unmerged changes.
+                        try await performFetch(
+                            using: transport,
+                            store: store,
+                            accountHash: accountHash,
+                            trigger: trigger,
+                            generation: currentGen,
+                            forceReset: false
+                        )
+                        guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return .done }
+                        let revAfterIncremental = (try? database.syncItemState(kind: key.kind, id: key.id)?.serverRevision) ?? 0
+                        if revAfterIncremental < incomingItem.metadata.revision {
+                            try await performFetch(
+                                using: transport,
+                                store: store,
+                                accountHash: accountHash,
+                                trigger: trigger,
+                                generation: currentGen,
+                                forceReset: true
+                            )
+                            guard isItemSyncAllowed(for: accountHash, generation: currentGen) else { return .done }
+                        }
+                        let latestState = try? database.syncItemState(kind: key.kind, id: key.id)
+                        guard latestState?.dirty == true || latestState?.baseline?.pendingUpload != nil else {
+                            return .done
+                        }
+                        continue
+
+                    case .invalid:
+                        throw CloudSyncTransportError(domain: "ck", code: 14, category: .networkTransient, retryAfterSeconds: 5.0)
+                    }
+                }
+                throw CloudSyncTransportError(domain: "ck", code: 14, category: .networkTransient, retryAfterSeconds: 5.0)
+            }
+        }
+        throw CloudSyncTransportError(domain: "ck", code: 14, category: .networkTransient, retryAfterSeconds: 5.0)
+    }
+
+    private static func encodeItemJSON<T: Encodable>(_ value: T) throws -> Data {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return try encoder.encode(value)
+    }
+
+    private func loadItemNamingKey(for accountHash: String) -> Data? {
+        guard !accountHash.isEmpty,
+              let data = try? database.syncStateValue(forKey: Self.itemNamingKeyKey(for: accountHash)),
+              data.count == 32 else {
+            return nil
+        }
+        return data
+    }
+
+    private func persistItemNamingKey(_ key: Data, for accountHash: String) {
+        guard !accountHash.isEmpty, key.count == 32 else { return }
+        try? database.setSyncStateValue(key, forKey: Self.itemNamingKeyKey(for: accountHash))
+    }
+
+    private func loadItemServerRecordArchive(accountHash: String, recordName: String) -> Data? {
+        try? database.syncStateValue(forKey: Self.itemServerRecordKey(accountHash: accountHash, recordName: recordName))
+    }
+
+    private func persistItemServerRecordArchive(_ archive: Data, accountHash: String, recordName: String) {
+        try? database.setSyncStateValue(
+            archive,
+            forKey: Self.itemServerRecordKey(accountHash: accountHash, recordName: recordName)
+        )
+    }
+
+    private static func itemNamingKeyKey(for accountHash: String) -> String {
+        "sync_item_naming_key:\(accountHash)"
+    }
+
+    private static func itemServerRecordKey(accountHash: String, recordName: String) -> String {
+        "item_server_record:\(accountHash):\(recordName)"
+    }
+
+    private static func unknownItemPayloadKey(accountHash: String, recordName: String) -> String {
+        "sync_unknown_item:\(accountHash):\(recordName)"
+    }
+
+    private static func deferredItemPrefix(accountHash: String) -> String {
+        "sync_deferred_item:\(accountHash):"
+    }
+
+    private static func deferredItemKey(accountHash: String, recordName: String) -> String {
+        "sync_deferred_item:\(accountHash):\(recordName)"
+    }
+
+    private static func itemRefetchQueueKey(for accountHash: String) -> String {
+        "sync_item_refetch_queue:\(accountHash)"
+    }
+
+    private func scheduleItemQuotaRetry(for error: CloudSyncTransportError, generation currentGen: UInt64) {
+        itemQuotaExceededInCurrentPass = true
+        let delaySeconds = max(quotaRetrySeconds, error.retryAfterSeconds ?? 0)
+        itemQuotaRetryNotBefore = now().addingTimeInterval(delaySeconds)
+        emitLog(.init(
+            kind: .quotaWaitScheduled,
+            errorDomain: error.domain,
+            errorCode: error.code,
+            errorCategory: error.category,
+            retryDelaySeconds: Int(delaySeconds.rounded())
+        ))
+        scheduleItemQuotaRetryWake(after: delaySeconds, generation: currentGen)
+    }
+
+    private func scheduleItemQuotaRetryWake(after delaySeconds: Double, generation currentGen: UInt64) {
+        itemQuotaRetryTask?.cancel()
+        let duration = Duration.seconds(max(0.001, delaySeconds))
+        let sleeper = sleep
+        itemQuotaRetryTask = Task { [weak self] in
+            do {
+                try await sleeper(duration)
+            } catch {
+                return
+            }
+            guard !Task.isCancelled, let self else { return }
+            await self.itemQuotaRetryTick(generation: currentGen)
+        }
+    }
+
+    private func itemQuotaRetryTick(generation currentGen: UInt64) async {
+        guard isEnabled, itemSyncEnabled, generation == currentGen else { return }
+        itemQuotaRetryTask = nil
+        if let deadline = itemQuotaRetryNotBefore, now() < deadline {
+            scheduleItemQuotaRetryWake(after: deadline.timeIntervalSince(now()), generation: currentGen)
+            return
+        }
+        itemQuotaRetryNotBefore = nil
+        schedulePass(trigger: .localChange, generation: currentGen)
+    }
+
     private func retryTick(generation currentGen: UInt64) async {
         guard isEnabled, generation == currentGen else { return }
         retryTask = nil
@@ -5003,13 +6858,25 @@ public actor CloudSyncService {
             return false
         }
         let storedTypes = Set(stored.recordTypes)
-        return supportedFormat > stored.maxFormat || !supportedRecordTypes.isSubset(of: storedTypes)
+        let tracksItems = isHomeItemAccount(accountHash)
+        let expectedTypes = tracksItems
+            ? supportedRecordTypes
+            : supportedRecordTypes.subtracting([CloudSyncSchema.itemRecordType])
+        let itemFormatUpgraded = tracksItems && supportedItemFormat > (stored.maxItemFormat ?? 0)
+        return supportedFormat > stored.maxFormat
+            || !expectedTypes.isSubset(of: storedTypes)
+            || itemFormatUpgraded
     }
 
     private func persistCurrentSchemaWatermark(for accountHash: String) {
+        let tracksItems = isHomeItemAccount(accountHash)
+        let effectiveTypes = tracksItems
+            ? supportedRecordTypes
+            : supportedRecordTypes.subtracting([CloudSyncSchema.itemRecordType])
         let watermark = SyncSchemaWatermark(
             maxFormat: supportedFormat,
-            recordTypes: supportedRecordTypes.sorted()
+            maxItemFormat: tracksItems ? supportedItemFormat : nil,
+            recordTypes: effectiveTypes.sorted()
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

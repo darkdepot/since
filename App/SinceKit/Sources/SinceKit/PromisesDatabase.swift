@@ -389,8 +389,9 @@ extension AppDatabase {
             )
             for row in legacyRows {
                 let rowID: Int64 = row["id"]
+                let promiseID: String = row["promiseID"]
                 let legacyID = Self.legacyPromiseEventID(
-                    promiseID: row["promiseID"],
+                    promiseID: promiseID,
                     localID: rowID,
                     kind: row["kind"],
                     agent: row["agent"],
@@ -1072,26 +1073,32 @@ extension CardTextTable {
     /// Reassigns or clears `cardID` on promises and their events, recording sync stamps when tracking is active.
     private static func reassignPromiseCard(from: UUID, to: UUID?, in db: Database) throws {
         let track = try AppDatabase.hasSyncItemsTriggers(in: db)
-        let affectedPromises = track ? try String.fetchAll(db, sql: "SELECT id FROM promises WHERE cardID = ?", arguments: [from.uuidString]) : []
-        let affectedEvents: [(promiseID: String, eventID: String)] = track
-            ? try Row.fetchAll(db, sql: "SELECT promiseID, eventID FROM promiseEvents WHERE cardID = ? AND eventID <> ''", arguments: [from.uuidString])
-                .map { ($0["promiseID"], $0["eventID"]) }
-            : []
-        try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
-        try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
-        if track {
-            let now = Date()
-            for promiseID in affectedPromises {
+        guard track else {
+            try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
+            try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
+            return
+        }
+        let affectedPromises = try String.fetchAll(db, sql: "SELECT id FROM promises WHERE cardID = ?", arguments: [from.uuidString])
+        let affectedEventRows = try Row.fetchAll(db, sql: "SELECT id, promiseID, eventID FROM promiseEvents WHERE cardID = ?", arguments: [from.uuidString])
+        let eventsByPromise = Dictionary(grouping: affectedEventRows, by: { $0["promiseID"] as String })
+        let allPromiseIDs = Set(affectedPromises).union(eventsByPromise.keys).sorted()
+        let promiseSet = Set(affectedPromises)
+        let now = Date()
+        for promiseID in allPromiseIDs {
+            if promiseSet.contains(promiseID) {
+                try db.execute(sql: "UPDATE promises SET cardID = ? WHERE id = ? AND cardID = ?", arguments: [to?.uuidString, promiseID, from.uuidString])
                 try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: ["cardID"], at: now, in: db)
             }
-            for (promiseID, eventID) in affectedEvents {
-                try AppDatabase.recordSyncItemFieldStamps(
-                    kind: ItemSyncKind.promise,
-                    id: promiseID,
-                    fields: [ItemSyncStore.childStampKey("events", rowID: eventID, field: "cardID")],
-                    at: now,
-                    in: db
-                )
+            if let eventRows = eventsByPromise[promiseID] {
+                try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE promiseID = ? AND cardID = ?", arguments: [to?.uuidString, promiseID, from.uuidString])
+                let fields: [String] = eventRows.compactMap { row in
+                    let eventID: String = row["eventID"]
+                    guard !eventID.isEmpty else { return nil }
+                    return ItemSyncStore.childStampKey("events", rowID: eventID, field: "cardID")
+                }
+                if !fields.isEmpty {
+                    try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: fields, at: now, in: db)
+                }
             }
         }
     }
