@@ -164,7 +164,7 @@ private final class RegionBox: @unchecked Sendable { var region: DatabaseRegion?
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("I313-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: folder) }
         let db = try AppDatabase(url: folder.appendingPathComponent("since.sqlite"))
-        XCTAssertTrue(db.writer is DatabasePool)
+        XCTAssertTrue(db.writer.isPool)
         let promise = try db.createPromise(PromiseDraft(title: "Ship", direction: .owe, personName: "Ann")).promise
         let store = DatabasePromisesStore(database: db, now: { self.now })
         let model = PromisesModel(store: store, ownerName: "Owner", timeZone: .gmt, now: { self.now })

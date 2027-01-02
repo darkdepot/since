@@ -453,50 +453,21 @@ extension AppDatabase {
         try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard try Self.space(id, in: db) != nil else { throw SpaceError.notFound(try Self.allSpaces(in: db).map(\.name)) }
-            let affectedPeople: [(id: String, email: String, companyID: String?, companyManual: Bool)] = trackSync
-                ? try Row.fetchAll(
-                    db,
-                    sql: """
-                        SELECT p.id, p.email, p.companyID, p.companyManual
-                        FROM personSpaces ps
-                        JOIN people p ON p.id = ps.personID
-                        WHERE ps.spaceID = ?
-                        """,
-                    arguments: [id.uuidString]
-                ).map {
-                    (id: $0["id"], email: $0["email"], companyID: $0["companyID"], companyManual: ($0["companyManual"] as Int) != 0)
-                }
+            let affectedPersonIDs: [String] = trackSync
+                ? try String.fetchAll(db, sql: "SELECT personID FROM personSpaces WHERE spaceID = ?", arguments: [id.uuidString])
                 : []
             for table in ["cardSpaces", "cardSpaceProposals", "personSpaces", "calendarSpaces", "spaceResources"] {
                 try db.execute(sql: "DELETE FROM \(table) WHERE spaceID = ?", arguments: [id.uuidString])
             }
             try db.execute(sql: "DELETE FROM spaces WHERE id = ?", arguments: [id.uuidString])
-            if trackSync {
-                let now = syncClock()
-                for person in affectedPeople {
-                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: person.id, fields: ["spaceID"], at: now, in: db)
-                }
-                if !affectedPeople.isEmpty {
-                    let personIDs = Set(affectedPeople.map(\.id))
-                    let domains = Set(affectedPeople.filter { !$0.companyManual }.compactMap { ItemSyncStore.syncWorkDomain(email: $0.email) })
-                    let companyIDs = Set(affectedPeople.compactMap(\.companyID))
-                    let orphanCompanyIDs = Set(affectedPeople.filter { !$0.companyManual }.compactMap(\.companyID))
-                    try Self.linkCompanies(
-                        in: db,
-                        at: now,
-                        syncTracking: true,
-                        createMissingAutoCompanies: .none,
-                        scope: ItemSyncStore.CompanyReconcileScope(
-                            domains: domains,
-                            companyIDs: companyIDs,
-                            personIDs: personIDs
-                        ),
-                        foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                            directPersonIDs: personIDs,
-                            orphanCleanupCompanyIDs: orphanCompanyIDs
-                        )
-                    )
-                }
+            if trackSync && !affectedPersonIDs.isEmpty {
+                try Self.recordSyncItemFieldStamps(
+                    kind: ItemSyncKind.person,
+                    ids: affectedPersonIDs,
+                    fields: ["spaceID"],
+                    at: syncClock(),
+                    in: db
+                )
             }
         }
     }
@@ -557,32 +528,21 @@ extension AppDatabase {
                 arguments: [ItemSyncKind.person, personID.uuidString]
             ) ?? ""
             let scopeAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
-            let isForeignCard = !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+            let isForeignCard = ItemSyncStore.isForeignAccountCard(previousAccountHash, scopeAccount: scopeAccount)
             let before = try String.fetchOne(db.cachedStatement(sql: "SELECT spaceID FROM personSpaces WHERE personID = ?"), arguments: [personID.uuidString])
             try Self.writePersonSpace(spaceID.map(PersonSpaceChange.id) ?? .none, person: personID, in: db)
             let after = try String.fetchOne(db.cachedStatement(sql: "SELECT spaceID FROM personSpaces WHERE personID = ?"), arguments: [personID.uuidString])
             if before == after && isForeignCard {
                 return
             }
-            let now = syncClock()
             if before != after {
-                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID.uuidString, fields: ["spaceID"], at: now, in: db)
-            }
-            try Self.linkCompanies(
-                in: db,
-                at: now,
-                syncTracking: true,
-                createMissingAutoCompanies: .none,
-                scope: ItemSyncStore.CompanyReconcileScope(
-                    domains: existingPerson.companyManual ? [] : (ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? []),
-                    companyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? [],
-                    personIDs: [personID.uuidString]
-                ),
-                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                    directPersonIDs: [personID.uuidString],
-                    orphanCleanupCompanyIDs: existingPerson.companyManual ? [] : (existingPerson.companyID.map { [$0.uuidString] } ?? [])
+                try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID.uuidString, fields: ["spaceID"], at: syncClock(), in: db)
+            } else {
+                writer.personDirtyTracker.enqueueExplicitPerson(
+                    personID.uuidString,
+                    orphanCleanupCompanyID: existingPerson.companyID?.uuidString
                 )
-            )
+            }
         }
     }
 

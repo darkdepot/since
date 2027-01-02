@@ -79,12 +79,303 @@ public struct DeletedPlaudID: Identifiable, Sendable, Equatable {
     public var deletedAt: String
 }
 
+/// Transaction observer attached to `AppDatabaseWriter` that collects `syncItems` rowIDs
+/// dirtied inside a tracked write transaction so automatic person-company reconciliation
+/// runs once in a single unified pass before commit.
+final class ItemSyncPersonDirtyTracker: TransactionObserver, @unchecked Sendable {
+    private static let activeByConnection = OSAllocatedUnfairLock<[UInt: ItemSyncPersonDirtyTracker]>(initialState: [:])
+
+    private var inTrackedWriteTransaction = false
+    private var suppressDepth = 0
+    private var dirtySyncItemRowIDs: [Int64] = []
+    private var explicitPersonIDs: Set<String> = []
+    private var skippedPersonIDs: Set<String> = []
+    private var orphanCleanupCompanyIDs: Set<String> = []
+    private var isBackgroundSyncTransaction = false
+
+    static func current(for db: Database) -> ItemSyncPersonDirtyTracker? {
+        guard let conn = db.sqliteConnection else { return nil }
+        let key = UInt(bitPattern: conn)
+        return activeByConnection.withLock { $0[key] }
+    }
+
+    func beginTransaction(for db: Database) {
+        inTrackedWriteTransaction = true
+        suppressDepth = 0
+        dirtySyncItemRowIDs.removeAll(keepingCapacity: true)
+        explicitPersonIDs.removeAll(keepingCapacity: true)
+        skippedPersonIDs.removeAll(keepingCapacity: true)
+        orphanCleanupCompanyIDs.removeAll(keepingCapacity: true)
+        isBackgroundSyncTransaction = false
+        if let conn = db.sqliteConnection {
+            let key = UInt(bitPattern: conn)
+            Self.activeByConnection.withLock { $0[key] = self }
+        }
+    }
+
+    func endTransaction(for db: Database) {
+        if let conn = db.sqliteConnection {
+            let key = UInt(bitPattern: conn)
+            _ = Self.activeByConnection.withLock { $0.removeValue(forKey: key) }
+        }
+        resetState()
+    }
+
+    private func resetState() {
+        inTrackedWriteTransaction = false
+        suppressDepth = 0
+        dirtySyncItemRowIDs.removeAll(keepingCapacity: true)
+        explicitPersonIDs.removeAll(keepingCapacity: true)
+        skippedPersonIDs.removeAll(keepingCapacity: true)
+        orphanCleanupCompanyIDs.removeAll(keepingCapacity: true)
+        isBackgroundSyncTransaction = false
+    }
+
+    func withSuppression<T>(_ body: () throws -> T) rethrows -> T {
+        suppressDepth += 1
+        defer { suppressDepth -= 1 }
+        return try body()
+    }
+
+    func enqueueExplicitPerson(_ personID: String, orphanCleanupCompanyID: String? = nil) {
+        guard inTrackedWriteTransaction, suppressDepth == 0 else { return }
+        explicitPersonIDs.insert(personID)
+        if let orphanCleanupCompanyID {
+            orphanCleanupCompanyIDs.insert(orphanCleanupCompanyID)
+        }
+    }
+
+    func noteOrphanCleanupCompanyID(_ companyID: String) {
+        guard inTrackedWriteTransaction, suppressDepth == 0 else { return }
+        orphanCleanupCompanyIDs.insert(companyID)
+    }
+
+    func markSkippedForTransaction(_ personID: String) {
+        guard inTrackedWriteTransaction else { return }
+        skippedPersonIDs.insert(personID)
+    }
+
+    func markBackgroundSyncTransaction() {
+        guard inTrackedWriteTransaction else { return }
+        isBackgroundSyncTransaction = true
+    }
+
+    struct DrainedPending {
+        let syncItemRowIDs: [Int64]
+        let explicitPersonIDs: Set<String>
+        let skippedPersonIDs: Set<String>
+        let orphanCleanupCompanyIDs: Set<String>
+        let isBackgroundSync: Bool
+
+        var isEmpty: Bool {
+            syncItemRowIDs.isEmpty && explicitPersonIDs.isEmpty && orphanCleanupCompanyIDs.isEmpty
+        }
+    }
+
+    func drainPending() -> DrainedPending {
+        let result = DrainedPending(
+            syncItemRowIDs: dirtySyncItemRowIDs,
+            explicitPersonIDs: explicitPersonIDs,
+            skippedPersonIDs: skippedPersonIDs,
+            orphanCleanupCompanyIDs: orphanCleanupCompanyIDs,
+            isBackgroundSync: isBackgroundSyncTransaction
+        )
+        dirtySyncItemRowIDs.removeAll(keepingCapacity: true)
+        explicitPersonIDs.removeAll(keepingCapacity: true)
+        orphanCleanupCompanyIDs.removeAll(keepingCapacity: true)
+        return result
+    }
+
+    func observes(eventsOfKind eventKind: DatabaseEventKind) -> Bool {
+        switch eventKind {
+        case .insert(let tableName), .update(let tableName, _):
+            return tableName == "syncItems"
+        case .delete:
+            return false
+        }
+    }
+
+    func databaseDidChange(with event: DatabaseEvent) {
+        guard inTrackedWriteTransaction, suppressDepth == 0, event.tableName == "syncItems" else { return }
+        dirtySyncItemRowIDs.append(event.rowID)
+    }
+
+    func databaseDidCommit(_ db: Database) { }
+
+    func databaseDidRollback(_ db: Database) {
+        resetState()
+    }
+}
+
+/// Concrete `DatabaseWriter` wrapper for `AppDatabase` that intercepts write transactions
+/// so any transaction dirtying a person card in `syncItems` runs the shared automatic
+/// company-link reconciliation once before commit.
+final class AppDatabaseWriter: Sendable {
+    private let base: any DatabaseWriter
+    let isPool: Bool
+    let poolPath: String?
+    let syncClock: @Sendable () -> Date
+    let personDirtyTracker = ItemSyncPersonDirtyTracker()
+
+    init(_ base: any DatabaseWriter, syncClock: @escaping @Sendable () -> Date) {
+        self.base = base
+        self.isPool = base is DatabasePool
+        self.poolPath = (base as? DatabasePool)?.path
+        self.syncClock = syncClock
+        if !base.configuration.readonly {
+            base.writeWithoutTransaction { [personDirtyTracker] db in
+                db.add(transactionObserver: personDirtyTracker, extent: .databaseLifetime)
+            }
+        }
+    }
+
+    @_disfavoredOverload
+    func write<T>(_ updates: (Database) throws -> T) throws -> T {
+        try base.writeWithoutTransaction { db in
+            var result: T?
+            try db.inTransaction {
+                self.personDirtyTracker.beginTransaction(for: db)
+                defer { self.personDirtyTracker.endTransaction(for: db) }
+                let value = try updates(db)
+                try self.flushPendingItemSyncReconciliation(in: db, at: self.syncClock())
+                result = value
+                return .commit
+            }
+            return result!
+        }
+    }
+
+    func write<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        try await base.writeWithoutTransaction { db in
+            var result: T?
+            try db.inTransaction {
+                self.personDirtyTracker.beginTransaction(for: db)
+                defer { self.personDirtyTracker.endTransaction(for: db) }
+                let value = try updates(db)
+                try self.flushPendingItemSyncReconciliation(in: db, at: self.syncClock())
+                result = value
+                return .commit
+            }
+            return result!
+        }
+    }
+
+    func asyncWrite<T>(
+        _ updates: @escaping @Sendable (Database) throws -> T,
+        completion: @escaping @Sendable (Database, Result<T, Error>) -> Void
+    ) {
+        base.asyncWriteWithoutTransaction { db in
+            do {
+                var result: T?
+                try db.inTransaction {
+                    self.personDirtyTracker.beginTransaction(for: db)
+                    defer { self.personDirtyTracker.endTransaction(for: db) }
+                    let value = try updates(db)
+                    try self.flushPendingItemSyncReconciliation(in: db, at: self.syncClock())
+                    result = value
+                    return .commit
+                }
+                completion(db, .success(result!))
+            } catch {
+                completion(db, .failure(error))
+            }
+        }
+    }
+
+    /// Executes a write transaction without automatic local-action person reconciliation
+    /// (used for `ItemSyncStore`'s own metadata persistence and remote apply transactions).
+    func writeWithoutAutoPersonReconcile<T>(_ updates: (Database) throws -> T) throws -> T {
+        try base.write(updates)
+    }
+}
+
+extension AppDatabaseWriter: DatabaseReader {
+    var configuration: Configuration { base.configuration }
+    var path: String { base.path }
+    func close() throws { try base.close() }
+    func interrupt() { base.interrupt() }
+
+    @_disfavoredOverload
+    func read<T>(_ value: (Database) throws -> T) throws -> T {
+        try base.read(value)
+    }
+
+    func read<T: Sendable>(_ value: @Sendable (Database) throws -> T) async throws -> T {
+        try await base.read(value)
+    }
+
+    func asyncRead(_ value: @escaping @Sendable (Result<Database, Error>) -> Void) {
+        base.asyncRead(value)
+    }
+
+    @_disfavoredOverload
+    func unsafeRead<T>(_ value: (Database) throws -> T) throws -> T {
+        try base.unsafeRead(value)
+    }
+
+    func unsafeRead<T: Sendable>(_ value: @Sendable (Database) throws -> T) async throws -> T {
+        try await base.unsafeRead(value)
+    }
+
+    func asyncUnsafeRead(_ value: @escaping @Sendable (Result<Database, Error>) -> Void) {
+        base.asyncUnsafeRead(value)
+    }
+
+    func unsafeReentrantRead<T>(_ value: (Database) throws -> T) throws -> T {
+        try base.unsafeReentrantRead(value)
+    }
+
+    func _add<Reducer: ValueReducer>(
+        observation: ValueObservation<Reducer>,
+        scheduling scheduler: some ValueObservationScheduler,
+        onChange: @escaping @Sendable (Reducer.Value) -> Void
+    ) -> AnyDatabaseCancellable {
+        base._add(observation: observation, scheduling: scheduler, onChange: onChange)
+    }
+}
+
+extension AppDatabaseWriter: DatabaseWriter {
+    @_disfavoredOverload
+    func writeWithoutTransaction<T>(_ updates: (Database) throws -> T) rethrows -> T {
+        try base.writeWithoutTransaction(updates)
+    }
+
+    func writeWithoutTransaction<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        try await base.writeWithoutTransaction(updates)
+    }
+
+    @_disfavoredOverload
+    func barrierWriteWithoutTransaction<T>(_ updates: (Database) throws -> T) throws -> T {
+        try base.barrierWriteWithoutTransaction(updates)
+    }
+
+    func barrierWriteWithoutTransaction<T: Sendable>(_ updates: @Sendable (Database) throws -> T) async throws -> T {
+        try await base.barrierWriteWithoutTransaction(updates)
+    }
+
+    func asyncBarrierWriteWithoutTransaction(_ updates: @escaping @Sendable (Result<Database, Error>) -> Void) {
+        base.asyncBarrierWriteWithoutTransaction(updates)
+    }
+
+    func asyncWriteWithoutTransaction(_ updates: @escaping @Sendable (Database) -> Void) {
+        base.asyncWriteWithoutTransaction(updates)
+    }
+
+    func unsafeReentrantWrite<T>(_ updates: (Database) throws -> T) rethrows -> T {
+        try base.unsafeReentrantWrite(updates)
+    }
+
+    func spawnConcurrentRead(_ value: @escaping @Sendable (Result<Database, Error>) -> Void) {
+        base.spawnConcurrentRead(value)
+    }
+}
+
 /// SQLite owns serialization, atomicity and observation. No filesystem note cache.
 public final class AppDatabase: Sendable {
     public static let defaultURL = AppIdentity.dataDirectory.appendingPathComponent(AppIdentity.databaseFileName)
     private static let logger = Logger(subsystem: "SinceKit", category: "Database")
     public let wasCreated: Bool
-    let writer: any DatabaseWriter
+    let writer: AppDatabaseWriter
     let profileColor: @Sendable () -> NoteTileColor
     let syncClock: @Sendable () -> Date
     private struct ItemSyncTrackingState: Sendable {
@@ -98,7 +389,7 @@ public final class AppDatabase: Sendable {
     @MainActor public lazy var notesModel = NotesModel(database: self)
     public static var latestMigration: String { migrator.migrations.last! }
     /// The database file; nil for an in-memory database (tests, previews).
-    public var fileURL: URL? { (writer as? DatabasePool).map { URL(fileURLWithPath: $0.path) } }
+    public var fileURL: URL? { writer.poolPath.map { URL(fileURLWithPath: $0) } }
     /// Whether `syncItems` dirty triggers and per-field edit stamps are active on this connection.
     public var isItemSyncTrackingEnabled: Bool { itemSyncTrackingLock.withLock { $0.enabled } }
     /// Account hash (`""` for unbound-only) for which enablement reconciliation has completed on this connection.
@@ -121,14 +412,15 @@ public final class AppDatabase: Sendable {
         wasCreated = url.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false
         if let url {
             try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            writer = try DatabasePool(path: url.path) // DatabasePool enables WAL.
+            let pool = try DatabasePool(path: url.path) // DatabasePool enables WAL.
             // GRDB sets synchronous=NORMAL while enabling WAL, after prepareDatabase.
             // Configure the persistent writer afterwards so committed edits survive
             // OS/power failure, including flushing the drive cache on macOS.
-            try writer.writeWithoutTransaction { db in
+            try pool.writeWithoutTransaction { db in
                 try db.execute(sql: "PRAGMA synchronous=FULL; PRAGMA fullfsync=ON; PRAGMA secure_delete=ON")
             }
-        } else { writer = try DatabaseQueue() }
+            writer = AppDatabaseWriter(pool, syncClock: syncClock)
+        } else { writer = AppDatabaseWriter(try DatabaseQueue(), syncClock: syncClock) }
         let migrator = Self.migrator
         let needsMigration: Bool
         if let url, !wasCreated {
@@ -169,7 +461,7 @@ public final class AppDatabase: Sendable {
         configuration.prepareDatabase { try $0.execute(sql: "PRAGMA busy_timeout = 5000") }
         let pool = try DatabasePool(path: url.path, configuration: configuration)
         try pool.read(Self.checkMigrations)
-        writer = pool
+        writer = AppDatabaseWriter(pool, syncClock: { Date() })
     }
     /// The helper keeps one pool per process: every call re-checks that Since has
     /// not migrated the database past this helper (one small query).

@@ -469,7 +469,7 @@ enum RelativeDate {
     /// counts once in the background at launch and keeps the last list after the Companies
     /// list closes, so opening it shows rows at once while the observation brings them up to date.
     private func warmSummaries() {
-        guard database.writer is DatabasePool else { return }
+        guard database.writer.isPool else { return }
         let database = database, context = context, now = now
         Task { [weak self] in
             let list = try? await database.writer.read { db in

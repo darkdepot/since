@@ -3985,6 +3985,89 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var existingDomainResavesCount = 0
         var savedPersonPeerParityChecksCount = 0
         var crossAccountPersonMetadataEditsCount = 0
+        var realMeetingExportsImportsCount = 0
+        var receiverUnlinkedPeerEditChecksCount = 0
+        var deleteSpaceRestorablyTrialsCount = 0
+        var undoSpaceRestoreTrialsCount = 0
+        var deleteLabelTrialsCount = 0
+        var fullSyncLinkParityChecksCount = 0
+
+        /// Compares `companyID` and `companyManual` for every person belonging to `activeAccount`
+        /// (or unbound) across all converged databases after a full sync.
+        func assertAllPeopleCompanyLinksEqual(
+            _ databases: [AppDatabase],
+            activeAccount: String,
+            excluding excludedPersonIDs: Set<UUID> = [],
+            context: String
+        ) throws {
+            guard databases.count >= 2 else { return }
+            let excludedRaw = Set(excludedPersonIDs.map(\.uuidString))
+            func activePersonLinks(in db: AppDatabase) throws -> [String: String] {
+                try db.writer.read { rawDB in
+                    var map: [String: String] = [:]
+                    let rows = try Row.fetchAll(
+                        rawDB,
+                        sql: """
+                            SELECT p.id, p.email, p.companyID, p.companyManual
+                            FROM people p
+                            LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
+                            WHERE COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?)
+                            ORDER BY p.id
+                            """,
+                        arguments: [activeAccount, activeAccount]
+                    )
+                    for row in rows {
+                        let pid: String = row["id"]
+                        if excludedRaw.contains(pid) { continue }
+                        let email: String = row["email"]
+                        let cid: String = row["companyID"] ?? "nil"
+                        let manual: Int = row["companyManual"]
+                        map[pid] = "\(email)|\(cid)|m=\(manual)"
+                    }
+                    return map
+                }
+            }
+            let reference = try activePersonLinks(in: databases[0])
+            for idx in 1..<databases.count {
+                let candidate = try activePersonLinks(in: databases[idx])
+                XCTAssertEqual(
+                    candidate,
+                    reference,
+                    "\(context): all people company links diverged between node 0 and node \(idx) after full sync"
+                )
+            }
+            fullSyncLinkParityChecksCount += 1
+        }
+
+        /// Runs real `SyncMeetingTransfer.exportPackage` + `importPackage` to bring a meeting with
+        /// `email` into `targetDB`.
+        func exportAndImportMeeting(
+            email: String,
+            name: String,
+            into targetDB: AppDatabase,
+            accountHash: String,
+            localWriter: String,
+            tag: String,
+            at date: Date
+        ) async throws {
+            let srcDB = try AppDatabase(url: nil, syncClock: { date }, itemSyncEnabled: false)
+            let plaud = try PlaudRecording(id: "plaud-fuzz-\(tag)", name: "Meeting \(tag)", start: date, duration: 60)
+            let savedNote = try XCTUnwrap(try srcDB.save(recording: plaud, transcript: "00:00 A: Hello \(tag)"))
+            let evt = peopleEvent(
+                "cal-fuzz-\(tag)",
+                date,
+                title: "Meeting \(tag)",
+                participants: [person(email, name)],
+                owner: ["owner@own.example"]
+            )
+            try await srcDB.link(noteID: savedNote.id, to: evt)
+            let pkg = try await SyncMeetingTransfer(database: srcDB, store: nil)
+                .exportPackage(noteID: savedNote.id, writer: "mac-src-\(tag)", revision: 1)
+            let result = try await SyncMeetingTransfer(database: targetDB, store: nil)
+                .importPackage(pkg, accountHash: accountHash, localWriter: localWriter, now: date)
+            XCTAssertEqual(result, .applied(noteID: savedNote.id), "real meeting import failed for \(tag)")
+            realMeetingExportsImportsCount += 1
+        }
 
         /// Builds a fresh peer database in `activeAccount` containing all active/unbound companies
         /// (live, shadow, and tombstoned), owner emails, and other manually-pinned people from `db`,
@@ -4448,7 +4531,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     clearedClaimStateTrials += 1
                 }
 
-                switch rng.int(19) {
+                switch rng.int(22) {
                 case 0, 1:
                     // Create or edit person (including www., mixed case, voice.invalid speakers, and new employees after auto-pin).
                     let email: String
@@ -4685,7 +4768,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         try server.pull(into: stores[nodeIdx], reverseOrder: rng.bool())
                     }
                 case 16:
-                    // Meeting import inserting a new participant without companyID (SyncMeetingTransfer.swift:2088-2090).
+                    // Real SyncMeetingTransfer export + import introducing a participant on a work domain,
+                    // followed by peer sync and peer role edit (including receiver-already-unlinked check).
                     let importDomains = domainPool.filter { $0 != "voice.invalid" }
                     let chosenDomain: String
                     if let existingCo = (try db.companies()).filter({ !$0.domains.isEmpty }).randomElement(using: &rng),
@@ -4698,23 +4782,44 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     let importEmail = "imported-\(seed)-\(nodeIdx)-\(step)@\(chosenDomain)"
                     let importID = AppDatabase.personID(for: importEmail)
                     let importName = "Imported \(step)"
-                    let stamp = AppDatabase.timestamp(at)
-                    let inserted = try await db.writer.write { rawDB -> Bool in
-                        guard try Row.fetchOne(rawDB, sql: "SELECT 1 FROM people WHERE id = ?", arguments: [importID.uuidString]) == nil else {
-                            return false
-                        }
-                        try rawDB.execute(
-                            sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
-                            arguments: [importID.uuidString, importEmail, importName, stamp, stamp]
+                    if try db.person(importID) == nil {
+                        try await exportAndImportMeeting(
+                            email: importEmail,
+                            name: importName,
+                            into: db,
+                            accountHash: "acct-1",
+                            localWriter: "mac-\(nodeIdx)",
+                            tag: "\(seed)-\(nodeIdx)-\(step)",
+                            at: at
                         )
-                        return true
-                    }
-                    if inserted {
-                        unlinkedImportedPeople.append((nodeIdx: nodeIdx, personID: importID, email: importEmail, name: importName))
                         meetingImportParticipantsCount += 1
+                        let peerIdx = (nodeIdx + 1) % dbCount
+                        if rng.bool() {
+                            // Full sync, then peer edits role and full sync again (exact Blocker 1 flow),
+                            // plus optionally test receiver-already-unlinked card before peer edit.
+                            try server.converge(stores, reversePullOrder: rng.bool(), maxRounds: 10)
+                            try assertAllPeopleCompanyLinksEqual(dbs, activeAccount: "acct-1", context: "seed=\(seed) step=\(step) afterImportSync")
+                            if rng.bool(), try dbs[nodeIdx].person(importID)?.companyManual == false {
+                                // Plant receiver `nodeIdx` with pre-existing unlinked local row (without
+                                // altering acceptedSnapshot), then have peer edit role and sync.
+                                try dbs[nodeIdx].writer.writeWithoutAutoPersonReconcile { rawDB in
+                                    try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                                    defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                                    try rawDB.execute(sql: "UPDATE people SET companyID = NULL WHERE id = ?", arguments: [importID.uuidString])
+                                }
+                                receiverUnlinkedPeerEditChecksCount += 1
+                            }
+                            let peerAt = at.addingTimeInterval(2)
+                            clocks[peerIdx].now = peerAt
+                            _ = try dbs[peerIdx].updatePerson(importID, PersonChanges(role: "PeerRole-\(step)"), at: peerAt)
+                            try server.converge(stores, reversePullOrder: rng.bool(), maxRounds: 10)
+                            try assertAllPeopleCompanyLinksEqual(dbs, activeAccount: "acct-1", context: "seed=\(seed) step=\(step) afterPeerRoleEdit")
+                        } else {
+                            unlinkedImportedPeople.append((nodeIdx: nodeIdx, personID: importID, email: importEmail, name: importName))
+                        }
                     }
                 case 17:
-                    // Edit ONLY role or ONLY about (note/description) on an existing person (preferring an unlinked imported person).
+                    // Edit ONLY role or ONLY about (note/description) on an existing person (preferring an imported person).
                     let candidate: PersonRecord?
                     if let pending = unlinkedImportedPeople.first(where: { $0.nodeIdx == nodeIdx }),
                        let found = try db.person(pending.personID) {
@@ -4744,6 +4849,51 @@ final class ItemSyncDatabaseTests: XCTestCase {
                                 context: "seed=\(seed) step=\(step) case=metadataOnly(\(editRoleOnly ? "role" : "about"))"
                             )
                         }
+                    }
+                case 19:
+                    // UI path: assign a space, delete via `deleteSpaceRestorably`, and optionally Undo restore.
+                    let existingPeople = try db.people(now: at).map(\.person)
+                    if let target = existingPeople.randomElement(using: &rng),
+                       let space = try? db.createSpace(name: "FuzzSp-\(seed)-\(nodeIdx)-\(step)", at: at) {
+                        try? db.setPersonSpace(space.id, person: target.id)
+                        if let restore = try? db.deleteSpaceRestorably(space.id) {
+                            deleteSpaceRestorablyTrialsCount += 1
+                            try assertSavedPersonMatchesPeerReceive(
+                                personID: target.id,
+                                on: db,
+                                activeAccount: "acct-1",
+                                at: at,
+                                context: "seed=\(seed) step=\(step) case=deleteSpaceRestorably"
+                            )
+                            if rng.bool() {
+                                clocks[nodeIdx].now = at.addingTimeInterval(1)
+                                try? restore()
+                                undoSpaceRestoreTrialsCount += 1
+                                try assertSavedPersonMatchesPeerReceive(
+                                    personID: target.id,
+                                    on: db,
+                                    activeAccount: "acct-1",
+                                    at: at.addingTimeInterval(1),
+                                    context: "seed=\(seed) step=\(step) case=undoDeleteSpaceRestorably"
+                                )
+                            }
+                        }
+                    }
+                case 20:
+                    // UI path: assign a label and delete it via `deleteLabel`.
+                    let existingPeople = try db.people(now: at).map(\.person)
+                    if let target = existingPeople.randomElement(using: &rng),
+                       let label = try? db.createLabel(name: "FuzzLbl-\(seed)-\(nodeIdx)-\(step)", at: at) {
+                        _ = try? db.updatePerson(target.id, PersonChanges(label: .id(label.id)), at: at)
+                        try? db.deleteLabel(label.id)
+                        deleteLabelTrialsCount += 1
+                        try assertSavedPersonMatchesPeerReceive(
+                            personID: target.id,
+                            on: db,
+                            activeAccount: "acct-1",
+                            at: at,
+                            context: "seed=\(seed) step=\(step) case=deleteLabel"
+                        )
                     }
                 default:
                     // Re-save the existing name on a person, OR re-save an existing domain on an own-account company.
@@ -4828,6 +4978,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
 
             // Final convergence across all nodes (using randomized pull order).
             try server.converge(stores, reversePullOrder: rng.bool(), maxRounds: 15)
+            try assertAllPeopleCompanyLinksEqual(dbs, activeAccount: "acct-1", context: "seed=\(seed) finalConverge")
 
             // Verify invariants across every node.
             let refCompanies = try canonicalCompanies(dbs[0])
@@ -5487,29 +5638,51 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     let s2Time1 = baseTime.addingTimeInterval(25)
                     let s2Time2 = baseTime.addingTimeInterval(30)
 
-                    // Seed a named company + auto employee in Account X.
+                    // Seed a named company (or auto company on UI-path trials) + auto employee with space & label in Account X.
                     try storeAX.activateAccount()
                     let coX2ID = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", UInt64(seed * 2 + 2)))!
                     let coY2ID = UUID(uuidString: String(format: "00000000-0000-0000-0000-%012x", UInt64(seed * 2 + 1)))!
                     let xWins = rng.bool()
                     let actualXID = xWins ? coY2ID : coX2ID
                     let actualYID = xWins ? coX2ID : coY2ID
-                    let coX2 = try dbA.createCompany(name: "S2 X \(seed)", domains: [s2Dom], at: s2Time0, id: actualXID)
-                    let empX2 = try dbA.savePerson(
-                        email: "s2emp-\(seed)@\(s2Dom)",
-                        PersonChanges(name: "S2 Emp \(seed)"),
-                        at: s2Time0
-                    ).person
-                    XCTAssertEqual(empX2.companyID, coX2.id)
+                    let spaceX2 = try dbA.createSpace(name: "S2 Space X \(seed)", at: s2Time0)
+                    let labelX2 = try dbA.createLabel(name: "S2 Label X \(seed)", at: s2Time0)
+                    let s2PathOrder = [3, 4, 0, 1, 2]
+                    let s2PathKind = s2PathOrder[(seedIndex / 10) % s2PathOrder.count] // 3=deleteSpaceRestorably+Undo, 4=deleteLabel, 0=updatePerson, 1=savePerson, 2=setPersonSpace
+                    let useAutoCompanyInX = (s2PathKind == 3 || s2PathKind == 4) && rng.bool()
+                    let coX2: CompanyRecord
+                    let empX2: PersonRecord
+                    if useAutoCompanyInX {
+                        empX2 = try dbA.savePerson(
+                            email: "s2emp-\(seed)@\(s2Dom)",
+                            PersonChanges(name: "S2 Emp \(seed)", label: .id(labelX2.id), space: .id(spaceX2.id)),
+                            at: s2Time0
+                        ).person
+                        coX2 = try XCTUnwrap(dbA.company(try XCTUnwrap(empX2.companyID)))
+                    } else {
+                        coX2 = try dbA.createCompany(name: "S2 X \(seed)", domains: [s2Dom], at: s2Time0, id: actualXID)
+                        empX2 = try dbA.savePerson(
+                            email: "s2emp-\(seed)@\(s2Dom)",
+                            PersonChanges(name: "S2 Emp \(seed)", label: .id(labelX2.id), space: .id(spaceX2.id)),
+                            at: s2Time0
+                        ).person
+                        XCTAssertEqual(empX2.companyID, coX2.id)
+                    }
                     try serverX.push(from: storeAX)
 
                     // Seed competing named company in Account Y on Mac B.
                     let coY2 = try dbBY.createCompany(name: "S2 Y \(seed)", domains: [s2Dom], at: s2Time0, id: actualYID)
+                    let spaceY2 = try dbBY.createSpace(name: "S2 Space Y \(seed)", at: s2Time0)
                     try serverY.push(from: storeBY)
+
+                    let localOnlyDeletedIDs: Set<UUID> = (isLocalOnlyPersonDelete && actionKind == 5)
+                        ? Set([yKeepEmpID].compactMap { $0 })
+                        : []
 
                     // Switch Mac A back to Account Y and pull Y.
                     try storeAY.activateAccount()
                     try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) s2InitialConverge")
 
                     // Foreign same-name no-op save on empX2 in Y must leave everything untouched.
                     let beforeForeignNoOp = try snapshotAllTables(dbA)
@@ -5517,20 +5690,24 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     XCTAssertEqual(try snapshotAllTables(dbA).0, beforeForeignNoOp.0, "seed=\(seed): foreign same-name save mutated people")
                     XCTAssertEqual(try snapshotAllTables(dbA).4, beforeForeignNoOp.4, "seed=\(seed): foreign same-name save mutated syncItems")
 
-                    // Import an unlinked participant in Account Y on `s2Dom`, then save role/about/same-name.
+                    // Real SyncMeetingTransfer export/import in Account Y on `s2Dom`, converge, and verify peer role edit (Blocker 1 in cross-account DB).
                     let impYEmail = "impy-\(seed)@\(s2Dom)"
                     let impYID = AppDatabase.personID(for: impYEmail)
-                    let impYStamp = AppDatabase.timestamp(s2Time1)
-                    try await dbA.writer.write { rawDB in
-                        try rawDB.execute(
-                            sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
-                            arguments: [impYID.uuidString, impYEmail, "Imp Y", impYStamp, impYStamp]
-                        )
-                    }
+                    try await exportAndImportMeeting(
+                        email: impYEmail,
+                        name: "Imp Y",
+                        into: dbA,
+                        accountHash: "acct-y",
+                        localWriter: "mac-a",
+                        tag: "cross-\(seed)",
+                        at: s2Time1
+                    )
                     meetingImportParticipantsCount += 1
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) crossAccountRealImport")
                     switch rng.int(3) {
                     case 0:
-                        _ = try dbA.updatePerson(impYID, PersonChanges(role: "Y Role"), at: s2Time1)
+                        _ = try dbBY.updatePerson(impYID, PersonChanges(role: "Y Peer Role"), at: s2Time1)
                         metadataOnlyPersonSavesCount += 1
                     case 1:
                         _ = try dbA.savePerson(email: impYEmail, PersonChanges(about: "Y Note"), at: s2Time1)
@@ -5539,59 +5716,78 @@ final class ItemSyncDatabaseTests: XCTestCase {
                         _ = try dbA.updatePerson(impYID, PersonChanges(name: "Imp Y"), at: s2Time1)
                         sameNamePersonSavesCount += 1
                     }
-                    try assertSavedPersonMatchesPeerReceive(
-                        personID: impYID,
-                        on: dbA,
-                        activeAccount: "acct-y",
-                        at: s2Time1,
-                        context: "seed=\(seed) crossAccountImportedInY"
-                    )
+                    try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                    try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) crossAccountImportedAfterEdit")
 
-                    // Exercise Scenario 2 in both edit orders (rename company first vs edit person role/about first).
-                    let renameFirst = rng.bool()
+                    // Exercise Scenario 2 & Blocker 2 across ALL UI/person-write paths in both edit orders.
+                    let renameFirst = !useAutoCompanyInX && rng.bool()
                     let editWithAbout = rng.bool()
                     let personEditChanges = editWithAbout
                         ? PersonChanges(about: "Edited Note in Y \(seed)")
                         : PersonChanges(role: "Edited Role in Y \(seed)")
+                    var undoSpaceRestore: UndoRestore?
+                    func triggerPersonPath(at time: Date) throws {
+                        switch s2PathKind {
+                        case 0:
+                            _ = try dbA.updatePerson(empX2.id, personEditChanges, at: time)
+                        case 1:
+                            _ = try dbA.savePerson(email: empX2.email, personEditChanges, at: time)
+                        case 2:
+                            try dbA.setPersonSpace(spaceY2.id, person: empX2.id)
+                        case 3:
+                            undoSpaceRestore = try dbA.deleteSpaceRestorably(spaceX2.id)
+                            deleteSpaceRestorablyTrialsCount += 1
+                        default:
+                            try dbA.deleteLabel(labelX2.id)
+                            deleteLabelTrialsCount += 1
+                        }
+                    }
+
                     if renameFirst {
                         _ = try dbA.updateCompany(coX2.id, CompanyChanges(name: "S2 X Renamed \(seed)"), at: s2Time1)
-                        if rng.bool() {
-                            _ = try dbA.updatePerson(empX2.id, personEditChanges, at: s2Time2)
-                        } else {
-                            _ = try dbA.savePerson(email: empX2.email, personEditChanges, at: s2Time2)
-                        }
+                        try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                        try triggerPersonPath(at: s2Time2)
                         try assertSavedPersonMatchesPeerReceive(
                             personID: empX2.id,
                             on: dbA,
                             activeAccount: "acct-y",
                             at: s2Time2,
-                            context: "seed=\(seed) crossAccountRenameFirst"
+                            context: "seed=\(seed) crossAccountRenameFirst path=\(s2PathKind)"
                         )
                     } else {
-                        if rng.bool() {
-                            _ = try dbA.updatePerson(empX2.id, personEditChanges, at: s2Time1)
-                        } else {
-                            _ = try dbA.savePerson(email: empX2.email, personEditChanges, at: s2Time1)
+                        try triggerPersonPath(at: s2Time1)
+                        if useAutoCompanyInX {
+                            XCTAssertNil(try dbA.company(coX2.id), "seed=\(seed) path=\(s2PathKind): empty foreign auto company must be pruned immediately")
                         }
                         try assertSavedPersonMatchesPeerReceive(
                             personID: empX2.id,
                             on: dbA,
                             activeAccount: "acct-y",
                             at: s2Time1,
-                            context: "seed=\(seed) crossAccountEditPersonFirst"
+                            context: "seed=\(seed) crossAccountEditPersonFirst path=\(s2PathKind)"
                         )
                         try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
-                        XCTAssertEqual(try dbA.person(empX2.id)?.companyID, coY2.id, "seed=\(seed): edit-first Mac A must link to Y owner")
-                        XCTAssertEqual(try dbBY.person(empX2.id)?.companyID, coY2.id, "seed=\(seed): edit-first Mac B must link to Y owner")
-                        _ = try dbA.updateCompany(coX2.id, CompanyChanges(name: "S2 X Renamed \(seed)"), at: s2Time2)
+                        try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) crossAccountEditFirstConverge path=\(s2PathKind)")
+                        XCTAssertEqual(try dbA.person(empX2.id)?.companyID, coY2.id, "seed=\(seed) path=\(s2PathKind): edit-first Mac A must link to Y owner")
+                        XCTAssertEqual(try dbBY.person(empX2.id)?.companyID, coY2.id, "seed=\(seed) path=\(s2PathKind): edit-first Mac B must link to Y owner")
+                        if !useAutoCompanyInX {
+                            _ = try dbA.updateCompany(coX2.id, CompanyChanges(name: "S2 X Renamed \(seed)"), at: s2Time2)
+                        }
                     }
 
                     try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
-                    let expectedS2Owner = xWins ? coX2.id : coY2.id
+                    try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) s2FinalConverge path=\(s2PathKind)")
+                    let expectedS2Owner = (!useAutoCompanyInX && xWins) ? coX2.id : coY2.id
                     XCTAssertEqual(try dbA.person(empX2.id)?.companyID, expectedS2Owner, "seed=\(seed): Mac A S2 final link")
                     XCTAssertEqual(try dbBY.person(empX2.id)?.companyID, expectedS2Owner, "seed=\(seed): Mac B S2 final link")
                     XCTAssertEqual(try dbA.person(impYID)?.companyID, expectedS2Owner, "seed=\(seed): Mac A imported Y final link")
                     XCTAssertEqual(try dbBY.person(impYID)?.companyID, expectedS2Owner, "seed=\(seed): Mac B imported Y final link")
+                    if let undoSpaceRestore {
+                        try undoSpaceRestore()
+                        undoSpaceRestoreTrialsCount += 1
+                        try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
+                        try assertAllPeopleCompanyLinksEqual([dbA, dbBY], activeAccount: "acct-y", excluding: localOnlyDeletedIDs, context: "seed=\(seed) s2AfterUndoRestore")
+                    }
                     XCTAssertEqual(try serverY.converge([storeAY, storeBY], reversePullOrder: true), 0)
                     crossAccountPersonMetadataEditsCount += 1
                 }
@@ -5901,8 +6097,20 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "sameNamePersonSaves=\(sameNamePersonSavesCount) "
                 + "existingDomainResaves=\(existingDomainResavesCount) "
                 + "savedPersonPeerParityChecks=\(savedPersonPeerParityChecksCount) "
-                + "crossAccountPersonMetadataEdits=\(crossAccountPersonMetadataEditsCount)"
+                + "crossAccountPersonMetadataEdits=\(crossAccountPersonMetadataEditsCount) "
+                + "realMeetingExportsImports=\(realMeetingExportsImportsCount) "
+                + "receiverUnlinkedPeerEditChecks=\(receiverUnlinkedPeerEditChecksCount) "
+                + "deleteSpaceRestorablyTrials=\(deleteSpaceRestorablyTrialsCount) "
+                + "undoSpaceRestoreTrials=\(undoSpaceRestoreTrialsCount) "
+                + "deleteLabelTrials=\(deleteLabelTrialsCount) "
+                + "fullSyncLinkParityChecks=\(fullSyncLinkParityChecksCount)"
         )
+        XCTAssertGreaterThan(realMeetingExportsImportsCount, 0)
+        XCTAssertGreaterThan(receiverUnlinkedPeerEditChecksCount, 0)
+        XCTAssertGreaterThan(deleteSpaceRestorablyTrialsCount, 0)
+        XCTAssertGreaterThan(undoSpaceRestoreTrialsCount, 0)
+        XCTAssertGreaterThan(deleteLabelTrialsCount, 0)
+        XCTAssertGreaterThan(fullSyncLinkParityChecksCount, 0)
         XCTAssertGreaterThan(mergesCount, 0)
         XCTAssertGreaterThan(manualDeletesCount, 0)
         XCTAssertGreaterThan(domainRemovalsAfterMergeCount, 0)
@@ -9490,10 +9698,10 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let space = try db1.createSpace(name: "Work Space", at: t0)
             try server.converge([store1, store2])
 
-            // Simulate SyncMeetingTransfer.swift:2088-2090 inserting two unlinked participants on reed.example.
+            // Plant two pre-existing unlinked participants on reed.example (e.g. imported while sync was off).
             let skyID = AppDatabase.personID(for: "sky@reed.example")
             let otherID = AppDatabase.personID(for: "other@reed.example")
-            try db1.writer.write { rawDB in
+            try db1.writer.writeWithoutAutoPersonReconcile { rawDB in
                 try rawDB.execute(
                     sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
                     arguments: [skyID.uuidString, "sky@reed.example", "Sky", stamp, stamp]
@@ -9556,7 +9764,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
             let activeSkyID = AppDatabase.personID(for: "sky@reed.example")
             let unboundSkyID = AppDatabase.personID(for: "unbound@reed.example")
             let foreignSkyID = AppDatabase.personID(for: "foreign@reed.example")
-            try db1.writer.write { rawDB in
+            try db1.writer.writeWithoutAutoPersonReconcile { rawDB in
                 // Active-account imported person (trigger sets accountHash = acct-a).
                 try rawDB.execute(
                     sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)",
@@ -9880,6 +10088,377 @@ final class ItemSyncDatabaseTests: XCTestCase {
             XCTAssertNil(try db2B.person(empIntoA.id), "untouched Account A employee must not leak to B")
             XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
         }
+    }
+
+    @MainActor
+    func testBlocker1RealMeetingImportAndReceiverUnlinkedPeerEditConverge() async throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        // Part A: Real SyncMeetingTransfer export/import onto Mac 1 with company Jade on both Macs,
+        // sync, then Mac 2 edits participant's role and syncs.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let srcDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            let server = MemoryItemServer()
+            let store1 = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            let store2 = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-a", enabled: true)
+            try store1.activateAccount()
+            try store2.activateAccount()
+
+            let jade = try db1.createCompany(name: "Jade", domains: ["jade.example"], at: t0)
+            try server.converge([store1, store2])
+            XCTAssertEqual(try db2.company(jade.id)?.domains, ["jade.example"])
+
+            // Export a real meeting package containing new participant sky@jade.example.
+            let plaud = try PlaudRecording(id: "plaud-blocker1", name: "Jade Intro", start: t0, duration: 60)
+            let savedNote = try XCTUnwrap(try srcDB.save(recording: plaud, transcript: "00:00 A: Hello"))
+            let evt = peopleEvent(
+                "cal-blocker1",
+                t0,
+                title: "Jade Intro",
+                participants: [person("sky@jade.example", "Sky")],
+                owner: ["owner@own.example"]
+            )
+            try await srcDB.link(noteID: savedNote.id, to: evt)
+            let srcTransfer = SyncMeetingTransfer(database: srcDB, store: nil)
+            let pkg = try await srcTransfer.exportPackage(noteID: savedNote.id, writer: "mac-src", revision: 1)
+
+            // Import into Mac 1 and converge Mac 1 <-> Mac 2.
+            let transfer1 = SyncMeetingTransfer(database: db1, store: nil)
+            let imported = try await transfer1.importPackage(pkg, accountHash: "acct-a", localWriter: "mac-1", now: t1)
+            XCTAssertEqual(imported, .applied(noteID: savedNote.id))
+            try server.converge([store1, store2])
+
+            let skyID = AppDatabase.personID(for: "sky@jade.example")
+            XCTAssertEqual(try db1.person(skyID)?.companyID, jade.id, "Mac 1 links imported participant on active-account domain")
+            XCTAssertEqual(try db2.person(skyID)?.companyID, jade.id, "Mac 2 links synced participant on active-account domain")
+
+            // On Mac 2, edit sky's role and converge again.
+            _ = try db2.updatePerson(skyID, PersonChanges(role: "Lead"), at: t2)
+            try server.converge([store1, store2])
+
+            XCTAssertEqual(try db2.person(skyID)?.companyID, jade.id, "Mac 2 must link sky to Jade")
+            XCTAssertEqual(try db1.person(skyID)?.companyID, jade.id, "Mac 1 must link sky to Jade")
+            XCTAssertEqual(try server.converge([store1, store2]), 0)
+        }
+
+        // Part B: Receiver (Mac 1) already has an unlinked person card while Jade owns jade.example;
+        // Mac 2 edits role and uploads (keeping server companyID = nil); Mac 1 receives via applyRemote.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let server = MemoryItemServer()
+            let store1 = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            let store2 = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-a", enabled: true)
+            try store1.activateAccount()
+            try store2.activateAccount()
+
+            let jade = try db1.createCompany(name: "Jade", domains: ["jade.example"], at: t0)
+            let skyID = AppDatabase.personID(for: "sky2@jade.example")
+            let stamp = AppDatabase.timestamp(t0)
+            var initialPerson = ItemRecord(kind: ItemSyncKind.person, id: skyID.uuidString, version: ItemSyncVersion(revision: 1, writer: "mac-1"))
+            initialPerson.setField("email", value: .string("sky2@jade.example"), at: 1000, writer: "mac-1")
+            initialPerson.setField("name", value: .string("Sky Two"), at: 1000, writer: "mac-1")
+            initialPerson.setField("companyID", value: .null, at: 1000, writer: "mac-1")
+            initialPerson.setField("companyManual", value: .bool(false), at: 1000, writer: "mac-1")
+            initialPerson.setField("createdAt", value: .string(stamp), at: 1000, writer: "mac-1")
+            server.records[ItemSyncKey(kind: ItemSyncKind.person, id: skyID.uuidString)] = initialPerson
+            try server.converge([store1, store2])
+            // Force Mac 1's local row to unlinked (pre-existing unlinked card on receiver)
+            // while acceptedSnapshot still has companyID = null.
+            try db1.writer.writeWithoutAutoPersonReconcile { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                try rawDB.execute(sql: "UPDATE people SET companyID = NULL WHERE id = ?", arguments: [skyID.uuidString])
+            }
+            XCTAssertNil(try db1.person(skyID)?.companyID)
+
+            // Mac 2 edits role -> uploads record whose companyID is still null from acceptedSnapshot.
+            _ = try db2.updatePerson(skyID, PersonChanges(role: "Architect"), at: t1)
+            try server.converge([store1, store2])
+
+            XCTAssertEqual(try db2.person(skyID)?.companyID, jade.id)
+            XCTAssertEqual(try db1.person(skyID)?.companyID, jade.id, "Receiver fast path must not skip non-manual reconciliation when companyID is stale nil")
+            XCTAssertEqual(try server.converge([store1, store2]), 0)
+        }
+
+        // Part C: Meeting import while sync is OFF keeps legacy behavior (does not link or create syncItems).
+        do {
+            let dbOff = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            let srcDB = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: false)
+            _ = try dbOff.createCompany(name: "Jade Off", domains: ["jade.example"], at: t0)
+            let plaud = try PlaudRecording(id: "plaud-off", name: "Jade Off", start: t0, duration: 60)
+            let savedNote = try XCTUnwrap(try srcDB.save(recording: plaud, transcript: "00:00 A: Hello"))
+            let evt = peopleEvent(
+                "cal-off",
+                t0,
+                title: "Jade Off",
+                participants: [person("skyoff@jade.example", "Sky Off")],
+                owner: ["owner@own.example"]
+            )
+            try await srcDB.link(noteID: savedNote.id, to: evt)
+            let pkg = try await SyncMeetingTransfer(database: srcDB, store: nil).exportPackage(noteID: savedNote.id, writer: "mac-src", revision: 1)
+            _ = try await SyncMeetingTransfer(database: dbOff, store: nil).importPackage(pkg, now: t1)
+            let skyOffID = AppDatabase.personID(for: "skyoff@jade.example")
+            XCTAssertNil(try dbOff.person(skyOffID)?.companyID, "Sync-OFF import must keep legacy main behavior")
+            XCTAssertEqual(try syncItemsRowCount(in: dbOff), 0)
+        }
+    }
+
+    @MainActor
+    func testBlocker2DeleteSpaceRestorablyAndUndoAcrossAccountSwitchConverge() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let t2 = calendarDate("2026-11-18T14:10:00Z")
+
+        let idLowB = UUID(uuidString: "00000000-0000-0000-0000-000000000031")!
+        let idHighA = UUID(uuidString: "00000000-0000-0000-0000-000000000032")!
+
+        // Part A: Exact Blocker 2 — deleteSpaceRestorably after account switch + rename company A.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let spaceA = try db1.createSpace(name: "Space A", at: t0)
+            let coA = try db1.createCompany(name: "Reed A", domains: ["reed.example"], at: t0, id: idHighA)
+            let sky = try db1.savePerson(
+                email: "sky@reed.example",
+                PersonChanges(name: "Sky A", space: .id(spaceA.id)),
+                at: t0
+            ).person
+            XCTAssertEqual(sky.companyID, coA.id)
+            try serverA.push(from: store1A)
+
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let coB = try db2B.createCompany(name: "Reed B", domains: ["reed.example"], at: t0, id: idLowB)
+            try serverB.push(from: store2B)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+            _ = try db1.updateCompany(coA.id, CompanyChanges(name: "Reed A Renamed"), at: t1)
+            try serverB.converge([store1B, store2B])
+
+            // UI path: deleteSpaceRestorably
+            let restore = try db1.deleteSpaceRestorably(spaceA.id)
+            XCTAssertEqual(try db1.person(sky.id)?.companyID, coB.id, "deleteSpaceRestorably must immediately reconcile sky to domain winner Reed B")
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db2B.person(sky.id)?.companyID, coB.id)
+            XCTAssertEqual(try db1.person(sky.id)?.companyID, try db2B.person(sky.id)?.companyID)
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+
+            // Undo restore also keeps both Macs converged and restores spaceID cleanly.
+            try restore()
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db1.person(sky.id)?.companyID, coB.id)
+            XCTAssertEqual(try db2B.person(sky.id)?.companyID, coB.id)
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+
+        // Part B: deleteSpaceRestorably prunes empty foreign auto company left behind when its sole employee moves.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let spaceA = try db1.createSpace(name: "Auto Space A", at: t0)
+            let solo = try db1.savePerson(
+                email: "solo@autoprune.example",
+                PersonChanges(name: "Solo", space: .id(spaceA.id)),
+                at: t0
+            ).person
+            let autoCoA = try XCTUnwrap(solo.companyID)
+            XCTAssertTrue(try XCTUnwrap(db1.company(autoCoA)).auto)
+            try serverA.push(from: store1A)
+
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let coB = try db2B.createCompany(name: "AutoPrune B", domains: ["autoprune.example"], at: t0)
+            try serverB.push(from: store2B)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+
+            _ = try db1.deleteSpaceRestorably(spaceA.id)
+            XCTAssertEqual(try db1.person(solo.id)?.companyID, coB.id, "deleteSpaceRestorably must move solo to coB")
+            XCTAssertNil(try db1.company(autoCoA), "deleteSpaceRestorably must prune empty foreign auto company")
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db2B.person(solo.id)?.companyID, coB.id)
+            XCTAssertNil(try db2B.company(autoCoA))
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+
+        // Part C: Undo restore executed AFTER switching accounts rebounds restored person, reconciles company, and prunes empty foreign auto company.
+        do {
+            let clock = ClockBox(t0)
+            let db1 = try AppDatabase(url: nil, syncClock: { clock.now }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { clock.now }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let spaceA = try db1.createSpace(name: "Undo Space A", at: t0)
+            let solo = try db1.savePerson(
+                email: "undo@autoundo.example",
+                PersonChanges(name: "Undo Solo", space: .id(spaceA.id)),
+                at: t0
+            ).person
+            let autoCoA = try XCTUnwrap(solo.companyID)
+            try serverA.push(from: store1A)
+
+            // Delete space while still in Account A, then push A so solo stays in Account A (still on autoCoA).
+            clock.now = t1
+            let restore = try db1.deleteSpaceRestorably(spaceA.id)
+            try serverA.push(from: store1A)
+            XCTAssertEqual(try db1.person(solo.id)?.companyID, autoCoA)
+
+            // Account B has a named company on autoundo.example.
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let coB = try db2B.createCompany(name: "Undo B", domains: ["autoundo.example"], at: t0)
+            try serverB.push(from: store2B)
+
+            // Mac 1 switches to Account B and performs Undo restore.
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+            clock.now = t2
+            try restore()
+
+            XCTAssertEqual(try db1.person(solo.id)?.companyID, coB.id, "Undo restore after account switch must reconcile solo to coB")
+            XCTAssertNil(try db1.company(autoCoA), "Undo restore after account switch must prune empty foreign auto company")
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db2B.person(solo.id)?.companyID, coB.id)
+            XCTAssertNil(try db2B.company(autoCoA))
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+    }
+
+    func testDeleteLabelSpaceAndBatchReceivePerformance4000People300Companies() throws {
+        let now = calendarDate("2026-11-18T14:00:00Z")
+        let stamp = AppDatabase.timestamp(now)
+
+        func buildPopulatedDB(withLabel: Bool, withSpace: Bool) throws -> (db: AppDatabase, store: ItemSyncStore, labelID: UUID?, spaceID: UUID?, companyIDs: [String]) {
+            let db = try AppDatabase(url: nil, syncClock: { now }, itemSyncEnabled: true)
+            let store = ItemSyncStore(database: db, writer: "mac-a", accountHash: "acct-1", enabled: true)
+            try store.activateAccount()
+            let lbl = withLabel ? try db.createLabel(name: "Perf Label", at: now) : nil
+            let sp = withSpace ? try db.createSpace(name: "Perf Space", at: now) : nil
+
+            var companyIDs: [String] = []
+            companyIDs.reserveCapacity(300)
+            try db.writer.writeWithoutAutoPersonReconcile { rawDB in
+                try rawDB.execute(sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)", arguments: [AppDatabase.syncItemsApplyingKey, Data([1])])
+                defer { try? rawDB.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [AppDatabase.syncItemsApplyingKey]) }
+                for c in 0..<300 {
+                    let cid = UUID().uuidString
+                    companyIDs.append(cid)
+                    let dom = "pco\(c).example"
+                    try rawDB.execute(sql: "INSERT INTO companies(id, name, description, auto, createdAt, updatedAt) VALUES (?, ?, '', 0, ?, ?)", arguments: [cid, "PerfCo \(c)", stamp, stamp])
+                    try rawDB.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [dom, cid])
+                    try rawDB.execute(sql: "INSERT INTO syncCompanyDomainClaims(domain, companyID, position) VALUES (?, ?, 0)", arguments: [dom, cid])
+                    try rawDB.execute(sql: "INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, dirty, dirtyAt, fieldStamps, updatedAt) VALUES ('company', ?, 'acct-1', 1, 'mac-a', 0, '', '{}', ?)", arguments: [cid, stamp])
+                }
+                for p in 0..<4000 {
+                    let domIdx = p % 300
+                    let email = "p\(p)@pco\(domIdx).example"
+                    let pid = AppDatabase.personID(for: email).uuidString
+                    let cid = companyIDs[domIdx]
+                    try rawDB.execute(sql: "INSERT INTO people(id, email, name, companyID, companyManual, labelID, createdAt, updatedAt) VALUES (?, ?, ?, ?, 0, ?, ?, ?)", arguments: [pid, email, "P \(p)", cid, lbl?.id.uuidString, stamp, stamp])
+                    if let sp {
+                        try rawDB.execute(sql: "INSERT INTO personSpaces(personID, spaceID) VALUES (?, ?)", arguments: [pid, sp.id.uuidString])
+                    }
+                    try rawDB.execute(sql: "INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, dirty, dirtyAt, fieldStamps, updatedAt) VALUES ('person', ?, 'acct-1', 1, 'mac-a', 0, '', '{}', ?)", arguments: [pid, stamp])
+                }
+            }
+            return (db, store, lbl?.id, sp?.id, companyIDs)
+        }
+
+        func elapsedMS(_ block: () throws -> Void) rethrows -> Double {
+            let start = ContinuousClock.now
+            try block()
+            let dur = ContinuousClock.now - start
+            return Double(dur.components.seconds) * 1000.0 + Double(dur.components.attoseconds) / 1e15
+        }
+
+        let lblSetup = try buildPopulatedDB(withLabel: true, withSpace: false)
+        let deleteLabelMS = try elapsedMS { try lblSetup.db.deleteLabel(lblSetup.labelID!) }
+
+        let spSetup = try buildPopulatedDB(withLabel: false, withSpace: true)
+        let deleteSpaceMS = try elapsedMS { try spSetup.db.deleteSpace(spSetup.spaceID!) }
+
+        let spRestSetup = try buildPopulatedDB(withLabel: false, withSpace: true)
+        let deleteSpaceRestorablyMS = try elapsedMS { _ = try spRestSetup.db.deleteSpaceRestorably(spRestSetup.spaceID!) }
+
+        // Large batch person receive: 1,000 existing people metadata edits + 1,000 fresh people against 300 companies
+        // (both single `applyRemote` loop and transactional `applyRemoteBatch`).
+        func buildBatches(companyIDs: [String]) -> (edits: [ItemRecord], fresh: [ItemRecord]) {
+            var editBatch: [ItemRecord] = []
+            editBatch.reserveCapacity(1000)
+            for p in 0..<1000 {
+                let domIdx = p % 300
+                let email = "p\(p)@pco\(domIdx).example"
+                let pid = AppDatabase.personID(for: email).uuidString
+                var rec = ItemRecord(kind: ItemSyncKind.person, id: pid, version: ItemSyncVersion(revision: 2, writer: "mac-b"))
+                rec.setField("email", value: .string(email), at: 2000, writer: "mac-b")
+                rec.setField("name", value: .string("P \(p)"), at: 2000, writer: "mac-b")
+                rec.setField("role", value: .string("Updated Role"), at: 2000, writer: "mac-b")
+                rec.setField("companyID", value: .string(companyIDs[domIdx]), at: 2000, writer: "mac-b")
+                rec.setField("companyManual", value: .bool(false), at: 2000, writer: "mac-b")
+                rec.setField("createdAt", value: .string(stamp), at: 1000, writer: "mac-a")
+                editBatch.append(rec)
+            }
+            var freshBatch: [ItemRecord] = []
+            freshBatch.reserveCapacity(1000)
+            for p in 0..<1000 {
+                let domIdx = p % 300
+                let email = "fresh\(p)@pco\(domIdx).example"
+                let pid = AppDatabase.personID(for: email).uuidString
+                var rec = ItemRecord(kind: ItemSyncKind.person, id: pid, version: ItemSyncVersion(revision: 1, writer: "mac-b"))
+                rec.setField("email", value: .string(email), at: 2000, writer: "mac-b")
+                rec.setField("name", value: .string("Fresh \(p)"), at: 2000, writer: "mac-b")
+                rec.setField("companyID", value: .string(companyIDs[domIdx]), at: 2000, writer: "mac-b")
+                rec.setField("companyManual", value: .bool(false), at: 2000, writer: "mac-b")
+                rec.setField("createdAt", value: .string(stamp), at: 2000, writer: "mac-b")
+                freshBatch.append(rec)
+            }
+            return (editBatch, freshBatch)
+        }
+
+        let singleSetup = try buildPopulatedDB(withLabel: false, withSpace: false)
+        let singleBatches = buildBatches(companyIDs: singleSetup.companyIDs)
+        let recvEditSingleMS = try elapsedMS {
+            for rec in singleBatches.edits { _ = try singleSetup.store.applyRemote(rec) }
+        }
+        let recvFreshSingleMS = try elapsedMS {
+            for rec in singleBatches.fresh { _ = try singleSetup.store.applyRemote(rec) }
+        }
+
+        let batchSetup = try buildPopulatedDB(withLabel: false, withSpace: false)
+        let batchBatches = buildBatches(companyIDs: batchSetup.companyIDs)
+        let recvEditBatchMS = try elapsedMS { _ = try batchSetup.store.applyRemoteBatch(batchBatches.edits) }
+        let recvFreshBatchMS = try elapsedMS { _ = try batchSetup.store.applyRemoteBatch(batchBatches.fresh) }
+
+        print(String(
+            format: "PERF_BENCH_4000P_300C deleteLabel=%.1fms deleteSpace=%.1fms deleteSpaceRestorably=%.1fms recvEdit1000Single=%.1fms recvFresh1000Single=%.1fms recvEdit1000Batch=%.1fms recvFresh1000Batch=%.1fms",
+            deleteLabelMS, deleteSpaceMS, deleteSpaceRestorablyMS, recvEditSingleMS, recvFreshSingleMS, recvEditBatchMS, recvFreshBatchMS
+        ))
+        XCTAssertGreaterThan(deleteLabelMS, 0)
+        XCTAssertGreaterThan(deleteSpaceMS, 0)
+        XCTAssertGreaterThan(deleteSpaceRestorablyMS, 0)
     }
 }
 

@@ -747,6 +747,95 @@ extension AppDatabase {
             """).execute(arguments: [kind, id, activeAccount, iso, encoded, iso])
     }
 
+    /// Batched version of `recordSyncItemFieldStamps` for bulk updates such as `deleteLabel`,
+    /// `deleteSpace`, `deleteSpaceRestorably`, and Undo restore. Avoids per-row `syncState`
+    /// lookups and JSON re-encoding when existing `fieldStamps` is empty.
+    static func recordSyncItemFieldStamps(
+        kind: String,
+        ids: [String],
+        fields: [String],
+        at date: Date,
+        in db: Database
+    ) throws {
+        guard !ids.isEmpty, !fields.isEmpty else { return }
+        if ids.count == 1 {
+            try recordSyncItemFieldStamps(kind: kind, id: ids[0], fields: fields, at: date, in: db)
+            return
+        }
+        let stateStmt = try db.cachedStatement(
+            sql: "SELECT key, value FROM syncState WHERE key IN (?, ?)"
+        )
+        var activeAccount = ""
+        for row in try Row.fetchAll(stateStmt, arguments: [syncItemsApplyingKey, syncItemsAccountKey]) {
+            let key: String = row["key"]
+            if key == syncItemsApplyingKey {
+                return
+            }
+            if key == syncItemsAccountKey, let data: Data = row["value"] {
+                activeAccount = String(data: data, encoding: .utf8) ?? ""
+            }
+        }
+
+        let micros = syncMicroseconds(date)
+        let iso = timestamp(date)
+        let stamp = ItemFieldStamp.edited(updatedAt: micros, writer: "")
+        var freshMap: [String: ItemFieldStamp] = [:]
+        for field in fields {
+            freshMap[field] = stamp
+        }
+        let freshEncoded = try encodeSyncJSON(freshMap)
+
+        let idsJSON = String(decoding: try JSONEncoder().encode(ids), as: UTF8.self)
+        var existingByID: [String: (accountHash: String, rawStamps: String)] = [:]
+        let fetchStmt = try db.cachedStatement(sql: """
+            SELECT id, accountHash, fieldStamps FROM syncItems
+            WHERE kind = ? AND id IN (SELECT value FROM json_each(?)) AND fieldStamps <> '{}'
+            """)
+        for row in try Row.fetchAll(fetchStmt, arguments: [kind, idsJSON]) {
+            let itemID: String = row["id"]
+            existingByID[itemID] = (row["accountHash"], row["fieldStamps"])
+        }
+
+        let acctChanged = "excluded.accountHash <> '' AND syncItems.accountHash <> '' AND syncItems.accountHash <> excluded.accountHash"
+        let upsertStmt = try db.cachedStatement(sql: """
+            INSERT INTO syncItems(kind, id, accountHash, pendingDelete, dirty, dirtyAt, fieldStamps, updatedAt)
+            VALUES (?, ?, ?, 0, 1, ?, ?, ?)
+            ON CONFLICT(kind, id) DO UPDATE SET
+                accountHash = CASE WHEN excluded.accountHash <> '' THEN excluded.accountHash ELSE syncItems.accountHash END,
+                serverRevision = CASE WHEN \(acctChanged) THEN 0 ELSE syncItems.serverRevision END,
+                serverWriter = CASE WHEN \(acctChanged) THEN '' ELSE syncItems.serverWriter END,
+                acceptedSnapshot = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.acceptedSnapshot END,
+                lastLiveContent = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.lastLiveContent END,
+                pendingUpload = CASE WHEN \(acctChanged) THEN NULL ELSE syncItems.pendingUpload END,
+                pendingDelete = 0,
+                dirty = 1,
+                dirtyAt = CASE WHEN syncItems.dirty = 0 OR syncItems.dirtyAt = '' OR (\(acctChanged)) THEN excluded.dirtyAt ELSE syncItems.dirtyAt END,
+                fieldStamps = excluded.fieldStamps,
+                updatedAt = excluded.updatedAt
+            """)
+        let decoder = JSONDecoder()
+        for id in ids {
+            let encoded: String
+            if let existing = existingByID[id] {
+                let switchedAccount = !activeAccount.isEmpty && !existing.accountHash.isEmpty && existing.accountHash != activeAccount
+                if !switchedAccount,
+                   let data = existing.rawStamps.data(using: .utf8),
+                   var decoded = try? decoder.decode([String: ItemFieldStamp].self, from: data) {
+                    for field in fields {
+                        decoded[field] = stamp
+                    }
+                    decoded.removeValue(forKey: ItemSyncStore.deletedAtStampKey)
+                    encoded = try encodeSyncJSON(decoded)
+                } else {
+                    encoded = freshEncoded
+                }
+            } else {
+                encoded = freshEncoded
+            }
+            try upsertStmt.execute(arguments: [kind, id, activeAccount, iso, encoded, iso])
+        }
+    }
+
     /// Removes per-field edit stamps belonging to deleted child rows (e.g. removed space resources
     /// or company domains) so `fieldStamps` never grows without bound (AC3).
     static func pruneSyncItemFieldStamps(
@@ -791,6 +880,297 @@ extension AppDatabase {
     /// Reads the `syncItems` row for `(kind, id)` directly (useful for diagnostics and tests).
     public func syncItemState(kind: String, id: String) throws -> SyncItemState? {
         try writer.read { try ItemSyncStore.fetchState(kind: kind, id: id, in: $0) }
+    }
+}
+
+// MARK: - Unified Transaction-End Person-Company Reconciliation
+
+extension AppDatabaseWriter {
+    /// Single reconciliation flush point invoked before commit (or right before reading back a
+    /// saved `PersonRecord`) for every person dirtied in `syncItems` during the active transaction.
+    /// Uses batched domain proof queries so already-consistent bulk edits (e.g. `deleteLabel` /
+    /// `deleteSpace` / `deleteSpaceRestorably` over 4,000 people) skip full reconciliation in O(domains).
+    func flushPendingItemSyncReconciliation(in db: Database, at date: Date) throws {
+        let drained = personDirtyTracker.drainPending()
+        guard !drained.isEmpty else { return }
+
+        try personDirtyTracker.withSuppression {
+            var currentAccount = ""
+            var lastAccount = ""
+            let stateStmt = try db.cachedStatement(
+                sql: "SELECT key, value FROM syncState WHERE key IN (?, ?, ?)"
+            )
+            for row in try Row.fetchAll(
+                stateStmt,
+                arguments: [
+                    AppDatabase.syncItemsApplyingKey,
+                    AppDatabase.syncItemsAccountKey,
+                    AppDatabase.syncItemsLastAccountKey
+                ]
+            ) {
+                let key: String = row["key"]
+                if key == AppDatabase.syncItemsApplyingKey {
+                    return
+                }
+                guard let data: Data = row["value"], let str = String(data: data, encoding: .utf8) else { continue }
+                if key == AppDatabase.syncItemsAccountKey {
+                    currentAccount = str
+                } else if key == AppDatabase.syncItemsLastAccountKey {
+                    lastAccount = str
+                }
+            }
+            let scopeAccount = drained.isBackgroundSync
+                ? currentAccount
+                : (!currentAccount.isEmpty ? currentAccount : lastAccount)
+
+            struct CandidatePerson {
+                let id: String
+                let email: String
+                let companyID: String?
+                let companyManual: Bool
+            }
+
+            var candidatesByID: [String: CandidatePerson] = [:]
+            if !drained.syncItemRowIDs.isEmpty {
+                var seenRowIDs: Set<Int64> = []
+                seenRowIDs.reserveCapacity(drained.syncItemRowIDs.count)
+                var uniqueRowIDs: [Int64] = []
+                uniqueRowIDs.reserveCapacity(drained.syncItemRowIDs.count)
+                for rowID in drained.syncItemRowIDs where seenRowIDs.insert(rowID).inserted {
+                    uniqueRowIDs.append(rowID)
+                }
+                if uniqueRowIDs.count == 1 {
+                    let singleStmt = try db.cachedStatement(sql: """
+                        SELECT p.id, p.email, p.companyID, p.companyManual
+                        FROM syncItems s
+                        JOIN people p ON p.id = s.id
+                        WHERE s.rowid = ? AND s.kind = 'person' AND s.dirty = 1
+                        """)
+                    if let row = try Row.fetchOne(singleStmt, arguments: [uniqueRowIDs[0]]) {
+                        let pid: String = row["id"]
+                        if !drained.skippedPersonIDs.contains(pid) {
+                            candidatesByID[pid] = CandidatePerson(
+                                id: pid,
+                                email: row["email"],
+                                companyID: row["companyID"],
+                                companyManual: (row["companyManual"] as Int) != 0
+                            )
+                        }
+                    }
+                } else {
+                    var json = "["
+                    json.reserveCapacity(uniqueRowIDs.count * 6)
+                    for (idx, rowID) in uniqueRowIDs.enumerated() {
+                        if idx > 0 { json.append(",") }
+                        json.append(String(rowID))
+                    }
+                    json.append("]")
+                    let batchStmt = try db.cachedStatement(sql: """
+                        SELECT p.id, p.email, p.companyID, p.companyManual
+                        FROM syncItems s
+                        JOIN people p ON p.id = s.id
+                        WHERE s.rowid IN (SELECT value FROM json_each(?))
+                          AND s.kind = 'person'
+                          AND s.dirty = 1
+                        """)
+                    for row in try Row.fetchAll(batchStmt, arguments: [json]) {
+                        let pid: String = row["id"]
+                        if !drained.skippedPersonIDs.contains(pid) {
+                            candidatesByID[pid] = CandidatePerson(
+                                id: pid,
+                                email: row["email"],
+                                companyID: row["companyID"],
+                                companyManual: (row["companyManual"] as Int) != 0
+                            )
+                        }
+                    }
+                }
+            }
+
+            let missingExplicit = drained.explicitPersonIDs.filter {
+                !drained.skippedPersonIDs.contains($0) && candidatesByID[$0] == nil
+            }
+            if !missingExplicit.isEmpty {
+                if missingExplicit.count == 1, let pid = missingExplicit.first {
+                    let singlePersonStmt = try db.cachedStatement(sql: """
+                        SELECT id, email, companyID, companyManual FROM people WHERE id = ?
+                        """)
+                    if let row = try Row.fetchOne(singlePersonStmt, arguments: [pid]) {
+                        candidatesByID[pid] = CandidatePerson(
+                            id: pid,
+                            email: row["email"],
+                            companyID: row["companyID"],
+                            companyManual: (row["companyManual"] as Int) != 0
+                        )
+                    }
+                } else {
+                    let idsJSON = String(decoding: try JSONEncoder().encode(Array(missingExplicit)), as: UTF8.self)
+                    let batchPersonStmt = try db.cachedStatement(sql: """
+                        SELECT id, email, companyID, companyManual FROM people
+                        WHERE id IN (SELECT value FROM json_each(?))
+                        """)
+                    for row in try Row.fetchAll(batchPersonStmt, arguments: [idsJSON]) {
+                        let pid: String = row["id"]
+                        candidatesByID[pid] = CandidatePerson(
+                            id: pid,
+                            email: row["email"],
+                            companyID: row["companyID"],
+                            companyManual: (row["companyManual"] as Int) != 0
+                        )
+                    }
+                }
+            }
+
+            guard !candidatesByID.isEmpty || !drained.orphanCleanupCompanyIDs.isEmpty else { return }
+
+            // Batched mathematical proof: skip every candidate whose `companyID` is already
+            // proven equal to `reconcileCompaniesAndPeople`'s output (so bulk same-account
+            // actions like `deleteLabel` / `deleteSpace` / `deleteSpaceRestorably` over thousands
+            // of people stay O(unique domains)).
+            var neededPeople: [CandidatePerson] = []
+            if drained.isBackgroundSync && currentAccount.isEmpty {
+                neededPeople = Array(candidatesByID.values)
+            } else {
+                var manualCandidates: [CandidatePerson] = []
+                var autoCandidates: [(person: CandidatePerson, domain: String?)] = []
+                var uniqueManualCompanyIDs: Set<String> = []
+                var uniqueAutoDomains: Set<String> = []
+
+                for candidate in candidatesByID.values {
+                    if candidate.companyManual {
+                        manualCandidates.append(candidate)
+                        if let cid = candidate.companyID {
+                            uniqueManualCompanyIDs.insert(cid)
+                        }
+                    } else {
+                        let domain = ItemSyncStore.syncWorkDomain(email: candidate.email)
+                        autoCandidates.append((candidate, domain))
+                        if let domain {
+                            uniqueAutoDomains.insert(domain)
+                        }
+                    }
+                }
+
+                if !manualCandidates.isEmpty {
+                    var liveOwnCompanyIDs: Set<String> = []
+                    if !uniqueManualCompanyIDs.isEmpty {
+                        let cidsJSON = String(decoding: try JSONEncoder().encode(Array(uniqueManualCompanyIDs)), as: UTF8.self)
+                        let liveCompaniesStmt = try db.cachedStatement(sql: """
+                            SELECT c.id FROM companies c
+                            LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
+                            WHERE c.id IN (SELECT value FROM json_each(?))
+                              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                            """)
+                        for cid in try String.fetchAll(liveCompaniesStmt, arguments: [cidsJSON, scopeAccount, scopeAccount]) {
+                            liveOwnCompanyIDs.insert(cid)
+                        }
+                    }
+                    for candidate in manualCandidates {
+                        if let cid = candidate.companyID, !liveOwnCompanyIDs.contains(cid) {
+                            neededPeople.append(candidate)
+                        }
+                    }
+                }
+
+                if !autoCandidates.isEmpty {
+                    var exactOwnerByDomain: [String: String] = [:]
+                    var hasWWWOwnerDomains: Set<String> = []
+                    var claimInfoByDomain: [String: (count: Int, soleID: String)] = [:]
+
+                    if !uniqueAutoDomains.isEmpty {
+                        var activeQueryDomains: [String] = []
+                        activeQueryDomains.reserveCapacity(uniqueAutoDomains.count * 2)
+                        for domain in uniqueAutoDomains {
+                            activeQueryDomains.append(domain)
+                            activeQueryDomains.append("www." + domain)
+                        }
+                        let activeDomainsJSON = String(decoding: try JSONEncoder().encode(activeQueryDomains), as: UTF8.self)
+                        let activeOwnersStmt = try db.cachedStatement(sql: """
+                            SELECT cd.domain, cd.companyID
+                            FROM companyDomains cd
+                            JOIN companies c ON c.id = cd.companyID
+                            LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
+                            WHERE cd.domain IN (SELECT value FROM json_each(?))
+                              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                            """)
+                        for row in try Row.fetchAll(activeOwnersStmt, arguments: [activeDomainsJSON, scopeAccount, scopeAccount]) {
+                            let rawDom: String = row["domain"]
+                            let cid: String = row["companyID"]
+                            if rawDom.hasPrefix("www.") {
+                                hasWWWOwnerDomains.insert(String(rawDom.dropFirst(4)))
+                            } else {
+                                exactOwnerByDomain[rawDom] = cid
+                            }
+                        }
+
+                        let normalizedDomainsJSON = String(decoding: try JSONEncoder().encode(Array(uniqueAutoDomains)), as: UTF8.self)
+                        let claimsStmt = try db.cachedStatement(sql: """
+                            SELECT cl.domain, COUNT(*) AS cnt, MIN(cl.companyID) AS soleID
+                            FROM syncCompanyDomainClaims cl
+                            LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cl.companyID
+                            WHERE cl.domain IN (SELECT value FROM json_each(?))
+                              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
+                            GROUP BY cl.domain
+                            """)
+                        for row in try Row.fetchAll(claimsStmt, arguments: [normalizedDomainsJSON, scopeAccount, scopeAccount]) {
+                            let dom: String = row["domain"]
+                            let cnt: Int = row["cnt"]
+                            let soleID: String = row["soleID"]
+                            claimInfoByDomain[dom] = (cnt, soleID)
+                        }
+                    }
+
+                    for (candidate, domain) in autoCandidates {
+                        let provenMatch: Bool
+                        if let domain {
+                            if hasWWWOwnerDomains.contains(domain) {
+                                provenMatch = false
+                            } else if let exactOwner = exactOwnerByDomain[domain],
+                                      let claim = claimInfoByDomain[domain],
+                                      claim.count == 1,
+                                      claim.soleID == exactOwner {
+                                provenMatch = (candidate.companyID == exactOwner)
+                            } else if exactOwnerByDomain[domain] == nil,
+                                      claimInfoByDomain[domain] == nil {
+                                provenMatch = (candidate.companyID == nil)
+                            } else {
+                                provenMatch = false
+                            }
+                        } else {
+                            provenMatch = (candidate.companyID == nil)
+                        }
+                        if !provenMatch {
+                            neededPeople.append(candidate)
+                        }
+                    }
+                }
+            }
+
+            guard !neededPeople.isEmpty || !drained.orphanCleanupCompanyIDs.isEmpty else { return }
+
+            let personIDs = Set(neededPeople.map(\.id))
+            let domains = Set(neededPeople.filter { !$0.companyManual }.compactMap { ItemSyncStore.syncWorkDomain(email: $0.email) })
+            let companyIDs = Set(neededPeople.compactMap(\.companyID)).union(drained.orphanCleanupCompanyIDs)
+            let mode: ItemSyncStore.ReconcileMode = drained.isBackgroundSync
+                ? .backgroundSync(activeAccount: currentAccount)
+                : .localUserAction(
+                    ItemSyncStore.LocalActionForeignTargets(
+                        directPersonIDs: personIDs,
+                        orphanCleanupCompanyIDs: drained.orphanCleanupCompanyIDs
+                    )
+                )
+            try ItemSyncStore.reconcileCompaniesAndPeople(
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: domains,
+                    companyIDs: companyIDs,
+                    personIDs: personIDs,
+                    createMissingAutoCompanies: .none
+                ),
+                mode: mode,
+                in: db,
+                at: date
+            )
+        }
     }
 }
 
@@ -1008,7 +1388,7 @@ public struct ItemSyncStore: Sendable {
         if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
-        return try database.writer.write { db in
+        return try database.writer.writeWithoutAutoPersonReconcile { db in
             let state = try Self.fetchState(kind: kind, id: id, in: db)
             if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
                 // Items bound to another account are never uploaded until edited after switching (U13).
@@ -1125,7 +1505,7 @@ public struct ItemSyncStore: Sendable {
         if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
-        try database.writer.write { db in
+        try database.writer.writeWithoutAutoPersonReconcile { db in
             let state = try Self.fetchState(kind: uploaded.kind, id: uploaded.id, in: db)
             if let state, !state.accountHash.isEmpty, state.accountHash != accountHash {
                 return
@@ -1209,7 +1589,7 @@ public struct ItemSyncStore: Sendable {
         if !database.isItemSyncTrackingEnabled || database.reconciledItemSyncAccount == nil {
             try database.configureItemSyncTracking(enabled: true)
         }
-        return try database.writer.write { db in
+        return try database.writer.writeWithoutAutoPersonReconcile { db in
             try db.execute(
                 sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
                 arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
@@ -1224,8 +1604,16 @@ public struct ItemSyncStore: Sendable {
             var results: [ItemApplyResult] = []
             results.reserveCapacity(servers.count)
             var personNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
+            var remoteDomainProofCache: [String: RemoteDomainOwnerProof] = [:]
             for server in servers {
-                results.append(try applyRemoteInTransaction(server, personNameChanges: &personNameChanges, in: db))
+                results.append(
+                    try applyRemoteInTransaction(
+                        server,
+                        personNameChanges: &personNameChanges,
+                        remoteDomainProofCache: &remoteDomainProofCache,
+                        in: db
+                    )
+                )
             }
             if !personNameChanges.isEmpty {
                 try AppDatabase.reconcilePreservedPeopleNames(personNameChanges, in: db)
@@ -1234,9 +1622,17 @@ public struct ItemSyncStore: Sendable {
         }
     }
 
+    private struct RemoteDomainOwnerProof {
+        let activeOwner: String?
+        let hasWWWOwner: Bool
+        let claimCount: Int
+        let soleClaimant: String?
+    }
+
     private func applyRemoteInTransaction(
         _ server: ItemRecord,
         personNameChanges: inout [(personID: String, source: AppDatabase.PersonNameChangeSource)],
+        remoteDomainProofCache: inout [String: RemoteDomainOwnerProof],
         in db: Database
     ) throws -> ItemApplyResult {
             let state = try Self.fetchState(kind: server.kind, id: server.id, in: db)
@@ -1548,73 +1944,98 @@ public struct ItemSyncStore: Sendable {
                 reconcileScope.personIDs.formUnion(restoredManualPeopleForCompany)
             }
 
-            // O(1) fast paths for common remote applies (unchanged-company person edits, fresh
-            // uncontested person imports, and fresh uncontested manual company imports) before
-            // invoking full scoped reconciliation.
+            if effectiveMerged.kind == ItemSyncKind.company || effectiveMerged.kind == ItemSyncKind.ownerEmails {
+                remoteDomainProofCache.removeAll(keepingCapacity: true)
+            }
+
+            // O(1) fast paths for common remote applies before invoking full scoped reconciliation.
+            // A non-manual person never skips reconciliation solely because pre-apply and incoming
+            // `companyID` are equal: skipping is allowed only when the deterministic domain owner
+            // (or absence of any claimant) is proven to yield the exact same `companyID`.
             var handledByFastPath = false
             if !skipFastPaths && !effectiveMerged.isDeleted {
                 if effectiveMerged.kind == ItemSyncKind.person && !appliedPersonSuppressed {
-                    if let oldEmail = preApplyPersonEmail,
-                       oldEmail == appliedPersonEmail,
-                       preApplyPersonCompanyID == appliedPersonCompanyID,
-                       preApplyPersonCompanyManual == appliedPersonCompanyManual {
-                        // Pure metadata edit (`name`, `role`, `about`, `labelID`, `photo`, `spaceID`)
-                        // on an existing person: company ownership and links are unchanged.
-                        handledByFastPath = true
-                    } else if preApplyPersonEmail == nil && !appliedPersonCompanyManual,
-                              let email = appliedPersonEmail {
-                        if let domain = Self.syncWorkDomain(email: email) {
-                            let activeOwner = try String.fetchOne(
-                                db.cachedStatement(sql: """
-                                    SELECT cd.companyID FROM companyDomains cd
-                                    LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
-                                    WHERE (cd.domain = ? OR cd.domain = ?)
-                                      AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
-                                    ORDER BY cd.domain LIMIT 1
-                                    """),
-                                arguments: [domain, "www." + domain, accountHash]
-                            )
-                            let companyExistsForAccountStmt = try db.cachedStatement(sql: """
-                                SELECT EXISTS(
-                                    SELECT 1 FROM companies c
-                                    LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
-                                    WHERE c.id = ?
-                                      AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
-                                )
-                                """)
-                            if let activeOwner {
-                                if appliedPersonCompanyID == activeOwner {
-                                    handledByFastPath = true
-                                } else if try appliedPersonCompanyID == nil
-                                    || Bool.fetchOne(companyExistsForAccountStmt, arguments: [appliedPersonCompanyID!, accountHash]) != true {
-                                    try db.cachedStatement(sql: "UPDATE people SET companyID = ? WHERE id = ?")
-                                        .execute(arguments: [activeOwner, server.id])
-                                    handledByFastPath = true
-                                }
-                            } else {
-                                let hasClaimant = (try Bool.fetchOne(
-                                    db.cachedStatement(sql: """
-                                        SELECT EXISTS(
-                                            SELECT 1 FROM syncCompanyDomainClaims cl
-                                            LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cl.companyID
-                                            WHERE cl.domain = ?
-                                              AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
-                                        )
-                                        """),
-                                    arguments: [domain, accountHash]
-                                )) == true
-                                if !hasClaimant {
-                                    if appliedPersonCompanyID == nil {
-                                        handledByFastPath = true
-                                    } else if (try Bool.fetchOne(companyExistsForAccountStmt, arguments: [appliedPersonCompanyID!, accountHash])) != true {
-                                        try db.cachedStatement(sql: "UPDATE people SET companyID = NULL WHERE id = ?")
-                                            .execute(arguments: [server.id])
-                                        handledByFastPath = true
-                                    }
-                                }
+                    let companyExistsForAccountStmt = try db.cachedStatement(sql: """
+                        SELECT EXISTS(
+                            SELECT 1 FROM companies c
+                            LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = c.id
+                            WHERE c.id = ?
+                              AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
+                        )
+                        """)
+                    if appliedPersonCompanyManual {
+                        if let oldEmail = preApplyPersonEmail,
+                           oldEmail == appliedPersonEmail,
+                           preApplyPersonCompanyID == appliedPersonCompanyID,
+                           preApplyPersonCompanyManual == true {
+                            if try appliedPersonCompanyID == nil
+                                || (Bool.fetchOne(companyExistsForAccountStmt, arguments: [appliedPersonCompanyID!, accountHash]) == true) {
+                                handledByFastPath = true
                             }
-                        } else if appliedPersonCompanyID == nil {
-                            handledByFastPath = true
+                        }
+                    } else if !preApplyPersonCompanyManual,
+                              let email = appliedPersonEmail {
+                        let provenTarget: String??
+                        if let domain = Self.syncWorkDomain(email: email) {
+                            let proof: RemoteDomainOwnerProof
+                            if let cached = remoteDomainProofCache[domain] {
+                                proof = cached
+                            } else {
+                                let row = try Row.fetchOne(
+                                    db.cachedStatement(sql: """
+                                        SELECT
+                                            (SELECT cd.companyID FROM companyDomains cd
+                                             JOIN companies c ON c.id = cd.companyID
+                                             LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
+                                             WHERE cd.domain = ?
+                                               AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
+                                             LIMIT 1) AS activeOwner,
+                                            (SELECT cd.companyID FROM companyDomains cd
+                                             LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cd.companyID
+                                             WHERE cd.domain = ?
+                                               AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
+                                             LIMIT 1) AS wwwOwner,
+                                            COUNT(cl.companyID) AS claimCount,
+                                            MIN(cl.companyID) AS soleClaimant
+                                        FROM syncCompanyDomainClaims cl
+                                        LEFT JOIN syncItems s ON s.kind = 'company' AND s.id = cl.companyID
+                                        WHERE cl.domain = ?
+                                          AND (COALESCE(s.accountHash, '') = '' OR s.accountHash = ?)
+                                        """),
+                                    arguments: [domain, accountHash, "www." + domain, accountHash, domain, accountHash]
+                                )
+                                proof = RemoteDomainOwnerProof(
+                                    activeOwner: row?["activeOwner"],
+                                    hasWWWOwner: (row?["wwwOwner"] as String?) != nil,
+                                    claimCount: row?["claimCount"] ?? 0,
+                                    soleClaimant: row?["soleClaimant"]
+                                )
+                                remoteDomainProofCache[domain] = proof
+                            }
+                            if let activeOwner = proof.activeOwner,
+                               !proof.hasWWWOwner,
+                               proof.claimCount == 1,
+                               proof.soleClaimant == activeOwner {
+                                provenTarget = .some(activeOwner)
+                            } else if proof.activeOwner == nil && !proof.hasWWWOwner && proof.claimCount == 0 {
+                                provenTarget = .some(nil)
+                            } else {
+                                provenTarget = nil
+                            }
+                        } else {
+                            provenTarget = .some(nil)
+                        }
+
+                        if let target = provenTarget,
+                           preApplyPersonCompanyID == nil || preApplyPersonCompanyID == target {
+                            if appliedPersonCompanyID == target {
+                                handledByFastPath = true
+                            } else if try appliedPersonCompanyID == nil
+                                || (Bool.fetchOne(companyExistsForAccountStmt, arguments: [appliedPersonCompanyID!, accountHash]) != true) {
+                                try db.cachedStatement(sql: "UPDATE people SET companyID = ? WHERE id = ?")
+                                    .execute(arguments: [target, server.id])
+                                handledByFastPath = true
+                            }
                         }
                     }
                 } else if effectiveMerged.kind == ItemSyncKind.company,
@@ -1689,6 +2110,7 @@ public struct ItemSyncStore: Sendable {
                     in: db,
                     at: database.syncClock()
                 )
+                remoteDomainProofCache.removeAll(keepingCapacity: true)
             }
 
             return ItemApplyResult(
@@ -3831,6 +4253,12 @@ public struct ItemSyncStore: Sendable {
         return !currentAccount.isEmpty ? currentAccount : lastAccount
     }
 
+    /// Returns `true` only when the local database has an active or last-active account
+    /// (`scopeAccount`) AND the item belongs to a *different* non-empty account.
+    static func isForeignAccountCard(_ itemAccountHash: String, scopeAccount: String) -> Bool {
+        !scopeAccount.isEmpty && !itemAccountHash.isEmpty && itemAccountHash != scopeAccount
+    }
+
     /// Explicit foreign-account cards directly named by a UI/agent action before reconciliation.
     /// Any foreign-account card NOT listed here stays strictly invisible and untouched during
     /// `.localUserAction` reconciliation.
@@ -3862,6 +4290,38 @@ public struct ItemSyncStore: Sendable {
     /// Incremental deterministic reconciliation pass for affected company domains, non-manual
     /// person links, and empty auto-company cleanup (AC1, AC6, AC12).
     static func reconcileCompaniesAndPeople(
+        scope: CompanyReconcileScope,
+        mode: ReconcileMode,
+        overrideClaimedDomains: [String: [String]] = [:],
+        alreadyInApplyGuard: Bool = false,
+        in db: Database,
+        at date: Date
+    ) throws {
+        guard !scope.isEmpty else { return }
+        if let tracker = ItemSyncPersonDirtyTracker.current(for: db) {
+            try tracker.withSuppression {
+                try reconcileCompaniesAndPeopleBody(
+                    scope: scope,
+                    mode: mode,
+                    overrideClaimedDomains: overrideClaimedDomains,
+                    alreadyInApplyGuard: alreadyInApplyGuard,
+                    in: db,
+                    at: date
+                )
+            }
+            return
+        }
+        try reconcileCompaniesAndPeopleBody(
+            scope: scope,
+            mode: mode,
+            overrideClaimedDomains: overrideClaimedDomains,
+            alreadyInApplyGuard: alreadyInApplyGuard,
+            in: db,
+            at: date
+        )
+    }
+
+    private static func reconcileCompaniesAndPeopleBody(
         scope: CompanyReconcileScope,
         mode: ReconcileMode,
         overrideClaimedDomains: [String: [String]] = [:],
@@ -4256,15 +4716,34 @@ public struct ItemSyncStore: Sendable {
                 }
             }
             if !scope.personIDs.isEmpty {
-                let personStmt = try db.cachedStatement(sql: """
-                    SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
-                    FROM people p
-                    LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
-                    WHERE p.id = ?
-                    """)
-                for pid in scope.personIDs {
+                if scope.personIDs.count == 1, let pid = scope.personIDs.first {
+                    let personStmt = try db.cachedStatement(sql: """
+                        SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
+                        FROM people p
+                        LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
+                        WHERE p.id = ?
+                        """)
                     if let row = try Row.fetchOne(personStmt, arguments: [pid]),
                        personParticipates(pid, rowAccount: row["accountHash"]) {
+                        loadPersonRow(row)
+                        if let domain = Self.syncWorkDomain(email: row["email"]) {
+                            resolvedDomains.insert(domain)
+                        }
+                        if let cid: String = row["companyID"] {
+                            touchedCompanyIDs.insert(cid)
+                        }
+                    }
+                } else {
+                    let idsJSON = String(decoding: try JSONEncoder().encode(Array(scope.personIDs)), as: UTF8.self)
+                    let batchPersonStmt = try db.cachedStatement(sql: """
+                        SELECT p.id, p.email, p.companyID, p.companyManual, COALESCE(s.accountHash, '') AS accountHash
+                        FROM people p
+                        LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
+                        WHERE p.id IN (SELECT value FROM json_each(?))
+                        """)
+                    for row in try Row.fetchAll(batchPersonStmt, arguments: [idsJSON]) {
+                        let pid: String = row["id"]
+                        guard personParticipates(pid, rowAccount: row["accountHash"]) else { continue }
                         loadPersonRow(row)
                         if let domain = Self.syncWorkDomain(email: row["email"]) {
                             resolvedDomains.insert(domain)
@@ -4533,6 +5012,7 @@ public struct ItemSyncStore: Sendable {
         var deferredManualCompanyByPerson: [String: String] = [:]
         var referencedCompanyIDs: Set<String> = []
         var candidateOrphanIDs: Set<String> = touchedCompanyIDs
+        var effectiveForeignOrphanCleanupIDs: Set<String> = foreignTargets.orphanCleanupCompanyIDs
         let liveBoundCompanyMatchesDomainStmt = try db.cachedStatement(sql: """
             SELECT EXISTS(
                 SELECT 1 FROM companies c
@@ -4586,6 +5066,9 @@ public struct ItemSyncStore: Sendable {
             }
             if let oldCID = person.companyID, oldCID != target {
                 candidateOrphanIDs.insert(oldCID)
+                if isLocalUserAction {
+                    effectiveForeignOrphanCleanupIDs.insert(oldCID)
+                }
             }
         }
 
@@ -4686,14 +5169,14 @@ public struct ItemSyncStore: Sendable {
                     orphanIDs.append(cid)
                 }
             }
-            if !foreignTargets.orphanCleanupCompanyIDs.isEmpty {
+            if !effectiveForeignOrphanCleanupIDs.isEmpty {
                 let foreignAutoInfoStmt = try db.cachedStatement(sql: """
                     SELECT c.name, c.description, c.auto,
                            EXISTS(SELECT 1 FROM companyLogos l WHERE l.companyID = c.id) AS hasLogo
                     FROM companies c
                     WHERE c.id = ?
                     """)
-                for cid in foreignTargets.orphanCleanupCompanyIDs.sorted() where !checkedOrphanIDs.contains(cid) {
+                for cid in effectiveForeignOrphanCleanupIDs.sorted() where !checkedOrphanIDs.contains(cid) {
                     guard let row = try Row.fetchOne(foreignAutoInfoStmt, arguments: [cid]) else { continue }
                     let isEmptyAuto = (row["auto"] as Int) != 0
                         && (row["name"] as String).isEmpty

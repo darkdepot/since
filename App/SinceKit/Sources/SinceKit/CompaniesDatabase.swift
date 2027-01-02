@@ -418,7 +418,7 @@ extension AppDatabase {
                 ? try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
                 : ""
             let isForeignCard = trackSync
-                && !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+                && ItemSyncStore.isForeignAccountCard(previousAccountHash, scopeAccount: scopeAccount)
             if let name, !name.isEmpty, name.compare(old.name, options: .caseInsensitive) != .orderedSame {
                 try Self.ensureNameFree(name, for: id, in: db)
             }
@@ -727,39 +727,19 @@ extension AppDatabase {
     public func deleteLabel(_ id: UUID) throws {
         try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
-            let affectedPeople: [(id: String, email: String, companyID: String?, companyManual: Bool)] = trackSync
-                ? try Row.fetchAll(db, sql: "SELECT id, email, companyID, companyManual FROM people WHERE labelID = ?", arguments: [id.uuidString]).map {
-                    (id: $0["id"], email: $0["email"], companyID: $0["companyID"], companyManual: ($0["companyManual"] as Int) != 0)
-                }
+            let affectedPersonIDs: [String] = trackSync
+                ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE labelID = ?", arguments: [id.uuidString])
                 : []
             try db.execute(sql: "UPDATE people SET labelID = NULL WHERE labelID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM labels WHERE id = ?", arguments: [id.uuidString])
-            if trackSync {
-                let now = syncClock()
-                for person in affectedPeople {
-                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: person.id, fields: ["labelID"], at: now, in: db)
-                }
-                if !affectedPeople.isEmpty {
-                    let personIDs = Set(affectedPeople.map(\.id))
-                    let domains = Set(affectedPeople.filter { !$0.companyManual }.compactMap { ItemSyncStore.syncWorkDomain(email: $0.email) })
-                    let companyIDs = Set(affectedPeople.compactMap(\.companyID))
-                    let orphanCompanyIDs = Set(affectedPeople.filter { !$0.companyManual }.compactMap(\.companyID))
-                    try Self.linkCompanies(
-                        in: db,
-                        at: now,
-                        syncTracking: true,
-                        createMissingAutoCompanies: .none,
-                        scope: ItemSyncStore.CompanyReconcileScope(
-                            domains: domains,
-                            companyIDs: companyIDs,
-                            personIDs: personIDs
-                        ),
-                        foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                            directPersonIDs: personIDs,
-                            orphanCleanupCompanyIDs: orphanCompanyIDs
-                        )
-                    )
-                }
+            if trackSync && !affectedPersonIDs.isEmpty {
+                try Self.recordSyncItemFieldStamps(
+                    kind: ItemSyncKind.person,
+                    ids: affectedPersonIDs,
+                    fields: ["labelID"],
+                    at: syncClock(),
+                    in: db
+                )
             }
         }
     }

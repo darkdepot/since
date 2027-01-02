@@ -290,7 +290,7 @@ extension AppDatabase {
                     arguments: [ItemSyncKind.person, id.uuidString]
                 ) ?? ""
                 let scopeAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
-                isForeignCard = !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+                isForeignCard = ItemSyncStore.isForeignAccountCard(previousAccountHash, scopeAccount: scopeAccount)
             } else {
                 isForeignCard = false
             }
@@ -337,23 +337,25 @@ extension AppDatabase {
                         allowReadOnlyForeignCompanyFallback: true
                     )
                 )
-            } else if trackSync || changes.company != nil {
-                let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
-                let isUnchangedManualLink = existingPerson?.companyManual == true && changes.company == nil
+                if trackSync {
+                    writer.personDirtyTracker.markSkippedForTransaction(id.uuidString)
+                }
+            } else if trackSync {
+                if !applied.touched {
+                    writer.personDirtyTracker.enqueueExplicitPerson(
+                        id.uuidString,
+                        orphanCleanupCompanyID: existingPerson?.companyID?.uuidString
+                    )
+                } else if changes.company != nil, let oldCID = existingPerson?.companyID?.uuidString {
+                    writer.personDirtyTracker.noteOrphanCleanupCompanyID(oldCID)
+                }
+                try writer.flushPendingItemSyncReconciliation(in: db, at: date)
+            } else if changes.company != nil {
                 try Self.linkCompanies(
                     in: db,
                     at: date,
-                    syncTracking: trackSync,
-                    createMissingAutoCompanies: .none,
-                    scope: ItemSyncStore.CompanyReconcileScope(
-                        domains: isUnchangedManualLink ? [] : (ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? []),
-                        companyIDs: Set([existingPerson?.companyID?.uuidString, newCompanyID].compactMap { $0 }),
-                        personIDs: [id.uuidString]
-                    ),
-                    foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                        directPersonIDs: [id.uuidString],
-                        orphanCleanupCompanyIDs: isUnchangedManualLink ? [] : (existingPerson?.companyID.map { [$0.uuidString] } ?? [])
-                    )
+                    syncTracking: false,
+                    createMissingAutoCompanies: .none
                 )
             }
             return ((try Self.person(id, in: db)!, created), dirty)
@@ -380,7 +382,7 @@ extension AppDatabase {
                     arguments: [ItemSyncKind.person, id.uuidString]
                 ) ?? ""
                 let scopeAccount = try ItemSyncStore.resolveActiveOrLastItemSyncAccount(in: db)
-                isForeignCard = !ItemSyncStore.itemBelongsToActiveAccount(previousAccountHash, activeAccount: scopeAccount)
+                isForeignCard = ItemSyncStore.isForeignAccountCard(previousAccountHash, scopeAccount: scopeAccount)
             } else {
                 isForeignCard = false
             }
@@ -402,23 +404,24 @@ extension AppDatabase {
                 try Self.reconcilePreservedPeopleNames([(id.uuidString, .manual(newName: updatedName))], in: db)
             }
             let dirty = applied.manualNameEdit ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), includeReceived: true, in: db) : false
-            let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
-            let isUnchangedManualLink = existingPerson.companyManual && changes.company == nil
-            try Self.linkCompanies(
-                in: db,
-                at: date,
-                syncTracking: trackSync,
-                createMissingAutoCompanies: .none,
-                scope: ItemSyncStore.CompanyReconcileScope(
-                    domains: isUnchangedManualLink ? [] : (ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? []),
-                    companyIDs: Set([existingPerson.companyID?.uuidString, newCompanyID].compactMap { $0 }),
-                    personIDs: [id.uuidString]
-                ),
-                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                    directPersonIDs: [id.uuidString],
-                    orphanCleanupCompanyIDs: isUnchangedManualLink ? [] : (existingPerson.companyID.map { [$0.uuidString] } ?? [])
+            if trackSync {
+                if !applied.touched {
+                    writer.personDirtyTracker.enqueueExplicitPerson(
+                        id.uuidString,
+                        orphanCleanupCompanyID: existingPerson.companyID?.uuidString
+                    )
+                } else if changes.company != nil, let oldCID = existingPerson.companyID?.uuidString {
+                    writer.personDirtyTracker.noteOrphanCleanupCompanyID(oldCID)
+                }
+                try writer.flushPendingItemSyncReconciliation(in: db, at: date)
+            } else {
+                try Self.linkCompanies(
+                    in: db,
+                    at: date,
+                    syncTracking: false,
+                    createMissingAutoCompanies: .none
                 )
-            )
+            }
             return (try Self.person(id, in: db)!, dirty)
         }
         if syncDirty { notifySyncDirty() }
@@ -465,6 +468,7 @@ extension AppDatabase {
     @discardableResult
     static func storeMeetingPeople(_ meetingID: UUID, _ participants: [CalendarParticipant], at date: Date = Date(),
                                    owner known: Set<String>? = nil, syncTracking: Bool? = nil, in db: Database) throws -> Bool {
+        ItemSyncPersonDirtyTracker.current(for: db)?.markBackgroundSyncTransaction()
         let owner = try known ?? ownerEmails(in: db)
         var syncDirty = false
         var insertedEmails: Set<String> = []
@@ -528,6 +532,7 @@ extension AppDatabase {
     /// nothing, then create people from every event of the window (future too).
     @discardableResult
     static func reconcilePeople(_ events: [CalendarEvent], enabledIDs: Set<String>, at date: Date = Date(), syncTracking: Bool = false, in db: Database) throws -> Bool {
+        ItemSyncPersonDirtyTracker.current(for: db)?.markBackgroundSyncTransaction()
         var syncDirty = false
         var owner = try ownerEmails(in: db)
         let incomingOwners = Set(events.flatMap(\.ownerEmails)).filter(PersonEmail.isValid)
