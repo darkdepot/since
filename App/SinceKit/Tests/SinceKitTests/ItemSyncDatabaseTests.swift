@@ -3974,6 +3974,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         var sharedCrossAccountDomainMergesCount = 0
         var voiceInvalidSpeakersCount = 0
         var fastVsFullParityChecksCount = 0
+        var noOpSaveTrialsCount = 0
+        var cardChangeQueueInvariantChecksCount = 0
 
         let scratchDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("since-company-fuzz-" + UUID().uuidString)
@@ -4868,9 +4870,70 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     try serverY.converge([storeAY, storeBY], reversePullOrder: rng.bool())
                 }
 
+                // Helper to snapshot all visible card state + queue state for no-op & queue invariants.
+                func snapshotAllTables(_ db: AppDatabase) throws -> ([String], [String], [String], [String], [String]) {
+                    try db.writer.read { rawDB in
+                        let p = try Row.fetchAll(rawDB, sql: """
+                            SELECT id, email, name, role, about, labelID, companyID, companyManual, createdAt, updatedAt
+                            FROM people ORDER BY id
+                            """).map {
+                            "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["role"] as String)|\($0["about"] as String)|\($0["labelID"] as String? ?? "nil")|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                        }
+                        let c = try Row.fetchAll(rawDB, sql: """
+                            SELECT id, name, description, auto, createdAt, updatedAt
+                            FROM companies ORDER BY id
+                            """).map {
+                            "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+                        }
+                        let d = try Row.fetchAll(rawDB, sql: "SELECT domain, companyID FROM companyDomains ORDER BY domain, companyID").map {
+                            "\($0["domain"] as String)|\($0["companyID"] as String)"
+                        }
+                        let cl = try Row.fetchAll(rawDB, sql: "SELECT domain, companyID, position FROM syncCompanyDomainClaims ORDER BY domain, companyID").map {
+                            "\($0["domain"] as String)|\($0["companyID"] as String)|\($0["position"] as Int)"
+                        }
+                        let s = try Row.fetchAll(rawDB, sql: """
+                            SELECT kind, id, accountHash, serverRevision, serverWriter, pendingDelete, dirty, dirtyAt, fieldStamps,
+                                   COALESCE(acceptedSnapshot, '') AS acc, COALESCE(pendingUpload, '') AS pend
+                            FROM syncItems ORDER BY kind, id
+                            """).map {
+                            "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["serverWriter"] as String)|\($0["pendingDelete"] as Int)|\($0["dirty"] as Int)|\($0["dirtyAt"] as String)|\($0["fieldStamps"] as String)|\($0["acc"] as String)|\($0["pend"] as String)"
+                        }
+                        return (p, c, d, cl, s)
+                    }
+                }
+                func queuedItemCount(_ db: AppDatabase) throws -> Int {
+                    try db.writer.read { rawDB in
+                        try Int.fetchOne(rawDB, sql: "SELECT COUNT(*) FROM syncItems WHERE dirty = 1 OR pendingDelete = 1") ?? 0
+                    }
+                }
+
+                // No-op saves of foreign and active-account cards must leave every table bit-for-bit identical
+                // and add zero queue entries.
+                let fullBeforeNoOp = try snapshotAllTables(dbA)
+                _ = try dbA.updateCompany(keepCo.id, CompanyChanges(addDomains: [domKeep]), at: baseTime.addingTimeInterval(4))
+                _ = try dbA.updateCompany(keepCo.id, CompanyChanges(name: keepCo.name), at: baseTime.addingTimeInterval(4))
+                _ = try dbA.updatePerson(empKeep.id, PersonChanges(name: empKeep.name, about: empKeep.about), at: baseTime.addingTimeInterval(4))
+                if let yCoID = yKeepCoID, let yCoRec = try dbA.company(yCoID) {
+                    _ = try dbA.updateCompany(yCoID, CompanyChanges(name: yCoRec.name, addDomains: [domKeep]), at: baseTime.addingTimeInterval(4))
+                }
+                if let yEmpID = yKeepEmpID, let yEmpRec = try dbA.person(yEmpID) {
+                    _ = try dbA.updatePerson(yEmpID, PersonChanges(name: yEmpRec.name), at: baseTime.addingTimeInterval(4))
+                }
+                let fullAfterNoOp = try snapshotAllTables(dbA)
+                XCTAssertEqual(fullAfterNoOp.0, fullBeforeNoOp.0, "seed=\(seed): no-op save mutated people")
+                XCTAssertEqual(fullAfterNoOp.1, fullBeforeNoOp.1, "seed=\(seed): no-op save mutated companies")
+                XCTAssertEqual(fullAfterNoOp.2, fullBeforeNoOp.2, "seed=\(seed): no-op save mutated companyDomains")
+                XCTAssertEqual(fullAfterNoOp.3, fullBeforeNoOp.3, "seed=\(seed): no-op save mutated syncCompanyDomainClaims")
+                XCTAssertEqual(fullAfterNoOp.4, fullBeforeNoOp.4, "seed=\(seed): no-op save mutated syncItems")
+                noOpSaveTrialsCount += 1
+
+                let visibleBeforeAction = (fullAfterNoOp.0, fullAfterNoOp.1, fullAfterNoOp.2)
+                let queuedBeforeAction = try queuedItemCount(dbA)
+
                 let actionTime = baseTime.addingTimeInterval(5)
                 let actionKind = (seedIndex / 10) % 7
                 var createdPersonID: UUID?
+                var isLocalOnlyPersonDelete = false
                 switch actionKind {
                 case 0:
                     _ = try dbA.mergeCompanies(into: intoCo.id, from: fromCo.id, at: actionTime)
@@ -4888,11 +4951,13 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     createdPersonID = np.id
                     XCTAssertEqual(np.companyID, shareKeepDomainWithY ? yKeepCoID : keepCo.id)
                 case 4:
+                    isLocalOnlyPersonDelete = true
                     try dbA.deletePerson(empAuto.id)
                     XCTAssertNil(try dbA.company(autoCoID))
                 case 5:
                     // Delete Y contact on `domKeep` (or create another-domain company in Y).
                     if let yEmpID = yKeepEmpID {
+                        isLocalOnlyPersonDelete = true
                         try dbA.deletePerson(yEmpID)
                     } else {
                         _ = try dbA.createCompany(name: "Y Fresh \(seed)", domains: ["yfresh-\(seed).example"], at: actionTime)
@@ -4901,6 +4966,20 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     // Create company in Y on another domain and add another domain to it.
                     let yCo = try dbA.createCompany(name: "Y Other \(seed)", domains: ["yother1-\(seed).example"], at: actionTime)
                     _ = try dbA.updateCompany(yCo.id, CompanyChanges(addDomains: ["yother2-\(seed).example"]), at: actionTime.addingTimeInterval(1))
+                }
+
+                // Invariant: for every synced write action (excluding local-only `deletePerson` per U8),
+                // if any visible card row changed, there must be a queued sync entry (never silent mutation without queue).
+                let fullAfterAction = try snapshotAllTables(dbA)
+                let visibleAfterAction = (fullAfterAction.0, fullAfterAction.1, fullAfterAction.2)
+                if !isLocalOnlyPersonDelete && visibleAfterAction != visibleBeforeAction {
+                    let queuedAfterAction = try queuedItemCount(dbA)
+                    XCTAssertGreaterThan(
+                        queuedAfterAction,
+                        queuedBeforeAction,
+                        "seed=\(seed) action=\(actionKind): visible card state changed without adding a sync queue entry"
+                    )
+                    cardChangeQueueInvariantChecksCount += 1
                 }
 
                 // Zero dangling companyIDs on Mac A immediately after the action.
@@ -5239,7 +5318,9 @@ final class ItemSyncDatabaseTests: XCTestCase {
                 + "sharedCrossAccountDomainDeletes=\(sharedCrossAccountDomainDeletesCount) "
                 + "sharedCrossAccountDomainMerges=\(sharedCrossAccountDomainMergesCount) "
                 + "voiceInvalidSpeakers=\(voiceInvalidSpeakersCount) "
-                + "fastVsFullParityChecks=\(fastVsFullParityChecksCount)"
+                + "fastVsFullParityChecks=\(fastVsFullParityChecksCount) "
+                + "noOpSaveTrials=\(noOpSaveTrialsCount) "
+                + "cardChangeQueueInvariantChecks=\(cardChangeQueueInvariantChecksCount)"
         )
         XCTAssertGreaterThan(mergesCount, 0)
         XCTAssertGreaterThan(manualDeletesCount, 0)
@@ -5267,6 +5348,8 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(sharedCrossAccountDomainMergesCount, 0)
         XCTAssertGreaterThan(voiceInvalidSpeakersCount, 0)
         XCTAssertGreaterThan(fastVsFullParityChecksCount, 0)
+        XCTAssertGreaterThan(noOpSaveTrialsCount, 0)
+        XCTAssertGreaterThan(cardChangeQueueInvariantChecksCount, 0)
     }
 
     // MARK: - Company Sync Regression Tests (Merge, Resurrect, Upgraded DB, www., Immediate Transfer)
@@ -8283,6 +8366,311 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertEqual(try db2B.person(unlinkedB.id)?.companyID, betaB.id)
         XCTAssertNil(try db2B.person(empA.id))
         XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+    }
+
+    private struct FullCardDBSnapshot: Equatable {
+        let people: [String]
+        let personPhotos: [String]
+        let personSpaces: [String]
+        let companies: [String]
+        let companyDomains: [String]
+        let companyLogos: [String]
+        let domainClaims: [String]
+        let syncItems: [String]
+    }
+
+    private func fullCardDBSnapshot(_ db: AppDatabase) throws -> FullCardDBSnapshot {
+        try db.writer.read { rawDB in
+            let people = try Row.fetchAll(rawDB, sql: """
+                SELECT id, email, name, role, about, labelID, companyID, companyManual, createdAt, updatedAt
+                FROM people ORDER BY id
+                """).map {
+                "\($0["id"] as String)|\($0["email"] as String)|\($0["name"] as String)|\($0["role"] as String)|\($0["about"] as String)|\($0["labelID"] as String? ?? "nil")|\($0["companyID"] as String? ?? "nil")|\($0["companyManual"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+            }
+            let personPhotos = try Row.fetchAll(rawDB, sql: """
+                SELECT personID, hex(image) AS img, updatedAt FROM personPhotos ORDER BY personID
+                """).map { "\($0["personID"] as String)|\($0["img"] as String)|\($0["updatedAt"] as String)" }
+            let personSpaces = try Row.fetchAll(rawDB, sql: """
+                SELECT personID, spaceID FROM personSpaces ORDER BY personID, spaceID
+                """).map { "\($0["personID"] as String)|\($0["spaceID"] as String)" }
+            let companies = try Row.fetchAll(rawDB, sql: """
+                SELECT id, name, description, auto, createdAt, updatedAt
+                FROM companies ORDER BY id
+                """).map {
+                "\($0["id"] as String)|\($0["name"] as String)|\($0["description"] as String)|\($0["auto"] as Int)|\($0["createdAt"] as String)|\($0["updatedAt"] as String)"
+            }
+            let companyDomains = try Row.fetchAll(rawDB, sql: """
+                SELECT domain, companyID FROM companyDomains ORDER BY domain, companyID
+                """).map { "\($0["domain"] as String)|\($0["companyID"] as String)" }
+            let companyLogos = try Row.fetchAll(rawDB, sql: """
+                SELECT companyID, hex(image) AS img, updatedAt FROM companyLogos ORDER BY companyID
+                """).map { "\($0["companyID"] as String)|\($0["img"] as String)|\($0["updatedAt"] as String)" }
+            let domainClaims = try Row.fetchAll(rawDB, sql: """
+                SELECT domain, companyID, position FROM syncCompanyDomainClaims ORDER BY domain, companyID
+                """).map { "\($0["domain"] as String)|\($0["companyID"] as String)|\($0["position"] as Int)" }
+            let syncItems = try Row.fetchAll(rawDB, sql: """
+                SELECT kind, id, accountHash, serverRevision, serverWriter, pendingDelete, dirty, dirtyAt, fieldStamps,
+                       COALESCE(acceptedSnapshot, '') AS acc, COALESCE(pendingUpload, '') AS pend
+                FROM syncItems ORDER BY kind, id
+                """).map {
+                "\($0["kind"] as String)|\($0["id"] as String)|\($0["accountHash"] as String)|\($0["serverRevision"] as Int64)|\($0["serverWriter"] as String)|\($0["pendingDelete"] as Int)|\($0["dirty"] as Int)|\($0["dirtyAt"] as String)|\($0["fieldStamps"] as String)|\($0["acc"] as String)|\($0["pend"] as String)"
+            }
+            return FullCardDBSnapshot(
+                people: people,
+                personPhotos: personPhotos,
+                personSpaces: personSpaces,
+                companies: companies,
+                companyDomains: companyDomains,
+                companyLogos: companyLogos,
+                domainClaims: domainClaims,
+                syncItems: syncItems
+            )
+        }
+    }
+
+    func testNoOpCompanySaveInOtherAccountDoesNotMutateOrStealDomains() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        // Scenario 1: Company A (named, reed.example) in A; employee + auto company in B.
+        // Mac 1 switches to B and pulls B. Re-adding reed.example to Company A is a no-op:
+        // B's employee stays in B's auto company, B's auto company survives, queue stays empty,
+        // and every table is bit-for-bit identical.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let coA = try db1.createCompany(name: "Reed A", domains: ["reed.example"], at: t0)
+            try serverA.push(from: store1A)
+
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let empB = try db2B.savePerson(email: "bob@reed.example", PersonChanges(name: "Bob B"), at: t0).person
+            let autoBID = try XCTUnwrap(empB.companyID)
+            try serverB.push(from: store2B)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db1.person(empB.id)?.companyID, autoBID)
+            XCTAssertNotNil(try db1.company(autoBID))
+
+            let snapBefore = try fullCardDBSnapshot(db1)
+
+            // No-op save: re-adding existing domain `reed.example` to Company A while in Account B.
+            _ = try db1.updateCompany(coA.id, CompanyChanges(addDomains: ["reed.example"]), at: t1)
+
+            let snapAfter = try fullCardDBSnapshot(db1)
+            XCTAssertEqual(snapAfter, snapBefore, "Scenario 1: no-op addDomains on foreign company must not mutate any table")
+            XCTAssertEqual(try db1.person(empB.id)?.companyID, autoBID, "Scenario 1: B employee must remain in B auto company")
+            XCTAssertNotNil(try db1.company(autoBID), "Scenario 1: B auto company must not disappear")
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0, "Scenario 1: upload queue must remain empty")
+        }
+
+        // Scenario 2: Two named companies in A both claim reed.example (smaller ID owns it).
+        // Account B has no claimants. Re-saving the losing company with its existing name in B
+        // is a no-op: the smaller-ID company keeps reed.example, queue stays empty, and every
+        // table is bit-for-bit identical.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2A = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            let store2A = ItemSyncStore(database: db2A, writer: "mac-2a", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            try store2A.activateAccount()
+
+            let idLow = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
+            let idHigh = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
+            _ = try db1.createCompany(name: "Reed Winner", domains: ["reed.example"], at: t0, id: idLow)
+            _ = try db2A.createCompany(name: "Reed Loser", domains: ["reed.example"], at: t0, id: idHigh)
+            try serverA.converge([store1A, store2A])
+            XCTAssertEqual(try db1.company(idLow)?.domains, ["reed.example"])
+            XCTAssertEqual(try db1.company(idHigh)?.domains, [])
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+
+            let snapBefore = try fullCardDBSnapshot(db1)
+
+            // No-op save: re-saving the losing company with its existing name while in Account B.
+            _ = try db1.updateCompany(idHigh, CompanyChanges(name: "Reed Loser"), at: t1)
+
+            let snapAfter = try fullCardDBSnapshot(db1)
+            XCTAssertEqual(snapAfter, snapBefore, "Scenario 2: no-op name save on losing foreign company must not mutate any table")
+            XCTAssertEqual(try db1.company(idLow)?.domains, ["reed.example"], "Scenario 2: smaller-ID company must keep reed.example")
+            XCTAssertEqual(try db1.company(idHigh)?.domains, [], "Scenario 2: losing company must not steal reed.example")
+        }
+    }
+
+    func testNoOpCompanyAndPersonSavesAcrossOwnForeignAndSignedOutLeaveAllTablesIdentical() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+        let png = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
+        let jpeg = Data([0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10])
+
+        let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let serverA = MemoryItemServer()
+        let serverB = MemoryItemServer()
+
+        let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+        try store1A.activateAccount()
+        let coA = try db1.createCompany(name: "Alpha A", description: "Desc A", domains: ["alpha.example"], logo: png, at: t0)
+        let empAutoA = try db1.savePerson(email: "autoa@alpha.example", PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t0).person
+        let empManualA = try db1.savePerson(email: "mana@personal.example", PersonChanges(name: "Man A", company: .id(coA.id)), at: t0).person
+        let autoCoOwnerA = try db1.savePerson(email: "solo@autoa.example", PersonChanges(name: "Solo A"), at: t0).person
+        let autoCoAID = try XCTUnwrap(autoCoOwnerA.companyID)
+        try serverA.push(from: store1A)
+
+        let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+        try store2B.activateAccount()
+        let coB = try db2B.createCompany(name: "Alpha B", description: "Desc B", domains: ["alpha.example"], logo: png, at: t0)
+        let empB = try db2B.savePerson(email: "b@alpha.example", PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t0).person
+        try serverB.push(from: store2B)
+
+        let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+        try store1B.activateAccount()
+        try serverB.converge([store1B, store2B])
+
+        func assertAllNoOpsIdentical(label: String) throws {
+            let before = try fullCardDBSnapshot(db1)
+
+            // Own-B and foreign-A company no-ops (empty, same name/desc/logo/domain, remove absent domain, auto company no-op).
+            _ = try db1.updateCompany(coA.id, CompanyChanges(), at: t1)
+            _ = try db1.updateCompany(coA.id, CompanyChanges(name: "Alpha A", description: "Desc A", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
+            _ = try db1.updateCompany(autoCoAID, CompanyChanges(), at: t1)
+            _ = try db1.updateCompany(autoCoAID, CompanyChanges(addDomains: ["autoa.example"]), at: t1)
+            _ = try db1.updateCompany(coB.id, CompanyChanges(), at: t1)
+            _ = try db1.updateCompany(coB.id, CompanyChanges(name: "Alpha B", description: "Desc B", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
+
+            // Own-B and foreign-A person no-ops (savePerson + updatePerson with identical fields, photo, and manual company).
+            _ = try db1.savePerson(email: empAutoA.email, PersonChanges(), at: t1)
+            _ = try db1.savePerson(email: empAutoA.email, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
+            _ = try db1.updatePerson(empAutoA.id, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
+            _ = try db1.savePerson(email: empManualA.email, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
+            _ = try db1.updatePerson(empManualA.id, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
+            _ = try db1.savePerson(email: empB.email, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
+            _ = try db1.updatePerson(empB.id, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
+
+            let after = try fullCardDBSnapshot(db1)
+            XCTAssertEqual(after, before, "\(label): no-op saves must not change any table")
+        }
+
+        // 1. Signed into Account B (tests own-account B cards and foreign-account A cards).
+        try assertAllNoOpsIdentical(label: "signedInB")
+
+        // 2. Signed out (last account = B).
+        try db1.setActiveItemSyncAccount(nil)
+        try assertAllNoOpsIdentical(label: "signedOutAfterB")
+
+        // 3. Signed back into Account A (tests own-account A cards and foreign-account B cards).
+        try store1A.activateAccount()
+        try assertAllNoOpsIdentical(label: "signedInA")
+    }
+
+    func testRealRenameOfForeignCompanyAInAccountBOnSharedDomainQueuesAndConverges() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        // 1. Account A has named `Reed A` + `ann@reed.example`; Account B has auto company + `bob@reed.example`.
+        //    In Account B, a real rename of `Reed A` rebinds & queues `Reed A` in B (U13),
+        //    converges Mac 1 and Mac 2B identically, and keeps `ann` bit-for-bit untouched in A.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let coA = try db1.createCompany(name: "Reed A", domains: ["reed.example"], at: t0)
+            let ann = try db1.savePerson(email: "ann@reed.example", PersonChanges(name: "Ann A", about: "Private A"), at: t0).person
+            try serverA.push(from: store1A)
+
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store2B.activateAccount()
+            let bob = try db2B.savePerson(email: "bob@reed.example", PersonChanges(name: "Bob B"), at: t0).person
+            let autoBID = try XCTUnwrap(bob.companyID)
+            try serverB.push(from: store2B)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try serverB.converge([store1B, store2B])
+
+            let annSyncBefore = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: ann.id.uuidString))
+
+            // Real rename of foreign Company A while signed into Account B.
+            _ = try db1.updateCompany(coA.id, CompanyChanges(name: "Reed A Renamed"), at: t1)
+
+            // Company A is dirty and queued for Account B (no silent mutation without queue).
+            let coASync = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.company, id: coA.id.uuidString))
+            XCTAssertTrue(coASync.dirty, "real rename must queue company for upload")
+            XCTAssertEqual(coASync.accountHash, "acct-b", "real rename in B rebinds edited company to B per U13")
+
+            // Untouched Account A employee `ann` is isolated and never queued for B.
+            let annSyncAfter = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.person, id: ann.id.uuidString))
+            XCTAssertEqual(annSyncAfter.accountHash, annSyncBefore.accountHash)
+            XCTAssertFalse(annSyncAfter.dirty)
+
+            // Sync Account B -> Mac 1 and Mac 2B converge identically (`bob` in `coA`, `autoB` pruned, `ann` absent from B).
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db1.person(bob.id)?.companyID, coA.id)
+            XCTAssertEqual(try db2B.person(bob.id)?.companyID, coA.id)
+            XCTAssertNil(try db1.company(autoBID))
+            XCTAssertNil(try db2B.company(autoBID))
+            XCTAssertEqual(try db2B.company(coA.id)?.name, "Reed A Renamed")
+            XCTAssertNil(try db2B.person(ann.id), "untouched Account A employee must not leak into B")
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
+
+        // 2. Account A has TWO named companies `idLow < idHigh` on `reed.example`, B has no claimants.
+        //    In Account B, a real rename of `idHigh` queues `idHigh` for B, leaves `idLow` owning
+        //    `companyDomains("reed.example")` untouched in A, and delivers `idHigh` to Mac 2B.
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2A = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let serverB = MemoryItemServer()
+
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            let store2A = ItemSyncStore(database: db2A, writer: "mac-2a", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            try store2A.activateAccount()
+
+            let idLow = UUID(uuidString: "00000000-0000-0000-0000-000000000011")!
+            let idHigh = UUID(uuidString: "00000000-0000-0000-0000-000000000012")!
+            _ = try db1.createCompany(name: "Reed Low", domains: ["reed.example"], at: t0, id: idLow)
+            _ = try db2A.createCompany(name: "Reed High", domains: ["reed.example"], at: t0, id: idHigh)
+            try serverA.converge([store1A, store2A])
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+            try store2B.activateAccount()
+
+            _ = try db1.updateCompany(idHigh, CompanyChanges(name: "Reed High Renamed"), at: t1)
+            let highSync = try XCTUnwrap(db1.syncItemState(kind: ItemSyncKind.company, id: idHigh.uuidString))
+            XCTAssertTrue(highSync.dirty)
+            XCTAssertEqual(highSync.accountHash, "acct-b")
+
+            // `idLow` still belongs to Account A and keeps `companyDomains("reed.example")` untouched!
+            XCTAssertEqual(try db1.company(idLow)?.domains, ["reed.example"])
+            XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.company, id: idLow.uuidString)?.accountHash, "acct-a")
+            XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.company, id: idLow.uuidString)?.dirty, false)
+
+            try serverB.converge([store1B, store2B])
+            XCTAssertEqual(try db2B.company(idHigh)?.name, "Reed High Renamed")
+            XCTAssertEqual(try db2B.company(idHigh)?.domains, ["reed.example"])
+            XCTAssertNil(try db2B.company(idLow))
+            XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+        }
     }
 }
 

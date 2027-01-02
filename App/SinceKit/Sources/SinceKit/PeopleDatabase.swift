@@ -286,8 +286,11 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: ["email", "createdAt"], at: date, in: db)
                 }
             }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            guard created || applied.touched else {
+                return ((existingPerson!, false), false)
+            }
+            let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
             if created {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
@@ -305,7 +308,7 @@ extension AppDatabase {
                         allowReadOnlyForeignCompanyFallback: true
                     )
                 )
-            } else if changes.company != nil {
+            } else if applied.companyChanged {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
                     in: db,
@@ -335,9 +338,12 @@ extension AppDatabase {
         let (person, syncDirty) = try writer.write { db -> (PersonRecord, Bool) in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let existingPerson = try Self.person(id, in: db) else { throw PersonError.notFound }
-            let nameChanged = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
-            let dirty = nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            if !trackSync || changes.company != nil {
+            let applied = try Self.apply(values, changes, to: id, at: date, recordStamps: trackSync, in: db)
+            guard applied.touched else {
+                return (existingPerson, false)
+            }
+            let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
+            if !trackSync || applied.companyChanged {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
                 try Self.linkCompanies(
                     in: db,
@@ -703,9 +709,10 @@ extension AppDatabase {
                     text(changes.about, "about", limit: PersonFieldLimit.about)].compactMap { $0 }
     }
     /// Writes only differing columns and stamps updatedAt when anything changed.
-    /// Returns `true` when `people.name` changed (which affects synced meeting payloads).
+    /// Reports whether anything changed (`touched`), whether `people.name` changed (which affects
+    /// synced meeting payloads), and whether company assignment changed (`companyChanged`).
     @discardableResult
-    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> Bool {
+    private static func apply(_ values: [(String, String)], _ changes: PersonChanges, to id: UUID, at date: Date, recordStamps: Bool, in db: Database) throws -> (touched: Bool, nameChanged: Bool, companyChanged: Bool) {
         guard let row = try Row.fetchOne(db, sql: "SELECT * FROM people WHERE id = ?", arguments: [id.uuidString]) else { throw PersonError.notFound }
         if PersonEmail.visible(row["email"]) == nil,
            (changes.name ?? (row["name"] as String)).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -719,16 +726,22 @@ extension AppDatabase {
         }
         var manualCompanyConfirmed = false
         var clearedDeferredCompany = false
+        var companyChanged = false
         if let company = changes.company {
             let value = try resolveCompany(company, at: date, recordStamps: recordStamps, in: db)
             if recordStamps, try ItemSyncStore.loadDeferredManualCompanyID(for: id.uuidString, in: db) != nil {
                 try ItemSyncStore.saveDeferredManualCompanyID(nil, for: id.uuidString, in: db)
                 clearedDeferredCompany = true
+                companyChanged = true
             }
-            if (row["companyID"] as String?) != value { changed.append(("companyID", value)) }
+            if (row["companyID"] as String?) != value {
+                changed.append(("companyID", value))
+                companyChanged = true
+            }
             if !(row["companyManual"] as Bool) {
                 changed.append(("companyManual", true))
                 manualCompanyConfirmed = true
+                companyChanged = true
             } else if clearedDeferredCompany {
                 manualCompanyConfirmed = true
             }
@@ -750,10 +763,13 @@ extension AppDatabase {
         }
         switch changes.photo {
         case .set(let data)?:
-            try db.execute(sql: "INSERT INTO personPhotos(personID, image, updatedAt) VALUES (?, ?, ?) ON CONFLICT(personID) DO UPDATE SET image = excluded.image, updatedAt = excluded.updatedAt",
-                           arguments: [id.uuidString, data, stamp])
-            touched = true
-            if recordStamps { stampedFields.append("photo") }
+            let existingPhoto = try Data.fetchOne(db, sql: "SELECT image FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
+            if existingPhoto != data {
+                try db.execute(sql: "INSERT INTO personPhotos(personID, image, updatedAt) VALUES (?, ?, ?) ON CONFLICT(personID) DO UPDATE SET image = excluded.image, updatedAt = excluded.updatedAt",
+                               arguments: [id.uuidString, data, stamp])
+                touched = true
+                if recordStamps { stampedFields.append("photo") }
+            }
         case .remove?:
             try db.execute(sql: "DELETE FROM personPhotos WHERE personID = ?", arguments: [id.uuidString])
             if db.changesCount > 0 {
@@ -762,12 +778,12 @@ extension AppDatabase {
             }
         case nil: break
         }
-        guard touched else { return false }
+        guard touched else { return (false, false, false) }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
         if recordStamps {
             try recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: id.uuidString, fields: stampedFields, at: date, in: db)
         }
-        return nameChanged
+        return (true, nameChanged, companyChanged)
     }
 }
