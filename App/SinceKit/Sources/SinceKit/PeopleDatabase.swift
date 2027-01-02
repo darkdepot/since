@@ -319,21 +319,22 @@ extension AppDatabase {
                         allowReadOnlyForeignCompanyFallback: true
                     )
                 )
-            } else if changes.company != nil {
+            } else if trackSync || changes.company != nil {
                 let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
+                let isUnchangedManualLink = existingPerson?.companyManual == true && changes.company == nil
                 try Self.linkCompanies(
                     in: db,
                     at: date,
                     syncTracking: trackSync,
                     createMissingAutoCompanies: .none,
                     scope: ItemSyncStore.CompanyReconcileScope(
-                        domains: ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? [],
+                        domains: isUnchangedManualLink ? [] : (ItemSyncStore.syncWorkDomain(email: email).map { [$0] } ?? []),
                         companyIDs: Set([existingPerson?.companyID?.uuidString, newCompanyID].compactMap { $0 }),
                         personIDs: [id.uuidString]
                     ),
                     foreignTargets: ItemSyncStore.LocalActionForeignTargets(
                         directPersonIDs: [id.uuidString],
-                        orphanCleanupCompanyIDs: existingPerson?.companyID.map { [$0.uuidString] } ?? []
+                        orphanCleanupCompanyIDs: isUnchangedManualLink ? [] : (existingPerson?.companyID.map { [$0.uuidString] } ?? [])
                     )
                 )
             }
@@ -365,24 +366,23 @@ extension AppDatabase {
                 return (existingPerson, false)
             }
             let dirty = applied.nameChanged ? try Self.markOwnSyncMeetingsDirty(forPerson: id, at: syncClock(), in: db) : false
-            if !trackSync || changes.company != nil {
-                let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
-                try Self.linkCompanies(
-                    in: db,
-                    at: date,
-                    syncTracking: trackSync,
-                    createMissingAutoCompanies: .none,
-                    scope: ItemSyncStore.CompanyReconcileScope(
-                        domains: ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? [],
-                        companyIDs: Set([existingPerson.companyID?.uuidString, newCompanyID].compactMap { $0 }),
-                        personIDs: [id.uuidString]
-                    ),
-                    foreignTargets: ItemSyncStore.LocalActionForeignTargets(
-                        directPersonIDs: [id.uuidString],
-                        orphanCleanupCompanyIDs: existingPerson.companyID.map { [$0.uuidString] } ?? []
-                    )
+            let newCompanyID = trackSync ? try String.fetchOne(db.cachedStatement(sql: "SELECT companyID FROM people WHERE id = ?"), arguments: [id.uuidString]) : nil
+            let isUnchangedManualLink = existingPerson.companyManual && changes.company == nil
+            try Self.linkCompanies(
+                in: db,
+                at: date,
+                syncTracking: trackSync,
+                createMissingAutoCompanies: .none,
+                scope: ItemSyncStore.CompanyReconcileScope(
+                    domains: isUnchangedManualLink ? [] : (ItemSyncStore.syncWorkDomain(email: existingPerson.email).map { [$0] } ?? []),
+                    companyIDs: Set([existingPerson.companyID?.uuidString, newCompanyID].compactMap { $0 }),
+                    personIDs: [id.uuidString]
+                ),
+                foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                    directPersonIDs: [id.uuidString],
+                    orphanCleanupCompanyIDs: isUnchangedManualLink ? [] : (existingPerson.companyID.map { [$0.uuidString] } ?? [])
                 )
-            }
+            )
             return (try Self.person(id, in: db)!, dirty)
         }
         if syncDirty { notifySyncDirty() }

@@ -496,8 +496,9 @@ extension AppDatabase {
                 domainsToReconcile = reboundToActiveAccount ? allClaimedDomains : addedDomains.union(removedDomains)
                 changedClaimDomains = domainsToReconcile
             } else {
+                let resavedDomains = Set(add.filter { !remove.contains($0) })
                 domainsToReconcile = allClaimedDomains
-                changedClaimDomains = addedDomains.union(removedDomains).union(old.auto ? allClaimedDomains : [])
+                changedClaimDomains = resavedDomains.union(removedDomains).union(old.auto ? allClaimedDomains : [])
             }
 
             if !isForeignCard || !domainsToReconcile.isEmpty {
@@ -533,6 +534,12 @@ extension AppDatabase {
         return try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
             guard let target = try Self.company(into, in: db), let source = try Self.company(from, in: db) else { throw CompanyError.notFound }
+            let targetPreviousAccountHash: String = trackSync
+                ? (try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.company, into.uuidString]
+                ) ?? "")
+                : ""
             let movedManualPeople = trackSync
                 ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE companyID = ? AND companyManual = 1", arguments: [from.uuidString])
                 : []
@@ -582,10 +589,22 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID", "companyManual"], at: date, in: db)
                 }
             }
+            let targetReboundToActiveAccount: Bool
+            if trackSync {
+                let targetNewAccountHash: String = try String.fetchOne(
+                    db.cachedStatement(sql: "SELECT accountHash FROM syncItems WHERE kind = ? AND id = ?"),
+                    arguments: [ItemSyncKind.company, into.uuidString]
+                ) ?? ""
+                targetReboundToActiveAccount = !targetPreviousAccountHash.isEmpty
+                    && !targetNewAccountHash.isEmpty
+                    && targetPreviousAccountHash != targetNewAccountHash
+            } else {
+                targetReboundToActiveAccount = false
+            }
             let mergeAffectedDomains = Set(combinedClaimed).union(visibleTargetDomains)
             let mergeChangedClaimDomains = Set(movedDomains)
                 .union(source.domains)
-                .union(target.auto ? mergeAffectedDomains : [])
+                .union((target.auto || targetReboundToActiveAccount) ? mergeAffectedDomains : [])
             let mergeDirectPeople = Set(movedManualPeople).union(movedAutoPeople)
             try Self.linkCompanies(
                 in: db,
@@ -708,13 +727,38 @@ extension AppDatabase {
     public func deleteLabel(_ id: UUID) throws {
         try writer.write { db in
             let trackSync = try self.resolveItemSyncTracking(in: db)
-            let affectedPeople = trackSync ? try String.fetchAll(db, sql: "SELECT id FROM people WHERE labelID = ?", arguments: [id.uuidString]) : []
+            let affectedPeople: [(id: String, email: String, companyID: String?, companyManual: Bool)] = trackSync
+                ? try Row.fetchAll(db, sql: "SELECT id, email, companyID, companyManual FROM people WHERE labelID = ?", arguments: [id.uuidString]).map {
+                    (id: $0["id"], email: $0["email"], companyID: $0["companyID"], companyManual: ($0["companyManual"] as Int) != 0)
+                }
+                : []
             try db.execute(sql: "UPDATE people SET labelID = NULL WHERE labelID = ?", arguments: [id.uuidString])
             try db.execute(sql: "DELETE FROM labels WHERE id = ?", arguments: [id.uuidString])
             if trackSync {
                 let now = syncClock()
-                for personID in affectedPeople {
-                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["labelID"], at: now, in: db)
+                for person in affectedPeople {
+                    try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: person.id, fields: ["labelID"], at: now, in: db)
+                }
+                if !affectedPeople.isEmpty {
+                    let personIDs = Set(affectedPeople.map(\.id))
+                    let domains = Set(affectedPeople.filter { !$0.companyManual }.compactMap { ItemSyncStore.syncWorkDomain(email: $0.email) })
+                    let companyIDs = Set(affectedPeople.compactMap(\.companyID))
+                    let orphanCompanyIDs = Set(affectedPeople.filter { !$0.companyManual }.compactMap(\.companyID))
+                    try Self.linkCompanies(
+                        in: db,
+                        at: now,
+                        syncTracking: true,
+                        createMissingAutoCompanies: .none,
+                        scope: ItemSyncStore.CompanyReconcileScope(
+                            domains: domains,
+                            companyIDs: companyIDs,
+                            personIDs: personIDs
+                        ),
+                        foreignTargets: ItemSyncStore.LocalActionForeignTargets(
+                            directPersonIDs: personIDs,
+                            orphanCleanupCompanyIDs: orphanCompanyIDs
+                        )
+                    )
                 }
             }
         }
