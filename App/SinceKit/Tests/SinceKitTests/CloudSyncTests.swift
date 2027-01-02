@@ -3645,6 +3645,115 @@ import SinceCore
         await serviceB2.setEnabled(false)
     }
 
+    func testLegacyV31NonCalendarSpeakerAndVoiceNamePreservedThroughCloudSync() async throws {
+        let day0 = Date(timeIntervalSince1970: 1_798_594_000)
+        let clock = LockedBox(day0)
+        let macA = try await makeClockedMac("legacy-noncal-a", clock: clock)
+        let macB = try await makeClockedMac("legacy-noncal-b", clock: clock)
+        defer { Task { try? await macA.close(); try? await macB.close() } }
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = CloudSyncService(
+            database: macA.db,
+            recordingStore: { macA.store },
+            transportFactory: { transportA },
+            editCoalesceSeconds: 0,
+            now: { clock.value }
+        )
+        let serviceB = CloudSyncService(
+            database: macB.db,
+            recordingStore: { macB.store },
+            transportFactory: { transportB },
+            editCoalesceSeconds: 0,
+            now: { clock.value }
+        )
+        await serviceA.setEnabled(true)
+        await serviceB.setEnabled(true)
+        await serviceA.waitForIdle()
+        await serviceB.waitForIdle()
+
+        // Non-calendar meeting: meetingPeople is empty, so recordingSpeakerBaseline is required.
+        let maya = try macA.db.savePerson(email: "maya.noncal@example.test", PersonChanges(name: "Maya"), at: clock.value).person
+        let sam = try macA.db.savePerson(email: "sam.noncal@example.test", PersonChanges(name: "Sam"), at: clock.value).person
+        let nina = try macA.db.savePerson(email: "nina.noncal@example.test", PersonChanges(name: "Nina"), at: clock.value).person
+        let owen = try macA.db.savePerson(email: "owen.noncal@example.test", PersonChanges(name: "Owen"), at: clock.value).person
+
+        let (recID, noteID) = try await recordAndProcessToneLines(
+            in: macA,
+            calendarMeeting: nil,
+            startedAt: clock.value,
+            syncEligible: true,
+            durationSeconds: 10,
+            lines: [
+                (nil, 0, 2, "Opening"),
+                (1, 2, 4, "Maya line"),
+                (2, 4, 6, "Sam line"),
+                (3, 6, 8, "Nina line"),
+                (4, 8, 10, "Owen line")
+            ]
+        )
+        let run = try await macA.store.analysisRun(for: recID)
+        try await macA.store.assign(.new(maya.displayName), to: .group(1), in: run.key, externalID: maya.id.uuidString)
+        try await macA.store.assign(.new(nina.displayName), to: .group(3), in: run.key, externalID: nina.id.uuidString)
+        try await macA.store.disk.db.write { db in
+            try db.execute(sql: """
+                INSERT OR REPLACE INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+                INSERT OR REPLACE INTO voiceNames(run, voice, externalID) VALUES (?, 4, ?);
+                """, arguments: [run.key.runID.uuidString, sam.id.uuidString, run.key.runID.uuidString, owen.id.uuidString])
+        }
+        let review = try await macA.store.review(run.key)
+        let names = try await macA.db.writer.read { try AppDatabase.recordingPeople($0).names }
+        let text = try await RecordingTranscript(review: review, names: names, showVoiceNames: true).text()
+        try await macA.db.updateRecording(recID, status: .ready, seconds: 10, text: text)
+
+        await serviceA.syncNow()
+        await serviceB.syncNow()
+
+        // Simulate legacy v31 lastAccepted (peopleNames == nil + legacy v24 recording hashes) preserved in syncMeetings.
+        let syncRowB = try XCTUnwrap(try macB.db.syncMeeting(noteID))
+        var acceptedB = try XCTUnwrap(syncRowB.lastAccepted)
+        let snapshotB = try await macB.store.exportSyncRecording(recID)
+        let legacyV24 = try await macB.store.disk.db.read { db in
+            try MeetingDatabase.legacyV24Fingerprints(for: snapshotB, in: db)
+        }
+        acceptedB.peopleNames = nil
+        acceptedB.recordingContentSHA256 = legacyV24.contentSHA256
+        acceptedB.recordingAssignmentsSHA256 = legacyV24.assignmentsSHA256
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let legacyJSON = try XCTUnwrap(String(data: try encoder.encode(acceptedB), encoding: .utf8))
+        try await macB.db.writer.write { db in
+            try db.execute(
+                sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                arguments: [legacyJSON, noteID.uuidString]
+            )
+        }
+
+        // Mac B clears Maya (same timestamp) and Sam (voiceNames-only, later timestamp).
+        _ = try macB.db.updatePerson(maya.id, PersonChanges(name: ""), at: clock.value)
+        clock.mutate { $0.addTimeInterval(15) }
+        _ = try macB.db.updatePerson(sam.id, PersonChanges(name: ""), at: clock.value)
+
+        // Mac A updates card title and renames untouched Nina and Owen.
+        clock.mutate { $0.addTimeInterval(15) }
+        try macA.db.updateCard(noteID, title: "Non-Calendar Legacy Sync")
+        _ = try macA.db.updatePerson(nina.id, PersonChanges(name: "Nina Sato"), at: clock.value)
+        _ = try macA.db.updatePerson(owen.id, PersonChanges(name: "Owen Brooks"), at: clock.value)
+        await serviceA.syncNow()
+        await serviceB.syncNow()
+
+        XCTAssertEqual(try macB.db.note(noteID)?.title, "Non-Calendar Legacy Sync")
+        XCTAssertEqual(try macB.db.person(maya.id)?.name, "")
+        XCTAssertEqual(try macB.db.person(sam.id)?.name, "")
+        XCTAssertEqual(try macB.db.person(nina.id)?.name, "Nina Sato")
+        XCTAssertEqual(try macB.db.person(owen.id)?.name, "Owen Brooks")
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
+    }
+
     func testUndoSplitSecondPartDoesNotResurrectOnOriginMacAfterFetch() async throws {
         let day0 = Date(timeIntervalSince1970: 1_798_595_000)
         let clock = LockedBox(day0)

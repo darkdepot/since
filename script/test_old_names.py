@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import plistlib
 import tempfile
 import unittest
 
@@ -15,13 +16,16 @@ OLD_APP_UPPER = "ME" + "ET"
 
 
 class OldNamesCheckTests(unittest.TestCase):
-    def _scan_temp(self, files: dict[str, str]) -> list[str]:
+    def _scan_temp(self, files: dict[str, str | bytes]) -> list[str]:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             for rel, content in files.items():
                 path = root / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(content, encoding="utf-8")
+                if isinstance(content, bytes):
+                    path.write_bytes(content)
+                else:
+                    path.write_text(content, encoding="utf-8")
             return checker.scan_repository(root, use_git=False)
 
     def test_catches_forbidden_names_in_paths(self):
@@ -85,6 +89,78 @@ class OldNamesCheckTests(unittest.TestCase):
         domain = sorted(checker.ALLOWED_EMAIL_DOMAINS)[0]
         violations = self._scan_temp({"Sources/Other.txt": domain + "\n"})
         self.assertTrue(violations)
+
+    def test_catches_forbidden_names_in_binary_plist(self):
+        bad_plists = {
+            "bundle_id": {"CFBundleIdentifier": f"io.darkdepot.{OLD_APP}"},
+            "bundle_name": {"CFBundleName": OLD_APP_CAP},
+            "utf16_display_name": {"CFBundleDisplayName": f"{OLD_APP_CAP} — Notes"},
+            "utf16_cjk_brackets": {"CFBundleName": f"《{OLD_APP} Dev》"},
+            "odd_offset_utf16_be": {"CFBundleName": f"★{OLD_APP_CAP}"},
+            "legacy_engine": {"Engine": OLD_ENGINE},
+            "legacy_store": {"Store": OLD_STORE},
+        }
+        for case, payload in bad_plists.items():
+            with self.subTest(case=case):
+                raw = plistlib.dumps(payload, fmt=plistlib.FMT_BINARY)
+                violations = self._scan_temp({"Resources/Info.plist": raw})
+                self.assertTrue(violations, f"Expected binary plist violation for {case}")
+
+    def test_catches_forbidden_names_in_utf16_and_raw_binary_bytes(self):
+        samples = [
+            f"io.darkdepot.{OLD_APP}",
+            OLD_APP_UPPER,
+            f'"{OLD_APP}"',
+            OLD_ENGINE.title(),
+            OLD_STORE,
+        ]
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for text in samples:
+                for offset_prefix in (b"", b"\x01"):
+                    with self.subTest(encoding=encoding, text=text, odd=bool(offset_prefix)):
+                        raw = offset_prefix + text.encode(encoding)
+                        violations = self._scan_temp({"Resources/Data.bin": raw})
+                        self.assertTrue(violations, f"Expected {encoding} violation for {text!r}")
+
+        extra_cases = {
+            "nul_delimited_lowercase": b"\x00" + OLD_APP.encode("ascii") + b"\x00",
+            "nul_after_8k_then_utf16": b"a" * 9000 + OLD_ENGINE.encode("utf-16-le"),
+            "utf16le_bom_cjk_brackets": b"\xff\xfe" + f"Meeting 「Open {OLD_APP}」".encode("utf-16-le"),
+            "formfeed_before_late_nul": b"Google\f" + OLD_APP_CAP.encode("ascii") + b".app\n" + b"x" * 8192 + b"\x00",
+            "line_separator_before_late_nul": (
+                ("Google\u2028" + OLD_APP_CAP + ".app\n").encode("utf-8") + b"x" * 8192 + b"\x00"
+            ),
+        }
+        for case, raw in extra_cases.items():
+            with self.subTest(case=case):
+                violations = self._scan_temp({"Resources/Blob.bin": raw})
+                self.assertTrue(violations, f"Expected binary violation for {case}")
+
+    def test_allows_images_icons_and_clean_binary_plist(self):
+        repo_root = Path(__file__).resolve().parents[1]
+        icon_paths = [
+            "App/SinceApp/Assets.xcassets/AppIcon.appiconset/icon_16.png",
+            "App/SinceApp/Assets.xcassets/AppIcon.appiconset/icon_1024.png",
+            "App/SinceApp/Assets.xcassets/AppIcon-Dev.appiconset/icon_1024.png",
+            "App/SinceKit/Sources/SinceKit/Resources/Icons.xcassets/brand-google" + OLD_APP + ".imageset/brand-google" + OLD_APP + ".svg",
+        ]
+        good_files: dict[str, str | bytes] = {}
+        for rel in icon_paths:
+            full = repo_root / rel
+            self.assertTrue(full.is_file(), f"Missing expected fixture asset: {rel}")
+            good_files[rel] = full.read_bytes()
+
+        good_files["Resources/Clean.plist"] = plistlib.dumps(
+            {
+                "CFBundleIdentifier": "io.darkdepot.since",
+                "Summary": "Meeting notes",
+                "Note": f"Both paths {OLD_APP} here.",
+            },
+            fmt=plistlib.FMT_BINARY,
+        )
+
+        violations = self._scan_temp(good_files)
+        self.assertEqual(violations, [], "\n".join(violations))
 
     def test_entire_repository_passes_no_old_names(self):
         repo_root = Path(__file__).resolve().parents[1]

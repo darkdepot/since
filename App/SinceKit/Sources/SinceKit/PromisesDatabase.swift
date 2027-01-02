@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 
@@ -81,6 +82,8 @@ public struct PromiseLink: Equatable, Hashable, Sendable, Identifiable {
 /// One history line. `agent` is "" for the owner.
 public struct PromiseEvent: Equatable, Hashable, Sendable, Identifiable {
     public let id: Int64
+    /// Stable cross-Mac identifier for append-only sync (U5); empty only for synthetic previews.
+    public let eventID: String
     public let promiseID: UUID
     public let kind: PromiseEventKind
     public let agent: String
@@ -99,10 +102,10 @@ public struct PromiseEvent: Equatable, Hashable, Sendable, Identifiable {
     public let createdAt: String
     public var isOwner: Bool { agent.isEmpty }
 
-    public init(id: Int64, promiseID: UUID, kind: PromiseEventKind, agent: String, field: String, oldValue: String,
+    public init(id: Int64, eventID: String = "", promiseID: UUID, kind: PromiseEventKind, agent: String, field: String, oldValue: String,
                 newValue: String, cardID: UUID?, quote: String, quoteAt: Int?, quoteSpeaker: String,
                 quoteState: PromiseQuoteState = .visible, url: String, note: String, createdAt: String) {
-        self.id = id; self.promiseID = promiseID; self.kind = kind; self.agent = agent; self.field = field
+        self.id = id; self.eventID = eventID; self.promiseID = promiseID; self.kind = kind; self.agent = agent; self.field = field
         self.oldValue = oldValue; self.newValue = newValue; self.cardID = cardID; self.quote = quote
         self.quoteAt = quoteAt; self.quoteSpeaker = quoteSpeaker; self.quoteState = quoteState
         self.url = url; self.note = note; self.createdAt = createdAt
@@ -320,6 +323,101 @@ enum PromiseLimit {
 }
 
 extension AppDatabase {
+    /// Deterministic UUIDv8 derived from the immutable v34 columns of a legacy `promiseEvents` row
+    /// plus its local `id` (so identical events on the same promise stay distinct). Excludes mutable
+    /// columns (`cardID`, `quote`, `quoteAt`, `quoteSpeaker`, `url`, `note`) so two copies of one v34
+    /// database assign matching IDs to shared history even if mutable fields diverged before upgrade,
+    /// while divergent pre-migration events that reused the same local `id` receive distinct IDs.
+    static func legacyPromiseEventID(
+        promiseID: String,
+        localID: Int64,
+        kind: String,
+        agent: String,
+        field: String,
+        oldValue: String,
+        newValue: String,
+        createdAt: String
+    ) -> String {
+        var data = Data()
+        func appendField(_ value: String) {
+            let utf8 = Array(value.utf8)
+            var length = UInt64(utf8.count).bigEndian
+            withUnsafeBytes(of: &length) { data.append(contentsOf: $0) }
+            data.append(contentsOf: utf8)
+        }
+        appendField("since.promiseEvents.v35.legacyID.v1")
+        appendField(promiseID)
+        appendField(String(localID))
+        appendField(kind)
+        appendField(agent)
+        appendField(field)
+        appendField(oldValue)
+        appendField(newValue)
+        appendField(createdAt)
+        var hash = Array(SHA256.hash(data: data).prefix(16))
+        hash[6] = (hash[6] & 0x0f) | 0x80 // RFC 9562 UUIDv8 (SHA-256 derived)
+        hash[8] = (hash[8] & 0x3f) | 0x80 // RFC 4122/9562 variant
+        return UUID(uuid: (
+            hash[0], hash[1], hash[2], hash[3], hash[4], hash[5], hash[6], hash[7],
+            hash[8], hash[9], hash[10], hash[11], hash[12], hash[13], hash[14], hash[15]
+        )).uuidString
+    }
+
+    static func registerPromiseEventIDsMigration(_ migrator: inout DatabaseMigrator) {
+        migrator.registerMigration("v35-promise-event-ids") { db in
+            // Forward only: assigns legacy promise history events deterministic cross-Mac UUIDs
+            // derived from immutable v34 row fields so copied databases converge without duplicating
+            // history; newly inserted events continue to receive random UUIDs (U5).
+            // Temporarily suspend `lock_promiseEvents_UPDATE` in this transaction so a database
+            // upgrading after a crash mid-recording-edit (non-empty `recordingEditLocks`) still opens.
+            let hadLockTrigger = try Bool.fetchOne(
+                db,
+                sql: "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = 'lock_promiseEvents_UPDATE')"
+            ) ?? false
+            if hadLockTrigger {
+                try db.execute(sql: "DROP TRIGGER lock_promiseEvents_UPDATE")
+            }
+            try db.execute(sql: "ALTER TABLE promiseEvents ADD COLUMN eventID TEXT NOT NULL DEFAULT ''")
+            let legacyRows = try Row.fetchAll(
+                db,
+                sql: """
+                    SELECT id, promiseID, kind, agent, field, oldValue, newValue, createdAt
+                    FROM promiseEvents
+                    WHERE eventID = ''
+                    ORDER BY id
+                    """
+            )
+            for row in legacyRows {
+                let rowID: Int64 = row["id"]
+                let promiseID: String = row["promiseID"]
+                let legacyID = Self.legacyPromiseEventID(
+                    promiseID: promiseID,
+                    localID: rowID,
+                    kind: row["kind"],
+                    agent: row["agent"],
+                    field: row["field"],
+                    oldValue: row["oldValue"],
+                    newValue: row["newValue"],
+                    createdAt: row["createdAt"]
+                )
+                try Self.withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.promise, id: promiseID, in: db) {
+                    try db.execute(
+                        sql: "UPDATE promiseEvents SET eventID = ? WHERE id = ?",
+                        arguments: [legacyID, rowID]
+                    )
+                }
+            }
+            try db.execute(sql: "CREATE UNIQUE INDEX promiseEvents_eventID ON promiseEvents(eventID) WHERE eventID <> ''")
+            if hadLockTrigger {
+                try db.execute(sql: """
+                    CREATE TRIGGER lock_promiseEvents_UPDATE BEFORE UPDATE ON promiseEvents
+                    WHEN EXISTS (SELECT 1 FROM recordingEditLocks WHERE cardID IN (OLD.cardID,NEW.cardID))
+                    BEGIN SELECT RAISE(ABORT, '\(editInProgress)'); END
+                    """)
+            }
+        }
+    }
+
     // MARK: Reads (app and helper)
 
     public func promise(_ id: UUID) throws -> PromiseDetail? {
@@ -361,9 +459,10 @@ extension AppDatabase {
     public func createPromise(_ draft: PromiseDraft, by actor: PromiseActor = .owner, at date: Date = Date(),
                               id: UUID = UUID(), materializing live: CalendarMeeting? = nil) throws -> (promise: PromiseRecord, created: Bool) {
         let color = live == nil ? nil : profileColor()
+        let trackSync = isItemSyncTrackingEnabled
         return try writer.write { db in
             try Self.materialize(live, as: draft.cardID, color: color, in: db)
-            return try Self.createPromise(draft, by: actor, at: date, id: id, in: db)
+            return try Self.createPromise(draft, by: actor, at: date, id: id, recordStamps: trackSync, in: db)
         }
     }
     /// Field changes, one event per changed field.
@@ -371,10 +470,11 @@ extension AppDatabase {
     public func updatePromise(_ id: UUID, _ changes: PromiseChanges, by actor: PromiseActor = .owner, at date: Date = Date(),
                               materializing live: CalendarMeeting? = nil) throws -> PromiseRecord {
         let color = live == nil ? nil : profileColor()
+        let trackSync = isItemSyncTrackingEnabled
         let card: UUID? = { if case .set(let card)? = changes.meeting { return card }; return nil }()
         return try writer.write { db in
             try Self.materialize(live, as: card, color: color, in: db)
-            return try Self.updatePromise(id, changes, by: actor, at: date, in: db)
+            return try Self.updatePromise(id, changes, by: actor, at: date, recordStamps: trackSync, in: db)
         }
     }
     /// The line a promise's quote points at on `cardID`, for «Said at the meeting».
@@ -384,7 +484,7 @@ extension AppDatabase {
     /// One promise's history, oldest first: the promise page reads it, the list never does.
     func promiseEvents(_ id: UUID) throws -> [PromiseEvent] {
         try writer.read { db in
-            try Row.fetchAll(db, sql: Self.promiseEventSelect + " WHERE promiseEvents.promiseID = ? ORDER BY promiseEvents.id",
+            try Row.fetchAll(db, sql: Self.promiseEventSelect + " WHERE promiseEvents.promiseID = ? " + Self.promiseEventOrderSQL,
                              arguments: [id.uuidString]).compactMap(Self.promiseEvent)
         }
     }
@@ -392,24 +492,26 @@ extension AppDatabase {
     @discardableResult
     public func setPromiseStatus(_ id: UUID, _ status: PromiseStatus, proof: PromiseProof? = nil, reason: String = "",
                                  by actor: PromiseActor = .owner, at date: Date = Date()) throws -> PromiseRecord {
-        try writer.write { db in try Self.setPromiseStatus(id, status.id, proof: proof, reason: reason, by: actor, at: date, in: db) }
+        let trackSync = isItemSyncTrackingEnabled
+        return try writer.write { db in try Self.setPromiseStatus(id, status.id, proof: proof, reason: reason, by: actor, at: date, recordStamps: trackSync, in: db) }
     }
     /// The owner's «Reopen»: the status before the last closure (agent's or not),
     /// the default status when that is unknown or deleted. An open promise stays as it is.
     @discardableResult
     public func reopenPromise(_ id: UUID, at date: Date = Date()) throws -> PromiseRecord {
-        try writer.write { db in
+        let trackSync = isItemSyncTrackingEnabled
+        return try writer.write { db in
             let current = try Self.requirePromise(id, in: db)
             guard current.status.isClosed else { return current }
             let statuses = try Self.promiseStatuses(in: db)
             let closedIDs = statuses.filter(\.isClosed).map(\.id)
             let last = try Row.fetchOne(db, sql: """
                 SELECT oldValue FROM promiseEvents WHERE promiseID = ? AND kind = 'status' AND newValue IN (\(databaseQuestionMarks(count: closedIDs.count)))
-                ORDER BY id DESC LIMIT 1
+                ORDER BY createdAt DESC, eventID DESC, id DESC LIMIT 1
                 """, arguments: StatementArguments([id.uuidString] + closedIDs))
             let previous = try (last?["oldValue"] as String?).flatMap { old in statuses.ordered.first { $0.id == old && !$0.isClosed } }
                 ?? Self.defaultStatus(in: db)
-            try Self.writeStatus(current, to: previous, note: "reopen", by: .owner, at: date, in: db)
+            try Self.writeStatus(current, to: previous, note: "reopen", by: .owner, at: date, recordStamps: trackSync, in: db)
             return try Self.requirePromise(id, in: db)
         }
     }
@@ -424,7 +526,8 @@ extension AppDatabase {
     @discardableResult
     public func addPromiseLink(_ id: UUID, url: String, title: String = "", by actor: PromiseActor = .owner,
                                at date: Date = Date()) throws -> (link: PromiseLink, created: Bool) {
-        try writer.write { db in try Self.addPromiseLink(id, url: url, title: title, by: actor, at: date, in: db) }
+        let trackSync = isItemSyncTrackingEnabled
+        return try writer.write { db in try Self.addPromiseLink(id, url: url, title: title, by: actor, at: date, recordStamps: trackSync, in: db) }
     }
     public func removePromiseLink(_ linkID: UUID, by actor: PromiseActor = .owner, at date: Date = Date()) throws {
         try writer.write { db in try Self.removePromiseLink(linkID, of: nil, by: actor, at: date, in: db) }
@@ -439,7 +542,8 @@ extension AppDatabase {
 
     // MARK: Transaction bodies (shared with the agent save)
 
-    static func createPromise(_ draft: PromiseDraft, by actor: PromiseActor, at date: Date, id: UUID = UUID(), in db: Database) throws -> (promise: PromiseRecord, created: Bool) {
+    static func createPromise(_ draft: PromiseDraft, by actor: PromiseActor, at date: Date, id: UUID = UUID(),
+                              recordStamps: Bool? = nil, in db: Database) throws -> (promise: PromiseRecord, created: Bool) {
         let status = try requireStatus(draft.status.id, in: db)
         if actor.isAgent, status.stage != .triage {
             throw PromiseError.invalid("An agent creates promises only in a triage status (New by default). Change the status in a second call by id.")
@@ -475,52 +579,70 @@ extension AppDatabase {
             """, arguments: [id.uuidString, title, description, status.id, draft.direction.rawValue,
                              party.personID?.uuidString, party.name, dueDate, dueText, draft.cardID?.uuidString, quote,
                              draft.quoteAt, speaker, status.isClosed ? stamp : nil, stamp, stamp])
+        let shouldStamp = try recordStamps ?? hasSyncItemsTriggers(in: db)
+        if shouldStamp {
+            var fields = ["title", "status", "direction", "personName", "createdAt"]
+            if !description.isEmpty { fields.append("description") }
+            if party.personID != nil { fields.append("personID") }
+            if !dueDate.isEmpty { fields.append("dueDate") }
+            if !dueText.isEmpty { fields.append("dueText") }
+            if draft.cardID != nil { fields.append("cardID") }
+            if !quote.isEmpty { fields.append("quote") }
+            if draft.quoteAt != nil { fields.append("quoteAt") }
+            if !speaker.isEmpty { fields.append("quoteSpeaker") }
+            if status.isClosed { fields.append("closedAt") }
+            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: id.uuidString, fields: fields, at: date, in: db)
+        }
         try addEvent(id, .created, by: actor, newValue: status.id, cardID: draft.cardID, quote: quote,
                      quoteAt: draft.quoteAt, quoteSpeaker: speaker, at: date, in: db)
         if let url = draft.url, !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            _ = try addPromiseLink(id, url: url, title: draft.urlTitle, by: actor, at: date, in: db)
+            _ = try addPromiseLink(id, url: url, title: draft.urlTitle, by: actor, at: date, recordStamps: shouldStamp, in: db)
         }
         return (try requirePromise(id, in: db), true)
     }
-    static func updatePromise(_ id: UUID, _ changes: PromiseChanges, by actor: PromiseActor, at date: Date, in db: Database) throws -> PromiseRecord {
+    static func updatePromise(_ id: UUID, _ changes: PromiseChanges, by actor: PromiseActor, at date: Date,
+                              recordStamps: Bool? = nil, in db: Database) throws -> PromiseRecord {
         let current = try requirePromise(id, in: db)
         var updates: [(column: String, value: DatabaseValue)] = []
+        var stampedFields: [String] = []
         func record(_ field: String, _ old: String, _ new: String) throws {
             guard old != new else { return }
             try addEvent(id, .field, by: actor, field: field, oldValue: old, newValue: new, at: date, in: db)
         }
         if let raw = changes.title {
             let value = try PromiseValidate.title(raw)
-            if value != current.title { updates.append(("title", value.databaseValue)); try record("title", current.title, value) }
+            if value != current.title { updates.append(("title", value.databaseValue)); stampedFields.append("title"); try record("title", current.title, value) }
         }
         if let raw = changes.description {
             let value = try PromiseValidate.description(raw)
-            if value != current.description { updates.append(("description", value.databaseValue)); try record("description", current.description, value) }
+            if value != current.description { updates.append(("description", value.databaseValue)); stampedFields.append("description"); try record("description", current.description, value) }
         }
         if let value = changes.direction, value != current.direction {
-            updates.append(("direction", value.rawValue.databaseValue)); try record("direction", current.direction.rawValue, value.rawValue)
+            updates.append(("direction", value.rawValue.databaseValue)); stampedFields.append("direction"); try record("direction", current.direction.rawValue, value.rawValue)
         }
         if let raw = changes.party {
             let party = try resolveParty(raw, in: db)
             if party.personID != current.personID || party.name != current.personName {
                 updates.append(("personID", party.personID?.uuidString.databaseValue ?? .null))
                 updates.append(("personName", party.name.databaseValue))
+                stampedFields.append(contentsOf: ["personID", "personName"])
                 try addEvent(id, .field, by: actor, field: "person", oldValue: current.personName, newValue: party.name, at: date, in: db)
             }
         }
         if let raw = changes.dueDate {
             let value = try PromiseValidate.dueDate(raw)
-            if value != current.dueDate { updates.append(("dueDate", value.databaseValue)); try record("dueDate", current.dueDate, value) }
+            if value != current.dueDate { updates.append(("dueDate", value.databaseValue)); stampedFields.append("dueDate"); try record("dueDate", current.dueDate, value) }
         }
         if let raw = changes.dueText {
             let value = try PromiseValidate.line(raw, field: "dueText")
-            if value != current.dueText { updates.append(("dueText", value.databaseValue)); try record("dueText", current.dueText, value) }
+            if value != current.dueText { updates.append(("dueText", value.databaseValue)); stampedFields.append("dueText"); try record("dueText", current.dueText, value) }
         }
         if let meeting = changes.meeting {
             let card: UUID? = { if case .set(let id) = meeting { return id }; return nil }()
             if let card { try requireCard(card, in: db) }
             if card != current.cardID {
                 updates.append(("cardID", card?.uuidString.databaseValue ?? .null))
+                stampedFields.append("cardID")
                 try record("meeting", current.cardID?.uuidString ?? "", card?.uuidString ?? "")
             }
         }
@@ -528,10 +650,13 @@ extension AppDatabase {
         updates.append(("updatedAt", timestamp(date).databaseValue))
         try db.execute(sql: "UPDATE promises SET " + updates.map { "\($0.column) = ?" }.joined(separator: ", ") + " WHERE id = ?",
                        arguments: StatementArguments(updates.map(\.value) + [id.uuidString.databaseValue]))
+        if try recordStamps ?? hasSyncItemsTriggers(in: db) {
+            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: id.uuidString, fields: stampedFields, at: date, in: db)
+        }
         return try requirePromise(id, in: db)
     }
     static func setPromiseStatus(_ id: UUID, _ statusID: String, proof: PromiseProof?, reason: String,
-                                 by actor: PromiseActor, at date: Date, in db: Database) throws -> PromiseRecord {
+                                 by actor: PromiseActor, at date: Date, recordStamps: Bool? = nil, in db: Database) throws -> PromiseRecord {
         let current = try requirePromise(id, in: db)
         let status = try requireStatus(statusID, in: db)
         let reason = try PromiseValidate.line(reason, field: "reason", limit: PromiseLimit.reason)
@@ -571,11 +696,12 @@ extension AppDatabase {
             }
             if status.stage == .canceled, reason.isEmpty { throw PromiseError.reasonRequired }
         }
-        try writeStatus(current, to: status, note: reason, by: actor, at: date, in: db)
+        let shouldStamp = try recordStamps ?? hasSyncItemsTriggers(in: db)
+        try writeStatus(current, to: status, note: reason, by: actor, at: date, recordStamps: shouldStamp, in: db)
         if let checked {
             try addEvent(id, .proof, by: actor, cardID: checked.cardID, quote: checked.quote, quoteAt: checked.at,
                          quoteSpeaker: checked.speaker, url: checked.url ?? "", at: date, in: db)
-            if let url = checked.url { _ = try addPromiseLink(id, url: url, title: "", by: actor, at: date, in: db) }
+            if let url = checked.url { _ = try addPromiseLink(id, url: url, title: "", by: actor, at: date, recordStamps: shouldStamp, in: db) }
         }
         return try requirePromise(id, in: db)
     }
@@ -605,7 +731,7 @@ extension AppDatabase {
         return try requirePromise(id, in: db)
     }
     static func addPromiseLink(_ id: UUID, url: String, title rawTitle: String, by actor: PromiseActor, at date: Date,
-                               in db: Database) throws -> (link: PromiseLink, created: Bool) {
+                               recordStamps: Bool? = nil, in db: Database) throws -> (link: PromiseLink, created: Bool) {
         _ = try requirePromise(id, in: db)
         let title = try PromiseValidate.line(rawTitle, field: "urlTitle")
         let normalized = try NormalizedNoteLink.normalize(url, title: title)
@@ -615,6 +741,13 @@ extension AppDatabase {
         let link = PromiseLink(id: UUID(), promiseID: id, url: normalized.url, urlKey: normalized.urlKey, title: title, createdAt: timestamp(date))
         try db.execute(sql: "INSERT INTO promiseLinks(id, promiseID, url, urlKey, title, createdAt) VALUES (?, ?, ?, ?, ?, ?)",
                        arguments: [link.id.uuidString, id.uuidString, link.url, link.urlKey, link.title, link.createdAt])
+        if try recordStamps ?? hasSyncItemsTriggers(in: db) {
+            var stamped = ["url", "urlKey", "createdAt"].map { ItemSyncStore.childStampKey("links", rowID: link.id.uuidString, field: $0) }
+            if !title.isEmpty {
+                stamped.append(ItemSyncStore.childStampKey("links", rowID: link.id.uuidString, field: "title"))
+            }
+            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: id.uuidString, fields: stamped, at: date, in: db)
+        }
         try addEvent(id, .link, by: actor, newValue: link.url, note: title, at: date, in: db)
         try touch(id, at: date, in: db)
         return (link, true)
@@ -642,21 +775,25 @@ extension AppDatabase {
         if !exists { try store(live, in: db, profileColor: color) }
     }
 
-    static func writeStatus(_ current: PromiseRecord, to status: PromiseStatus, note: String, by actor: PromiseActor, at date: Date, in db: Database) throws {
+    static func writeStatus(_ current: PromiseRecord, to status: PromiseStatus, note: String, by actor: PromiseActor, at date: Date,
+                            recordStamps: Bool? = nil, in db: Database) throws {
         let stamp = timestamp(date)
         let closedAt: String? = status.isClosed ? stamp : nil
         try db.execute(sql: "UPDATE promises SET status = ?, closedAt = ?, updatedAt = ? WHERE id = ?",
                        arguments: [status.id, closedAt, stamp, current.id.uuidString])
+        if try recordStamps ?? hasSyncItemsTriggers(in: db) {
+            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: current.id.uuidString, fields: ["status", "closedAt"], at: date, in: db)
+        }
         try addEvent(current.id, .status, by: actor, field: "status", oldValue: current.status.id, newValue: status.id,
                      note: note, at: date, in: db)
     }
     static func addEvent(_ id: UUID, _ kind: PromiseEventKind, by actor: PromiseActor, field: String = "", oldValue: String = "",
                          newValue: String = "", cardID: UUID? = nil, quote: String = "", quoteAt: Int? = nil, quoteSpeaker: String = "",
-                         url: String = "", note: String = "", at date: Date, in db: Database) throws {
+                         url: String = "", note: String = "", at date: Date, eventID: String = UUID().uuidString, in db: Database) throws {
         try db.execute(sql: """
-            INSERT INTO promiseEvents(promiseID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, arguments: [id.uuidString, kind.rawValue, actor.name, field, oldValue, newValue, cardID?.uuidString, quote, quoteAt,
+            INSERT INTO promiseEvents(promiseID, eventID, kind, agent, field, oldValue, newValue, cardID, quote, quoteAt, quoteSpeaker, url, note, createdAt)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """, arguments: [id.uuidString, eventID, kind.rawValue, actor.name, field, oldValue, newValue, cardID?.uuidString, quote, quoteAt,
                              quoteSpeaker, url, note, timestamp(date)])
     }
     private static func touch(_ id: UUID, at date: Date, in db: Database) throws {
@@ -713,7 +850,7 @@ extension AppDatabase {
         }
         if let stages = query.stages {
             guard !stages.isEmpty else { return [] }
-            filters.append("s.stage IN (" + databaseQuestionMarks(count: stages.count) + ")")
+            filters.append("COALESCE(s.stage, CASE WHEN promises.closedAt IS NOT NULL THEN 'completed' ELSE 'unstarted' END) IN (" + databaseQuestionMarks(count: stages.count) + ")")
             arguments += stages.map(\.rawValue).sorted()
         }
         if let since = query.closedSince {
@@ -769,9 +906,43 @@ extension AppDatabase {
     static func promiseDetail(_ id: UUID, in db: Database, cards: [UUID: MeetingCard]? = nil) throws -> PromiseDetail? {
         guard let row = try Row.fetchOne(db, sql: promiseSelect + " WHERE promises.id = ?", arguments: [id.uuidString]), let record = promise(row) else { return nil }
         let links = try Row.fetchAll(db, sql: "SELECT * FROM promiseLinks WHERE promiseID = ? ORDER BY createdAt, rowid", arguments: [id.uuidString]).map(promiseLink)
-        let events = try Row.fetchAll(db, sql: promiseEventSelect + " WHERE promiseEvents.promiseID = ? ORDER BY promiseEvents.id", arguments: [id.uuidString]).compactMap(promiseEvent)
+        let events = try Row.fetchAll(db, sql: promiseEventSelect + " WHERE promiseEvents.promiseID = ? " + promiseEventOrderSQL, arguments: [id.uuidString]).compactMap(promiseEvent)
         return PromiseDetail(item: try items([record], in: db, cards: cards)[0], links: links, events: events, closure: closure(record, events))
     }
+    /// Canonical cross-Mac ordering of promise history (AC2): `created` always first, then
+    /// chronological by `createdAt`, causal kind/field order for same-timestamp batches,
+    /// shared `eventID`, and local `id`.
+    static let promiseEventOrderSQL = """
+        ORDER BY CASE WHEN promiseEvents.kind = 'created' THEN 0 ELSE 1 END,
+                 promiseEvents.createdAt,
+                 CASE promiseEvents.kind
+                     WHEN 'created' THEN 0
+                     WHEN 'field' THEN 1
+                     WHEN 'status' THEN 2
+                     WHEN 'proof' THEN 3
+                     WHEN 'mention' THEN 4
+                     WHEN 'link' THEN 5
+                     ELSE 6
+                 END,
+                 CASE WHEN promiseEvents.kind = 'field' THEN
+                     CASE promiseEvents.field
+                         WHEN 'title' THEN 0
+                         WHEN 'description' THEN 1
+                         WHEN 'direction' THEN 2
+                         WHEN 'person' THEN 3
+                         WHEN 'dueDate' THEN 4
+                         WHEN 'dueText' THEN 5
+                         WHEN 'meeting' THEN 6
+                         ELSE 7
+                     END
+                 WHEN promiseEvents.kind = 'status' THEN
+                     CASE WHEN promiseEvents.note = 'reopen' THEN 1 ELSE 0 END
+                 WHEN promiseEvents.kind = 'link' THEN
+                     CASE WHEN promiseEvents.oldValue = '' THEN 0 ELSE 1 END
+                 ELSE 0 END,
+                 promiseEvents.eventID,
+                 promiseEvents.id
+        """
     private static func closure(_ promise: PromiseRecord, _ events: [PromiseEvent]) -> PromiseClosure? {
         guard promise.status.isClosed, let index = events.lastIndex(where: { $0.kind == .status && $0.newValue == promise.status.id }) else { return nil }
         let status = events[index]
@@ -782,13 +953,14 @@ extension AppDatabase {
                               proofURL: proof?.url ?? "")
     }
     /// Promise rows with their status and cut quote state (every read of `promises` goes through it).
+    /// LEFT JOIN keeps promises readable if a custom status arrives after the promise during sync.
     static let promiseSelect = """
         SELECT promises.*, s.name AS statusName, s.stage AS statusStage, s.color AS statusColor, s.description AS statusDescription,
                s.position AS statusPosition, s.isDefault AS statusDefault, s.deletedAt AS statusDeletedAt,
                cq.state AS cutQuoteState, cq.sourceTitle AS cutQuoteSourceTitle, cq.restoreUntil AS cutQuoteRestoreUntil,
                cq.deletedAt AS cutQuoteDeletedAt, cq.recordingID AS cutQuoteRecordingID, cq.piece AS cutQuotePiece
         FROM promises
-        JOIN promiseStatuses s ON s.id = promises.status
+        LEFT JOIN promiseStatuses s ON s.id = promises.status
         LEFT JOIN recordingCutQuotes cq ON cq.ownerKind = 'promise' AND cq.ownerID = promises.id
         """
     /// History rows joined with cut quote state (`created` inherits the promise's state; `proof`/`mention` use their own).
@@ -804,16 +976,23 @@ extension AppDatabase {
         """
     static func promiseRecord(_ row: Row) -> PromiseRecord? { promise(row) }
     private static func promise(_ row: Row) -> PromiseRecord? {
-        guard let id = UUID(uuidString: row["id"]), let stage = PromiseStage(rawValue: row["statusStage"]),
+        guard let id = UUID(uuidString: row["id"]),
               let direction = PromiseDirection(rawValue: row["direction"]) else { return nil }
-        let status = PromiseStatus(id: row["status"], name: row["statusName"], stage: stage, hex: row["statusColor"],
+        let statusID: String = row["status"]
+        let closedAt: String? = row["closedAt"]
+        let status: PromiseStatus
+        if let stageRaw: String = row["statusStage"], let stage = PromiseStage(rawValue: stageRaw) {
+            status = PromiseStatus(id: statusID, name: row["statusName"], stage: stage, hex: row["statusColor"],
                                    description: row["statusDescription"], position: row["statusPosition"], isDefault: row["statusDefault"],
                                    isDeleted: (row["statusDeletedAt"] as String?) != nil)
+        } else {
+            status = PromiseStatus(id: statusID, name: statusID, stage: closedAt != nil ? .completed : .unstarted)
+        }
         return PromiseRecord(id: id, title: row["title"], description: row["description"], status: status, direction: direction,
                              personID: (row["personID"] as String?).flatMap(UUID.init(uuidString:)), personName: row["personName"],
                              dueDate: row["dueDate"], dueText: row["dueText"], cardID: (row["cardID"] as String?).flatMap(UUID.init(uuidString:)),
                              quote: row["quote"], quoteAt: row["quoteAt"], quoteSpeaker: row["quoteSpeaker"],
-                             quoteState: quoteState(row), closedAt: row["closedAt"],
+                             quoteState: quoteState(row), closedAt: closedAt,
                              createdAt: row["createdAt"], updatedAt: row["updatedAt"])
     }
     private static func promiseLink(_ row: Row) -> PromiseLink {
@@ -822,7 +1001,7 @@ extension AppDatabase {
     }
     private static func promiseEvent(_ row: Row) -> PromiseEvent? {
         guard let promiseID = UUID(uuidString: row["promiseID"]), let kind = PromiseEventKind(rawValue: row["kind"]) else { return nil }
-        return PromiseEvent(id: row["id"], promiseID: promiseID, kind: kind, agent: row["agent"], field: row["field"], oldValue: row["oldValue"],
+        return PromiseEvent(id: row["id"], eventID: row["eventID"] ?? "", promiseID: promiseID, kind: kind, agent: row["agent"], field: row["field"], oldValue: row["oldValue"],
                             newValue: row["newValue"], cardID: (row["cardID"] as String?).flatMap(UUID.init(uuidString:)), quote: row["quote"],
                             quoteAt: row["quoteAt"], quoteSpeaker: row["quoteSpeaker"], quoteState: quoteState(row),
                             url: row["url"], note: row["note"], createdAt: row["createdAt"])
@@ -893,15 +1072,48 @@ private extension String {
 }
 
 extension CardTextTable {
+    /// Reassigns or clears `cardID` on promises and their events, recording sync stamps when tracking is active.
+    private static func reassignPromiseCard(from: UUID, to: UUID?, in db: Database) throws {
+        let track = try AppDatabase.hasSyncItemsTriggers(in: db)
+        guard track else {
+            try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
+            try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to?.uuidString, from.uuidString])
+            return
+        }
+        let affectedPromises = try String.fetchAll(db, sql: "SELECT id FROM promises WHERE cardID = ?", arguments: [from.uuidString])
+        let affectedEventRows = try Row.fetchAll(db, sql: "SELECT id, promiseID, eventID FROM promiseEvents WHERE cardID = ?", arguments: [from.uuidString])
+        let eventsByPromise = Dictionary(grouping: affectedEventRows, by: { $0["promiseID"] as String })
+        let allPromiseIDs = Set(affectedPromises).union(eventsByPromise.keys).sorted()
+        let promiseSet = Set(affectedPromises)
+        let now = Date()
+        for promiseID in allPromiseIDs {
+            try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.promise, id: promiseID, in: db) {
+                if promiseSet.contains(promiseID) {
+                    try db.execute(sql: "UPDATE promises SET cardID = ? WHERE id = ? AND cardID = ?", arguments: [to?.uuidString, promiseID, from.uuidString])
+                    try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: ["cardID"], at: now, in: db)
+                }
+                if let eventRows = eventsByPromise[promiseID] {
+                    try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE promiseID = ? AND cardID = ?", arguments: [to?.uuidString, promiseID, from.uuidString])
+                    let fields: [String] = eventRows.compactMap { row in
+                        let eventID: String = row["eventID"]
+                        guard !eventID.isEmpty else { return nil }
+                        return ItemSyncStore.childStampKey("events", rowID: eventID, field: "cardID")
+                    }
+                    if !fields.isEmpty {
+                        try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: fields, at: now, in: db)
+                    }
+                }
+            }
+        }
+    }
+
     /// Promises and their history follow the card to its recording; erasing a
     /// card keeps the promise and its quote without a meeting. Erasing all local
     /// content never touches promises (like People).
     static let promises = CardTextTable(name: "promises", move: { db, from, to in
-        try db.execute(sql: "UPDATE promises SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, from.uuidString])
-        try db.execute(sql: "UPDATE promiseEvents SET cardID = ? WHERE cardID = ?", arguments: [to.uuidString, from.uuidString])
+        try reassignPromiseCard(from: from, to: to, in: db)
     }, erasingDocuments: { db, id in
-        try db.execute(sql: "UPDATE promises SET cardID = NULL WHERE cardID = ?", arguments: [id.uuidString])
-        try db.execute(sql: "UPDATE promiseEvents SET cardID = NULL WHERE cardID = ?", arguments: [id.uuidString])
+        try reassignPromiseCard(from: id, to: nil, in: db)
         return []
     }, hasText: { db, id in
         try Bool.fetchOne(db, sql: "SELECT EXISTS(SELECT 1 FROM promises WHERE cardID = ?)", arguments: [id.uuidString]) ?? false

@@ -73,6 +73,9 @@ import SinceCore
         db: AppDatabase,
         transport: FakeCloudTransport,
         clock: TestClock,
+        recordingStore: @escaping @Sendable () async -> MeetingStore? = { nil },
+        expectsRecordingStore: Bool = false,
+        receivedMeetingEditsEnabled: Bool = ItemSync.enabled,
         itemSyncEnabled: Bool = true,
         supportedItemFormat: Int = SyncItemFormat.current,
         itemTypingPauseSeconds: Double = 10.0,
@@ -82,8 +85,8 @@ import SinceCore
     ) -> CloudSyncService {
         CloudSyncService(
             database: db,
-            recordingStore: { nil },
-            expectsRecordingStore: false,
+            recordingStore: recordingStore,
+            expectsRecordingStore: expectsRecordingStore,
             transportFactory: { transport },
             pollInterval: .seconds(3600),
             editCoalesceSeconds: 0,
@@ -91,6 +94,7 @@ import SinceCore
             retryMaxSeconds: 0.1,
             quotaRetrySeconds: quotaRetrySeconds,
             supportedItemFormat: supportedItemFormat,
+            receivedMeetingEditsEnabled: receivedMeetingEditsEnabled,
             itemSyncEnabled: itemSyncEnabled,
             itemTypingPauseSeconds: itemTypingPauseSeconds,
             now: { clock.now },
@@ -3337,5 +3341,499 @@ import SinceCore
         let noteID = RecordingNote.id(recordingID)
         try rig.db.rename(noteID, to: title)
         return (recordingID, noteID)
+    }
+
+    // MARK: - Merge Seam Tests (Main + Item Sync Engine)
+
+    func testImportedMeetingUpdatesForeignAccountPersonByMainRulesWithoutRebindingOrUploading() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("seam-foreign-meeting", clock: clock)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-seam")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-seam")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+        let transport = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-seam",
+            accountState: .available(accountHash: acctA)
+        )
+        let service = makeService(
+            db: mac.db,
+            transport: transport,
+            clock: clock,
+            receivedMeetingEditsEnabled: true,
+            itemSyncEnabled: true
+        )
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+
+        // Account A owns two cards: one unnamed (eligible for incoming meeting fill) and one already named
+        // (must be preserved untouched via main's preservedPeopleNames rules).
+        let unnamedForeign = try mac.db.savePerson(
+            email: "clara.foreign@example.test",
+            PersonChanges(name: "", role: "Partner", about: "Account A private note"),
+            at: clock.now
+        ).person
+        let namedForeign = try mac.db.savePerson(
+            email: "diego.foreign@example.test",
+            PersonChanges(name: "Diego Local", role: "Advisor", about: "Account A second note"),
+            at: clock.now
+        ).person
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unnamedForeign.id.uuidString)?.accountHash, acctA)
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: namedForeign.id.uuidString)?.accountHash, acctA)
+
+        // Switch to Account B.
+        await transport.setAccountState(.available(accountHash: acctB), server: serverB)
+        await service.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await service.waitForIdle()
+
+        // Import rev 1 of a received meeting under Account B referencing both foreign-account people.
+        let transfer = SyncMeetingTransfer(database: mac.db, store: nil, receivedMeetingEditsEnabled: true)
+        let plaudID = "plaud-seam-foreign-\(UUID().uuidString)"
+        let (noteID, rev1Record) = try await makeIncomingMeetingRecord(
+            plaudID: plaudID,
+            title: "Partner Sync",
+            revision: 1,
+            people: [
+                (id: unnamedForeign.id, email: "clara.foreign@example.test", name: "Clara Meeting"),
+                (id: namedForeign.id, email: "diego.foreign@example.test", name: "Diego Peer")
+            ],
+            at: clock.now
+        )
+        _ = try await transfer.importPackage(
+            SyncMeetingPackage(metadata: try XCTUnwrap(rev1Record.metadata), compressedContent: rev1Record.compressedContent),
+            accountHash: acctB,
+            localWriter: "mac-seam",
+            now: clock.now
+        )
+
+        // Main rules: empty card filled + marked as external write; pre-existing different name preserved in preservedPeopleNames.
+        XCTAssertEqual(try mac.db.person(unnamedForeign.id)?.name, "Clara Meeting")
+        XCTAssertEqual(try mac.db.person(namedForeign.id)?.name, "Diego Local")
+        let externalNamesAfterRev1 = try await mac.db.writer.read { try AppDatabase.loadExternalPersonNames(in: $0) }
+        XCTAssertEqual(externalNamesAfterRev1[unnamedForeign.id.uuidString], "Clara Meeting")
+        let syncAfterRev1 = try XCTUnwrap(try mac.db.syncMeeting(noteID))
+        XCTAssertEqual(syncAfterRev1.origin, .received)
+        XCTAssertEqual(syncAfterRev1.stage, .synced)
+        XCTAssertNil(syncAfterRev1.dirtyAt)
+        XCTAssertEqual(syncAfterRev1.lastAccepted?.peopleNames?[unnamedForeign.id.uuidString], "Clara Meeting")
+        XCTAssertEqual(
+            syncAfterRev1.lastAccepted?.preservedPeopleNames?[namedForeign.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Diego Local", incoming: "Diego Peer")
+        )
+
+        // Import rev 2 where peer updates Clara's name (matches accepted baseline -> applies again).
+        clock.advance(by: 10)
+        let (_, rev2Record) = try await makeIncomingMeetingRecord(
+            plaudID: plaudID,
+            title: "Partner Sync",
+            revision: 2,
+            people: [
+                (id: unnamedForeign.id, email: "clara.foreign@example.test", name: "Clara Revised"),
+                (id: namedForeign.id, email: "diego.foreign@example.test", name: "Diego Peer")
+            ],
+            at: clock.now
+        )
+        _ = try await transfer.importPackage(
+            SyncMeetingPackage(metadata: try XCTUnwrap(rev2Record.metadata), compressedContent: rev2Record.compressedContent),
+            accountHash: acctB,
+            localWriter: "mac-seam",
+            now: clock.now
+        )
+        XCTAssertEqual(try mac.db.person(unnamedForeign.id)?.name, "Clara Revised")
+        let externalNamesAfterRev2 = try await mac.db.writer.read { try AppDatabase.loadExternalPersonNames(in: $0) }
+        XCTAssertEqual(externalNamesAfterRev2[unnamedForeign.id.uuidString], "Clara Revised")
+
+        // Branch rules: neither card rebound to Account B, neither marked dirty, and nothing uploaded to serverB.
+        await service.syncNow(trigger: .poll)
+        await service.waitForIdle()
+
+        let stateUnnamed = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unnamedForeign.id.uuidString))
+        let stateNamed = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: namedForeign.id.uuidString))
+        XCTAssertEqual(stateUnnamed.accountHash, acctA, "Incoming meeting fill must not rebind foreign-account person")
+        XCTAssertFalse(stateUnnamed.dirty, "Incoming meeting fill must not mark foreign-account person dirty")
+        XCTAssertEqual(stateNamed.accountHash, acctA)
+        XCTAssertFalse(stateNamed.dirty)
+        let serverBPeople = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        XCTAssertTrue(serverBPeople.isEmpty, "Account A person data must never upload into Account B")
+
+        await service.setEnabled(false)
+    }
+
+    func testApplyRemoteBatchWithNonCanonicalRecordPreservesBaselineAndReconcilesNamesOnce() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("seam-batch-noncanonical", clock: clock)
+        let accountHash = FakeCloudTransport.defaultAccountHash
+        try mac.db.setActiveItemSyncAccount(accountHash)
+
+        let p1 = try mac.db.savePerson(
+            email: "elena.batch@example.test",
+            PersonChanges(name: "Elena Local", role: "Designer"),
+            at: clock.now
+        ).person
+        let p2 = try mac.db.savePerson(
+            email: "farid.batch@example.test",
+            PersonChanges(name: "Farid Local", role: "Lead"),
+            at: clock.now
+        ).person
+
+        let itemStore = ItemSyncStore(
+            database: mac.db,
+            writer: "mac-b",
+            accountHash: accountHash,
+            enabled: true
+        )
+
+        // Establish canonical server baseline rev 5 for p2 before applying the mixed batch.
+        let t0Micros: Int64 = 1_798_700_000_000_000
+        let baselineP2 = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: p2.id.uuidString,
+            version: ItemSyncVersion(revision: 5, writer: "mac-a"),
+            content: ItemContent(fields: [
+                "email": ItemField(value: .string("farid.batch@example.test"), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "name": ItemField(value: .string("Farid Local"), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "role": ItemField(value: .string("Lead"), stamp: .edited(updatedAt: t0Micros + 100, writer: "mac-a")),
+                "about": ItemField(value: .string(""), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "companyManual": ItemField(value: .bool(false), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "createdAt": ItemField(value: .string(AppDatabase.timestamp(clock.now)), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "updatedAt": ItemField(value: .string(AppDatabase.timestamp(clock.now)), stamp: .edited(updatedAt: t0Micros + 100, writer: "mac-a"))
+            ])
+        )
+        _ = try itemStore.applyRemote(baselineP2, isCanonicalServerRecord: true)
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: p2.id.uuidString)?.serverRevision, 5)
+
+        // Seed a received meeting with preservedPeopleNames referencing BOTH p1 and p2.
+        let noteID = UUID()
+        let stamp = AppDatabase.timestamp(clock.now)
+        try await mac.db.writer.write { db in
+            let syncRecord = SyncMeetingRecord(
+                noteID: noteID,
+                accountHash: accountHash,
+                origin: .received,
+                revision: 1,
+                writer: "mac-a",
+                baseRevision: nil,
+                baseWriter: nil,
+                contentSHA256: "sha-batch-test",
+                format: SyncMeetingFormat.current,
+                minReader: SyncMeetingFormat.legacy,
+                stage: .synced,
+                deletedAt: nil,
+                lastAccepted: SyncLastAccepted(
+                    note: SyncLastAccepted.Note(
+                        plaudID: "plaud-batch-seam",
+                        title: "Batch Sync",
+                        start: stamp,
+                        durationSeconds: 0,
+                        transcriptStatus: "ready",
+                        transcriptBodySHA256: "",
+                        transcriptSHA256: "",
+                        callApp: nil
+                    ),
+                    meetingPeople: [],
+                    continuations: [],
+                    peopleNames: [:],
+                    preservedPeopleNames: [
+                        p1.id.uuidString: SyncLastAccepted.PreservedPersonName(local: "Elena Local", incoming: "Elena Peer"),
+                        p2.id.uuidString: SyncLastAccepted.PreservedPersonName(local: "Farid Local", incoming: "Farid Peer")
+                    ],
+                    seenRevisions: ["mac-a": 1]
+                ),
+                sortTime: stamp,
+                updatedAt: stamp
+            )
+            try AppDatabase.saveSyncMeeting(syncRecord, in: db)
+
+            // Count how many times reconcilePreservedPeopleNames writes syncMeetings and externalPersonNames.
+            try db.execute(sql: """
+                CREATE TABLE test_reconcile_counts (target TEXT NOT NULL);
+                CREATE TRIGGER test_count_sync_meeting_updates
+                AFTER UPDATE OF lastAccepted ON syncMeetings
+                BEGIN
+                    INSERT INTO test_reconcile_counts(target) VALUES ('syncMeetings');
+                END;
+                CREATE TRIGGER test_count_external_names_writes
+                AFTER INSERT ON syncState
+                WHEN new.key = 'sync_external_person_names'
+                BEGIN
+                    INSERT INTO test_reconcile_counts(target) VALUES ('externalNames');
+                END;
+                """)
+        }
+
+        // Mixed batch: canonical rev 3 for p1 (matches preserved incoming) + non-canonical stale-key rev 99 for p2
+        // (newer name timestamp, older role timestamp).
+        let canonicalP1 = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: p1.id.uuidString,
+            version: ItemSyncVersion(revision: 3, writer: "mac-a"),
+            content: ItemContent(fields: [
+                "email": ItemField(value: .string("elena.batch@example.test"), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a")),
+                "name": ItemField(value: .string("Elena Peer"), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a")),
+                "role": ItemField(value: .string("Designer"), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a")),
+                "about": ItemField(value: .string(""), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a")),
+                "companyManual": ItemField(value: .bool(false), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a")),
+                "createdAt": ItemField(value: .string(stamp), stamp: .edited(updatedAt: t0Micros, writer: "mac-a")),
+                "updatedAt": ItemField(value: .string(stamp), stamp: .edited(updatedAt: t0Micros + 50, writer: "mac-a"))
+            ])
+        )
+        let staleNonCanonicalP2 = ItemRecord(
+            kind: ItemSyncKind.person,
+            id: p2.id.uuidString,
+            version: ItemSyncVersion(revision: 99, writer: "stale-mac"),
+            content: ItemContent(fields: [
+                "email": ItemField(value: .string("farid.batch@example.test"), stamp: .edited(updatedAt: t0Micros, writer: "stale-mac")),
+                "name": ItemField(value: .string("Farid StaleNewer"), stamp: .edited(updatedAt: t0Micros + 200, writer: "stale-mac")),
+                "role": ItemField(value: .string("OldRole"), stamp: .edited(updatedAt: t0Micros - 10, writer: "stale-mac")),
+                "about": ItemField(value: .string(""), stamp: .edited(updatedAt: t0Micros, writer: "stale-mac")),
+                "companyManual": ItemField(value: .bool(false), stamp: .edited(updatedAt: t0Micros, writer: "stale-mac")),
+                "createdAt": ItemField(value: .string(stamp), stamp: .edited(updatedAt: t0Micros, writer: "stale-mac")),
+                "updatedAt": ItemField(value: .string(stamp), stamp: .edited(updatedAt: t0Micros + 200, writer: "stale-mac"))
+            ])
+        )
+
+        let results = try itemStore.applyRemoteBatch(entries: [
+            (record: canonicalP1, isCanonicalServerRecord: true),
+            (record: staleNonCanonicalP2, isCanonicalServerRecord: false)
+        ])
+        XCTAssertEqual(results.count, 2)
+        XCTAssertTrue(results[0].applied)
+        XCTAssertTrue(results[1].applied)
+        XCTAssertTrue(results[1].needsUpload, "Newer field from non-canonical record must queue upload under canonical key")
+
+        // Branch invariant: non-canonical record did NOT overwrite p2's canonical server baseline/revision,
+        // and merged fields strictly by timestamp (newer name kept, older role rejected).
+        let stateP1 = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: p1.id.uuidString))
+        let stateP2 = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: p2.id.uuidString))
+        XCTAssertEqual(stateP1.serverRevision, 3)
+        XCTAssertEqual(stateP2.serverRevision, 5, "Non-canonical record must never overwrite canonical serverRevision")
+        XCTAssertEqual(stateP2.serverWriter, "mac-a", "Non-canonical record must never overwrite canonical serverWriter")
+        XCTAssertEqual(stateP2.baseline?.accepted?.version, ItemSyncVersion(revision: 5, writer: "mac-a"))
+        XCTAssertTrue(stateP2.dirty)
+        XCTAssertEqual(try mac.db.person(p2.id)?.name, "Farid StaleNewer")
+        XCTAssertEqual(try mac.db.person(p2.id)?.role, "Lead")
+
+        // Main invariant: both p1 and p2 reconciled into preservedPeopleNames in ONE batched pass.
+        let syncAfter = try XCTUnwrap(try mac.db.syncMeeting(noteID))
+        XCTAssertNil(syncAfter.lastAccepted?.preservedPeopleNames?[p1.id.uuidString])
+        XCTAssertEqual(syncAfter.lastAccepted?.peopleNames?[p1.id.uuidString], "Elena Peer")
+        XCTAssertEqual(
+            syncAfter.lastAccepted?.preservedPeopleNames?[p2.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Farid StaleNewer", incoming: "Farid Peer")
+        )
+
+        let counts = try await mac.db.writer.read { db -> (meetings: Int, external: Int) in
+            let meetings = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM test_reconcile_counts WHERE target = 'syncMeetings'") ?? 0
+            let external = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM test_reconcile_counts WHERE target = 'externalNames'") ?? 0
+            return (meetings, external)
+        }
+        XCTAssertEqual(counts.meetings, 1, "applyRemoteBatch must reconcile preservedPeopleNames once per batch")
+        XCTAssertEqual(counts.external, 1, "applyRemoteBatch must update externalPersonNames once per batch")
+    }
+
+    func testUneditedReceivedMeetingDoesNotReuploadWhenItemSyncIsEnabled() async throws {
+        let clock = TestClock(baseTime)
+        let macA = try makeMac("seam-received-a", clock: clock)
+        let macB = try makeMac("seam-received-b", clock: clock)
+        let storeA = try await MeetingStore.open(in: EngineDirectory(root: macA.dir.appending(path: "Recordings")))
+        let storeB = try await MeetingStore.open(in: EngineDirectory(root: macB.dir.appending(path: "Recordings")))
+
+        let server = FakeCloudServer()
+        let transportA = FakeCloudTransport(server: server, clientID: "mac-a")
+        let transportB = FakeCloudTransport(server: server, clientID: "mac-b")
+        let serviceA = makeService(
+            db: macA.db,
+            transport: transportA,
+            clock: clock,
+            recordingStore: { storeA },
+            expectsRecordingStore: true,
+            receivedMeetingEditsEnabled: true,
+            itemSyncEnabled: true
+        )
+        let serviceB = makeService(
+            db: macB.db,
+            transport: transportB,
+            clock: clock,
+            recordingStore: { storeB },
+            expectsRecordingStore: true,
+            receivedMeetingEditsEnabled: true,
+            itemSyncEnabled: true
+        )
+
+        await serviceA.setEnabled(true, trigger: .startup)
+        await serviceA.waitForIdle()
+        await serviceB.setEnabled(true, trigger: .startup)
+        await serviceB.waitForIdle()
+
+        // Mac B already has Greta (different local name) and Henry (empty name) locally before receiving the meeting.
+        let gretaEmail = "greta.seam@example.test"
+        let henryEmail = "henry.seam@example.test"
+        let gretaB = try macB.db.savePerson(email: gretaEmail, PersonChanges(name: "Greta Local"), at: clock.now).person
+        let henryB = try macB.db.savePerson(email: henryEmail, PersonChanges(name: ""), at: clock.now).person
+        // Clear item dirty flags on Mac B so only the received meeting + Mac A's person item drive sync.
+        try await macB.db.writer.write { db in
+            try db.execute(sql: "UPDATE syncItems SET dirty = 0, dirtyAt = ''")
+        }
+
+        // Seed a recorded meeting on Mac A with speakers assigned to Greta ("Greta Peer") and Henry (""),
+        // then upload it to server via Mac A.
+        let gretaA = try macA.db.savePerson(email: gretaEmail, PersonChanges(name: "Greta Peer"), at: clock.now).person
+        let henryA = try macA.db.savePerson(email: henryEmail, PersonChanges(name: ""), at: clock.now).person
+        let (recID, noteID) = try await recordLocalMeeting(
+            in: macA,
+            store: storeA,
+            title: "Weekly Design",
+            at: clock.now
+        )
+        let runA = try await storeA.analysisRun(for: recID)
+        try await storeA.assign(.new(henryA.displayName), to: .group(1), in: runA.key, externalID: henryA.id.uuidString)
+        let calMeetingID = UUID().uuidString
+        let calStamp = AppDatabase.timestamp(clock.now)
+        try await macA.db.writer.write { db in
+            try db.execute(
+                sql: """
+                    INSERT INTO meetings(id, calendarItemExternalID, occurrenceStart, calendarID, calendarTitle, title, start, end, attendees)
+                    VALUES (?, ?, ?, 'cal-1', 'Work', 'Weekly Design', ?, ?, '')
+                    """,
+                arguments: [calMeetingID, "cal-seam-weekly", calStamp, calStamp, calStamp]
+            )
+            try db.execute(
+                sql: "INSERT INTO noteMeetings(noteID, meetingID) VALUES (?, ?)",
+                arguments: [noteID.uuidString, calMeetingID]
+            )
+            try db.execute(
+                sql: "INSERT INTO meetingPeople(meetingID, personID, declined, organizer) VALUES (?, ?, 0, 0)",
+                arguments: [calMeetingID, gretaA.id.uuidString]
+            )
+        }
+        let reviewA = try await storeA.review(runA.key)
+        let namesA = try await macA.db.writer.read { try AppDatabase.recordingPeople($0).names }
+        let textA = try await RecordingTranscript(review: reviewA, names: namesA, showVoiceNames: true).text()
+        try await macA.db.updateRecording(recID, status: .ready, seconds: 4, text: textA)
+
+        // Clear item dirty flags on Mac A before syncing the meeting so Greta's Item is published
+        // explicitly in step 2 (after Mac B already received the meeting with preservedPeopleNames).
+        try await macA.db.writer.write { db in
+            try db.execute(sql: "UPDATE syncItems SET dirty = 0, dirtyAt = ''")
+        }
+
+        await serviceA.syncNow(trigger: .localChange)
+        await serviceA.waitForIdle()
+        let initialServerMeeting = await server.fetch(since: 0).records.first {
+            $0.recordType == CloudSyncSchema.meetingRecordType && $0.recordName == noteID.uuidString
+        }
+        let revAfterInitialUpload = try XCTUnwrap(initialServerMeeting?.metadata?.revision)
+        let macAWriter = try XCTUnwrap(initialServerMeeting?.metadata?.writer)
+
+        // Mac B fetches the recorded meeting (origin = .received, stage = .synced).
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+
+        let receivedRev1 = try XCTUnwrap(try macB.db.syncMeeting(noteID))
+        XCTAssertEqual(receivedRev1.origin, .received)
+        XCTAssertEqual(receivedRev1.stage, .synced)
+        XCTAssertNil(receivedRev1.dirtyAt)
+        XCTAssertEqual(receivedRev1.revision, revAfterInitialUpload)
+        XCTAssertEqual(
+            receivedRev1.lastAccepted?.preservedPeopleNames?[gretaB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Greta Local", incoming: "Greta Peer")
+        )
+
+        // 1. Automatic calendar reconcile on Mac B fills Henry's empty name (includeReceived: false).
+        clock.advance(by: 10)
+        let calEvent = CalendarEvent(
+            calendarItemExternalID: "cal-seam-henry",
+            occurrenceStart: clock.now,
+            calendarID: "cal-1",
+            calendarTitle: "Work",
+            title: "Weekly Design",
+            start: clock.now,
+            end: clock.now.addingTimeInterval(1800),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: ["Henry Calendar"],
+            participants: [
+                CalendarParticipant(email: henryEmail, name: "Henry Calendar", declined: false, organizer: false)
+            ],
+            ownerEmails: []
+        )
+        try await macB.db.writer.write { db in
+            _ = try AppDatabase.reconcilePeople([calEvent], enabledIDs: ["cal-1"], at: clock.now, in: db)
+        }
+        XCTAssertEqual(try macB.db.person(henryB.id)?.name, "Henry Calendar")
+
+        // 2. Mac A publishes Greta's card via Item sync ("Greta ItemSync") and Mac B receives it with itemSyncEnabled = true.
+        //    Keep Mac A's meeting untouched during step 2 so only the person Item travels to Mac B.
+        clock.advance(by: 10)
+        _ = try macA.db.updatePerson(gretaA.id, PersonChanges(name: "Greta ItemSync"), at: clock.now)
+        try await macA.db.writer.write { db in
+            try db.execute(sql: "UPDATE syncMeetings SET stage = 'synced', dirtyAt = NULL WHERE noteID = ?", arguments: [noteID.uuidString])
+            try db.execute(sql: "DELETE FROM syncDirtyPeople")
+        }
+        await serviceA.localItemsChanged()
+        await serviceA.waitForIdle()
+
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        XCTAssertEqual(try macB.db.person(gretaB.id)?.name, "Greta ItemSync", "Item sync must update Greta on Mac B")
+
+        // After calendar fill (Henry) + Item sync update (Greta), Mac B must NOT have uploaded the received meeting,
+        // and preservedPeopleNames must reflect Greta's external Item sync update.
+        let meetingAfterStep2 = await server.fetch(since: 0).records.first {
+            $0.recordType == CloudSyncSchema.meetingRecordType && $0.recordName == noteID.uuidString
+        }
+        XCTAssertEqual(
+            meetingAfterStep2?.metadata?.revision,
+            revAfterInitialUpload,
+            "Calendar fill and Item sync update must never cause Mac B to re-upload an unedited received meeting"
+        )
+        XCTAssertEqual(meetingAfterStep2?.metadata?.writer, macAWriter)
+        let receivedAfterStep2 = try XCTUnwrap(try macB.db.syncMeeting(noteID))
+        XCTAssertEqual(receivedAfterStep2.stage, .synced)
+        XCTAssertNil(receivedAfterStep2.dirtyAt)
+        XCTAssertEqual(
+            receivedAfterStep2.lastAccepted?.preservedPeopleNames?[gretaB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Greta ItemSync", incoming: "Greta Peer")
+        )
+
+        // 3. Mac A edits the meeting title (keeping Greta's name in the meeting as "Greta Peer") and uploads rev+1.
+        //    Mac B must accept it cleanly and NEVER re-upload the unedited received meeting back to the server.
+        clock.advance(by: 10)
+        try await macA.db.writer.write { db in
+            try db.execute(sql: "UPDATE people SET name = 'Greta Peer' WHERE id = ?", arguments: [gretaA.id.uuidString])
+            try db.execute(sql: "UPDATE syncItems SET dirty = 0, dirtyAt = '' WHERE kind = ? AND id = ?", arguments: [ItemSyncKind.person, gretaA.id.uuidString])
+        }
+        try macA.db.rename(noteID, to: "Weekly Design Revised")
+        await serviceA.syncNow(trigger: .localChange)
+        await serviceA.waitForIdle()
+        let expectedServerRev = revAfterInitialUpload + 1
+
+        await serviceB.syncNow(trigger: .poll)
+        await serviceB.waitForIdle()
+        await serviceB.localItemsChanged()
+        await serviceB.waitForIdle()
+
+        let receivedRev2 = try XCTUnwrap(try macB.db.syncMeeting(noteID))
+        XCTAssertEqual(receivedRev2.origin, .received)
+        XCTAssertEqual(receivedRev2.stage, .synced, "Unedited received meeting must stay synced with item sync enabled")
+        XCTAssertNil(receivedRev2.dirtyAt)
+        XCTAssertEqual(receivedRev2.revision, expectedServerRev)
+        XCTAssertEqual(receivedRev2.writer, macAWriter)
+
+        let serverMeeting = await server.fetch(since: 0).records.first {
+            $0.recordType == CloudSyncSchema.meetingRecordType && $0.recordName == noteID.uuidString
+        }
+        XCTAssertEqual(serverMeeting?.metadata?.revision, expectedServerRev, "Mac B must never upload a new revision for an unedited received meeting")
+        XCTAssertEqual(serverMeeting?.metadata?.writer, macAWriter)
+
+        await serviceA.setEnabled(false)
+        await serviceB.setEnabled(false)
     }
 }

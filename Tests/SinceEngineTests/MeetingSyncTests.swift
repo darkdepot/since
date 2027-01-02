@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import GRDB
 import Testing
@@ -1267,4 +1268,191 @@ import SinceCore
     #expect((try await store.packedAudio(for: idPackedOnly, channel: .mic))?.state == .ready)
     #expect(FileManager.default.fileExists(atPath: store.storageRoot.appending(path: "Meetings/\(idPackedOnly.uuidString)/mic.m4a").path))
     #expect(!FileManager.default.fileExists(atPath: staleTmp.path))
+}
+
+@Test func legacyV24AssignmentsProjectionMatchesRealV24DatabaseAndDetectsRealEdits() async throws {
+    let root = FileManager.default.temporaryDirectory.appending(path: "v24-projection-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+
+    let meetingID = UUID()
+    let runID = UUID()
+    let noraID = UUID().uuidString
+    let omarID = UUID().uuidString
+    let dbPath = root.appending(path: "recordings.sqlite").path
+
+    // Create a genuine schema v24 recordings.sqlite (before v25 editedAt/writer and v26 meetingTimeline).
+    let realV24AssignmentsSHA: String
+    do {
+        let v24DB = try DatabaseQueue(path: dbPath)
+        realV24AssignmentsSHA = try await v24DB.write { db in
+            let steps: [String] = [
+                MeetingDatabase.recordingSchema,
+                MeetingDatabase.analysisSchema,
+                """
+                ALTER TABLE gaps ADD COLUMN kind TEXT NOT NULL DEFAULT 'loss'
+                    CHECK(kind IN ('loss','macAccessDenied','macNoData','stopEdge'));
+                """,
+                MeetingDatabase.reviewSchema,
+                """
+                CREATE TABLE gaps_v5(meeting TEXT NOT NULL, channel TEXT NOT NULL, startUS INTEGER NOT NULL, endUS INTEGER NOT NULL,
+                  kind TEXT NOT NULL DEFAULT 'loss' CHECK(kind IN ('loss','macAccessDenied','macNoData','startEdge','stopEdge')),
+                  PRIMARY KEY(meeting,channel,startUS), CHECK(endUS > startUS),
+                  FOREIGN KEY(meeting,channel) REFERENCES tracks(meeting,channel));
+                INSERT INTO gaps_v5(meeting,channel,startUS,endUS,kind) SELECT meeting,channel,startUS,endUS,kind FROM gaps;
+                DROP TABLE gaps;
+                ALTER TABLE gaps_v5 RENAME TO gaps;
+                """,
+                """
+                CREATE TABLE gaps_v6(meeting TEXT NOT NULL, channel TEXT NOT NULL, startUS INTEGER NOT NULL, endUS INTEGER NOT NULL,
+                  kind TEXT NOT NULL DEFAULT 'loss' CHECK(kind IN ('loss','macAccessDenied','macNoData','startEdge','stopEdge','sleep','wakeEdge')),
+                  reason TEXT CHECK(reason IN ('overflow','diskDelay','databaseBusy','noPackets','unreadable')),
+                  unreadablePart INTEGER,
+                  PRIMARY KEY(meeting,channel,startUS), CHECK(endUS > startUS),
+                  FOREIGN KEY(meeting,channel) REFERENCES tracks(meeting,channel));
+                INSERT INTO gaps_v6(meeting,channel,startUS,endUS,kind) SELECT meeting,channel,startUS,endUS,kind FROM gaps;
+                DROP TABLE gaps;
+                ALTER TABLE gaps_v6 RENAME TO gaps;
+                CREATE INDEX unreadable_parts ON gaps(meeting,channel,unreadablePart) WHERE unreadablePart IS NOT NULL;
+                """,
+                MeetingDatabase.versionedRunsSchema,
+                """
+                ALTER TABLE assignments ADD COLUMN transferred INTEGER NOT NULL DEFAULT 0 CHECK(transferred IN (0,1));
+                ALTER TABLE runs ADD COLUMN untransferred INTEGER NOT NULL DEFAULT 0 CHECK(untransferred >= 0);
+                """,
+                """
+                ALTER TABLE turns ADD COLUMN guessed INTEGER
+                    CHECK(guessed IS NULL OR (channel='remote' AND guessed IN (0,1)));
+                """,
+                """
+                ALTER TABLE runs ADD COLUMN echo TEXT;
+                ALTER TABLE runs ADD COLUMN rawMicSaved INTEGER NOT NULL DEFAULT 0 CHECK(rawMicSaved IN (0,1));
+                """,
+                MeetingDatabase.referenceSchema,
+                """
+                CREATE TABLE meetingDevices(
+                  meeting TEXT NOT NULL REFERENCES meetings(id), role TEXT NOT NULL CHECK(role IN ('microphone','output')),
+                  startUS INTEGER NOT NULL CHECK(startUS >= 0 AND (role='output' OR startUS=0)),
+                  name TEXT NOT NULL, connection TEXT NOT NULL CHECK(connection IN ('builtIn','usb','bluetooth','monitor','other')),
+                  latencyUS INTEGER NOT NULL CHECK(latencyUS >= 0));
+                CREATE INDEX meetingDeviceTimeline ON meetingDevices(meeting,role,startUS);
+                CREATE UNIQUE INDEX meetingMicrophone ON meetingDevices(meeting) WHERE role='microphone';
+                """,
+                "ALTER TABLE assignments ADD COLUMN lastWord INTEGER",
+                """
+                CREATE TABLE echoParts(
+                  run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                  startUS INTEGER NOT NULL CHECK(startUS >= 0),
+                  leadUS INTEGER NOT NULL CHECK(leadUS BETWEEN -1000000 AND 1000000),
+                  measured INTEGER NOT NULL CHECK(measured IN (0,1)),
+                  PRIMARY KEY(run,startUS));
+                """,
+                """
+                ALTER TABLE people ADD COLUMN externalID TEXT;
+                ALTER TABLE people ADD COLUMN linkedAtAssignment INTEGER;
+                ALTER TABLE assignments ADD COLUMN selectedWords BLOB;
+                CREATE INDEX assignmentPerson ON assignments(person);
+                """,
+                """
+                CREATE TABLE deletedMeetings(id TEXT PRIMARY KEY NOT NULL,
+                  pending INTEGER NOT NULL DEFAULT 1 CHECK(pending IN (0,1)));
+                """,
+                """
+                CREATE TABLE recordingJoins(
+                  part TEXT PRIMARY KEY NOT NULL,
+                  run TEXT NOT NULL UNIQUE REFERENCES runs(id) ON DELETE CASCADE,
+                  offsetUS INTEGER NOT NULL CHECK(offsetUS >= 0));
+                """,
+                """
+                CREATE TABLE splitJournal(
+                  id TEXT PRIMARY KEY NOT NULL, source TEXT NOT NULL, target TEXT NOT NULL,
+                  cutUS INTEGER NOT NULL, outcome TEXT NOT NULL, files BLOB NOT NULL, people BLOB, unreadable BLOB,
+                  state TEXT NOT NULL CHECK(state IN ('prepared','pending-app','done')));
+                """,
+                MeetingDatabase.cutSchema,
+                MeetingDatabase.voiceMemorySchema,
+                MeetingDatabase.voiceNamesSchema,
+                MeetingDatabase.voiceRejectionsSchema,
+                """
+                CREATE TABLE recordingJoins_v23(
+                  part TEXT PRIMARY KEY NOT NULL,
+                  run TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
+                  offsetUS INTEGER NOT NULL CHECK(offsetUS >= 0));
+                INSERT INTO recordingJoins_v23(part, run, offsetUS) SELECT part, run, offsetUS FROM recordingJoins;
+                DROP TABLE recordingJoins;
+                ALTER TABLE recordingJoins_v23 RENAME TO recordingJoins;
+                CREATE INDEX recordingJoinsRun ON recordingJoins(run);
+                """,
+                MeetingDatabase.packedAudioSchema
+            ]
+            for (idx, sql) in steps.enumerated() {
+                if idx == 11, try !db.tableExists("syntheticVoiceMeetings") {
+                    try db.execute(sql: MeetingDatabase.syntheticMeetingSchema)
+                }
+                try db.execute(sql: sql)
+            }
+            try db.execute(sql: "PRAGMA user_version = 24")
+
+            try db.execute(sql: """
+                INSERT INTO meetings(id, outcome) VALUES (?, 'saved');
+                INSERT INTO tracks(meeting, channel, closed, finished) VALUES (?, 'remote', 1, 1);
+                INSERT INTO runs(id, meeting, publication, status, nextStep, stoppedAt) VALUES (?, ?, 1, 'complete', 5, 1798538406);
+                INSERT INTO voiceGroups(run, speaker) VALUES (?, 1), (?, 2);
+                INSERT INTO people(id, meeting, name, externalID, linkedAtAssignment) VALUES ('p1', ?, 'Nora Lin', ?, 1);
+                INSERT INTO assignments(id, run, voice, turn, person, transferred) VALUES (1, ?, 1, NULL, 'p1', 0);
+                INSERT INTO voiceNames(run, voice, externalID) VALUES (?, 2, ?);
+                INSERT INTO voiceRejections(id, run, voice, externalID, transferred) VALUES (2, ?, 2, ?, 0);
+                """, arguments: [
+                    meetingID.uuidString,
+                    meetingID.uuidString,
+                    runID.uuidString, meetingID.uuidString,
+                    runID.uuidString, runID.uuidString,
+                    meetingID.uuidString, noraID,
+                    runID.uuidString,
+                    runID.uuidString, omarID,
+                    runID.uuidString, omarID
+                ])
+
+            #expect(try Int.fetchOne(db, sql: "PRAGMA user_version") == 24)
+            #expect(!Set(try db.columns(in: "assignments").map(\.name)).contains("editedAt"))
+            #expect(!Set(try db.columns(in: "voiceRejections").map(\.name)).contains("writer"))
+
+            func readTable(_ table: String, orderBy: String) throws -> [SyncRow] {
+                let cols = try db.columns(in: table).map(\.name)
+                return try Row.fetchAll(db, sql: "SELECT * FROM \(table) ORDER BY \(orderBy)").map { row in
+                    var out: SyncRow = [:]
+                    for col in cols { out[col] = SyncValue(row[col]) }
+                    return out
+                }
+            }
+            let payload: [String: [SyncRow]] = [
+                "people": try readTable("people", orderBy: "id ASC"),
+                "assignments": try readTable("assignments", orderBy: "id ASC"),
+                "voiceRejections": try readTable("voiceRejections", orderBy: "id ASC")
+            ]
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data = try encoder.encode(payload)
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        try v24DB.close()
+    }
+
+    // Upgrade via MeetingStore.open (v24 -> v25 -> v26).
+    let store = try await MeetingStore.open(in: EngineDirectory(root: root), deadlineClock: TestRecordingClock())
+    defer { Task { try? await store.close() } }
+    #expect(try await store.disk.db.read { try Int.fetchOne($0, sql: "PRAGMA user_version") } == 26)
+
+    let snapshot = try await store.exportSyncRecording(meetingID)
+    let fp = try await store.recordingFingerprints(for: snapshot)
+    #expect(fp.assignmentsSHA256 != realV24AssignmentsSHA)
+    #expect(fp.legacyAssignmentsSHA256 == realV24AssignmentsSHA)
+
+    // Real local edit changes both the modern and legacy assignments digests.
+    try await store.assign(.new("Elena Reed"), to: .group(2), in: ReviewKey(meetingID: meetingID, runID: runID),
+                           externalID: UUID().uuidString, editedAt: 500, writer: "mac-b")
+    let editedSnap = try await store.exportSyncRecording(meetingID)
+    let editedFP = try await store.recordingFingerprints(for: editedSnap)
+    #expect(editedFP.assignmentsSHA256 != realV24AssignmentsSHA)
+    #expect(editedFP.legacyAssignmentsSHA256 != realV24AssignmentsSHA)
 }

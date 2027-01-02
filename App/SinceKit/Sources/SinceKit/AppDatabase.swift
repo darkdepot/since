@@ -564,6 +564,7 @@ public final class AppDatabase: Sendable {
         registerSyncDirtyMigration(&migrator)
         registerSyncArchiveMigration(&migrator)
         registerSyncItemsMigration(&migrator)
+        registerPromiseEventIDsMigration(&migrator)
         return migrator
     }
 
@@ -727,7 +728,7 @@ public final class AppDatabase: Sendable {
                     DELETE FROM noteMeetings;
                     DELETE FROM syncMeetings;
                     DELETE FROM syncAudioDeletions;
-                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*';
+                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*' OR key IN ('\(Self.preservedPeopleNotesIndexKey)', '\(Self.pendingImportPeopleKey)', '\(Self.externalPersonNamesKey)', 'sync_pending_manual_people', '\(Self.dirtyPeopleMetaKey)', 'sync_dirty_people_own_only');
                     DELETE FROM notes;
                     DELETE FROM meetings;
                     DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';
@@ -785,7 +786,9 @@ public final class AppDatabase: Sendable {
                 }
                 try texts.erase(id)
             }
+            let deletedSyncNoteIDs = Set(ids.map(\.uuidString) + [note.id.uuidString, canonicalID])
             try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID IN (?, ?) OR noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, canonicalID, note.plaudID])
+            try Self.removePreservedPeopleIndexEntries(forNoteIDs: deletedSyncNoteIDs, in: db)
             try db.execute(sql: "DELETE FROM syncState WHERE key IN (?, ?) OR key IN (SELECT 'exportedSpeakers:' || id FROM notes WHERE plaudID = ?)", arguments: ["exportedSpeakers:\(note.id.uuidString)", "exportedSpeakers:\(canonicalID)", note.plaudID])
             try db.execute(sql: "DELETE FROM noteMeetings WHERE noteID IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.plaudID])
             try db.execute(sql: "DELETE FROM noteTitles WHERE id = ? OR id IN (SELECT id FROM notes WHERE plaudID = ?)", arguments: [note.id.uuidString, note.plaudID])

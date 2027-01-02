@@ -581,10 +581,14 @@ extension AppDatabase {
                 try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, personID])
             }
         }
-        let orphan = "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)"
-        try db.execute(sql: "DELETE FROM companyDomains WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companyLogos WHERE companyID IN (\(orphan))")
-        try db.execute(sql: "DELETE FROM companies WHERE id IN (\(orphan))")
+        let orphanIDs = try String.fetchAll(db, sql: "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)")
+        for orphanID in orphanIDs {
+            try withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.company, id: orphanID, in: db) {
+                try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [orphanID])
+                try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
+                try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [orphanID])
+            }
+        }
     }
 
     // MARK: Person fields (called from the People write layer)
