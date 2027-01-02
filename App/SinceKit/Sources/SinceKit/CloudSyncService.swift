@@ -5322,8 +5322,6 @@ public actor CloudSyncService {
         guard itemSyncEnabled else { return }
         if let previousHash, !previousHash.isEmpty, previousHash != currentHash {
             try? database.bindUnboundSyncItems(to: previousHash)
-            let writerID = (try? loadOrCreateWriterID()) ?? ""
-            try? database.switchSyncItemsAccount(from: previousHash, to: currentHash, writer: writerID)
         }
         activateItemSyncAccount(currentHash)
     }
@@ -6105,8 +6103,12 @@ public actor CloudSyncService {
             guard let outgoingRecord = try itemStore.prepareUpload(kind: key.kind, id: key.id) else {
                 return .done
             }
+            // Second-line defense: never send a packet unless its persisted owner is the active account.
             let state = try database.syncItemState(kind: key.kind, id: key.id)
-            let baseVersion = state?.baseline?.accepted?.version
+            guard let state, state.accountHash == accountHash else {
+                return .done
+            }
+            let baseVersion = state.baseline?.accepted?.version
             let payloadData = try Self.encodeItemJSON(outgoingRecord)
             let contentSHA256 = payloadData.count > CloudSyncSchema.itemInlinePayloadLimit
                 ? CloudSyncSchema.sha256Hex(payloadData)

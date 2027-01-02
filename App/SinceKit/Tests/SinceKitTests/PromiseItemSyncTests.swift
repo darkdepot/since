@@ -736,11 +736,20 @@ final class PromiseItemSyncTests: XCTestCase {
         XCTAssertTrue(try storeAcct2.dirtyItemKeys().isEmpty)
         XCTAssertNil(try storeAcct2.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
 
-        // Editing after switch rebinds cleanly to acct-2 at rev 1.
+        // Editing after switch keeps the promise owned by acct-1 (dirty = true) and never uploads to acct-2.
         _ = try dbA.updatePromise(futurePromiseID, PromiseChanges(dueText: "end of year"), at: t2)
-        let uploadAcct2 = try XCTUnwrap(storeAcct2.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
-        XCTAssertEqual(uploadAcct2.version, ItemSyncVersion(revision: 1, writer: "mac-a"))
-        XCTAssertEqual(uploadAcct2.content.fields["dueText"]?.value, .string("end of year"))
+        XCTAssertTrue(try storeAcct2.dirtyItemKeys().isEmpty)
+        XCTAssertNil(try storeAcct2.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
+        let stateUnderAcct2 = try XCTUnwrap(try dbA.syncItemState(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
+        XCTAssertEqual(stateUnderAcct2.accountHash, "acct-1")
+        XCTAssertTrue(stateUnderAcct2.dirty)
+
+        // Returning to acct-1 uploads the edit on acct-1 cleanly without losing unknown fields.
+        try storeA.activateAccount()
+        let uploadAcct1 = try XCTUnwrap(storeA.prepareUpload(kind: ItemSyncKind.promise, id: futurePromiseID.uuidString))
+        XCTAssertEqual(uploadAcct1.version, ItemSyncVersion(revision: 3, writer: "mac-a"))
+        XCTAssertEqual(uploadAcct1.content.fields["dueText"]?.value, .string("end of year"))
+        XCTAssertEqual(uploadAcct1.content.fields["priorityRank"]?.value, .int(1))
     }
 
     // MARK: - Review Round 1 Regression Tests

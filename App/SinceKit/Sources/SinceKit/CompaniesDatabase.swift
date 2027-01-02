@@ -567,52 +567,48 @@ extension AppDatabase {
     static func linkCompanies(
         in db: Database,
         at date: Date = Date(),
-        trackSync: Bool? = nil,
-        activeAccount preResolvedActiveAccount: String?? = nil
+        trackSync knownTrackSync: Bool? = nil
     ) throws {
-        let activeAccount: String?
-        if let preResolvedActiveAccount {
-            activeAccount = preResolvedActiveAccount
+        let trackSync: Bool
+        if let knownTrackSync {
+            trackSync = knownTrackSync
         } else {
-            activeAccount = try activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
+            trackSync = try hasSyncItemsTriggers(in: db)
         }
         var created: [String: String] = [:]
-        for row in try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0") {
+        let rows: [Row] = trackSync
+            ? try Row.fetchAll(db, sql: """
+                SELECT p.id, p.email, COALESCE(s.accountHash, '') AS owner
+                FROM people p
+                LEFT JOIN syncItems s ON s.kind = '\(ItemSyncKind.person)' AND s.id = p.id
+                WHERE p.companyID IS NULL AND p.companyManual = 0
+                """)
+            : try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0")
+        for row in rows {
             guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
             var company = created[domain]
             if company == nil { company = try String.fetchOne(db, sql: "SELECT companyID FROM companyDomains WHERE domain = ?", arguments: [domain]) }
             if company == nil {
                 let id = UUID().uuidString, stamp = timestamp(date)
+                // If this auto company is derived from a person owned by another account, bind its
+                // `syncItems` row to that person's owner before inserting so the domain never leaks.
+                if trackSync, let owner: String = row["owner"], !owner.isEmpty {
+                    try db.execute(
+                        sql: "INSERT OR IGNORE INTO syncItems(kind, id, accountHash, dirty, dirtyAt, updatedAt) VALUES (?, ?, ?, 1, ?, ?)",
+                        arguments: [ItemSyncKind.company, id, owner, stamp, stamp]
+                    )
+                }
                 try db.execute(sql: "INSERT INTO companies(id, auto, createdAt, updatedAt) VALUES (?, 1, ?, ?)", arguments: [id, stamp, stamp])
                 try db.execute(sql: "INSERT INTO companyDomains(domain, companyID) VALUES (?, ?)", arguments: [domain, id])
                 company = id; created[domain] = id
             }
-            let personID: String = row["id"]
-            try withAutomaticSyncItemWritePreservingForeignAccount(
-                kind: ItemSyncKind.person,
-                id: personID,
-                trackSync: trackSync,
-                activeAccount: activeAccount,
-                at: date,
-                in: db
-            ) {
-                try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, personID])
-            }
+            try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, row["id"] as String])
         }
         let orphanIDs = try String.fetchAll(db, sql: "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)")
         for orphanID in orphanIDs {
-            try withAutomaticSyncItemWritePreservingForeignAccount(
-                kind: ItemSyncKind.company,
-                id: orphanID,
-                trackSync: trackSync,
-                activeAccount: activeAccount,
-                at: date,
-                in: db
-            ) {
-                try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [orphanID])
-                try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
-                try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [orphanID])
-            }
+            try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [orphanID])
+            try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
+            try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [orphanID])
         }
     }
 

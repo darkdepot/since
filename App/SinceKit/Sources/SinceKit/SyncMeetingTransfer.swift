@@ -1217,7 +1217,6 @@ public struct SyncMeetingTransfer: Sendable {
                 clearResetTombstone: isResetReimport,
                 seenRevisions: step2Seen,
                 profileColor: database.profileColor,
-                trackItemSync: database.isItemSyncTrackingEnabled,
                 now: now,
                 in: db
             )
@@ -1667,9 +1666,7 @@ public struct SyncMeetingTransfer: Sendable {
             try Self.computePersonIDRemap(parsed.people, in: db)
         }
         let stamp = AppDatabase.timestamp(now)
-        let trackSync = database.isItemSyncTrackingEnabled
         try await database.writer.write { db in
-            let activeAccount = try AppDatabase.activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
             var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
             for entry in parsed.people {
                 let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -1678,32 +1675,14 @@ public struct SyncMeetingTransfer: Sendable {
                     let existingID: String = existing["id"]
                     let existingName: String = existing["name"]
                     if existingName.isEmpty && !entry.name.isEmpty {
-                        try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
-                            kind: ItemSyncKind.person,
-                            id: existingID,
-                            trackSync: trackSync,
-                            activeAccount: activeAccount,
-                            at: now,
-                            in: db
-                        ) {
-                            try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
-                                           arguments: [entry.name, stamp, existingID])
-                        }
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
                         externalNameChanges.append((existingID, .external(newName: entry.name)))
                     }
                 } else {
-                    try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
-                        kind: ItemSyncKind.person,
-                        id: targetID,
-                        trackSync: trackSync,
-                        activeAccount: activeAccount,
-                        at: now,
-                        in: db
-                    ) {
-                        try db.execute(sql: """
-                            INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
-                            """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
-                    }
+                    try db.execute(sql: """
+                        INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
+                        """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
                     externalNameChanges.append((targetID, .external(newName: entry.name)))
                 }
             }
@@ -2323,7 +2302,6 @@ public struct SyncMeetingTransfer: Sendable {
                                         clearResetTombstone: Bool,
                                         seenRevisions: [String: Int64],
                                         profileColor: @Sendable () -> NoteTileColor,
-                                        trackItemSync: Bool,
                                         now: Date,
                                         in db: Database) throws -> (changed: Bool, accepted: SyncLastAccepted, hasLocalAppDiff: Bool, retiredSplitRecordings: [UUID]) {
         let lastAccepted = existingSync?.lastAccepted
@@ -2375,7 +2353,6 @@ public struct SyncMeetingTransfer: Sendable {
             settledDirtyVersions = existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:]
         }
         var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
-        let activeItemSyncAccount = try AppDatabase.activeItemSyncAccountForAutomaticWrites(trackSync: trackItemSync, in: db)
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
             if let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
@@ -2404,16 +2381,8 @@ public struct SyncMeetingTransfer: Sendable {
                         in: db
                     )
                     if decision.shouldApply {
-                        try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
-                            kind: ItemSyncKind.person,
-                            id: existingID,
-                            activeAccount: activeItemSyncAccount,
-                            at: now,
-                            in: db
-                        ) {
-                            try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
-                                           arguments: [entry.name, stamp, existingID])
-                        }
+                        try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
+                                       arguments: [entry.name, stamp, existingID])
                         externalNameChanges.append((existingID, .external(newName: entry.name)))
                         acceptedPeopleNames[existingID] = entry.name
                         manualEditPersonIDs.remove(existingID)
@@ -2493,17 +2462,9 @@ public struct SyncMeetingTransfer: Sendable {
                 }
             } else {
                 acceptedPeopleNames[targetID] = entry.name
-                try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
-                    kind: ItemSyncKind.person,
-                    id: targetID,
-                    activeAccount: activeItemSyncAccount,
-                    at: now,
-                    in: db
-                ) {
-                    try db.execute(sql: """
-                        INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
-                        """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
-                }
+                try db.execute(sql: """
+                    INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, ?, ?, ?)
+                    """, arguments: [targetID, entry.email, entry.name, stamp, stamp])
                 externalNameChanges.append((targetID, .external(newName: entry.name)))
                 changed = true
             }

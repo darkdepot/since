@@ -456,60 +456,35 @@ extension AppDatabase {
         try await writer.write { db in
             // Moving text out of a promise is a card write; a card under an edit marker waits for the next pass.
             let editing = try Self.hasRecordingEdit(db)
-            let activeAccount = try Self.activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
             var titles: [UUID: String] = [:]
             for (candidate, outcome) in entries {
-                let promiseID: String?
-                if candidate.ownerKind == "promise" {
-                    promiseID = candidate.ownerID
-                } else if candidate.ownerKind == "event", let eventID = Int64(candidate.ownerID) {
-                    promiseID = try String.fetchOne(db, sql: "SELECT promiseID FROM promiseEvents WHERE id = ?", arguments: [eventID])
-                } else {
-                    promiseID = nil
-                }
-                let runBody: () throws -> Void = {
-                    switch outcome {
-                    case .active(let match, let atWord):
-                        try db.execute(sql: """
-                            INSERT OR IGNORE INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-                            """, arguments: [candidate.ownerKind, candidate.ownerID, candidate.recordingID.uuidString,
-                                             match.channel.rawValue, match.startUS, match.wordCount, match.ambiguous, atWord])
-                        if trackSync && db.changesCount > 0 {
-                            try Self.recordQuoteSourceSyncStamps(ownerKind: candidate.ownerKind, ownerID: candidate.ownerID, at: stampDate, in: db)
-                        }
-                    case .unmatched:
-                        try db.execute(sql: """
-                            INSERT OR IGNORE INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous)
-                            VALUES (?, ?, NULL, '', NULL, 0, 0)
-                            """, arguments: [candidate.ownerKind, candidate.ownerID])
-                        if trackSync && db.changesCount > 0 {
-                            try Self.recordQuoteSourceSyncStamps(ownerKind: candidate.ownerKind, ownerID: candidate.ownerID, at: stampDate, in: db)
-                        }
-                    case .cut(let piece):
-                        guard !editing else { return }
-                        try Self.storeLegacyCutQuote(candidate.ownerKind, candidate.ownerID, recording: candidate.recordingID,
-                                                     quote: candidate.quote, quoteAt: candidate.quoteAt,
-                                                     quoteSpeaker: candidate.quoteSpeaker, piece: piece.piece,
-                                                     expiresAt: piece.expiresAt, channel: piece.channel,
-                                                     originStartUS: piece.originStartUS, wordCount: piece.wordCount,
-                                                     atWord: piece.atWord, titles: &titles, trackSync: trackSync,
-                                                     stampDate: stampDate, in: db)
+                switch outcome {
+                case .active(let match, let atWord):
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous, atWord)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        """, arguments: [candidate.ownerKind, candidate.ownerID, candidate.recordingID.uuidString,
+                                         match.channel.rawValue, match.startUS, match.wordCount, match.ambiguous, atWord])
+                    if trackSync && db.changesCount > 0 {
+                        try Self.recordQuoteSourceSyncStamps(ownerKind: candidate.ownerKind, ownerID: candidate.ownerID, at: stampDate, in: db)
                     }
-                }
-                if let promiseID {
-                    try Self.withAutomaticSyncItemWritePreservingForeignAccount(
-                        kind: ItemSyncKind.promise,
-                        id: promiseID,
-                        trackSync: trackSync,
-                        activeAccount: activeAccount,
-                        at: stampDate,
-                        in: db
-                    ) {
-                        try runBody()
+                case .unmatched:
+                    try db.execute(sql: """
+                        INSERT OR IGNORE INTO promiseQuoteSources(ownerKind, ownerID, recordingID, channel, startUS, wordCount, ambiguous)
+                        VALUES (?, ?, NULL, '', NULL, 0, 0)
+                        """, arguments: [candidate.ownerKind, candidate.ownerID])
+                    if trackSync && db.changesCount > 0 {
+                        try Self.recordQuoteSourceSyncStamps(ownerKind: candidate.ownerKind, ownerID: candidate.ownerID, at: stampDate, in: db)
                     }
-                } else {
-                    try runBody()
+                case .cut(let piece):
+                    guard !editing else { continue }
+                    try Self.storeLegacyCutQuote(candidate.ownerKind, candidate.ownerID, recording: candidate.recordingID,
+                                                 quote: candidate.quote, quoteAt: candidate.quoteAt,
+                                                 quoteSpeaker: candidate.quoteSpeaker, piece: piece.piece,
+                                                 expiresAt: piece.expiresAt, channel: piece.channel,
+                                                 originStartUS: piece.originStartUS, wordCount: piece.wordCount,
+                                                 atWord: piece.atWord, titles: &titles, trackSync: trackSync,
+                                                 stampDate: stampDate, in: db)
                 }
             }
         }
@@ -969,60 +944,65 @@ extension AppDatabase {
         in db: Database
     ) throws {
         let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
-        let activeAccount = try activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
 
-        // 1. Update active quotes (shifts, part transfers, wordCount updates).
+        // 1. Update active quotes (shifts, part transfers, wordCount updates) only when values actually change.
         for update in plan.activeUpdates {
-            try withAutomaticSyncItemWritePreservingForeignAccount(
-                kind: ItemSyncKind.promise,
-                id: update.promiseID,
-                trackSync: trackSync,
-                activeAccount: activeAccount,
-                at: stampDate,
-                in: db
-            ) {
-                try db.execute(sql: """
-                    UPDATE promiseQuoteSources SET recordingID = ?, startUS = ?, wordCount = ?
-                    WHERE ownerKind = ? AND ownerID = ?
-                    """, arguments: [update.newRecordingID.uuidString, update.newStartUS, update.newWordCount,
-                                     update.ownerKind, update.ownerID])
-                if trackSync {
-                    try recordQuoteSourceSyncStamps(ownerKind: update.ownerKind, ownerID: update.ownerID, at: stampDate, in: db)
-                }
-                if update.ownerKind == "promise" {
-                    let createdAt = update.createdEventSeparate ? update.createdEventQuoteAt : update.newQuoteAt
-                    if let targetCard = update.moveCardTo {
-                        try db.execute(sql: "UPDATE promises SET cardID = ?, quoteAt = ? WHERE id = ?",
-                                       arguments: [targetCard.uuidString, update.newQuoteAt, update.ownerID])
-                        try db.execute(sql: "UPDATE promiseEvents SET cardID = ?, quoteAt = ? WHERE promiseID = ? AND kind = 'created'",
-                                       arguments: [targetCard.uuidString, createdAt, update.ownerID])
-                        if trackSync {
-                            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
-                            try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
-                        }
-                    } else {
-                        try db.execute(sql: "UPDATE promises SET quoteAt = ? WHERE id = ?",
-                                       arguments: [update.newQuoteAt, update.ownerID])
-                        try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE promiseID = ? AND kind = 'created'",
-                                       arguments: [createdAt, update.ownerID])
-                        if trackSync {
-                            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
-                            try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
-                        }
+            let newRecID = update.newRecordingID.uuidString
+            try db.execute(sql: """
+                UPDATE promiseQuoteSources SET recordingID = ?, startUS = ?, wordCount = ?
+                WHERE ownerKind = ? AND ownerID = ?
+                  AND (recordingID IS NOT ? OR startUS IS NOT ? OR wordCount IS NOT ?)
+                """, arguments: [newRecID, update.newStartUS, update.newWordCount,
+                                 update.ownerKind, update.ownerID,
+                                 newRecID, update.newStartUS, update.newWordCount])
+            if trackSync && db.changesCount > 0 {
+                try recordQuoteSourceSyncStamps(ownerKind: update.ownerKind, ownerID: update.ownerID, at: stampDate, in: db)
+            }
+            if update.ownerKind == "promise" {
+                let createdAt = update.createdEventSeparate ? update.createdEventQuoteAt : update.newQuoteAt
+                if let targetCard = update.moveCardTo {
+                    let targetKey = targetCard.uuidString
+                    try db.execute(sql: """
+                        UPDATE promises SET cardID = ?, quoteAt = ?
+                        WHERE id = ? AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, update.newQuoteAt, update.ownerID, targetKey, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
                     }
-                } else if let eventID = Int64(update.ownerID) {
-                    if let targetCard = update.moveCardTo {
-                        try db.execute(sql: "UPDATE promiseEvents SET cardID = ?, quoteAt = ? WHERE id = ?",
-                                       arguments: [targetCard.uuidString, update.newQuoteAt, eventID])
-                        if trackSync {
-                            try recordEventRowSyncStamps(localEventID: eventID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
-                        }
-                    } else {
-                        try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE id = ?",
-                                       arguments: [update.newQuoteAt, eventID])
-                        if trackSync {
-                            try recordEventRowSyncStamps(localEventID: eventID, fields: ["quoteAt"], at: stampDate, in: db)
-                        }
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, quoteAt = ?
+                        WHERE promiseID = ? AND kind = 'created' AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, createdAt, update.ownerID, targetKey, createdAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
+                    }
+                } else {
+                    try db.execute(sql: "UPDATE promises SET quoteAt = ? WHERE id = ? AND quoteAt IS NOT ?",
+                                   arguments: [update.newQuoteAt, update.ownerID, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
+                    }
+                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE promiseID = ? AND kind = 'created' AND quoteAt IS NOT ?",
+                                   arguments: [createdAt, update.ownerID, createdAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordCreatedEventSyncStamps(promiseID: update.ownerID, fields: ["quoteAt"], at: stampDate, in: db)
+                    }
+                }
+            } else if let eventID = Int64(update.ownerID) {
+                if let targetCard = update.moveCardTo {
+                    let targetKey = targetCard.uuidString
+                    try db.execute(sql: """
+                        UPDATE promiseEvents SET cardID = ?, quoteAt = ?
+                        WHERE id = ? AND (cardID IS NOT ? OR quoteAt IS NOT ?)
+                        """, arguments: [targetKey, update.newQuoteAt, eventID, targetKey, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordEventRowSyncStamps(localEventID: eventID, fields: ["cardID", "quoteAt"], at: stampDate, in: db)
+                    }
+                } else {
+                    try db.execute(sql: "UPDATE promiseEvents SET quoteAt = ? WHERE id = ? AND quoteAt IS NOT ?",
+                                   arguments: [update.newQuoteAt, eventID, update.newQuoteAt])
+                    if trackSync && db.changesCount > 0 {
+                        try recordEventRowSyncStamps(localEventID: eventID, fields: ["quoteAt"], at: stampDate, in: db)
                     }
                 }
             }
@@ -1039,50 +1019,41 @@ extension AppDatabase {
                     titleCache[cut.recordingID] = resolved
                     title = resolved
                 }
-                try withAutomaticSyncItemWritePreservingForeignAccount(
-                    kind: ItemSyncKind.promise,
-                    id: cut.promiseID,
-                    trackSync: trackSync,
-                    activeAccount: activeAccount,
-                    at: stampDate,
-                    in: db
-                ) {
-                    try db.execute(sql: """
-                        INSERT OR REPLACE INTO recordingCutQuotes
-                            (ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
-                             quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt)
-                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cut', ?, NULL)
-                        """, arguments: [
-                            cut.ownerKind, cut.ownerID, cut.promiseID, cut.pieceID.uuidString, cut.recordingID.uuidString,
-                            cut.channel, cut.originStartUS, cut.quote, cut.quoteAt, cut.atWord, cut.quoteSpeaker, title, cut.restoreUntil
-                        ])
-                    try db.execute(sql: """
-                        UPDATE promiseQuoteSources SET startUS = NULL, wordCount = ? WHERE ownerKind = ? AND ownerID = ?
-                        """, arguments: [cut.wordCount, cut.ownerKind, cut.ownerID])
+                try db.execute(sql: """
+                    INSERT OR REPLACE INTO recordingCutQuotes
+                        (ownerKind, ownerID, promiseID, piece, recordingID, channel, originStartUS,
+                         quote, quoteAt, atWord, quoteSpeaker, sourceTitle, state, restoreUntil, deletedAt)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'cut', ?, NULL)
+                    """, arguments: [
+                        cut.ownerKind, cut.ownerID, cut.promiseID, cut.pieceID.uuidString, cut.recordingID.uuidString,
+                        cut.channel, cut.originStartUS, cut.quote, cut.quoteAt, cut.atWord, cut.quoteSpeaker, title, cut.restoreUntil
+                    ])
+                try db.execute(sql: """
+                    UPDATE promiseQuoteSources SET startUS = NULL, wordCount = ? WHERE ownerKind = ? AND ownerID = ?
+                    """, arguments: [cut.wordCount, cut.ownerKind, cut.ownerID])
+                if trackSync {
+                    try recordQuoteSourceSyncStamps(ownerKind: cut.ownerKind, ownerID: cut.ownerID, at: stampDate, in: db)
+                    try ItemSyncStore.scrubPendingUploadForCutQuote(
+                        promiseID: cut.promiseID,
+                        ownerKind: cut.ownerKind,
+                        ownerID: cut.ownerID,
+                        in: db
+                    )
+                }
+                if cut.ownerKind == "promise" {
+                    try db.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
+                                   arguments: [cut.ownerID])
+                    try db.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE promiseID = ? AND kind = 'created'",
+                                   arguments: [cut.ownerID])
                     if trackSync {
-                        try recordQuoteSourceSyncStamps(ownerKind: cut.ownerKind, ownerID: cut.ownerID, at: stampDate, in: db)
-                        try ItemSyncStore.scrubPendingUploadForCutQuote(
-                            promiseID: cut.promiseID,
-                            ownerKind: cut.ownerKind,
-                            ownerID: cut.ownerID,
-                            in: db
-                        )
+                        try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: cut.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
+                        try recordCreatedEventSyncStamps(promiseID: cut.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
                     }
-                    if cut.ownerKind == "promise" {
-                        try db.execute(sql: "UPDATE promises SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
-                                       arguments: [cut.ownerID])
-                        try db.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE promiseID = ? AND kind = 'created'",
-                                       arguments: [cut.ownerID])
-                        if trackSync {
-                            try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: cut.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                            try recordCreatedEventSyncStamps(promiseID: cut.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                        }
-                    } else if let eventID = Int64(cut.ownerID) {
-                        try db.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
-                                       arguments: [eventID])
-                        if trackSync {
-                            try recordEventRowSyncStamps(localEventID: eventID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                        }
+                } else if let eventID = Int64(cut.ownerID) {
+                    try db.execute(sql: "UPDATE promiseEvents SET quote = '', quoteAt = NULL, quoteSpeaker = '' WHERE id = ?",
+                                   arguments: [eventID])
+                    if trackSync {
+                        try recordEventRowSyncStamps(localEventID: eventID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
                     }
                 }
             }
@@ -1090,41 +1061,32 @@ extension AppDatabase {
 
         // 3. Restore cut quotes back into promises/promiseEvents.
         for restore in plan.restoreUpdates {
-            try withAutomaticSyncItemWritePreservingForeignAccount(
-                kind: ItemSyncKind.promise,
-                id: restore.promiseID,
-                trackSync: trackSync,
-                activeAccount: activeAccount,
-                at: stampDate,
-                in: db
-            ) {
-                if restore.ownerKind == "promise" {
-                    try db.execute(sql: "UPDATE promises SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE id = ?",
-                                   arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, restore.ownerID])
-                    try db.execute(sql: "UPDATE promiseEvents SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE promiseID = ? AND kind = 'created'",
-                                   arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, restore.ownerID])
-                    if trackSync {
-                        try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: restore.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                        try recordCreatedEventSyncStamps(promiseID: restore.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                    }
-                } else if let eventID = Int64(restore.ownerID) {
-                    try db.execute(sql: "UPDATE promiseEvents SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE id = ?",
-                                   arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, eventID])
-                    if trackSync {
-                        try recordEventRowSyncStamps(localEventID: eventID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
-                    }
-                }
-                try db.execute(sql: """
-                    UPDATE promiseQuoteSources SET recordingID = ?, channel = ?, startUS = ?, wordCount = ?
-                    WHERE ownerKind = ? AND ownerID = ?
-                    """, arguments: [restore.recordingID.uuidString, restore.channel, restore.newStartUS,
-                                     restore.newWordCount, restore.ownerKind, restore.ownerID])
+            if restore.ownerKind == "promise" {
+                try db.execute(sql: "UPDATE promises SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE id = ?",
+                               arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, restore.ownerID])
+                try db.execute(sql: "UPDATE promiseEvents SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE promiseID = ? AND kind = 'created'",
+                               arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, restore.ownerID])
                 if trackSync {
-                    try recordQuoteSourceSyncStamps(ownerKind: restore.ownerKind, ownerID: restore.ownerID, at: stampDate, in: db)
+                    try recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: restore.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
+                    try recordCreatedEventSyncStamps(promiseID: restore.ownerID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
                 }
-                try db.execute(sql: "DELETE FROM recordingCutQuotes WHERE ownerKind = ? AND ownerID = ?",
-                               arguments: [restore.ownerKind, restore.ownerID])
+            } else if let eventID = Int64(restore.ownerID) {
+                try db.execute(sql: "UPDATE promiseEvents SET quote = ?, quoteAt = ?, quoteSpeaker = ? WHERE id = ?",
+                               arguments: [restore.quote, restore.newQuoteAt, restore.quoteSpeaker, eventID])
+                if trackSync {
+                    try recordEventRowSyncStamps(localEventID: eventID, fields: ["quote", "quoteAt", "quoteSpeaker"], at: stampDate, in: db)
+                }
             }
+            try db.execute(sql: """
+                UPDATE promiseQuoteSources SET recordingID = ?, channel = ?, startUS = ?, wordCount = ?
+                WHERE ownerKind = ? AND ownerID = ?
+                """, arguments: [restore.recordingID.uuidString, restore.channel, restore.newStartUS,
+                                 restore.newWordCount, restore.ownerKind, restore.ownerID])
+            if trackSync {
+                try recordQuoteSourceSyncStamps(ownerKind: restore.ownerKind, ownerID: restore.ownerID, at: stampDate, in: db)
+            }
+            try db.execute(sql: "DELETE FROM recordingCutQuotes WHERE ownerKind = ? AND ownerID = ?",
+                           arguments: [restore.ownerKind, restore.ownerID])
         }
 
         // 4. Undo split: cut quotes of the second part's pieces and its unresolved quotes join the first part.
@@ -1134,37 +1096,13 @@ extension AppDatabase {
                 UPDATE recordingCutQuotes SET recordingID = ?, sourceTitle = COALESCE(NULLIF(?, ''), sourceTitle)
                 WHERE recordingID = ? AND state = 'cut'
                 """, arguments: [into.uuidString, title, merged.uuidString])
-            if !trackSync {
-                try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE recordingID = ?",
-                               arguments: [into.uuidString, merged.uuidString])
-            } else {
-                let affected = try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [merged.uuidString])
-                for row in affected {
-                    let ownerKind: String = row["ownerKind"]
-                    let ownerID: String = row["ownerID"]
-                    let promiseID: String? = ownerKind == "promise"
-                        ? ownerID
-                        : Int64(ownerID).flatMap { try? String.fetchOne(db, sql: "SELECT promiseID FROM promiseEvents WHERE id = ?", arguments: [$0]) }
-                    let moveSource: () throws -> Void = {
-                        try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE ownerKind = ? AND ownerID = ?",
-                                       arguments: [into.uuidString, ownerKind, ownerID])
-                        try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: stampDate, in: db)
-                    }
-                    if let promiseID {
-                        try withAutomaticSyncItemWritePreservingForeignAccount(
-                            kind: ItemSyncKind.promise,
-                            id: promiseID,
-                            trackSync: true,
-                            activeAccount: activeAccount,
-                            at: stampDate,
-                            in: db
-                        ) {
-                            try moveSource()
-                        }
-                    } else {
-                        try moveSource()
-                    }
-                }
+            let affected = trackSync
+                ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ? AND recordingID IS NOT ?", arguments: [merged.uuidString, into.uuidString])
+                : []
+            try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE recordingID = ? AND recordingID IS NOT ?",
+                           arguments: [into.uuidString, merged.uuidString, into.uuidString])
+            for row in affected {
+                try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: stampDate, in: db)
             }
         }
         // 5. Keep cut quotes aligned with cut pieces that moved to Part 2 on split.
@@ -1177,46 +1115,24 @@ extension AppDatabase {
                     UPDATE recordingCutQuotes SET recordingID = ?, sourceTitle = COALESCE(NULLIF(?, ''), sourceTitle)
                     WHERE piece = ? AND state = 'cut'
                     """, arguments: [secondKey, secondTitle, pieceKey])
-                if !trackSync {
-                    try db.execute(sql: """
-                        UPDATE promiseQuoteSources SET recordingID = ?
-                        WHERE (ownerKind, ownerID) IN (
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: """
+                        SELECT ownerKind, ownerID FROM promiseQuoteSources
+                        WHERE recordingID IS NOT ?
+                          AND (ownerKind, ownerID) IN (
                             SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
                         )
                         """, arguments: [secondKey, pieceKey])
-                } else {
-                    let affected = try Row.fetchAll(db, sql: """
-                        SELECT ownerKind, ownerID FROM promiseQuoteSources
-                        WHERE (ownerKind, ownerID) IN (
-                            SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
-                        )
-                        """, arguments: [pieceKey])
-                    for row in affected {
-                        let ownerKind: String = row["ownerKind"]
-                        let ownerID: String = row["ownerID"]
-                        let promiseID: String? = ownerKind == "promise"
-                            ? ownerID
-                            : Int64(ownerID).flatMap { try? String.fetchOne(db, sql: "SELECT promiseID FROM promiseEvents WHERE id = ?", arguments: [$0]) }
-                        let moveSource: () throws -> Void = {
-                            try db.execute(sql: "UPDATE promiseQuoteSources SET recordingID = ? WHERE ownerKind = ? AND ownerID = ?",
-                                           arguments: [secondKey, ownerKind, ownerID])
-                            try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: stampDate, in: db)
-                        }
-                        if let promiseID {
-                            try withAutomaticSyncItemWritePreservingForeignAccount(
-                                kind: ItemSyncKind.promise,
-                                id: promiseID,
-                                trackSync: true,
-                                activeAccount: activeAccount,
-                                at: stampDate,
-                                in: db
-                            ) {
-                                try moveSource()
-                            }
-                        } else {
-                            try moveSource()
-                        }
-                    }
+                    : []
+                try db.execute(sql: """
+                    UPDATE promiseQuoteSources SET recordingID = ?
+                    WHERE recordingID IS NOT ?
+                      AND (ownerKind, ownerID) IN (
+                        SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ? AND state = 'cut'
+                    )
+                    """, arguments: [secondKey, secondKey, pieceKey])
+                for row in affected {
+                    try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: stampDate, in: db)
                 }
             }
         }
@@ -1248,43 +1164,16 @@ extension AppDatabase {
                 """, arguments: [stamp, liveTitle, recording])
             if try db.tableExists("promiseQuoteSources") {
                 let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
-                if !trackSync {
-                    // Unresolved, not removed: a later pass must not bind the quote to another recording.
-                    try db.execute(sql: """
-                        UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
-                        WHERE recordingID = ?
-                        """, arguments: [recording])
-                } else {
-                    let activeAccount = try activeItemSyncAccountForAutomaticWrites(trackSync: true, in: db)
-                    let affected = try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [recording])
-                    for row in affected {
-                        let ownerKind: String = row["ownerKind"]
-                        let ownerID: String = row["ownerID"]
-                        let promiseID: String? = ownerKind == "promise"
-                            ? ownerID
-                            : Int64(ownerID).flatMap { try? String.fetchOne(db, sql: "SELECT promiseID FROM promiseEvents WHERE id = ?", arguments: [$0]) }
-                        let clearSource: () throws -> Void = {
-                            try db.execute(sql: """
-                                UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
-                                WHERE ownerKind = ? AND ownerID = ?
-                                """, arguments: [ownerKind, ownerID])
-                            try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: date, in: db)
-                        }
-                        if let promiseID {
-                            try withAutomaticSyncItemWritePreservingForeignAccount(
-                                kind: ItemSyncKind.promise,
-                                id: promiseID,
-                                trackSync: true,
-                                activeAccount: activeAccount,
-                                at: date,
-                                in: db
-                            ) {
-                                try clearSource()
-                            }
-                        } else {
-                            try clearSource()
-                        }
-                    }
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: "SELECT ownerKind, ownerID FROM promiseQuoteSources WHERE recordingID = ?", arguments: [recording])
+                    : []
+                // Unresolved, not removed: a later pass must not bind the quote to another recording.
+                try db.execute(sql: """
+                    UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
+                    WHERE recordingID = ?
+                    """, arguments: [recording])
+                for row in affected {
+                    try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: date, in: db)
                 }
             }
         } else {
@@ -1300,45 +1189,18 @@ extension AppDatabase {
                 """, arguments: [stamp, liveTitle, piece])
             if try db.tableExists("promiseQuoteSources") {
                 let trackSync = try knownTrackSync ?? hasSyncItemsTriggers(in: db)
-                if !trackSync {
-                    try db.execute(sql: """
-                        UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
-                        WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)
-                        """, arguments: [piece])
-                } else {
-                    let activeAccount = try activeItemSyncAccountForAutomaticWrites(trackSync: true, in: db)
-                    let affected = try Row.fetchAll(db, sql: """
+                let affected = trackSync
+                    ? try Row.fetchAll(db, sql: """
                         SELECT ownerKind, ownerID FROM promiseQuoteSources
                         WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)
                         """, arguments: [piece])
-                    for row in affected {
-                        let ownerKind: String = row["ownerKind"]
-                        let ownerID: String = row["ownerID"]
-                        let promiseID: String? = ownerKind == "promise"
-                            ? ownerID
-                            : Int64(ownerID).flatMap { try? String.fetchOne(db, sql: "SELECT promiseID FROM promiseEvents WHERE id = ?", arguments: [$0]) }
-                        let clearSource: () throws -> Void = {
-                            try db.execute(sql: """
-                                UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
-                                WHERE ownerKind = ? AND ownerID = ?
-                                """, arguments: [ownerKind, ownerID])
-                            try recordQuoteSourceSyncStamps(ownerKind: ownerKind, ownerID: ownerID, at: date, in: db)
-                        }
-                        if let promiseID {
-                            try withAutomaticSyncItemWritePreservingForeignAccount(
-                                kind: ItemSyncKind.promise,
-                                id: promiseID,
-                                trackSync: true,
-                                activeAccount: activeAccount,
-                                at: date,
-                                in: db
-                            ) {
-                                try clearSource()
-                            }
-                        } else {
-                            try clearSource()
-                        }
-                    }
+                    : []
+                try db.execute(sql: """
+                    UPDATE promiseQuoteSources SET recordingID = NULL, channel = '', startUS = NULL, wordCount = 0, ambiguous = 0
+                    WHERE (ownerKind, ownerID) IN (SELECT ownerKind, ownerID FROM recordingCutQuotes WHERE piece = ?)
+                    """, arguments: [piece])
+                for row in affected {
+                    try recordQuoteSourceSyncStamps(ownerKind: row["ownerKind"], ownerID: row["ownerID"], at: date, in: db)
                 }
             }
         }

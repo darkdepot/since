@@ -1267,7 +1267,7 @@ import SinceCore
         await service.setEnabled(true, trigger: .startup)
         await service.waitForIdle()
 
-        // Account A saves a person with empty name, private about, and a photo.
+        // Account A saves two people with empty names, private notes, and a photo.
         let secretPhoto = Data(repeating: 0x5A, count: 512)
         let person = try mac.db.savePerson(
             email: "secret.contact@example.com",
@@ -1275,10 +1275,16 @@ import SinceCore
             at: clock.now
         ).person
         try mac.db.setPersonPhoto(person.id, jpeg: secretPhoto, at: clock.now)
+        let person2 = try mac.db.savePerson(
+            email: "meeting.import@example.com",
+            PersonChanges(name: "", about: "Another Account A note"),
+            at: clock.now
+        ).person
 
         await service.localItemsChanged()
         await service.waitForIdle()
         XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: person.id.uuidString)?.accountHash, acctA)
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: person2.id.uuidString)?.accountHash, acctA)
 
         // Switch to Account B.
         await transport.setAccountState(.available(accountHash: acctB), server: serverB)
@@ -1318,18 +1324,6 @@ import SinceCore
         XCTAssertTrue(serverBPeople.isEmpty, "Account A person data must never leak into Account B via automatic calendar fill")
 
         // Also verify automatic Meeting import updating a person name never rebinds a foreign-account person.
-        let person2 = try mac.db.savePerson(
-            email: "meeting.import@example.com",
-            PersonChanges(name: "", about: "Another Account A note"),
-            at: clock.now
-        ).person
-        // Bind person2 explicitly to Account A as if created before switching.
-        try await mac.db.writer.write { db in
-            try db.execute(
-                sql: "UPDATE syncItems SET accountHash = ?, dirty = 0 WHERE kind = ? AND id = ?",
-                arguments: [acctA, ItemSyncKind.person, person2.id.uuidString]
-            )
-        }
         let transfer = SyncMeetingTransfer(database: mac.db, store: nil)
         let (_, importedRecord) = try await makeIncomingMeetingRecord(
             plaudID: "plaud-imported-foreign-person-\(UUID().uuidString)",
@@ -2135,7 +2129,7 @@ import SinceCore
         await restartedServiceB.setEnabled(false)
     }
 
-    func testAccountSwitchABANeverLeaksBEditsWhenCleanAndPreservesSameFieldUnsentAEdit() async throws {
+    func testAccountSwitchABANeverLeaksAItemsToBAndDeliversAccumulatedAEditsOnReturn() async throws {
         let clock = TestClock(baseTime)
         let macA = try makeMac("aba-strict-a", clock: clock)
         let macC = try makeMac("aba-strict-c", clock: clock)
@@ -2178,11 +2172,6 @@ import SinceCore
         await serviceC.syncNow(trigger: .poll)
         await serviceC.waitForIdle()
 
-        let rawKeyA = await serviceA.itemNamingKey(forAccountHash: acctA)
-        let keyA = try XCTUnwrap(rawKeyA)
-        let cleanRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: cleanPerson.id.uuidString, key: keyA)
-        let cleanRevBeforeSwitch = await serverA.itemRecord(named: cleanRecordName)?.item?.metadata.revision
-
         // Make an UNSENT edit to `dirtyPerson.about` in Account A before switching to B.
         clock.advance(by: 5)
         try macA.db.updatePerson(dirtyPerson.id, PersonChanges(about: "unsent-A-same-field"), at: clock.now)
@@ -2192,40 +2181,47 @@ import SinceCore
         await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
         await serviceA.waitForIdle()
 
-        // Under Account B: edit BOTH `cleanPerson` (about + photo) AND THE EXACT SAME FIELD `dirtyPerson.about` + photo!
+        // Under Account B: edit Account A's cards AND create a new Account B card.
         clock.advance(by: 5)
-        try macA.db.updatePerson(cleanPerson.id, PersonChanges(about: "secret-B-about"), at: clock.now)
+        try macA.db.updatePerson(cleanPerson.id, PersonChanges(about: "edited-clean-while-on-B"), at: clock.now)
         try macA.db.setPersonPhoto(cleanPerson.id, jpeg: photoB, at: clock.now)
-        try macA.db.updatePerson(dirtyPerson.id, PersonChanges(about: "secret-B-overwrite"), at: clock.now)
+        try macA.db.updatePerson(dirtyPerson.id, PersonChanges(about: "edited-dirty-while-on-B"), at: clock.now)
         try macA.db.setPersonPhoto(dirtyPerson.id, jpeg: photoB, at: clock.now)
+        let createdUnderB = try macA.db.savePerson(
+            email: "created.under.b@example.com",
+            PersonChanges(name: "Created Under B", about: "B-only-secret"),
+            at: clock.now
+        ).person
         await serviceA.localItemsChanged()
         await serviceA.waitForIdle()
 
-        // Switch B -> A WITHOUT editing either person in A!
+        // Under Account B: ONLY `createdUnderB` uploads to Server B; ZERO Account A items reach Server B!
+        let rawKeyB = await serviceA.itemNamingKey(forAccountHash: acctB)
+        let keyB = try XCTUnwrap(rawKeyB)
+        let serverBPeople = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
+        XCTAssertEqual(
+            serverBPeople.map(\.recordName),
+            [CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: createdUnderB.id.uuidString, key: keyB)],
+            "Server B must receive ONLY items created under Account B and ZERO Account A items"
+        )
+        XCTAssertEqual(try macA.db.syncItemState(kind: ItemSyncKind.person, id: cleanPerson.id.uuidString)?.accountHash, acctA)
+        XCTAssertEqual(try macA.db.syncItemState(kind: ItemSyncKind.person, id: dirtyPerson.id.uuidString)?.accountHash, acctA)
+
+        // Switch B -> A: accumulated edits on Account A's cards upload to Server A and reach Peer Mac C,
+        // while `createdUnderB` stays owned by Account B and NEVER leaks into Server A.
         await transportA.setAccountState(.available(accountHash: acctA), server: serverA)
         await serviceA.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
         await serviceA.waitForIdle()
 
-        // Sync Peer Mac C from server A.
         await serviceC.syncNow(trigger: .poll)
         await serviceC.waitForIdle()
 
-        // 1. Clean person: server A MUST NOT have received Account B's `about` or `photo`,
-        //    and local Mac A preserves Account B's local data untouched while server A is unchanged (R8).
-        let cleanRevAfterReturn = await serverA.itemRecord(named: cleanRecordName)?.item?.metadata.revision
-        XCTAssertEqual(cleanRevAfterReturn, cleanRevBeforeSwitch,
-                       "Returning to Account A without editing must never upload Account B's changes to Account A")
-        XCTAssertEqual(try macC.db.person(cleanPerson.id)?.about, "about-in-A")
-        XCTAssertEqual(try macC.db.personPhoto(cleanPerson.id), photoA)
-        XCTAssertEqual(try macA.db.person(cleanPerson.id)?.about, "secret-B-about")
-        XCTAssertEqual(try macA.db.personPhoto(cleanPerson.id), photoB)
-
-        // 2. Dirty person: Account A's unsent same-field edit `"unsent-A-same-field"` MUST arrive on Peer C,
-        //    and Account B's `"secret-B-overwrite"` / `photoB` MUST NEVER leak into Account A!
-        XCTAssertEqual(try macC.db.person(dirtyPerson.id)?.about, "unsent-A-same-field",
-                       "Unsent Account A edit to a field overwritten in Account B must be preserved and uploaded to Account A")
-        XCTAssertNil(try macC.db.personPhoto(dirtyPerson.id),
-                     "Photo added under Account B must never leak into Account A alongside Account A's unsent edit")
+        XCTAssertEqual(try macC.db.person(cleanPerson.id)?.about, "edited-clean-while-on-B")
+        XCTAssertEqual(try macC.db.personPhoto(cleanPerson.id), photoB)
+        XCTAssertEqual(try macC.db.person(dirtyPerson.id)?.about, "edited-dirty-while-on-B")
+        XCTAssertEqual(try macC.db.personPhoto(dirtyPerson.id), photoB)
+        XCTAssertNil(try macC.db.person(createdUnderB.id), "Person created under Account B must never leak into Account A")
+        XCTAssertEqual(try macA.db.syncItemState(kind: ItemSyncKind.person, id: createdUnderB.id.uuidString)?.accountHash, acctB)
 
         await serviceA.setEnabled(false)
         await serviceC.setEnabled(false)
@@ -3448,14 +3444,15 @@ import SinceCore
         let externalNamesAfterRev2 = try await mac.db.writer.read { try AppDatabase.loadExternalPersonNames(in: $0) }
         XCTAssertEqual(externalNamesAfterRev2[unnamedForeign.id.uuidString], "Clara Revised")
 
-        // Branch rules: neither card rebound to Account B, neither marked dirty, and nothing uploaded to serverB.
+        // Immutable-owner rules: neither card rebound to Account B, untouched named card stayed clean,
+        // updated unnamed card stayed dirty under Account A, and nothing uploaded to serverB.
         await service.syncNow(trigger: .poll)
         await service.waitForIdle()
 
         let stateUnnamed = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unnamedForeign.id.uuidString))
         let stateNamed = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.person, id: namedForeign.id.uuidString))
         XCTAssertEqual(stateUnnamed.accountHash, acctA, "Incoming meeting fill must not rebind foreign-account person")
-        XCTAssertFalse(stateUnnamed.dirty, "Incoming meeting fill must not mark foreign-account person dirty")
+        XCTAssertTrue(stateUnnamed.dirty, "Updating foreign-account person keeps dirty on Account A")
         XCTAssertEqual(stateNamed.accountHash, acctA)
         XCTAssertFalse(stateNamed.dirty)
         let serverBPeople = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.person }
@@ -3916,7 +3913,7 @@ import SinceCore
         return (recordingID, noteID)
     }
 
-    private enum ForeignAutomaticAction: String, CaseIterable {
+    private enum ForeignAccountAction: String, CaseIterable {
         case splitRecording
         case trimRecording
         case restoreCutPiece
@@ -3927,12 +3924,33 @@ import SinceCore
         case retranscribeUpdate
         case speakerAssignAndCalendarReconcile
         case incomingMeetingImport
+        case deletePerson
+        case explicitManualEditsAllKinds
     }
 
-    func testForeignAccountItemsNeverLeakToNewAccountAcrossAutomaticOperations() async throws {
-        for action in ForeignAutomaticAction.allCases {
+    private func assertServerContainsNone(
+        _ forbiddenSubstrings: [String],
+        in server: FakeCloudServer,
+        context: String
+    ) async {
+        for rec in await server.itemRecords() {
+            let kind = rec.item?.metadata.kind ?? ""
+            guard kind != ItemSyncKind.namingKey else { continue }
+            let raw = (rec.item?.inlinePayload ?? rec.item?.assetPayload) ?? Data()
+            let text = String(decoding: raw, as: UTF8.self)
+            for token in forbiddenSubstrings {
+                XCTAssertFalse(
+                    text.contains(token),
+                    "[\(context)] Server leaked forbidden value '\(token)' inside item kind='\(kind)' record='\(rec.recordName)'"
+                )
+            }
+        }
+    }
+
+    func testForeignAccountItemsNeverLeakToNewAccountAcrossAllKindsAndActions() async throws {
+        for action in ForeignAccountAction.allCases {
             let clock = TestClock(baseTime)
-            let mac = try makeMac("foreign-auto-\(action.rawValue)", clock: clock)
+            let mac = try makeMac("foreign-all-\(action.rawValue)", clock: clock)
             let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir.appending(path: "Recordings")))
             let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-\(action.rawValue)")
             let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-\(action.rawValue)")
@@ -3955,14 +3973,38 @@ import SinceCore
             await service.setEnabled(true, trigger: .startup)
             await service.waitForIdle()
 
-            // Seed Account A recording, person, auto company, and promise with quote in the second half
-            // BEFORE starting the recording controller so its background scheduler never races with seeding.
+            // Seed ALL 7 item kinds under Account A with unmistakable sentinel tokens ("ASECRET-...").
+            let tag = action.rawValue
+            let labelA = try mac.db.createLabel(name: "ASECRET-Label-\(tag)", icon: "star", color: "blue", at: clock.now)
+            let spaceA = try mac.db.createSpace(name: "ASECRET-Space-\(tag)", description: "ASECRET-SpaceDesc", at: clock.now)
+            let statusA = try mac.db.addPromiseStatus(stage: .started, name: "ASECRET-St-\(tag.prefix(16))", at: clock.now)
+            _ = try mac.db.updatePromiseStatus(statusA.id, description: "ASECRET-StatusDesc", at: clock.now)
             let personA = try mac.db.savePerson(
-                email: "nina.\(action.rawValue)@trellis.example",
-                PersonChanges(name: "", role: "Director", about: "Account A private contact"),
+                email: "asecret.nina.\(tag)@asecret-trellis.example",
+                PersonChanges(name: "", label: .id(labelA.id), role: "ASECRET-Director", about: "ASECRET-PersonAbout"),
                 at: clock.now
             ).person
             let companyAID = try XCTUnwrap(try mac.db.person(personA.id)?.companyID)
+            _ = try mac.db.updateCompany(companyAID, CompanyChanges(name: "ASECRET-Company-\(tag)", description: "ASECRET-CompDesc"), at: clock.now)
+            let ownerEvtA = CalendarEvent(
+                calendarItemExternalID: "owner-a-\(tag)",
+                occurrenceStart: clock.now,
+                calendarID: "cal-a",
+                calendarTitle: "Work",
+                title: "A Cal",
+                start: clock.now,
+                end: clock.now.addingTimeInterval(1800),
+                isAllDay: false,
+                isDeclined: false,
+                hasRecurrenceRules: false,
+                isDetached: false,
+                attendees: [],
+                participants: [],
+                ownerEmails: ["asecret.owner.\(tag)@asecret-owner.example"]
+            )
+            try await mac.db.writer.write { db in
+                _ = try AppDatabase.reconcilePeople([ownerEvtA], enabledIDs: ["cal-a"], at: clock.now, in: db)
+            }
             let (recID, noteID) = try await recordTwoHalfMeeting(
                 in: mac,
                 store: store,
@@ -3972,8 +4014,9 @@ import SinceCore
             )
             let promiseA = try mac.db.createPromise(
                 PromiseDraft(
-                    title: "Account A confidential promise",
-                    description: "Secret A details",
+                    title: "ASECRET-Promise-\(tag)",
+                    description: "ASECRET-PromiseDesc",
+                    status: statusA,
                     direction: .owe,
                     personID: personA.id,
                     cardID: noteID,
@@ -3983,8 +4026,6 @@ import SinceCore
                 at: clock.now
             ).promise
 
-            // Pre-index quote sources under Account A except for `.migrateQuoteSources` (which specifically
-            // tests background indexing running under Account B on an unindexed Account A promise).
             if action != .migrateQuoteSources {
                 try await mac.db.migratePromiseQuoteSources(using: store, recordingID: recID)
             }
@@ -3992,7 +4033,6 @@ import SinceCore
             let (controller, controllerTask) = try await makeRecordingController(for: mac, store: store)
             defer { controllerTask.cancel() }
 
-            // Prepare pre-existing states under Account A for restore / undoSplit / expire actions.
             var cutPieceID: UUID?
             if action == .restoreCutPiece || action == .expireCutPieceCleanup {
                 clock.advance(by: 5)
@@ -4007,15 +4047,19 @@ import SinceCore
             await service.syncNow(trigger: .localChange)
             await service.waitForIdle()
 
-            let trackedKeys: [(kind: String, id: String)] = [
-                (ItemSyncKind.promise, promiseA.id.uuidString),
+            let trackedAKeys: [(kind: String, id: String)] = [
                 (ItemSyncKind.person, personA.id.uuidString),
-                (ItemSyncKind.company, companyAID.uuidString)
+                (ItemSyncKind.company, companyAID.uuidString),
+                (ItemSyncKind.label, labelA.id.uuidString),
+                (ItemSyncKind.space, spaceA.id.uuidString),
+                (ItemSyncKind.promiseStatus, statusA.id),
+                (ItemSyncKind.promise, promiseA.id.uuidString),
+                (ItemSyncKind.ownerEmails, ItemSyncKind.ownerEmailsID)
             ]
-            for (kind, id) in trackedKeys {
-                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(action.rawValue)] missing state for \(kind)")
-                XCTAssertEqual(st.accountHash, acctA, "[\(action.rawValue)] pre-switch owner mismatch for \(kind)")
-                XCTAssertFalse(st.dirty, "[\(action.rawValue)] pre-switch dirty mismatch for \(kind)")
+            for (kind, id) in trackedAKeys {
+                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(tag)] missing state for \(kind)")
+                XCTAssertEqual(st.accountHash, acctA, "[\(tag)] pre-switch owner mismatch for \(kind)")
+                XCTAssertFalse(st.dirty, "[\(tag)] pre-switch dirty mismatch for \(kind)")
             }
 
             // Switch to Account B.
@@ -4024,7 +4068,24 @@ import SinceCore
             await service.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
             await service.waitForIdle()
 
-            // Perform the automatic action under Account B without manually editing the promise/person/company.
+            // Create fresh Account B items (with unmistakable "BONLY-..." sentinels) alongside the action.
+            clock.advance(by: 5)
+            let labelB = try mac.db.createLabel(name: "BONLY-Label-\(tag)", icon: "bookmark", color: "green", at: clock.now)
+            let spaceB = try mac.db.createSpace(name: "BONLY-Space-\(tag)", description: "BONLY-SpaceDesc", at: clock.now)
+            let statusB = try mac.db.addPromiseStatus(stage: .started, name: "BONLY-St-\(tag.prefix(16))", at: clock.now)
+            _ = try mac.db.updatePromiseStatus(statusB.id, description: "BONLY-StatusDesc", at: clock.now)
+            let personB = try mac.db.savePerson(
+                email: "bonly.user.\(tag)@bonly-corp.example",
+                PersonChanges(name: "BONLY-Person", label: .id(labelB.id), role: "BONLY-Role"),
+                at: clock.now
+            ).person
+            let companyBID = try XCTUnwrap(try mac.db.person(personB.id)?.companyID)
+            let promiseB = try mac.db.createPromise(
+                PromiseDraft(title: "BONLY-Promise-\(tag)", status: statusB, direction: .owe, personID: personB.id),
+                at: clock.now
+            ).promise
+
+            // Execute the action under Account B.
             clock.advance(by: 10)
             switch action {
             case .splitRecording:
@@ -4054,7 +4115,7 @@ import SinceCore
                 try await store.assign(.new("Nina Assigned"), to: .group(1), in: run.key, externalID: personA.id.uuidString)
                 try await mac.db.updateRecording(recID, status: .ready, seconds: 1, text: "00:00 Me: Alpha opening\n00:01 Nina Assigned: Deliver roadmap Friday")
                 let calEvent = CalendarEvent(
-                    calendarItemExternalID: "cal-auto-\(action.rawValue)",
+                    calendarItemExternalID: "cal-auto-\(tag)",
                     occurrenceStart: clock.now,
                     calendarID: "cal-1",
                     calendarTitle: "Work",
@@ -4067,9 +4128,9 @@ import SinceCore
                     isDetached: false,
                     attendees: ["Nina Calendar"],
                     participants: [
-                        CalendarParticipant(email: "nina.\(action.rawValue)@trellis.example", name: "Nina Calendar", declined: false, organizer: false)
+                        CalendarParticipant(email: "asecret.nina.\(tag)@asecret-trellis.example", name: "Nina Calendar", declined: false, organizer: false)
                     ],
-                    ownerEmails: []
+                    ownerEmails: ["extra.owner.\(tag)@beta-cal.example"]
                 )
                 try await mac.db.writer.write { db in
                     _ = try AppDatabase.reconcilePeople([calEvent], enabledIDs: ["cal-1"], at: clock.now, in: db)
@@ -4079,7 +4140,7 @@ import SinceCore
                 let (_, incomingRecord) = try await makeIncomingMeetingRecord(
                     plaudID: "plaud-b-incoming-\(UUID().uuidString)",
                     title: "Account B Meeting",
-                    people: [(id: personA.id, email: "nina.\(action.rawValue)@trellis.example", name: "Nina From Meeting")],
+                    people: [(id: personA.id, email: "asecret.nina.\(tag)@asecret-trellis.example", name: "Nina From Meeting")],
                     at: clock.now
                 )
                 _ = try await transfer.importPackage(
@@ -4088,42 +4149,67 @@ import SinceCore
                     localWriter: "mac-a",
                     now: clock.now
                 )
+            case .deletePerson:
+                try mac.db.deletePerson(personA.id)
+                XCTAssertNil(try mac.db.promise(promiseA.id)?.promise.personID)
+            case .explicitManualEditsAllKinds:
+                _ = try mac.db.updatePerson(personA.id, PersonChanges(about: "Edited A person under B"), at: clock.now)
+                _ = try mac.db.updateCompany(companyAID, CompanyChanges(description: "Edited A company under B"), at: clock.now)
+                _ = try mac.db.updateLabel(labelA.id, color: "red", at: clock.now)
+                _ = try mac.db.updateSpace(spaceA.id, SpaceChanges(description: "Edited A space under B"), at: clock.now)
+                _ = try mac.db.updatePromiseStatus(statusA.id, description: "Edited A status under B")
+                _ = try mac.db.updatePromise(promiseA.id, PromiseChanges(title: "Edited A promise under B"), at: clock.now)
             }
 
-            // Full sync under Account B: zero Account A items or meetings may reach serverB,
-            // and owner + dirty flags for all Account A items must remain unchanged.
+            // Full sync under Account B.
             await service.localItemsChanged()
             await service.syncNow(trigger: .poll)
             await service.waitForIdle()
 
-            for (kind, id) in trackedKeys {
-                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(action.rawValue)] missing post-action state for \(kind)")
-                XCTAssertEqual(st.accountHash, acctA, "[\(action.rawValue)] \(kind) must stay owned by Account A")
-                XCTAssertFalse(st.dirty, "[\(action.rawValue)] \(kind) must stay dirty == false under Account B")
+            // Every Account A row MUST stay owned by acctA (never rebound to acctB).
+            for (kind, id) in trackedAKeys {
+                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(tag)] missing post-action state for \(kind)")
+                XCTAssertEqual(st.accountHash, acctA, "[\(tag)] \(kind) must stay owned by Account A")
             }
 
-            let leakedItems = await serverB.itemRecords().filter { rec in
-                let kind = rec.item?.metadata.kind ?? ""
-                return kind != ItemSyncKind.namingKey && kind != ItemSyncKind.ownerEmails
+            // Server B invariant: ZERO Account A item IDs, ZERO Account A sentinel values, ZERO Account A meetings.
+            let rawKeyB = await service.itemNamingKey(forAccountHash: acctB)
+            let keyB = try XCTUnwrap(rawKeyB)
+            let serverBRecordNames = Set(await serverB.itemRecords().map(\.recordName))
+            for (kind, id) in trackedAKeys {
+                let forbiddenName = CloudSyncSchema.itemRecordName(kind: kind, id: id, key: keyB)
+                XCTAssertFalse(serverBRecordNames.contains(forbiddenName), "[\(tag)] Account A \(kind) record leaked to Server B")
             }
-            XCTAssertTrue(leakedItems.isEmpty, "[\(action.rawValue)] Account A item leaked to Account B: \(leakedItems.map { $0.item?.metadata.kind ?? $0.recordName })")
+            await assertServerContainsNone(["ASECRET-"], in: serverB, context: "\(tag)->serverB")
             let leakedMeetings = await serverB.fetch(since: 0).records.filter {
                 $0.recordType == CloudSyncSchema.meetingRecordType
             }
-            XCTAssertTrue(leakedMeetings.isEmpty, "[\(action.rawValue)] Account A meeting leaked to Account B")
+            XCTAssertTrue(leakedMeetings.isEmpty, "[\(tag)] Account A meeting leaked to Server B")
 
-            // Control check (run on splitRecording): explicit manual edit of the promise under Account B
-            // still rebinds to Account B and uploads to serverB as before.
-            if action == .splitRecording {
-                clock.advance(by: 10)
-                _ = try mac.db.updatePromise(promiseA.id, PromiseChanges(title: "Edited explicitly under B"), at: clock.now)
-                await service.localItemsChanged()
-                await service.waitForIdle()
-                let reboundState = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: promiseA.id.uuidString))
-                XCTAssertEqual(reboundState.accountHash, acctB, "Explicit promise edit under B must rebind to B")
-                let uploadedPromisesB = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.promise }
-                XCTAssertEqual(uploadedPromisesB.count, 1, "Explicit promise edit under B must upload to server B")
+            // Switch BACK to Account A and sync: Server A invariant — ZERO Account B items or values!
+            clock.advance(by: 10)
+            await transport.setAccountState(.available(accountHash: acctA), server: serverA)
+            await service.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+            await service.waitForIdle()
+
+            let trackedBKeys: [(kind: String, id: String)] = [
+                (ItemSyncKind.person, personB.id.uuidString),
+                (ItemSyncKind.company, companyBID.uuidString),
+                (ItemSyncKind.label, labelB.id.uuidString),
+                (ItemSyncKind.space, spaceB.id.uuidString),
+                (ItemSyncKind.promiseStatus, statusB.id),
+                (ItemSyncKind.promise, promiseB.id.uuidString)
+            ]
+            let rawKeyA = await service.itemNamingKey(forAccountHash: acctA)
+            let keyA = try XCTUnwrap(rawKeyA)
+            let serverARecordNames = Set(await serverA.itemRecords().map(\.recordName))
+            for (kind, id) in trackedBKeys {
+                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(tag)] missing B state for \(kind)")
+                XCTAssertEqual(st.accountHash, acctB, "[\(tag)] B-created \(kind) must stay owned by Account B")
+                let forbiddenName = CloudSyncSchema.itemRecordName(kind: kind, id: id, key: keyA)
+                XCTAssertFalse(serverARecordNames.contains(forbiddenName), "[\(tag)] Account B \(kind) record leaked to Server A")
             }
+            await assertServerContainsNone(["BONLY-"], in: serverA, context: "\(tag)->serverA")
 
             controllerTask.cancel()
             await controllerTask.value
@@ -4219,14 +4305,15 @@ import SinceCore
         let note2ID = RecordingNote.id(secondID)
         XCTAssertEqual(try macA1.db.promise(promise.id)?.promise.cardID, note2ID)
 
-        // Sync under Account B: serverB gets nothing, promise remains owned by Account A with dirty == false.
+        // Sync under Account B: serverB gets nothing, promise remains owned by Account A with dirty == true
+        // queued for Account A's return.
         await service1.localItemsChanged()
         await service1.syncNow(trigger: .poll)
         await service1.waitForIdle()
 
         let stateUnderB = try XCTUnwrap(try macA1.db.syncItemState(kind: ItemSyncKind.promise, id: promise.id.uuidString))
         XCTAssertEqual(stateUnderB.accountHash, acctA)
-        XCTAssertFalse(stateUnderB.dirty)
+        XCTAssertTrue(stateUnderB.dirty)
         let serverBPromises = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.promise }
         XCTAssertTrue(serverBPromises.isEmpty)
 
@@ -4374,5 +4461,796 @@ import SinceCore
         let peopleCount = try await mac.db.writer.read { try AppDatabase.allPeople(in: $0).count }
         XCTAssertEqual(peopleCount, 500)
         XCTAssertEqual(try mac.db.person(AppDatabase.personID(for: "guest.499@example.test"))?.name, "Guest 499")
+    }
+
+    func testThreeReviewScenariosNeverLeakAcrossAccountsAndPreserveMovedQuote() async throws {
+        // Scenario 1: Split under B moves A's promise quote, then explicit promise edit under B ->
+        // must never leak to B and must preserve BOTH moved quote and edit upon returning to A.
+        do {
+            let clock = TestClock(baseTime)
+            let mac1 = try makeMac("rev-s1-m1", clock: clock)
+            let macA2 = try makeMac("rev-s1-a2", clock: clock)
+            let store1 = try await MeetingStore.open(in: EngineDirectory(root: mac1.dir.appending(path: "Recordings")))
+            let storeA2 = try await MeetingStore.open(in: EngineDirectory(root: macA2.dir.appending(path: "Recordings")))
+            let acctA = CloudSyncAccountIdentity.hash(recordName: "_rev-s1-a")
+            let acctB = CloudSyncAccountIdentity.hash(recordName: "_rev-s1-b")
+            let serverA = FakeCloudServer()
+            let serverB = FakeCloudServer()
+            let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+            let transport2 = FakeCloudTransport(server: serverA, clientID: "a2", accountState: .available(accountHash: acctA))
+            let service1 = makeService(db: mac1.db, transport: transport1, clock: clock, recordingStore: { store1 }, expectsRecordingStore: true, receivedMeetingEditsEnabled: true, itemSyncEnabled: true)
+            let service2 = makeService(db: macA2.db, transport: transport2, clock: clock, recordingStore: { storeA2 }, expectsRecordingStore: true, receivedMeetingEditsEnabled: true, itemSyncEnabled: true)
+
+            await service1.setEnabled(true, trigger: .startup)
+            await service1.waitForIdle()
+            await service2.setEnabled(true, trigger: .startup)
+            await service2.waitForIdle()
+
+            let (recID, note1ID) = try await recordTwoHalfMeeting(in: mac1, store: store1, title: "S1 Call", accountHash: acctA, at: clock.now)
+            let promise = try mac1.db.createPromise(
+                PromiseDraft(title: "S1 Promise", direction: .owe, personName: "Alex", cardID: note1ID, quote: "Deliver roadmap Friday", quoteAt: 0),
+                at: clock.now
+            ).promise
+            try await mac1.db.migratePromiseQuoteSources(using: store1, recordingID: recID)
+            let (controller, controllerTask) = try await makeRecordingController(for: mac1, store: store1)
+            defer { controllerTask.cancel() }
+
+            await service1.localItemsChanged()
+            await service1.syncNow(trigger: .localChange)
+            await service1.waitForIdle()
+            await service2.syncNow(trigger: .poll)
+            await service2.waitForIdle()
+
+            // Switch to B, split (moving quote), AND explicitly edit the promise under B.
+            clock.advance(by: 10)
+            await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+            await service1.waitForIdle()
+
+            clock.advance(by: 10)
+            let secondID = try await controller.editRecording(recID, .split(at: 500_000))
+            let note2ID = RecordingNote.id(secondID)
+            clock.advance(by: 5)
+            _ = try mac1.db.updatePromise(promise.id, PromiseChanges(title: "S1 Promise Updated"), at: clock.now)
+
+            await service1.localItemsChanged()
+            await service1.syncNow(trigger: .poll)
+            await service1.waitForIdle()
+
+            let leakedToB = await serverB.itemRecords().filter { $0.item?.metadata.kind != ItemSyncKind.namingKey }
+            XCTAssertTrue(leakedToB.isEmpty, "[Scenario 1] Account A promise must never upload to Account B: \(leakedToB.map { $0.item?.metadata.kind ?? "" })")
+            XCTAssertEqual(try mac1.db.syncItemState(kind: ItemSyncKind.promise, id: promise.id.uuidString)?.accountHash, acctA)
+
+            // Return to A: moved quote AND edit must arrive on Mac A2.
+            clock.advance(by: 10)
+            await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+            await service1.waitForIdle()
+            await service2.syncNow(trigger: .poll)
+            await service2.waitForIdle()
+
+            let syncedA2 = try XCTUnwrap(try macA2.db.promise(promise.id))
+            XCTAssertEqual(syncedA2.promise.cardID, note2ID, "[Scenario 1] Moved quote cardID must not be lost after explicit edit under B")
+            XCTAssertEqual(syncedA2.promise.title, "S1 Promise Updated")
+
+            controllerTask.cancel()
+            await controllerTask.value
+            await service1.setEnabled(false)
+            await service2.setEnabled(false)
+        }
+
+        // Scenario 2: Deleting a person under B must never upload Account A's promise to B.
+        do {
+            let clock = TestClock(baseTime)
+            let mac1 = try makeMac("rev-s2-m1", clock: clock)
+            let macA2 = try makeMac("rev-s2-a2", clock: clock)
+            let acctA = CloudSyncAccountIdentity.hash(recordName: "_rev-s2-a")
+            let acctB = CloudSyncAccountIdentity.hash(recordName: "_rev-s2-b")
+            let serverA = FakeCloudServer()
+            let serverB = FakeCloudServer()
+            let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+            let transport2 = FakeCloudTransport(server: serverA, clientID: "a2", accountState: .available(accountHash: acctA))
+            let service1 = makeService(db: mac1.db, transport: transport1, clock: clock)
+            let service2 = makeService(db: macA2.db, transport: transport2, clock: clock)
+
+            await service1.setEnabled(true, trigger: .startup)
+            await service1.waitForIdle()
+            await service2.setEnabled(true, trigger: .startup)
+            await service2.waitForIdle()
+
+            let personA = try mac1.db.savePerson(email: "s2.person@alpha.example", PersonChanges(name: "S2 Person"), at: clock.now).person
+            let promiseA = try mac1.db.createPromise(
+                PromiseDraft(title: "S2 Confidential Promise", direction: .owe, personID: personA.id, personName: "S2 Person"),
+                at: clock.now
+            ).promise
+            await service1.localItemsChanged()
+            await service1.waitForIdle()
+            await service2.syncNow(trigger: .poll)
+            await service2.waitForIdle()
+
+            clock.advance(by: 10)
+            await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+            await service1.waitForIdle()
+
+            clock.advance(by: 10)
+            try mac1.db.deletePerson(personA.id)
+            await service1.localItemsChanged()
+            await service1.syncNow(trigger: .poll)
+            await service1.waitForIdle()
+
+            let leakedToB = await serverB.itemRecords().filter { $0.item?.metadata.kind != ItemSyncKind.namingKey }
+            XCTAssertTrue(leakedToB.isEmpty, "[Scenario 2] Deleting person under B must never upload Account A's promise to B: \(leakedToB.map { $0.item?.metadata.kind ?? "" })")
+            XCTAssertEqual(try mac1.db.syncItemState(kind: ItemSyncKind.promise, id: promiseA.id.uuidString)?.accountHash, acctA)
+
+            clock.advance(by: 10)
+            await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+            await service1.waitForIdle()
+            await service2.syncNow(trigger: .poll)
+            await service2.waitForIdle()
+            XCTAssertNil(try macA2.db.promise(promiseA.id)?.promise.personID)
+
+            await service1.setEnabled(false)
+            await service2.setEnabled(false)
+        }
+
+        // Scenario 3: ownerEmails calendar reconcile under B must never transfer A's ownerEmails to B.
+        do {
+            let clock = TestClock(baseTime)
+            let mac1 = try makeMac("rev-s3-m1", clock: clock)
+            let acctA = CloudSyncAccountIdentity.hash(recordName: "_rev-s3-a")
+            let acctB = CloudSyncAccountIdentity.hash(recordName: "_rev-s3-b")
+            let serverA = FakeCloudServer()
+            let serverB = FakeCloudServer()
+            let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+            let service1 = makeService(db: mac1.db, transport: transport1, clock: clock)
+
+            await service1.setEnabled(true, trigger: .startup)
+            await service1.waitForIdle()
+
+            let evtA = CalendarEvent(
+                calendarItemExternalID: "s3-evt-a",
+                occurrenceStart: clock.now,
+                calendarID: "cal-a",
+                calendarTitle: "Work",
+                title: "A Sync",
+                start: clock.now,
+                end: clock.now.addingTimeInterval(1800),
+                isAllDay: false,
+                isDeclined: false,
+                hasRecurrenceRules: false,
+                isDetached: false,
+                attendees: [],
+                participants: [],
+                ownerEmails: ["owner-secret-a@alpha.example"]
+            )
+            try await mac1.db.writer.write { db in
+                _ = try AppDatabase.reconcilePeople([evtA], enabledIDs: ["cal-a"], at: clock.now, in: db)
+            }
+            await service1.localItemsChanged()
+            await service1.waitForIdle()
+
+            clock.advance(by: 10)
+            await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+            await service1.waitForIdle()
+
+            let evtB = CalendarEvent(
+                calendarItemExternalID: "s3-evt-b",
+                occurrenceStart: clock.now,
+                calendarID: "cal-b",
+                calendarTitle: "Personal",
+                title: "B Sync",
+                start: clock.now,
+                end: clock.now.addingTimeInterval(1800),
+                isAllDay: false,
+                isDeclined: false,
+                hasRecurrenceRules: false,
+                isDetached: false,
+                attendees: [],
+                participants: [],
+                ownerEmails: ["owner-b@beta.example"]
+            )
+            try await mac1.db.writer.write { db in
+                _ = try AppDatabase.reconcilePeople([evtB], enabledIDs: ["cal-b"], at: clock.now, in: db)
+            }
+            await service1.localItemsChanged()
+            await service1.syncNow(trigger: .poll)
+            await service1.waitForIdle()
+
+            let leakedToB = await serverB.itemRecords().filter { $0.item?.metadata.kind != ItemSyncKind.namingKey }
+            XCTAssertTrue(leakedToB.isEmpty, "[Scenario 3] ownerEmails must never transfer to Account B with Account A's email: \(leakedToB.map { $0.item?.metadata.kind ?? "" })")
+            XCTAssertEqual(try mac1.db.syncItemState(kind: ItemSyncKind.ownerEmails, id: ItemSyncKind.ownerEmailsID)?.accountHash, acctA)
+
+            await service1.setEnabled(false)
+        }
+    }
+
+    func testSplitRecordingWithUnchangedPromiseContentCreatesNoUpload() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("split-no-upload", clock: clock)
+        let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir.appending(path: "Recordings")))
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-split-noop")
+        let serverA = FakeCloudServer()
+        let transport = FakeCloudTransport(server: serverA, clientID: "mac-a", accountState: .available(accountHash: acctA))
+        let service = makeService(db: mac.db, transport: transport, clock: clock, recordingStore: { store }, expectsRecordingStore: true, receivedMeetingEditsEnabled: true, itemSyncEnabled: true)
+
+        await service.setEnabled(true, trigger: .startup)
+        await service.waitForIdle()
+
+        let (recID, note1ID) = try await recordTwoHalfMeeting(in: mac, store: store, title: "Split No-Op", accountHash: acctA, at: clock.now)
+        // Promise 1: quote in first half (stays in Part 1 unchanged on split at 500_000 µs).
+        let pFirstHalf = try mac.db.createPromise(
+            PromiseDraft(title: "First half promise", direction: .owe, personName: "Alex", cardID: note1ID, quote: "Alpha opening", quoteAt: 0),
+            at: clock.now
+        ).promise
+        // Promise 2: no quote at all (stays on Part 1 unchanged).
+        let pNoQuote = try mac.db.createPromise(
+            PromiseDraft(title: "No quote promise", direction: .owe, personName: "Alex", cardID: note1ID),
+            at: clock.now
+        ).promise
+        // Promise 3: quote in second half (moves to Part 2 -> MUST upload).
+        let pSecondHalf = try mac.db.createPromise(
+            PromiseDraft(title: "Second half promise", direction: .owe, personName: "Alex", cardID: note1ID, quote: "Deliver roadmap Friday", quoteAt: 0),
+            at: clock.now
+        ).promise
+        try await mac.db.migratePromiseQuoteSources(using: store, recordingID: recID)
+
+        let (controller, controllerTask) = try await makeRecordingController(for: mac, store: store)
+        defer { controllerTask.cancel() }
+
+        await service.localItemsChanged()
+        await service.syncNow(trigger: .localChange)
+        await service.waitForIdle()
+
+        let revFirstBefore = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pFirstHalf.id.uuidString)?.serverRevision)
+        let revNoQuoteBefore = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pNoQuote.id.uuidString)?.serverRevision)
+        let revSecondBefore = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pSecondHalf.id.uuidString)?.serverRevision)
+
+        clock.advance(by: 10)
+        let secondID = try await controller.editRecording(recID, .split(at: 500_000))
+
+        XCTAssertFalse(try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pFirstHalf.id.uuidString)?.dirty),
+                       "Unchanged first-half promise must not be marked dirty by split")
+        XCTAssertFalse(try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pNoQuote.id.uuidString)?.dirty),
+                       "Unchanged no-quote promise must not be marked dirty by split")
+        XCTAssertTrue(try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pSecondHalf.id.uuidString)?.dirty),
+                      "Moved second-half promise must be marked dirty by split")
+
+        await service.localItemsChanged()
+        await service.waitForIdle()
+
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pFirstHalf.id.uuidString)?.serverRevision, revFirstBefore,
+                       "Split that did not change first-half promise content must not upload it")
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pNoQuote.id.uuidString)?.serverRevision, revNoQuoteBefore,
+                       "Split that did not change no-quote promise content must not upload it")
+        XCTAssertGreaterThan(try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: pSecondHalf.id.uuidString)?.serverRevision), revSecondBefore)
+        XCTAssertEqual(try mac.db.promise(pSecondHalf.id)?.promise.cardID, RecordingNote.id(secondID))
+
+        controllerTask.cancel()
+        await controllerTask.value
+        await service.setEnabled(false)
+    }
+
+    func testFourThousandForeignAccountCardsReconcileAndLinkCompaniesAtOwnCardSpeed() async throws {
+        let count = 4_000
+        let clock = TestClock(baseTime)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-4k-a")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-4k-b")
+
+        let participants = (0..<count).map { i in
+            CalendarParticipant(
+                email: "member.\(i)@org\(i % 200).example",
+                name: "Member \(i)",
+                declined: false,
+                organizer: false
+            )
+        }
+        let event = CalendarEvent(
+            calendarItemExternalID: "perf-4k-evt",
+            occurrenceStart: clock.now,
+            calendarID: "cal-4k",
+            calendarTitle: "Work",
+            title: "Company Sync",
+            start: clock.now,
+            end: clock.now.addingTimeInterval(3600),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: [],
+            participants: participants,
+            ownerEmails: []
+        )
+
+        func seedFourThousandUnnamed(in db: AppDatabase, owner: String) async throws {
+            let stamp = AppDatabase.timestamp(clock.now)
+            try await db.writer.write { rawDB in
+                try rawDB.execute(
+                    sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
+                    arguments: [AppDatabase.syncItemsApplyingKey, Data([1])]
+                )
+                defer {
+                    try? rawDB.execute(
+                        sql: "DELETE FROM syncState WHERE key = ?",
+                        arguments: [AppDatabase.syncItemsApplyingKey]
+                    )
+                }
+                for p in participants {
+                    let id = AppDatabase.personID(for: p.email).uuidString
+                    try rawDB.execute(
+                        sql: "INSERT INTO people(id, email, name, createdAt, updatedAt) VALUES (?, ?, '', ?, ?)",
+                        arguments: [id, p.email, stamp, stamp]
+                    )
+                    try rawDB.execute(
+                        sql: "INSERT INTO syncItems(kind, id, accountHash, serverRevision, serverWriter, dirty, dirtyAt, updatedAt) VALUES (?, ?, ?, 1, 'mac-a', 0, '', ?)",
+                        arguments: [ItemSyncKind.person, id, owner, stamp]
+                    )
+                }
+            }
+        }
+
+        // 1. Measure 4,000 OWN cards under active Account A.
+        let macOwn = try makeMac("perf-4k-own", clock: clock, itemSyncEnabled: true)
+        try macOwn.db.setActiveItemSyncAccount(acctA)
+        try await seedFourThousandUnnamed(in: macOwn.db, owner: acctA)
+
+        let ownStart = ContinuousClock.now
+        try await macOwn.db.writer.write { db in
+            _ = try AppDatabase.reconcilePeople([event], enabledIDs: ["cal-4k"], at: clock.now, in: db)
+        }
+        let ownElapsed = ContinuousClock.now - ownStart
+        let ownMS = Double(ownElapsed.components.seconds) * 1000.0 + Double(ownElapsed.components.attoseconds) / 1e15
+
+        // 2. Measure 4,000 FOREIGN Account A cards under active Account B.
+        let macForeign = try makeMac("perf-4k-foreign", clock: clock, itemSyncEnabled: true)
+        try macForeign.db.setActiveItemSyncAccount(acctA)
+        try await seedFourThousandUnnamed(in: macForeign.db, owner: acctA)
+        try macForeign.db.setActiveItemSyncAccount(acctB)
+
+        let foreignStart = ContinuousClock.now
+        try await macForeign.db.writer.write { db in
+            _ = try AppDatabase.reconcilePeople([event], enabledIDs: ["cal-4k"], at: clock.now, in: db)
+        }
+        let foreignElapsed = ContinuousClock.now - foreignStart
+        let foreignMS = Double(foreignElapsed.components.seconds) * 1000.0 + Double(foreignElapsed.components.attoseconds) / 1e15
+
+        print(String(format: "BENCH 4000-cards reconcile+linkCompanies: own=%.2f ms, foreign=%.2f ms", ownMS, foreignMS))
+
+        let foreignOwnedByA = try await macForeign.db.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM syncItems WHERE kind = ? AND accountHash = ?", arguments: [ItemSyncKind.person, acctA]) ?? 0
+        }
+        let foreignOwnedByB = try await macForeign.db.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM syncItems WHERE kind = ? AND accountHash = ?", arguments: [ItemSyncKind.person, acctB]) ?? 0
+        }
+        XCTAssertEqual(foreignOwnedByA, count)
+        XCTAssertEqual(foreignOwnedByB, 0)
+        let foreignCompaniesOwnedByB = try await macForeign.db.writer.read { db in
+            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM syncItems WHERE kind = ? AND accountHash = ?", arguments: [ItemSyncKind.company, acctB]) ?? 0
+        }
+        XCTAssertEqual(foreignCompaniesOwnedByB, 0, "Auto companies derived from foreign people must never be owned by Account B")
+        XCTAssertLessThan(foreignMS, max(ownMS * 3.0, ownMS + 500.0),
+                          "4,000 foreign cards must reconcile at own-card speed (own=\(ownMS)ms, foreign=\(foreignMS)ms)")
+    }
+
+    func testImmutableAccountTriggerBlocksRebindingWhileAllowingUnboundClaim() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("immutable-trigger", clock: clock, itemSyncEnabled: true)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-trig-a")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-trig-b")
+
+        // 1. Unbound row (`accountHash == ''`) can be claimed once by acctA.
+        let unbound = try mac.db.savePerson(email: "unbound@trig.example", PersonChanges(name: "Unbound"), at: clock.now).person
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unbound.id.uuidString)?.accountHash, "")
+        try mac.db.bindUnboundSyncItems(to: acctA)
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unbound.id.uuidString)?.accountHash, acctA)
+
+        // 2. Database trigger rejects changing any non-empty accountHash to another account or back to empty.
+        do {
+            try await mac.db.writer.write { db in
+                try db.execute(
+                    sql: "UPDATE syncItems SET accountHash = ? WHERE kind = ? AND id = ?",
+                    arguments: [acctB, ItemSyncKind.person, unbound.id.uuidString]
+                )
+            }
+            XCTFail("SQLite trigger syncItems_immutable_account must abort non-empty accountHash change")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("immutable"), "Unexpected error: \(error)")
+        }
+        do {
+            try await mac.db.writer.write { db in
+                try db.execute(
+                    sql: "UPDATE syncItems SET accountHash = '' WHERE kind = ? AND id = ?",
+                    arguments: [ItemSyncKind.person, unbound.id.uuidString]
+                )
+            }
+            XCTFail("SQLite trigger syncItems_immutable_account must abort clearing non-empty accountHash")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("immutable"), "Unexpected error: \(error)")
+        }
+        XCTAssertEqual(try mac.db.syncItemState(kind: ItemSyncKind.person, id: unbound.id.uuidString)?.accountHash, acctA)
+    }
+
+    func testIncomingCollidingRecordsUnderAccountBPreserveAccountAWithoutLoopingOrBreakingPromises() async throws {
+        let clock = TestClock(baseTime)
+        let mac1 = try makeMac("collide-m1", clock: clock)
+        let macB2 = try makeMac("collide-b2", clock: clock)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_collide-a")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_collide-b")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+        let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+        let transportB2 = FakeCloudTransport(server: serverB, clientID: "b2", accountState: .available(accountHash: acctB))
+        let service1 = makeService(db: mac1.db, transport: transport1, clock: clock)
+        let serviceB2 = makeService(db: macB2.db, transport: transportB2, clock: clock)
+
+        await service1.setEnabled(true, trigger: .startup)
+        await service1.waitForIdle()
+        await serviceB2.setEnabled(true, trigger: .startup)
+        await serviceB2.waitForIdle()
+
+        // 1. Seed colliding items under Account A on Mac 1:
+        //    same email (same UUID), another email (for diff-UUID email collision), same company domain,
+        //    same label name, personalSpaceID, built-in "todo" status, and singleton ownerEmails.
+        let sharedEmail = "sam.shared@shared-co.example"
+        let diffUUIDEmail = "robin.diffid@diff-co.example"
+        let personA = try mac1.db.savePerson(email: sharedEmail, PersonChanges(name: "ASECRET-Sam-A", about: "ASECRET-About-A"), at: clock.now).person
+        let personDiffA = try mac1.db.savePerson(email: diffUUIDEmail, PersonChanges(name: "ASECRET-Robin-A", about: "ASECRET-RobinAbout"), at: clock.now).person
+        let companyAID = try XCTUnwrap(try mac1.db.person(personA.id)?.companyID)
+        _ = try mac1.db.updateCompany(companyAID, CompanyChanges(name: "ASECRET-SharedCo"), at: clock.now)
+        let labelA = try mac1.db.createLabel(name: "Priority", icon: "star", color: "blue", at: clock.now)
+        _ = try mac1.db.updateSpace(AppDatabase.personalSpaceID, SpaceChanges(description: "ASECRET-PersonalSpace-A"), at: clock.now)
+        _ = try mac1.db.updatePromiseStatus("todo", description: "ASECRET-Todo-A")
+        try await mac1.db.writer.write { db in
+            try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('asecret.owner@alpha.example')")
+        }
+        await service1.localItemsChanged()
+        await service1.waitForIdle()
+
+        // 2. Seed colliding items on Account B via Mac B2, PLUS an Account B promise referencing `personA.id`
+        //    AND a raw colliding person record with a DIFFERENT UUID but the SAME email `diffUUIDEmail`!
+        let personB = try macB2.db.savePerson(email: sharedEmail, PersonChanges(name: "BONLY-Sam-B", about: "BONLY-About-B"), at: clock.now).person
+        XCTAssertEqual(personB.id, personA.id, "Deterministic UUID v5 causes same-email collision")
+        let labelB = try macB2.db.createLabel(name: "Priority", icon: "flame", color: "red", at: clock.now)
+        _ = try macB2.db.updateSpace(AppDatabase.personalSpaceID, SpaceChanges(description: "BONLY-PersonalSpace-B"), at: clock.now)
+        _ = try macB2.db.updatePromiseStatus("todo", description: "BONLY-Todo-B")
+        try await macB2.db.writer.write { db in
+            try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('bonly.owner@beta.example')")
+        }
+        let promiseB = try macB2.db.createPromise(
+            PromiseDraft(title: "BONLY-Promise-On-Shared-Person", direction: .owe, personID: personB.id, personName: "BONLY-Sam-B"),
+            at: clock.now
+        ).promise
+        await serviceB2.localItemsChanged()
+        await serviceB2.waitForIdle()
+
+        // Also inject a server B person record with a DIFFERENT UUID but the same email as `personDiffA`.
+        let rawKeyB = await serviceB2.itemNamingKey(forAccountHash: acctB)
+        let keyB = try XCTUnwrap(rawKeyB)
+        let altUUID = UUID()
+        var diffUUIDRecord = ItemRecord(kind: ItemSyncKind.person, id: altUUID.uuidString, version: ItemSyncVersion(revision: 1, writer: "b2"))
+        diffUUIDRecord.setField("email", value: .string(diffUUIDEmail), at: AppDatabase.syncMicroseconds(clock.now), writer: "b2")
+        diffUUIDRecord.setField("name", value: .string("BONLY-Robin-AltID"), at: AppDatabase.syncMicroseconds(clock.now), writer: "b2")
+        let altRecordName = CloudSyncSchema.itemRecordName(kind: ItemSyncKind.person, id: altUUID.uuidString, key: keyB)
+        await serverB.put(CloudSyncIncomingRecord(
+            recordName: altRecordName,
+            recordType: CloudSyncSchema.itemRecordType,
+            item: CloudSyncIncomingItem(
+                metadata: SyncItemMetadata(recordName: altRecordName, revision: 1, writer: "b2", kind: ItemSyncKind.person),
+                inlinePayload: try JSONEncoder().encode(diffUUIDRecord)
+            ),
+            serverRecordArchive: Data("alt-etag".utf8)
+        ))
+
+        // 3. Switch Mac 1 to Account B and sync TWICE to verify zero looping and clean promise import.
+        clock.advance(by: 10)
+        await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+        await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await service1.waitForIdle()
+
+        let savesAfterFirstSync = await transport1.saveItemCalls.count
+        await service1.syncNow(trigger: .poll)
+        await service1.waitForIdle()
+        let savesAfterSecondSync = await transport1.saveItemCalls.count
+        XCTAssertEqual(savesAfterSecondSync, savesAfterFirstSync, "Colliding Account B records must not cause upload loops")
+
+        // Local Account A cards are untouched and not overwritten.
+        XCTAssertEqual(try mac1.db.person(personA.id)?.name, "ASECRET-Sam-A")
+        XCTAssertEqual(try mac1.db.person(personA.id)?.about, "ASECRET-About-A")
+        XCTAssertEqual(try mac1.db.person(personDiffA.id)?.name, "ASECRET-Robin-A")
+        XCTAssertEqual(try mac1.db.company(companyAID)?.name, "ASECRET-SharedCo")
+        XCTAssertEqual(try mac1.db.labels().first(where: { $0.id == labelA.id })?.name, "Priority")
+        XCTAssertEqual(try mac1.db.space(AppDatabase.personalSpaceID)?.description, "ASECRET-PersonalSpace-A")
+        XCTAssertEqual(try mac1.db.promiseStatuses().first(where: { $0.id == "todo" })?.description, "ASECRET-Todo-A")
+        XCTAssertFalse(try mac1.db.ownerProfile().emails.contains("bonly.owner@beta.example"))
+
+        // Non-colliding Account B items arrived cleanly (including promiseB referencing the colliding personID and disambiguated labelB!).
+        let importedPromiseB = try XCTUnwrap(try mac1.db.promise(promiseB.id))
+        XCTAssertEqual(importedPromiseB.promise.title, "BONLY-Promise-On-Shared-Person")
+        XCTAssertEqual(importedPromiseB.promise.personID, personB.id)
+        XCTAssertEqual(importedPromiseB.promise.personName, "BONLY-Sam-B")
+        XCTAssertNotNil(try mac1.db.labels().first(where: { $0.id == labelB.id }))
+
+        // Editing promiseB under B uploads promiseB WITHOUT pulling A's person into Server B.
+        clock.advance(by: 5)
+        _ = try mac1.db.updatePromise(promiseB.id, PromiseChanges(title: "BONLY-Promise-Updated"), at: clock.now)
+        await service1.localItemsChanged()
+        await service1.waitForIdle()
+        await assertServerContainsNone(["ASECRET-"], in: serverB, context: "collide->serverB")
+
+        // 4. Switch Mac 1 BACK to Account A and sync: Server A gets ZERO Account B values!
+        clock.advance(by: 10)
+        await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+        await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+        await service1.waitForIdle()
+        await assertServerContainsNone(["BONLY-"], in: serverA, context: "collide->serverA")
+
+        await service1.setEnabled(false)
+        await serviceB2.setEnabled(false)
+    }
+
+    func testRandomizedAccountSwitchesSignOutsAndMutationsPreserveIsolationAndDeliverAllAEdits() async throws {
+        struct SplitMix64: RandomNumberGenerator {
+            var state: UInt64
+            mutating func next() -> UInt64 {
+                state &+= 0x9e3779b97f4a7c15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xbf58476d1ce4e5b9
+                z = (z ^ (z >> 27)) &* 0x94d049bb133111eb
+                return z ^ (z >> 31)
+            }
+            mutating func int(in range: Range<Int>) -> Int {
+                range.lowerBound + Int(next() % UInt64(range.count))
+            }
+        }
+
+        var rng = SplitMix64(state: 0x51A0_2027_0042)
+        let clock = TestClock(baseTime)
+        let mac1 = try makeMac("rand-m1", clock: clock)
+        let macA2 = try makeMac("rand-a2", clock: clock)
+        let macB2 = try makeMac("rand-b2", clock: clock)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_rand-a")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_rand-b")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+
+        let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+        let transportA2 = FakeCloudTransport(server: serverA, clientID: "a2", accountState: .available(accountHash: acctA))
+        let transportB2 = FakeCloudTransport(server: serverB, clientID: "b2", accountState: .available(accountHash: acctB))
+        let service1 = makeService(db: mac1.db, transport: transport1, clock: clock)
+        let serviceA2 = makeService(db: macA2.db, transport: transportA2, clock: clock)
+        let serviceB2 = makeService(db: macB2.db, transport: transportB2, clock: clock)
+
+        await service1.setEnabled(true, trigger: .startup)
+        await service1.waitForIdle()
+        await serviceA2.setEnabled(true, trigger: .startup)
+        await serviceA2.waitForIdle()
+        await serviceB2.setEnabled(true, trigger: .startup)
+        await serviceB2.waitForIdle()
+
+        enum ActiveMode { case acctA, acctB, signedOut }
+        var mode: ActiveMode = .acctA
+        var aPeople: [UUID] = []
+        var aCompanies: [UUID] = []
+        var aPromises: [UUID] = []
+        var aSpaces: [UUID] = []
+        var aLabels: [UUID] = []
+        var aStatuses: [String] = []
+        var bPeople: [UUID] = []
+        var bPromises: [UUID] = []
+
+        // Seed initial items of all 7 kinds under Account A and colliding/non-colliding items on Mac B2.
+        for i in 0..<3 {
+            clock.advance(by: 2)
+            let p = try mac1.db.savePerson(email: "rand.a.\(i)@a-origin-\(i).example", PersonChanges(name: "ASEED-A-\(i)", about: "ASEED-init-\(i)"), at: clock.now).person
+            aPeople.append(p.id)
+            if let cid = try mac1.db.person(p.id)?.companyID {
+                _ = try mac1.db.updateCompany(cid, CompanyChanges(name: "ASEED-Co-\(i)", description: "ASEED-cd-\(i)"), at: clock.now)
+                aCompanies.append(cid)
+            }
+            let st = try mac1.db.addPromiseStatus(stage: .started, name: "ASEED-Status-\(i)", at: clock.now)
+            _ = try mac1.db.updatePromiseStatus(st.id, description: "ASEED-st-\(i)", at: clock.now)
+            aStatuses.append(st.id)
+            let pr = try mac1.db.createPromise(PromiseDraft(title: "ASEED-Promise-\(i)", status: st, direction: .owe, personID: p.id), at: clock.now).promise
+            aPromises.append(pr.id)
+            let sp = try mac1.db.createSpace(name: "ASEED-Space-\(i)", description: "ASEED-sp-\(i)", at: clock.now)
+            aSpaces.append(sp.id)
+            let lb = try mac1.db.createLabel(name: "ASEED-Label-\(i)", icon: "star", color: "blue", at: clock.now)
+            aLabels.append(lb.id)
+        }
+        try await mac1.db.writer.write { db in
+            try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('aseed.owner@a-origin.example')")
+        }
+        await service1.localItemsChanged()
+        await service1.waitForIdle()
+
+        _ = try macB2.db.savePerson(email: "rand.a.0@a-origin-0.example", PersonChanges(name: "BSEED-Collide-B2", about: "BSEED-CollideAbout"), at: clock.now)
+        _ = try macB2.db.savePerson(email: "rand.b2.only@b-origin.example", PersonChanges(name: "BSEED-Only-B2"), at: clock.now)
+        try await macB2.db.writer.write { db in
+            try db.execute(sql: "INSERT OR IGNORE INTO ownerEmails(email) VALUES ('bseed.owner@b-origin.example')")
+        }
+        await serviceB2.localItemsChanged()
+        await serviceB2.waitForIdle()
+
+        for step in 0..<60 {
+            clock.advance(by: 3)
+            let op = rng.int(in: 0..<11)
+            switch op {
+            case 0: // Switch to Account B
+                if mode == .acctA {
+                    await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+                    await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+                    await service1.waitForIdle()
+                    mode = .acctB
+                } else if mode == .signedOut {
+                    await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+                    await service1.handleAccountEvent(.signIn(accountHash: acctB))
+                    await service1.waitForIdle()
+                    mode = .acctB
+                }
+            case 1: // Switch to Account A
+                if mode == .acctB {
+                    await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+                    await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+                    await service1.waitForIdle()
+                    mode = .acctA
+                } else if mode == .signedOut {
+                    await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+                    await service1.handleAccountEvent(.signIn(accountHash: acctA))
+                    await service1.waitForIdle()
+                    mode = .acctA
+                }
+            case 2: // Sign out
+                if mode != .signedOut {
+                    let prevHash = mode == .acctA ? acctA : acctB
+                    await transport1.setAccountState(.signedOut, server: serverA)
+                    await service1.handleAccountEvent(.signOut(previousAccountHash: prevHash))
+                    await service1.waitForIdle()
+                    mode = .signedOut
+                }
+            case 3: // Create new items under current active account
+                if mode == .acctA {
+                    let p = try mac1.db.savePerson(email: "rand.a.new.\(step)@a-origin.example", PersonChanges(name: "ASEED-New-\(step)"), at: clock.now).person
+                    aPeople.append(p.id)
+                    let pr = try mac1.db.createPromise(PromiseDraft(title: "ASEED-NewPr-\(step)", direction: .owe, personID: p.id), at: clock.now).promise
+                    aPromises.append(pr.id)
+                } else if mode == .acctB {
+                    let p = try mac1.db.savePerson(email: "rand.b.new.\(step)@b-origin.example", PersonChanges(name: "BSEED-New-\(step)"), at: clock.now).person
+                    bPeople.append(p.id)
+                    let pr = try mac1.db.createPromise(PromiseDraft(title: "BSEED-NewPr-\(step)", direction: .owe, personID: p.id), at: clock.now).promise
+                    bPromises.append(pr.id)
+                }
+            case 4: // Edit random Account A person (works under A, B, or signed-out)
+                if let pid = aPeople.randomElement(using: &rng), try mac1.db.person(pid) != nil {
+                    _ = try mac1.db.updatePerson(pid, PersonChanges(about: "ASEED-edit-step-\(step)"), at: clock.now)
+                }
+            case 5: // Edit random Account A promise
+                if let prid = aPromises.randomElement(using: &rng) {
+                    _ = try mac1.db.updatePromise(prid, PromiseChanges(title: "ASEED-PrEdit-\(step)", description: "ASEED-desc-\(step)"), at: clock.now)
+                }
+            case 6: // Edit random Account A space, label, company, or status
+                switch step % 4 {
+                case 0:
+                    if let sid = aSpaces.randomElement(using: &rng) {
+                        _ = try mac1.db.updateSpace(sid, SpaceChanges(description: "ASEED-SpEdit-\(step)"), at: clock.now)
+                    }
+                case 1:
+                    if let lid = aLabels.randomElement(using: &rng) {
+                        _ = try mac1.db.updateLabel(lid, color: step % 3 == 0 ? "green" : "yellow", at: clock.now)
+                    }
+                case 2:
+                    if let cid = aCompanies.randomElement(using: &rng) {
+                        _ = try mac1.db.updateCompany(cid, CompanyChanges(description: "ASEED-CoEdit-\(step)"), at: clock.now)
+                    }
+                default:
+                    if let stid = aStatuses.randomElement(using: &rng) {
+                        _ = try mac1.db.updatePromiseStatus(stid, description: "ASEED-StEdit-\(step)")
+                    }
+                }
+            case 7: // Edit random Account B item
+                if let pid = bPeople.randomElement(using: &rng) {
+                    _ = try mac1.db.updatePerson(pid, PersonChanges(about: "BSEED-Edit-\(step)"), at: clock.now)
+                } else if let prid = bPromises.randomElement(using: &rng) {
+                    _ = try mac1.db.updatePromise(prid, PromiseChanges(title: "BSEED-PrEdit-\(step)"), at: clock.now)
+                }
+            case 8: // Delete a non-primary Account A person (unlinks its promise without leaking to B)
+                if aPeople.count > 2, let pid = aPeople.last, try mac1.db.person(pid) != nil {
+                    try mac1.db.deletePerson(pid)
+                    aPeople.removeLast()
+                }
+            case 9: // Calendar reconcile touching an existing Account A email
+                let calEvt = CalendarEvent(
+                    calendarItemExternalID: "rand-cal-\(step)",
+                    occurrenceStart: clock.now,
+                    calendarID: "cal-rand",
+                    calendarTitle: "Work",
+                    title: "Rand Sync",
+                    start: clock.now,
+                    end: clock.now.addingTimeInterval(1800),
+                    isAllDay: false,
+                    isDeclined: false,
+                    hasRecurrenceRules: false,
+                    isDetached: false,
+                    attendees: ["ASEED-A-0"],
+                    participants: [CalendarParticipant(email: "rand.a.0@a-origin-0.example", name: "ASEED-A-0", declined: false, organizer: false)],
+                    ownerEmails: []
+                )
+                try await mac1.db.writer.write { db in
+                    _ = try AppDatabase.reconcilePeople([calEvt], enabledIDs: ["cal-rand"], at: clock.now, in: db)
+                }
+            default: // Sync current Mac
+                if mode != .signedOut {
+                    await service1.localItemsChanged()
+                    await service1.syncNow(trigger: .poll)
+                    await service1.waitForIdle()
+                }
+            }
+
+            if step % 5 == 0 {
+                await assertServerContainsNone(["ASEED-"], in: serverB, context: "rand-step-\(step)->serverB")
+                await assertServerContainsNone(["BSEED-"], in: serverA, context: "rand-step-\(step)->serverA")
+            }
+        }
+
+        // Return Mac 1 to Account A and converge with Mac A2.
+        clock.advance(by: 10)
+        if mode == .acctB {
+            await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+            await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+        } else if mode == .signedOut {
+            await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+            await service1.handleAccountEvent(.signIn(accountHash: acctA))
+        }
+        await service1.localItemsChanged()
+        await service1.syncNow(trigger: .poll)
+        await service1.waitForIdle()
+        await serviceA2.syncNow(trigger: .poll)
+        await serviceA2.waitForIdle()
+
+        // Final bidirectional server isolation check.
+        await assertServerContainsNone(["ASEED-"], in: serverB, context: "rand-final->serverB")
+        await assertServerContainsNone(["BSEED-"], in: serverA, context: "rand-final->serverA")
+
+        // Mac A2 MUST see every edit made on Mac 1 to EVERY Account A item (including edits made under B / signed-out)!
+        for pid in aPeople {
+            let localP = try XCTUnwrap(try mac1.db.person(pid))
+            let peerP = try XCTUnwrap(try macA2.db.person(pid), "Peer Mac A2 missing Account A person \(pid)")
+            XCTAssertEqual(peerP.about, localP.about)
+            XCTAssertEqual(peerP.name, localP.name)
+        }
+        for cid in aCompanies {
+            XCTAssertEqual(try macA2.db.company(cid)?.description, try mac1.db.company(cid)?.description)
+        }
+        for stid in aStatuses {
+            let localDesc = try mac1.db.promiseStatuses().first(where: { $0.id == stid })?.description
+            let peerDesc = try macA2.db.promiseStatuses().first(where: { $0.id == stid })?.description
+            XCTAssertEqual(peerDesc, localDesc)
+        }
+        for prid in aPromises {
+            let localPr = try XCTUnwrap(try mac1.db.promise(prid)?.promise)
+            let peerPr = try XCTUnwrap(try macA2.db.promise(prid)?.promise, "Peer Mac A2 missing Account A promise \(prid)")
+            XCTAssertEqual(peerPr.title, localPr.title)
+            XCTAssertEqual(peerPr.description, localPr.description)
+            XCTAssertEqual(peerPr.personID, localPr.personID)
+        }
+        for sid in aSpaces {
+            XCTAssertEqual(try macA2.db.space(sid)?.description, try mac1.db.space(sid)?.description)
+        }
+        for lid in aLabels {
+            let localColor = try mac1.db.labels().first(where: { $0.id == lid })?.color
+            let peerColor = try macA2.db.labels().first(where: { $0.id == lid })?.color
+            XCTAssertEqual(peerColor, localColor)
+        }
+        for pid in bPeople {
+            XCTAssertNil(try macA2.db.person(pid), "Account B person must never reach Mac A2")
+        }
+        for prid in bPromises {
+            XCTAssertNil(try macA2.db.promise(prid), "Account B promise must never reach Mac A2")
+        }
+
+        await service1.setEnabled(false)
+        await serviceA2.setEnabled(false)
+        await serviceB2.setEnabled(false)
     }
 }
