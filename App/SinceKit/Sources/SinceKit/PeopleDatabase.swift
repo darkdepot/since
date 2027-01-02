@@ -794,8 +794,10 @@ extension AppDatabase {
     /// Reports whether anything changed (`touched`) and whether this call represents an explicit
     /// manual name edit (`manualNameEdit`):
     /// - if `originalName` is given (editor opened with that name), `submittedName != originalName`;
-    /// - if `originalName` is nil (direct API/agent call), any change to `name`, or a same-name save
-    ///   confirming a name currently written by an external source (never for an unmodified foreign-account card).
+    /// - if `originalName` is nil (direct API/agent call), any explicit `changes.name != nil`.
+    /// This still counts as a manual edit (updating `updatedAt` and `fieldStamps["name"]`) even
+    /// if an external write already set `people.name` to the same value, except for an unmodified
+    /// foreign-account card which remains a strict no-op.
     @discardableResult
     private static func apply(
         _ values: [(String, String)],
@@ -881,8 +883,13 @@ extension AppDatabase {
             }
         case nil: break
         }
-        let effectiveManualNameEdit = !isForeignCard && manualNameEdit
-        guard touched else { return (false, effectiveManualNameEdit) }
+        if manualNameEdit && (!isForeignCard || touched) {
+            touched = true
+            if recordStamps && !stampedFields.contains("name") {
+                stampedFields.append("name")
+            }
+        }
+        guard touched else { return (false, false) }
         try db.execute(sql: "UPDATE people SET " + (changed.map { "\($0.0) = ?, " }.joined()) + "updatedAt = ? WHERE id = ?",
                        arguments: StatementArguments(changed.map { $0.1 } + [stamp, id.uuidString]))
         if recordStamps {

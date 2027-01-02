@@ -5443,7 +5443,7 @@ final class ItemSyncDatabaseTests: XCTestCase {
                     _ = try dbA.updateCompany(yCoID, CompanyChanges(name: yCoRec.name, addDomains: [domKeep]), at: baseTime.addingTimeInterval(4))
                 }
                 if let yEmpID = yKeepEmpID, let yEmpRec = try dbA.person(yEmpID) {
-                    _ = try dbA.updatePerson(yEmpID, PersonChanges(name: yEmpRec.name), at: baseTime.addingTimeInterval(4))
+                    _ = try dbA.updatePerson(yEmpID, PersonChanges(name: yEmpRec.name), originalName: yEmpRec.name, at: baseTime.addingTimeInterval(4))
                 }
                 let fullAfterNoOp = try snapshotAllTables(dbA)
                 XCTAssertEqual(fullAfterNoOp.0, fullBeforeNoOp.0, "seed=\(seed): no-op save mutated people")
@@ -9333,38 +9333,49 @@ final class ItemSyncDatabaseTests: XCTestCase {
         try store1B.activateAccount()
         try serverB.converge([store1B, store2B])
 
-        func assertAllNoOpsIdentical(label: String) throws {
+        func assertAllNoOpsIdentical(label: String, isForeignA: Bool) throws {
             let before = try fullCardDBSnapshot(db1)
 
-            // Own-B and foreign-A manual company no-ops (empty, same name/desc/logo/domain, remove absent domain).
+            // Own and foreign manual company no-ops (empty, same name/desc/logo/domain, remove absent domain).
             _ = try db1.updateCompany(coA.id, CompanyChanges(), at: t1)
             _ = try db1.updateCompany(coA.id, CompanyChanges(name: "Alpha A", description: "Desc A", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
             _ = try db1.updateCompany(coB.id, CompanyChanges(), at: t1)
             _ = try db1.updateCompany(coB.id, CompanyChanges(name: "Alpha B", description: "Desc B", addDomains: ["alpha.example"], removeDomains: ["absent.example"], logo: .set(png)), at: t1)
 
-            // Own-B and foreign-A person no-ops (savePerson + updatePerson with identical fields, photo, and manual company).
+            // Own and foreign person UI no-ops (`originalName` matches current name, plus empty/non-name identical saves).
             _ = try db1.savePerson(email: empAutoA.email, PersonChanges(), at: t1)
-            _ = try db1.savePerson(email: empAutoA.email, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
-            _ = try db1.updatePerson(empAutoA.id, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
-            _ = try db1.savePerson(email: empManualA.email, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
-            _ = try db1.updatePerson(empManualA.id, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
-            _ = try db1.savePerson(email: empB.email, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
-            _ = try db1.updatePerson(empB.id, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
+            _ = try db1.savePerson(email: empAutoA.email, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), originalName: "Auto A", at: t1)
+            _ = try db1.updatePerson(empAutoA.id, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), originalName: "Auto A", at: t1)
+            _ = try db1.savePerson(email: empManualA.email, PersonChanges(name: "Man A", company: .id(coA.id)), originalName: "Man A", at: t1)
+            _ = try db1.updatePerson(empManualA.id, PersonChanges(name: "Man A", company: .id(coA.id)), originalName: "Man A", at: t1)
+            _ = try db1.savePerson(email: empB.email, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), originalName: "Emp B", at: t1)
+            _ = try db1.updatePerson(empB.id, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), originalName: "Emp B", at: t1)
+
+            // Direct API same-name saves (`originalName: nil`) on foreign-account cards must also be strict no-ops.
+            if isForeignA {
+                _ = try db1.savePerson(email: empAutoA.email, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
+                _ = try db1.updatePerson(empAutoA.id, PersonChanges(name: "Auto A", role: "Eng", about: "Note A", photo: .set(jpeg)), at: t1)
+                _ = try db1.savePerson(email: empManualA.email, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
+                _ = try db1.updatePerson(empManualA.id, PersonChanges(name: "Man A", company: .id(coA.id)), at: t1)
+            } else {
+                _ = try db1.savePerson(email: empB.email, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
+                _ = try db1.updatePerson(empB.id, PersonChanges(name: "Emp B", role: "PM", about: "Note B", photo: .set(jpeg)), at: t1)
+            }
 
             let after = try fullCardDBSnapshot(db1)
             XCTAssertEqual(after, before, "\(label): no-op saves must not change any table")
         }
 
         // 1. Signed into Account B (tests own-account B cards and foreign-account A cards).
-        try assertAllNoOpsIdentical(label: "signedInB")
+        try assertAllNoOpsIdentical(label: "signedInB", isForeignA: true)
 
         // 2. Signed out (last account = B).
         try db1.setActiveItemSyncAccount(nil)
-        try assertAllNoOpsIdentical(label: "signedOutAfterB")
+        try assertAllNoOpsIdentical(label: "signedOutAfterB", isForeignA: true)
 
         // 3. Signed back into Account A (tests own-account A cards and foreign-account B cards).
         try store1A.activateAccount()
-        try assertAllNoOpsIdentical(label: "signedInA")
+        try assertAllNoOpsIdentical(label: "signedInA", isForeignA: false)
     }
 
     func testRealRenameOfForeignCompanyAInAccountBOnSharedDomainQueuesAndConverges() throws {
@@ -10459,6 +10470,119 @@ final class ItemSyncDatabaseTests: XCTestCase {
         XCTAssertGreaterThan(deleteLabelMS, 0)
         XCTAssertGreaterThan(deleteSpaceMS, 0)
         XCTAssertGreaterThan(deleteSpaceRestorablyMS, 0)
+    }
+
+    @MainActor
+    func testManualNameConfirmationWithMatchingValueWinsOverEarlierPeerEditInAllFourVariants() async throws {
+        enum NameSource: String, CaseIterable {
+            case calendar
+            case itemSync
+        }
+        enum SavePath: String, CaseIterable {
+            case windowWithOriginalName
+            case directAPIUpdate
+            case directAPISave
+        }
+
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:01:00Z")
+        let t2 = calendarDate("2026-11-18T14:02:00Z")
+        let t3 = calendarDate("2026-11-18T14:03:00Z")
+        let reconcileContext = ReconcileContext(
+            now: t1,
+            timeZone: .gmt,
+            firstLaunch: t0.addingTimeInterval(-86_400),
+            lastReconcile: nil,
+            startup: false,
+            disabledIDs: []
+        )
+
+        for source in NameSource.allCases {
+            for savePath in SavePath.allCases {
+                let ctx = "source=\(source.rawValue) savePath=\(savePath.rawValue)"
+                let clock1 = ClockBox(t0)
+                let clock2 = ClockBox(t0)
+                let db1 = try AppDatabase(url: nil, syncClock: { clock1.now }, itemSyncEnabled: true)
+                let db2 = try AppDatabase(url: nil, syncClock: { clock2.now }, itemSyncEnabled: true)
+                let server = MemoryItemServer()
+                let store1 = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+                let store2 = ItemSyncStore(database: db2, writer: "mac-2", accountHash: "acct-a", enabled: true)
+                try store1.activateAccount()
+                try store2.activateAccount()
+
+                let email = "confirm-\(source.rawValue)-\(savePath.rawValue)@reed.example"
+                let initialName = (source == .calendar) ? "" : "Old"
+                let created = try db1.savePerson(email: email, PersonChanges(name: initialName), at: t0).person
+                try server.converge([store1, store2])
+                XCTAssertEqual(try db1.person(created.id)?.name, initialName, ctx)
+                XCTAssertEqual(try db2.person(created.id)?.name, initialName, ctx)
+
+                // Step 2: While editor on Mac 1 is open with `initialName`, an external write sets "Sky" at t1.
+                clock1.now = t1
+                switch source {
+                case .calendar:
+                    let evt = peopleEvent(
+                        "cal-confirm-\(savePath.rawValue)",
+                        t1,
+                        participants: [person(email, "Sky")],
+                        owner: ["owner@own.example"]
+                    )
+                    _ = try await MeetingReconciler(source: MeetingTestSource([evt]), database: db1).reconcile(reconcileContext)
+                case .itemSync:
+                    // A third peer sends "Sky" at t1 and Mac 1 pulls it (while Mac 2 has not pulled it yet).
+                    let db3 = try AppDatabase(url: nil, syncClock: { t1 }, itemSyncEnabled: true)
+                    let store3 = ItemSyncStore(database: db3, writer: "mac-3", accountHash: "acct-a", enabled: true)
+                    try store3.activateAccount()
+                    try server.pull(into: store3)
+                    _ = try db3.updatePerson(created.id, PersonChanges(name: "Sky"), at: t1)
+                    try server.push(from: store3)
+                    try server.pull(into: store1)
+                }
+                XCTAssertEqual(try db1.person(created.id)?.name, "Sky", "\(ctx): precondition Mac 1 already has Sky")
+
+                // Step 3: On Mac 2, name is edited to "River" at t2 and pushed to the server (not yet pulled by Mac 1).
+                clock2.now = t2
+                _ = try db2.updatePerson(created.id, PersonChanges(name: "River"), at: t2)
+                try server.push(from: store2)
+
+                // Step 4: On Mac 1 before pull, user manually saves "Sky" at t3 > t2 (window or direct API).
+                clock1.now = t3
+                switch savePath {
+                case .windowWithOriginalName:
+                    _ = try db1.updatePerson(created.id, PersonChanges(name: "Sky"), originalName: initialName, at: t3)
+                case .directAPIUpdate:
+                    _ = try db1.updatePerson(created.id, PersonChanges(name: "Sky"), at: t3)
+                case .directAPISave:
+                    _ = try db1.savePerson(email: email, PersonChanges(name: "Sky"), at: t3)
+                }
+
+                // Step 5: Sync both Macs. Later manual confirmation "Sky" (t3) must beat earlier "River" (t2) on both Macs.
+                try server.converge([store1, store2])
+                XCTAssertEqual(try db1.person(created.id)?.name, "Sky", "\(ctx): Mac 1 must keep manually confirmed Sky over earlier River")
+                XCTAssertEqual(try db2.person(created.id)?.name, "Sky", "\(ctx): Mac 2 must receive manually confirmed Sky over earlier River")
+                XCTAssertEqual(try server.converge([store1, store2]), 0, "\(ctx): quiescence")
+            }
+        }
+
+        // Foreign-account same-name save without real changes must still do nothing (both window and direct API).
+        do {
+            let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+            let serverA = MemoryItemServer()
+            let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+            try store1A.activateAccount()
+            let foreignPerson = try db1.savePerson(email: "foreign@reed.example", PersonChanges(name: "Sky"), at: t0).person
+            try serverA.push(from: store1A)
+
+            let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+            try store1B.activateAccount()
+
+            let before = try fullCardDBSnapshot(db1)
+            _ = try db1.updatePerson(foreignPerson.id, PersonChanges(name: "Sky"), originalName: "Old", at: t3)
+            _ = try db1.updatePerson(foreignPerson.id, PersonChanges(name: "Sky"), at: t3)
+            _ = try db1.savePerson(email: foreignPerson.email, PersonChanges(name: "Sky"), at: t3)
+            let after = try fullCardDBSnapshot(db1)
+            XCTAssertEqual(after, before, "Unchanged same-name save on a foreign-account card must leave all tables identical")
+        }
     }
 }
 
