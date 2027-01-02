@@ -844,7 +844,7 @@ extension CallRecording: MeetingCapture {
             catch { complete = false }
         }
         do {
-            if !(try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled)) {
+            if !(try await database.finishRecordingErasures(using: store, showVoiceNames: settings.voiceNamingEnabled, itemSyncEnabled: itemSyncEnabled)) {
                 waitingForTranscript = true
             }
         } catch {
@@ -1314,7 +1314,8 @@ extension MeetingRecording {
         }
         let remaining = try await store.remainingCutPieces()
         try await database.expireRecordingPieces(now: now, store: store, skipping: remaining,
-                                                 showVoiceNames: settings.voiceNamingEnabled)
+                                                 showVoiceNames: settings.voiceNamingEnabled,
+                                                 itemSyncEnabled: itemSyncEnabled)
         if let engineError { throw engineError }
     }
 

@@ -5223,6 +5223,7 @@ actor FakeCloudTransport: CloudSyncTransport {
     private var saveAudioHook: (@Sendable (String) async throws -> Void)?
     private var fetchAudioHook: (@Sendable (String) async throws -> Void)?
 
+    private(set) var currentAccountCalls = 0
     private(set) var ensureZoneCalls = 0
     private(set) var fetchCalls: [Bool] = []
     private(set) var saveCalls: [CloudSyncOutgoingMeeting] = []
@@ -5353,6 +5354,7 @@ actor FakeCloudTransport: CloudSyncTransport {
 
     func currentAccount() async throws -> CloudSyncAccountState {
         try Task.checkCancellation()
+        currentAccountCalls += 1
         if let hook = currentAccountHook {
             try await hook()
         }

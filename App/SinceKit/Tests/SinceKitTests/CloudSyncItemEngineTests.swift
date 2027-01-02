@@ -6537,4 +6537,444 @@ import SinceCore
         await serviceB2.setEnabled(false)
         await serviceB3.setEnabled(false)
     }
+
+    func testAccountStatusChangeErrorRecoveryResumesPollingFetchAndAudioUploadWithBackoff() async throws {
+        struct UnknownAccountFailure: Error {}
+
+        final class ScriptedAccountOutcomes: @unchecked Sendable {
+            enum Outcome: Sendable {
+                case throwError(any Error)
+                case returnState(CloudSyncAccountState)
+                case passThrough
+            }
+            private let lock = NSLock()
+            private var queue: [Outcome]
+            private var count = 0
+            init(_ queue: [Outcome]) { self.queue = queue }
+            func next() -> Outcome {
+                lock.withLock {
+                    count += 1
+                    if queue.isEmpty { return .passThrough }
+                    return queue.removeFirst()
+                }
+            }
+            var invocations: Int { lock.withLock { count } }
+        }
+
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_err-recover-a")
+        let serverA = FakeCloudServer()
+
+        // Part A: Single-account Mac with ItemSync OFF (`itemSyncEnabled: false`), idle service:
+        // `CKAccountChanged` hits `CKError.internalError`, unknown custom error, `CancellationError`,
+        // retryable network error, and `.temporarilyUnavailable` in a row — then recovers on its own
+        // and receives a new meeting published by Peer Mac A2 with bounded backoff calls!
+        do {
+            let mac1 = try makeMac("err-idle-m1", clock: TestClock(baseTime))
+            let macA2 = try makeMac("err-idle-a2", clock: TestClock(baseTime))
+            let store1 = try await MeetingStore.open(in: EngineDirectory(root: mac1.dir))
+            let storeA2 = try await MeetingStore.open(in: EngineDirectory(root: macA2.dir))
+            let transport1 = FakeCloudTransport(server: serverA, clientID: "m1", accountState: .available(accountHash: acctA))
+            let transportA2 = FakeCloudTransport(server: serverA, clientID: "a2", accountState: .available(accountHash: acctA))
+
+            let service1 = CloudSyncService(
+                database: mac1.db,
+                recordingStore: { store1 },
+                expectsRecordingStore: true,
+                transportFactory: { transport1 },
+                pollInterval: .milliseconds(35),
+                editCoalesceSeconds: 0.05,
+                retryBaseSeconds: 0.04,
+                retryMaxSeconds: 0.12,
+                receivedMeetingEditsEnabled: false,
+                itemSyncEnabled: false,
+                tempDirectory: mac1.dir.appendingPathComponent("sync-tmp", isDirectory: true),
+                now: { Date() }
+            )
+            let serviceA2 = CloudSyncService(
+                database: macA2.db,
+                recordingStore: { storeA2 },
+                expectsRecordingStore: true,
+                transportFactory: { transportA2 },
+                pollInterval: .seconds(3600),
+                editCoalesceSeconds: 0.05,
+                retryBaseSeconds: 0.05,
+                retryMaxSeconds: 0.2,
+                receivedMeetingEditsEnabled: false,
+                itemSyncEnabled: false,
+                tempDirectory: macA2.dir.appendingPathComponent("sync-tmp", isDirectory: true),
+                now: { Date() }
+            )
+
+            await service1.setEnabled(true, trigger: .startup)
+            await service1.waitForIdle()
+            await serviceA2.setEnabled(true, trigger: .startup)
+            await serviceA2.waitForIdle()
+
+            // Test 1: Multiple consecutive errors including CKError.internalError, unknown error,
+            // CancellationError, and networkUnavailable.
+            let script = ScriptedAccountOutcomes([
+                .throwError(CKError(.internalError)),
+                .throwError(UnknownAccountFailure()),
+                .throwError(CancellationError()),
+                .throwError(CloudSyncTransportError(domain: "ck", code: CKError.networkUnavailable.rawValue, category: .networkTransient))
+            ])
+            await transport1.setCurrentAccountHook {
+                switch script.next() {
+                case .throwError(let err): throw err
+                case .returnState: break
+                case .passThrough: break
+                }
+            }
+
+            let callsBefore = await transport1.currentAccountCalls
+            await service1.accountStatusDidChange()
+
+            // Peer Mac A2 publishes a new meeting while Mac 1 is recovering from errors.
+            let (_, incomingNote1) = try await recordTwoHalfMeeting(
+                in: macA2,
+                store: storeA2,
+                title: "Recovered Poll Meeting 1",
+                accountHash: acctA,
+                at: baseTime
+            )
+            await serviceA2.recordingBecameReady(noteID: incomingNote1)
+            await serviceA2.waitForIdle()
+
+            // Do NOT call syncNow or a second accountStatusDidChange: service1 must recover on its own!
+            let deadline1 = ContinuousClock.now + .seconds(5)
+            while (try mac1.db.note(incomingNote1)) == nil && ContinuousClock.now < deadline1 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(try mac1.db.note(incomingNote1)?.title, "Recovered Poll Meeting 1",
+                           "Service must automatically recover polling and receive new meetings after internal/unknown/cancel errors")
+            let callsAfter1 = await transport1.currentAccountCalls - callsBefore
+            XCTAssertGreaterThanOrEqual(callsAfter1, 5, "Must retry through all 4 errors and succeed")
+            XCTAssertLessThan(callsAfter1, 30, "Retries must respect backoff pause instead of spinning in a tight loop")
+
+            // Test 2: `.temporarilyUnavailable` and empty account hash `.available("")` also recover cleanly.
+            let callsBefore2 = await transport1.currentAccountCalls
+            await transport1.setCurrentAccountHook(nil)
+            await transport1.setAccountState(.temporarilyUnavailable, server: serverA)
+            await service1.accountStatusDidChange()
+            try await Task.sleep(for: .milliseconds(30))
+            await transport1.setAccountState(.available(accountHash: ""), server: serverA)
+            try await Task.sleep(for: .milliseconds(60))
+            await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+
+            let (_, incomingNote2) = try await recordTwoHalfMeeting(
+                in: macA2,
+                store: storeA2,
+                title: "Recovered Poll Meeting 2",
+                accountHash: acctA,
+                at: baseTime.addingTimeInterval(60)
+            )
+            await serviceA2.recordingBecameReady(noteID: incomingNote2)
+            await serviceA2.waitForIdle()
+
+            let deadline2 = ContinuousClock.now + .seconds(5)
+            while (try mac1.db.note(incomingNote2)) == nil && ContinuousClock.now < deadline2 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            XCTAssertEqual(try mac1.db.note(incomingNote2)?.title, "Recovered Poll Meeting 2",
+                           "Service must recover automatically after temporarilyUnavailable and empty account hash")
+            let callsAfter2 = await transport1.currentAccountCalls - callsBefore2
+            XCTAssertLessThan(callsAfter2, 30, "TemporarilyUnavailable/empty-hash recovery must remain bounded by backoff")
+
+            // Test 3: `setEnabled(false)` stops all polling and confirmation retries completely.
+            await transport1.setCurrentAccountHook {
+                throw CKError(.internalError)
+            }
+            await service1.accountStatusDidChange()
+            await service1.setEnabled(false)
+            await service1.waitForIdle()
+            let callsAtDisable = await transport1.currentAccountCalls
+            try await Task.sleep(for: .milliseconds(160))
+            let callsAfterDisable = await transport1.currentAccountCalls
+            XCTAssertEqual(callsAfterDisable, callsAtDisable, "Disabling sync must stop all polling and confirmation retries")
+
+            await serviceA2.setEnabled(false)
+        }
+
+        // Part B: Single-account Mac with ItemSync OFF, interrupted MID-AUDIO UPLOAD (`audioPending`):
+        // `CKAccountChanged` hits `CKError.internalError` + `CancellationError` + unknown error,
+        // then recovers on its own and finishes uploading the `audioPending` meeting's audio tracks!
+        do {
+            let serverAudio = FakeCloudServer()
+            let mac1 = try makeMac("err-audio-m1", clock: TestClock(baseTime))
+            let store1 = try await MeetingStore.open(in: EngineDirectory(root: mac1.dir))
+            let transport1 = FakeCloudTransport(server: serverAudio, clientID: "m1", accountState: .available(accountHash: acctA))
+            let service1 = CloudSyncService(
+                database: mac1.db,
+                recordingStore: { store1 },
+                expectsRecordingStore: true,
+                transportFactory: { transport1 },
+                pollInterval: .milliseconds(40),
+                editCoalesceSeconds: 0.05,
+                retryBaseSeconds: 0.04,
+                retryMaxSeconds: 0.12,
+                receivedMeetingEditsEnabled: false,
+                itemSyncEnabled: false,
+                tempDirectory: mac1.dir.appendingPathComponent("sync-tmp", isDirectory: true),
+                now: { Date() }
+            )
+
+            await service1.setEnabled(true, trigger: .startup)
+            await service1.waitForIdle()
+
+            let (_, audioNoteID) = try await recordTwoHalfMeeting(
+                in: mac1,
+                store: store1,
+                title: "Interrupted Audio Upload",
+                accountHash: acctA,
+                at: baseTime
+            )
+
+            let audioScript = ScriptedAccountOutcomes([
+                .throwError(CKError(.internalError)),
+                .throwError(CancellationError()),
+                .throwError(UnknownAccountFailure())
+            ])
+            let interruptedOnce = LockedFlag()
+            await transport1.setSaveAudioHook { _ in
+                if interruptedOnce.claim() {
+                    await transport1.setCurrentAccountHook {
+                        switch audioScript.next() {
+                        case .throwError(let err): throw err
+                        case .returnState, .passThrough: break
+                        }
+                    }
+                    Task { await service1.accountStatusDidChange() }
+                    try await Task.sleep(for: .milliseconds(30))
+                }
+            }
+
+            let callsBeforeAudio = await transport1.currentAccountCalls
+            await service1.recordingBecameReady(noteID: audioNoteID)
+
+            // Wait WITHOUT any manual syncNow/localMeetingsChanged: service must resume on its own
+            // and finish uploading audio so the meeting leaves `audioPending` and reaches `.synced`!
+            let deadlineAudio = ContinuousClock.now + .seconds(6)
+            while (try mac1.db.syncMeeting(audioNoteID)?.stage) != .synced && ContinuousClock.now < deadlineAudio {
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            await transport1.setSaveAudioHook(nil)
+            await transport1.setCurrentAccountHook(nil)
+
+            XCTAssertEqual(try mac1.db.syncMeeting(audioNoteID)?.stage, .synced,
+                           "Interrupted audio upload must recover automatically after confirmation errors instead of staying stuck in audioPending")
+            let audioCount = await serverAudio.audioCount()
+            XCTAssertGreaterThanOrEqual(audioCount, 2, "Both audio tracks must finish uploading after recovery")
+            let callsDuringAudio = await transport1.currentAccountCalls - callsBeforeAudio
+            XCTAssertLessThan(callsDuringAudio, 30, "Audio recovery confirmation retries must respect backoff pause")
+
+            await service1.setEnabled(false)
+        }
+    }
+
+    func testSplitForeignMeetingBackupCleanupUsesSurvivingPartAccountAndNeverLeaksHomeName() async throws {
+        let clock = TestClock(baseTime)
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_backup-erase-a")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_backup-erase-b")
+
+        // Helper to run one split -> backup -> trim(part2) -> delete(part1) cycle and return the rebuilt backup transcript.
+        func runBackupCleanupScenario(
+            label: String,
+            part2AccountMode: String
+        ) async throws -> String {
+            let mac = try makeMac("backup-erase-\(label)", clock: clock)
+            let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir))
+            try await mac.db.writer.write { db in
+                _ = try AppDatabase.resolveOrPersistItemSyncHomeAccount(acctA, in: db)
+            }
+
+            // Home Account A person card has a private Home A name for the same email UUID.
+            let sharedEmail = "alice.backup.\(label)@shared.example"
+            let aliceA = try mac.db.savePerson(
+                email: sharedEmail,
+                PersonChanges(name: "ASECRET-Alice-Home", about: "Home secret"),
+                at: clock.now
+            ).person
+
+            // Create a 2-second recording with remote speaker `aliceA.id` named "Alice B" in both halves
+            // plus a third turn at the end so trimming part 2 leaves a live hidden piece (`needsLivePieces == true`).
+            let rec1 = UUID()
+            let note1 = RecordingNote.id(rec1)
+            let durationUS: Int64 = 2_000_000
+            let chunkFrames = 24_000
+            let micChunk = (0..<chunkFrames).map { i in Int16((sin(2.0 * .pi * 440.0 * Double(i) / 24_000.0) * 8_000.0).rounded()) }
+            let remoteChunk = (0..<chunkFrames).map { i in Int16((sin(2.0 * .pi * 660.0 * Double(i) / 24_000.0) * 7_500.0).rounded()) }
+            let writer = try await store.createRecording(id: rec1)
+            _ = try await writer.accept(micChunk, channel: .mic, startUS: 0)
+            _ = try await writer.accept(remoteChunk, channel: .remote, startUS: 0)
+            _ = try await writer.accept(micChunk, channel: .mic, startUS: 1_000_000)
+            _ = try await writer.accept(remoteChunk, channel: .remote, startUS: 1_000_000)
+            _ = try await writer.close(endUS: durationUS)
+
+            let remoteWords = [
+                TimedWord(text: "FirstHalf", span: Span(100_000, 350_000)!),
+                TimedWord(text: "KeptSecondHalf", span: Span(900_000, 1_150_000)!),
+                TimedWord(text: "TrimmedTail", span: Span(1_550_000, 1_850_000)!)
+            ]
+            let activities = [
+                Activity(group: 1, span: Span(80_000, 400_000)!),
+                Activity(group: 1, span: Span(850_000, 1_200_000)!),
+                Activity(group: 1, span: Span(1_500_000, 1_900_000)!)
+            ]
+            let queue = ProcessingQueue(
+                store: store,
+                transcribe: { track, _ in (track.channel == .remote ? remoteWords : [], 0) },
+                diarize: { _, _, _ in activities },
+                voiceNamingEnabled: false
+            )
+            try await queue.process(meeting: rec1)
+            let run1 = try await store.analysisRun(for: rec1)
+            try await store.assign(.new("Alice B"), to: .group(1), in: run1.key, externalID: aliceA.id.uuidString)
+            try await mac.db.attachRecording(rec1, recoveredStart: clock.now)
+            try await mac.db.updateRecording(rec1, status: .ready, seconds: 2, text: "Alice B (0:00): FirstHalf\nAlice B (0:00): KeptSecondHalf\nAlice B (0:01): TrimmedTail")
+
+            let initialAccount = part2AccountMode == "home" ? acctA : acctB
+            let initialLastAccepted: SyncLastAccepted? = part2AccountMode == "foreign"
+                ? SyncLastAccepted(
+                    note: .init(plaudID: RecordingNote.source(rec1), title: "", start: AppDatabase.timestamp(clock.now), durationSeconds: 2, transcriptStatus: "ready", transcriptBodySHA256: "", transcriptSHA256: "", callApp: nil),
+                    manualTitle: nil,
+                    summary: nil,
+                    meeting: nil,
+                    noteMeeting: nil,
+                    meetingPeople: [],
+                    continuations: [],
+                    peopleNames: [aliceA.id.uuidString: "Alice B"],
+                    people: [.init(id: aliceA.id.uuidString, email: sharedEmail, name: "Alice B")],
+                    seenRevisions: [:]
+                )
+                : nil
+            try await mac.db.saveSyncMeeting(SyncMeetingRecord(
+                noteID: note1,
+                accountHash: initialAccount,
+                origin: part2AccountMode == "foreign" ? .received : .own,
+                revision: 1,
+                writer: "peer",
+                baseRevision: nil,
+                baseWriter: nil,
+                contentSHA256: "",
+                format: SyncMeetingFormat.current,
+                minReader: SyncMeetingFormat.legacy,
+                stage: .synced,
+                deletedAt: nil,
+                lastAccepted: initialLastAccepted,
+                sortTime: AppDatabase.timestamp(clock.now),
+                updatedAt: AppDatabase.timestamp(clock.now)
+            ))
+
+            // Create a standalone migration backup `since.sqlite.before-<UUID>` BEFORE the split.
+            try await mac.db.writer.writeWithoutTransaction { _ = try $0.checkpoint(.truncate) }
+            let backupURL = mac.dir.appendingPathComponent("since.sqlite.before-\(UUID().uuidString)")
+            try FileManager.default.copyItem(at: mac.dbURL, to: backupURL)
+
+            // Start real MeetingRecording controller with `itemSyncEnabled: true` so `editRecording` and `delete`
+            // execute the exact production path (including `finishDeletions` passing `itemSyncEnabled`!).
+            let suiteName = "backup-erase-\(label)-\(UUID().uuidString)"
+            let defaults = UserDefaults(suiteName: suiteName)!
+            defer { defaults.removePersistentDomain(forName: suiteName) }
+            let recSettings = RecordingSettings(
+                root: mac.dir,
+                preferences: RecordingPreferences(defaults: defaults),
+                models: SpeechModels(inspect: { [] }, prepare: { _ in })
+            )
+            let controller = MeetingRecording(
+                database: mac.db,
+                settings: recSettings,
+                receivedMeetingEditsEnabled: true,
+                itemSyncEnabled: true
+            )
+            let runTask = Task { await controller.run(store: store, queue: queue) }
+            defer { runTask.cancel() }
+            let readyDeadline = ContinuousClock.now + .seconds(3)
+            while controller.scheduler == nil && ContinuousClock.now < readyDeadline {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+
+            // 1. Split rec1 at 600_000 us -> rec1 (FirstHalf) + rec2 (KeptSecondHalf + TrimmedTail).
+            let rec2 = try await controller.editRecording(rec1, .split(at: 600_000), now: clock.now)
+            let note2 = RecordingNote.id(rec2)
+
+            // Configure rec2's syncMeetings row according to scenario.
+            if part2AccountMode == "foreign" {
+                try await mac.db.saveSyncMeeting(SyncMeetingRecord(
+                    noteID: note2,
+                    accountHash: acctB,
+                    origin: .received,
+                    revision: 1,
+                    writer: "peer",
+                    baseRevision: nil,
+                    baseWriter: nil,
+                    contentSHA256: "",
+                    format: SyncMeetingFormat.current,
+                    minReader: SyncMeetingFormat.legacy,
+                    stage: .synced,
+                    deletedAt: nil,
+                    lastAccepted: initialLastAccepted,
+                    sortTime: AppDatabase.timestamp(clock.now),
+                    updatedAt: AppDatabase.timestamp(clock.now)
+                ))
+            } else if part2AccountMode == "unknown" {
+                try await mac.db.writer.write { db in
+                    try db.execute(sql: "DELETE FROM syncMeetings WHERE noteID = ?", arguments: [note2.uuidString])
+                }
+            } else if part2AccountMode == "home" {
+                try await mac.db.saveSyncMeeting(SyncMeetingRecord(
+                    noteID: note2,
+                    accountHash: acctA,
+                    origin: .own,
+                    revision: 1,
+                    writer: "local",
+                    baseRevision: nil,
+                    baseWriter: nil,
+                    contentSHA256: "",
+                    format: SyncMeetingFormat.current,
+                    minReader: SyncMeetingFormat.legacy,
+                    stage: .synced,
+                    deletedAt: nil,
+                    lastAccepted: nil,
+                    sortTime: AppDatabase.timestamp(clock.now),
+                    updatedAt: AppDatabase.timestamp(clock.now)
+                ))
+            }
+
+            // 2. Trim the end of rec2 (creating a live hidden piece not in `backupURL` so `needsLivePieces == true`!).
+            _ = try await controller.editRecording(rec2, .trim(.after, at: 800_000), now: clock.now)
+
+            // 3. Delete Part 1 (rec1) through `MeetingRecording.delete`!
+            //    This deletes rec1's `syncMeetings` row (`AppDatabase.swift:791`) and triggers
+            //    `finishDeletions` -> `finishRecordingErasures(..., itemSyncEnabled: true)` -> `cleanBackup`.
+            try await controller.delete(rec1, at: clock.now)
+
+            // Read the rebuilt transcript inside `since.sqlite.before-<UUID>`.
+            let copy = try DatabaseQueue(path: backupURL.path)
+            let transcript = try await copy.read { db in
+                try String.fetchOne(db, sql: "SELECT transcript FROM notes WHERE plaudID = ?", arguments: [RecordingNote.source(rec1)]) ?? ""
+            }
+            try copy.close()
+            return transcript
+        }
+
+        // (A) Foreign Meeting B: surviving part 2 is on acctB -> backup must keep "Alice B", NEVER "ASECRET-Alice-Home"!
+        let foreignBackupTranscript = try await runBackupCleanupScenario(label: "foreign", part2AccountMode: "foreign")
+        XCTAssertTrue(foreignBackupTranscript.contains("KeptSecondHalf"), "Surviving part 2 speech must stay in backup: \(foreignBackupTranscript)")
+        XCTAssertFalse(foreignBackupTranscript.contains("FirstHalf"), "Deleted part 1 speech must be erased from backup")
+        XCTAssertTrue(foreignBackupTranscript.contains("Alice B"), "Foreign split backup must keep foreign speaker name Alice B, got: \(foreignBackupTranscript)")
+        XCTAssertFalse(foreignBackupTranscript.contains("ASECRET-Alice-Home"), "Foreign split backup must never substitute home people card name")
+
+        // (B) Unknown-account surviving part: no syncMeetings row -> backup must NOT substitute Home A's card name!
+        let unknownBackupTranscript = try await runBackupCleanupScenario(label: "unknown", part2AccountMode: "unknown")
+        XCTAssertTrue(unknownBackupTranscript.contains("KeptSecondHalf"))
+        XCTAssertFalse(unknownBackupTranscript.contains("FirstHalf"))
+        XCTAssertTrue(unknownBackupTranscript.contains("Alice B"), "Unknown-account backup must preserve existing speaker name, got: \(unknownBackupTranscript)")
+        XCTAssertFalse(unknownBackupTranscript.contains("ASECRET-Alice-Home"), "Unknown-account backup must never substitute home people card name")
+
+        // (C) Confirmed home Meeting A: surviving part 2 is on acctA -> keeps standard home `people` name!
+        let homeBackupTranscript = try await runBackupCleanupScenario(label: "home", part2AccountMode: "home")
+        XCTAssertTrue(homeBackupTranscript.contains("KeptSecondHalf"))
+        XCTAssertFalse(homeBackupTranscript.contains("FirstHalf"))
+        XCTAssertTrue(homeBackupTranscript.contains("ASECRET-Alice-Home"), "Confirmed home-account backup keeps standard home people resolution, got: \(homeBackupTranscript)")
+    }
 }

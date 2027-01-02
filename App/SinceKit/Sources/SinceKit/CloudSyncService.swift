@@ -561,10 +561,21 @@ public actor CloudSyncService {
             case .restricted:
                 applyRestricted()
             case .available(let hash):
-                guard !hash.isEmpty else { return }
+                guard !hash.isEmpty else {
+                    let error = CloudSyncTransportError(
+                        domain: "ck",
+                        code: CKError.accountTemporarilyUnavailable.rawValue,
+                        category: .accountTemporarilyUnavailable
+                    )
+                    deferAccountConfirmation(for: error, generation: confirmGen)
+                    return
+                }
                 if hash == previousHash, loadLastAccountHash() == hash {
                     accountState = .available(accountHash: hash)
                     activeAccountHash = hash
+                    consecutiveRetryCount = 0
+                    retryNotBefore = nil
+                    transientWaitReason = nil
                     startPollLoop(generation: confirmGen)
                     if let resumeTrigger {
                         schedulePass(trigger: resumeTrigger, generation: confirmGen)
@@ -578,33 +589,54 @@ public actor CloudSyncService {
                     code: CKError.accountTemporarilyUnavailable.rawValue,
                     category: .accountTemporarilyUnavailable
                 )
-                accountState = .temporarilyUnavailable
-                activeAccountHash = nil
-                transientWaitReason = CloudSyncStatus.waitingForICloudMessage
-                scheduleRetry(for: error, generation: confirmGen)
-                publishStatus()
+                deferAccountConfirmation(for: error, generation: confirmGen)
             }
         } catch is CancellationError {
-            return
+            guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+            let error = CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.accountTemporarilyUnavailable.rawValue,
+                category: .accountTemporarilyUnavailable
+            )
+            deferAccountConfirmation(for: error, generation: confirmGen)
         } catch {
             guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
             let previousHash = pendingConfirmationPreviousHash
-            accountConfirmationPending = false
-            activeAccountConfirmationTask = nil
-            pendingConfirmationPreviousHash = nil
-            pendingConfirmationResumeTrigger = nil
-            pendingPassTrigger = nil
             let classified = CloudSyncTransportError.classify(error)
             if classified.category == .notAuthenticated {
+                accountConfirmationPending = false
+                activeAccountConfirmationTask = nil
+                pendingConfirmationPreviousHash = nil
+                pendingConfirmationResumeTrigger = nil
+                pendingPassTrigger = nil
                 await handleAccountEvent(.signOut(previousAccountHash: previousHash))
-            } else if classified.isRetryable {
-                accountState = .temporarilyUnavailable
-                activeAccountHash = nil
-                transientWaitReason = waitReason(for: classified)
-                scheduleRetry(for: classified, generation: confirmGen)
-                publishStatus()
+            } else {
+                deferAccountConfirmation(for: classified, generation: confirmGen)
             }
         }
+    }
+
+    /// Keeps polling alive and schedules a backed-off retry after any non-auth account-confirmation
+    /// outcome (temporary outage, unknown error, empty hash, or inner cancellation), so sync always
+    /// recovers automatically without tight-loop retries while `setEnabled(false)` still stops everything.
+    private func deferAccountConfirmation(
+        for error: CloudSyncTransportError,
+        generation confirmGen: UInt64
+    ) {
+        guard isEnabled, generation == confirmGen, !Task.isCancelled else { return }
+        accountConfirmationPending = false
+        activeAccountConfirmationTask = nil
+        pendingConfirmationPreviousHash = nil
+        pendingConfirmationResumeTrigger = nil
+        pendingPassTrigger = nil
+        accountState = .temporarilyUnavailable
+        activeAccountHash = nil
+        transientWaitReason = waitReason(for: error)
+        if pollTask == nil {
+            startPollLoop(generation: confirmGen)
+        }
+        scheduleRetry(for: error, generation: confirmGen)
+        publishStatus()
     }
 
     public func recordingStoreReady() async {
@@ -1167,7 +1199,15 @@ public actor CloudSyncService {
             )
 
         case .available(let accountHash):
-            guard !accountHash.isEmpty else { return nil }
+            guard !accountHash.isEmpty else {
+                accountState = .temporarilyUnavailable
+                activeAccountHash = nil
+                throw CloudSyncTransportError(
+                    domain: "ck",
+                    code: CKError.accountTemporarilyUnavailable.rawValue,
+                    category: .accountTemporarilyUnavailable
+                )
+            }
             let lastKnown = loadLastAccountHash()
             if lastKnown == nil {
                 persistArchiveAccountHashIfUnset(accountHash)
@@ -1429,6 +1469,18 @@ public actor CloudSyncService {
             }
             accountHash = resolved
         } catch is CancellationError {
+            guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
+            let error = CloudSyncTransportError(
+                domain: "ck",
+                code: CKError.accountTemporarilyUnavailable.rawValue,
+                category: .accountTemporarilyUnavailable
+            )
+            transientWaitReason = waitReason(for: error)
+            if pollTask == nil {
+                startPollLoop(generation: currentGen)
+            }
+            scheduleRetry(for: error, generation: currentGen)
+            publishStatus()
             return
         } catch {
             guard isEnabled, !recordingActive, generation == currentGen, !Task.isCancelled else { return }
@@ -1438,12 +1490,11 @@ public actor CloudSyncService {
                 applySignedOut(resetTransportState: false, cancelActivePass: false)
                 return
             }
-            if classified.isRetryable {
-                transientWaitReason = waitReason(for: classified)
-                scheduleRetry(for: classified, generation: currentGen)
-            } else {
-                transientWaitReason = waitReason(for: classified)
+            transientWaitReason = waitReason(for: classified)
+            if pollTask == nil {
+                startPollLoop(generation: currentGen)
             }
+            scheduleRetry(for: classified, generation: currentGen)
             publishStatus()
             return
         }
