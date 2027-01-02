@@ -728,7 +728,7 @@ public final class AppDatabase: Sendable {
                     DELETE FROM noteMeetings;
                     DELETE FROM syncMeetings;
                     DELETE FROM syncAudioDeletions;
-                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*' OR key IN ('\(Self.preservedPeopleNotesIndexKey)', '\(Self.pendingImportPeopleKey)', '\(Self.externalPersonNamesKey)', '\(Self.pendingManualPeopleKey)', '\(Self.dirtyPeopleMetaKey)', 'sync_dirty_people_own_only');
+                    DELETE FROM syncState WHERE key GLOB 'exportedSpeakers:*' OR key IN ('\(Self.preservedPeopleNotesIndexKey)', '\(Self.pendingImportPeopleKey)', '\(Self.externalPersonNamesKey)', 'sync_pending_manual_people', '\(Self.dirtyPeopleMetaKey)', 'sync_dirty_people_own_only');
                     DELETE FROM notes;
                     DELETE FROM meetings;
                     DELETE FROM deletedPlaudIDs WHERE plaudID NOT GLOB '\(localGlob)';

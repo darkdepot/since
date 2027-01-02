@@ -177,6 +177,10 @@ public struct SyncLastAccepted: Codable, Equatable, Sendable {
     /// Pre-existing local person names kept unapplied during import alongside the latest incoming
     /// name from the meeting payload (nil when none exist or in older rows).
     public var preservedPeopleNames: [String: PreservedPersonName]? = nil
+    /// Person IDs with unsent manual name edits pending upload for this received meeting,
+    /// mapped to the meeting's `dirtySeq` when marked so upload completion clears only marks
+    /// covered by the uploaded revision (`seq <= startingDirtySeq`).
+    public var pendingManualPeople: [String: Int64]? = nil
     /// Highest accepted revision per writer (including ancestor baseWriter watermarks)
     /// so stale files from prior writers cannot roll back newer versions.
     public var seenRevisions: [String: Int64]
@@ -192,7 +196,6 @@ extension AppDatabase {
     static let preservedPeopleNotesIndexKey = "sync_preserved_people_notes"
     static let pendingImportPeopleKey = "sync_pending_import_people"
     static let externalPersonNamesKey = "sync_external_person_names"
-    static let pendingManualPeopleKey = "sync_pending_manual_people"
     static let dirtyPeopleMetaKey = "sync_dirty_people_meta"
 
     private struct DirtyPersonQueueEntry: Codable, Equatable, Sendable {
@@ -210,6 +213,7 @@ extension AppDatabase {
         var peopleNames: [String: String]
         var preservedPeopleNames: [String: SyncLastAccepted.PreservedPersonName]?
         var manualEditDetected: Bool
+        var manualEditPersonIDs: [String]? = nil
     }
 
     enum PersonNameChangeSource: Equatable, Sendable {
@@ -1042,29 +1046,46 @@ extension AppDatabase {
             }
             let hasConcurrentEdit = (current?.dirtySeq ?? startingDirtySeq) > startingDirtySeq
             var effectiveLastAccepted = record.lastAccepted
-            if var accepted = effectiveLastAccepted,
-               var preserved = accepted.preservedPeopleNames,
-               !preserved.isEmpty {
-                var names = accepted.peopleNames ?? [:]
+            if var accepted = effectiveLastAccepted {
                 var adjusted = false
-                for (personID, pair) in preserved {
-                    if let currentPair = current?.lastAccepted?.preservedPeopleNames?[personID] {
-                        if currentPair.local != pair.local {
-                            preserved[personID] = SyncLastAccepted.PreservedPersonName(
-                                local: currentPair.local,
-                                incoming: pair.incoming
-                            )
-                            adjusted = true
+                if var preserved = accepted.preservedPeopleNames, !preserved.isEmpty {
+                    var names = accepted.peopleNames ?? [:]
+                    var preservedAdjusted = false
+                    for (personID, pair) in preserved {
+                        if let currentPair = current?.lastAccepted?.preservedPeopleNames?[personID] {
+                            if currentPair.local != pair.local {
+                                preserved[personID] = SyncLastAccepted.PreservedPersonName(
+                                    local: currentPair.local,
+                                    incoming: pair.incoming
+                                )
+                                preservedAdjusted = true
+                            }
+                        } else {
+                            preserved.removeValue(forKey: personID)
+                            names[personID] = pair.incoming
+                            preservedAdjusted = true
                         }
-                    } else {
-                        preserved.removeValue(forKey: personID)
-                        names[personID] = pair.incoming
+                    }
+                    if preservedAdjusted {
+                        accepted.preservedPeopleNames = preserved.isEmpty ? nil : preserved
+                        accepted.peopleNames = names
                         adjusted = true
                     }
                 }
+                // Clear per-meeting unsent manual marks covered by this upload (`seq <= startingDirtySeq`);
+                // preserve only marks recorded concurrently while the upload was in flight.
+                var nextPendingManual: [String: Int64]? = nil
+                if hasConcurrentEdit, let currentPending = current?.lastAccepted?.pendingManualPeople {
+                    let remaining = currentPending.filter { $0.value > startingDirtySeq }
+                    if !remaining.isEmpty {
+                        nextPendingManual = remaining
+                    }
+                }
+                if accepted.pendingManualPeople != nextPendingManual {
+                    accepted.pendingManualPeople = nextPendingManual
+                    adjusted = true
+                }
                 if adjusted {
-                    accepted.preservedPeopleNames = preserved.isEmpty ? nil : preserved
-                    accepted.peopleNames = names
                     effectiveLastAccepted = accepted
                 }
             }
@@ -1093,16 +1114,6 @@ extension AppDatabase {
                 dirtyAt: dirtyAt
             )
             try Self.saveSyncMeeting(nextRecord, in: db)
-            if nextRecord.origin == .received,
-               !hasConcurrentEdit,
-               let acceptedNames = nextRecord.lastAccepted?.peopleNames,
-               !acceptedNames.isEmpty {
-                try Self.clearPendingManualPeople(
-                    acceptedNames.keys,
-                    excludingNoteID: nextRecord.noteID.uuidString,
-                    in: db
-                )
-            }
             let kept = nextRecord.deletedAt == nil ? Set(nextRecord.audioRefs.map(\.recordName)) : []
             for name in recordNames where !name.isEmpty && !kept.contains(name) {
                 try db.execute(sql: """
@@ -1144,6 +1155,7 @@ extension AppDatabase {
         dirtyAt dirtyAtTimestamp: String,
         now: Date,
         includeReceived: Bool = false,
+        manualPersonID: String? = nil,
         in db: Database
     ) throws -> Bool {
         let stamp = Self.timestamp(now)
@@ -1181,7 +1193,51 @@ extension AppDatabase {
               )
               AND \(whereClause)
             """, arguments: [dirtyAtTimestamp, dirtyAtTimestamp, stamp, filterArgument])
-        return db.changesCount > 0
+        let changed = db.changesCount > 0
+        if changed, includeReceived, let manualPersonID {
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT noteID, dirtySeq, lastAccepted
+                FROM syncMeetings
+                WHERE origin = 'received'
+                  AND revision > 0
+                  AND accountHash <> ''
+                  AND deletedAt IS NULL
+                  AND stage <> 'needsUpdate'
+                  AND NOT (
+                      archive = 1
+                      AND writer <> ''
+                      AND EXISTS (
+                          SELECT 1 FROM syncState
+                          WHERE key = 'sync_writer_id'
+                            AND CAST(value AS TEXT) <> ''
+                            AND CAST(value AS TEXT) <> writer
+                      )
+                  )
+                  AND \(whereClause)
+                """, arguments: [filterArgument])
+            if !rows.isEmpty {
+                let decoder = JSONDecoder()
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                for row in rows {
+                    guard let noteID: String = row["noteID"],
+                          let dirtySeq: Int64 = row["dirtySeq"],
+                          let text: String = row["lastAccepted"],
+                          var accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)) else {
+                        continue
+                    }
+                    var pendingManual = accepted.pendingManualPeople ?? [:]
+                    pendingManual[manualPersonID] = dirtySeq
+                    accepted.pendingManualPeople = pendingManual
+                    let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
+                    try db.execute(
+                        sql: "UPDATE syncMeetings SET lastAccepted = ? WHERE noteID = ?",
+                        arguments: [updatedJSON, noteID]
+                    )
+                }
+            }
+        }
+        return changed
     }
 
     /// Marks an existing own synced meeting dirty so edits coalesce and re-upload (R5, U6).
@@ -1254,7 +1310,13 @@ extension AppDatabase {
     }
 
     @discardableResult
-    func markSyncMeetingDirty(_ noteID: UUID, dirtyAt dirtyAtTimestamp: String, now: Date? = nil, includeReceived: Bool = ItemSync.enabled) async throws -> Bool {
+    func markSyncMeetingDirty(
+        _ noteID: UUID,
+        dirtyAt dirtyAtTimestamp: String,
+        now: Date? = nil,
+        includeReceived: Bool = ItemSync.enabled,
+        manualPersonID: String? = nil
+    ) async throws -> Bool {
         let effectiveDate = now ?? syncClock()
         return try await writer.write { db in
             try Self.markSyncMeetingsDirty(
@@ -1263,6 +1325,7 @@ extension AppDatabase {
                 dirtyAt: dirtyAtTimestamp,
                 now: effectiveDate,
                 includeReceived: includeReceived,
+                manualPersonID: manualPersonID,
                 in: db
             )
         }
@@ -1273,7 +1336,8 @@ extension AppDatabase {
         forPerson personID: UUID,
         dirtyAt dirtyAtTimestamp: String,
         now: Date? = nil,
-        includeReceived: Bool
+        includeReceived: Bool,
+        manualPersonID: String? = nil
     ) async throws -> Bool {
         let effectiveDate = now ?? syncClock()
         return try await writer.write { db in
@@ -1290,6 +1354,7 @@ extension AppDatabase {
                 dirtyAt: dirtyAtTimestamp,
                 now: effectiveDate,
                 includeReceived: includeReceived,
+                manualPersonID: manualPersonID,
                 in: db
             )
         }
@@ -1510,84 +1575,17 @@ extension AppDatabase {
         )
     }
 
-    private static func loadPendingManualPeople(in db: Database) throws -> Set<String> {
-        guard let raw = try Data.fetchOne(
-            db,
-            sql: "SELECT value FROM syncState WHERE key = ?",
-            arguments: [pendingManualPeopleKey]
-        ) else {
-            return []
-        }
-        return Set((try? JSONDecoder().decode([String].self, from: raw)) ?? [])
-    }
-
-    private static func savePendingManualPeople(_ ids: Set<String>, in db: Database) throws {
-        if ids.isEmpty {
-            try db.execute(sql: "DELETE FROM syncState WHERE key = ?", arguments: [pendingManualPeopleKey])
-            return
-        }
-        let data = try JSONEncoder().encode(ids.sorted())
-        try db.execute(
-            sql: "INSERT OR REPLACE INTO syncState(key, value) VALUES (?, ?)",
-            arguments: [pendingManualPeopleKey, data]
-        )
-    }
-
-    static func clearPendingManualPeople(
-        _ personIDs: some Collection<String>,
-        excludingNoteID: String? = nil,
-        in db: Database
-    ) throws {
-        guard !personIDs.isEmpty else { return }
-        var pending = try loadPendingManualPeople(in: db)
-        guard !pending.isEmpty else { return }
-        let hasPendingReceived: Bool
-        if let excludingNoteID {
-            hasPendingReceived = try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(
-                    SELECT 1 FROM syncMeetings
-                    WHERE origin = 'received' AND stage = 'pending' AND noteID <> ?
-                )
-                """, arguments: [excludingNoteID]) == true
-        } else {
-            hasPendingReceived = try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(
-                    SELECT 1 FROM syncMeetings
-                    WHERE origin = 'received' AND stage = 'pending'
-                )
-                """) == true
-        }
-        guard !hasPendingReceived else { return }
-        let queueState = try loadDirtyPeopleQueueState(in: db)
-        var changed = false
-        for pid in personIDs where pending.contains(pid) {
-            let stillQueuedManual = try Bool.fetchOne(
-                db,
-                sql: "SELECT EXISTS(SELECT 1 FROM syncDirtyPeople WHERE personID = ?)",
-                arguments: [pid]
-            ) == true && !(queueState.entries[pid]?.ownOnly ?? false)
-            if !stillQueuedManual {
-                pending.remove(pid)
-                changed = true
-            }
-        }
-        if changed {
-            try savePendingManualPeople(pending, in: db)
-        }
-    }
-
     /// Maintains `preservedPeopleNames` across both in-flight pending imports (`sync_pending_import_people`)
     /// and completed received meetings (`syncMeetings`) in a single batched pass whenever `people.name`
     /// changes (in the same SQLite transaction), applying changes for the same person ID in chronological order:
     /// - `.manual(newName)`: forget any pair, promote `incoming` into `peopleNames`, clear external-write
-    ///   marker for `personID`, record `personID` in `sync_pending_manual_people` while received sync meetings
-    ///   exist so external fills before upload do not re-attach the marker, and on an in-flight import mark
-    ///   `manualEditDetected = true` whenever `newName` differs from the incoming/accepted name.
+    ///   marker for `personID`, and on an in-flight import record `personID` in `manualEditPersonIDs` and
+    ///   mark `manualEditDetected = true` whenever `newName` differs from the incoming/accepted name.
     /// - `.manualDelete` / `.externalDelete`: forget any pair, promote `incoming` into `peopleNames`, and
-    ///   clear external-write / pending-manual markers.
-    /// - `.external(newName)`: record external-write marker `externalPersonNames[id] = newName` ONLY when no
-    ///   unsent manual name edit is pending for `personID`; if `newName == incoming`, forget any pair and
-    ///   accept `incoming`; otherwise update `local` to `newName` while keeping the pair untouched.
+    ///   clear external-write marker.
+    /// - `.external(newName)`: record external-write marker `externalPersonNames[id] = newName`; if
+    ///   `newName == incoming`, forget any pair and accept `incoming`; otherwise update `local` to `newName`
+    ///   while keeping the pair untouched.
     static func reconcilePreservedPeopleNames(
         _ changes: [(personID: String, source: PersonNameChangeSource)],
         excludingNoteID: String? = nil,
@@ -1595,46 +1593,19 @@ extension AppDatabase {
     ) throws {
         guard !changes.isEmpty else { return }
 
-        // 0. Record whether each person's current `people.name` came from a non-manual source (O(1) per batch),
-        // skipping the external marker while an unsent manual name edit is pending for that person.
+        // 0. Record whether each person's current `people.name` came from a non-manual source (O(1) per batch).
+        // Unsent manual edits are tracked per-meeting on `syncMeetings.lastAccepted.pendingManualPeople` and
+        // `syncDirtyPeople` (where `ownOnly == false`), never in a global person set.
         var externalNames = try loadExternalPersonNames(in: db)
         var externalNamesChanged = false
-        var pendingManual = try loadPendingManualPeople(in: db)
-        var pendingManualChanged = false
-        var hasSyncedReceivedCache: Bool?
-        func hasSyncedReceived() throws -> Bool {
-            if let cached = hasSyncedReceivedCache { return cached }
-            let value = try Bool.fetchOne(db, sql: """
-                SELECT EXISTS(
-                    SELECT 1 FROM syncMeetings
-                    WHERE origin = 'received' AND revision > 0 AND accountHash <> ''
-                )
-                """) == true
-            hasSyncedReceivedCache = value
-            return value
-        }
         for (personID, source) in changes {
             switch source {
-            case .manual:
+            case .manual, .manualDelete, .externalDelete:
                 if externalNames.removeValue(forKey: personID) != nil {
                     externalNamesChanged = true
-                }
-                if try hasSyncedReceived(), pendingManual.insert(personID).inserted {
-                    pendingManualChanged = true
-                }
-            case .manualDelete, .externalDelete:
-                if externalNames.removeValue(forKey: personID) != nil {
-                    externalNamesChanged = true
-                }
-                if pendingManual.remove(personID) != nil {
-                    pendingManualChanged = true
                 }
             case .external(let newName):
-                if pendingManual.contains(personID) {
-                    if externalNames.removeValue(forKey: personID) != nil {
-                        externalNamesChanged = true
-                    }
-                } else if externalNames[personID] != newName {
+                if externalNames[personID] != newName {
                     externalNames[personID] = newName
                     externalNamesChanged = true
                 }
@@ -1642,9 +1613,6 @@ extension AppDatabase {
         }
         if externalNamesChanged {
             try saveExternalPersonNames(externalNames, in: db)
-        }
-        if pendingManualChanged {
-            try savePendingManualPeople(pendingManual, in: db)
         }
 
         // 1. Reconcile any in-flight pending imports between Step 2 and Step 3 (O(1) fast-skip when empty).
@@ -1656,6 +1624,7 @@ extension AppDatabase {
                 guard var state = pendingMap[noteID] else { continue }
                 var stateChanged = false
                 var preservedMap = state.preservedPeopleNames ?? [:]
+                var manualIDs = Set(state.manualEditPersonIDs ?? [])
                 for (personID, source) in changes {
                     switch source {
                     case .manual(let newName):
@@ -1663,17 +1632,22 @@ extension AppDatabase {
                             state.peopleNames[personID] = preserved.incoming
                             if newName != preserved.incoming {
                                 state.manualEditDetected = true
+                                manualIDs.insert(personID)
                             }
                             stateChanged = true
                         } else if let acceptedName = state.peopleNames[personID] {
-                            if newName != acceptedName && !state.manualEditDetected {
+                            if newName != acceptedName {
                                 state.manualEditDetected = true
+                                manualIDs.insert(personID)
                                 stateChanged = true
                             }
                         }
                     case .manualDelete, .externalDelete:
                         if let preserved = preservedMap.removeValue(forKey: personID) {
                             state.peopleNames[personID] = preserved.incoming
+                            stateChanged = true
+                        }
+                        if manualIDs.remove(personID) != nil {
                             stateChanged = true
                         }
                     case .external(let newName):
@@ -1694,6 +1668,7 @@ extension AppDatabase {
                 }
                 if stateChanged {
                     state.preservedPeopleNames = preservedMap.isEmpty ? nil : preservedMap
+                    state.manualEditPersonIDs = manualIDs.isEmpty ? nil : manualIDs.sorted()
                     pendingMap[noteID] = state
                     pendingMutated = true
                 }
@@ -1843,12 +1818,17 @@ extension AppDatabase {
             hasEligible = try Bool.fetchOne(db, sql: """
                 SELECT EXISTS(
                     SELECT 1 FROM syncMeetings
-                    WHERE origin = 'own' AND accountHash <> ''
+                    WHERE accountHash <> ''
+                      AND (
+                          origin = 'own'
+                          OR (origin = 'received' AND stage = 'pending' AND lastAccepted IS NOT NULL AND instr(lastAccepted, 'pendingManualPeople') > 0)
+                      )
                 )
                 """) == true
         }
         guard hasEligible else { return false }
         let stamp = Self.timestamp(date)
+        let markReceived = includeReceived && ItemSync.enabled
         try markSyncMeetingsDirty(
             whereClause: """
                 noteID IN (
@@ -1861,7 +1841,8 @@ extension AppDatabase {
             filterArgument: personID.uuidString,
             dirtyAt: stamp,
             now: date,
-            includeReceived: includeReceived && ItemSync.enabled,
+            includeReceived: markReceived,
+            manualPersonID: markReceived ? personID.uuidString : nil,
             in: db
         )
         let pidKey = personID.uuidString
@@ -1941,8 +1922,55 @@ extension AppDatabase {
             if queueState.entries.removeValue(forKey: raw) != nil {
                 try Self.saveDirtyPeopleQueueState(queueState, in: db)
             }
-            try Self.clearPendingManualPeople([raw], excludingNoteID: nil, in: db)
             return true
+        }
+    }
+
+    static func manualDirtyPersonIDs(in db: Database) throws -> Set<String> {
+        let queueState = try loadDirtyPeopleQueueState(in: db)
+        let queued = try String.fetchAll(db, sql: "SELECT personID FROM syncDirtyPeople")
+        var result: Set<String> = []
+        for pid in queued {
+            if !(queueState.entries[pid]?.ownOnly ?? false) {
+                result.insert(pid)
+            }
+        }
+        return result
+    }
+
+    func calendarSyncNoteIDs(forPerson personID: UUID) async throws -> [UUID] {
+        try await writer.read { db in
+            let rawIDs = try String.fetchAll(db, sql: """
+                SELECT DISTINCT nm.noteID
+                FROM noteMeetings nm
+                JOIN meetingPeople mp ON mp.meetingID = nm.meetingID
+                WHERE mp.personID = ?
+                """, arguments: [personID.uuidString])
+            return rawIDs.compactMap(UUID.init(uuidString:))
+        }
+    }
+
+    func pendingManualPeopleByNote() async throws -> [UUID: [String: Int64]] {
+        try await writer.read { db in
+            let rows = try Row.fetchAll(db, sql: """
+                SELECT noteID, lastAccepted FROM syncMeetings
+                WHERE lastAccepted IS NOT NULL
+                  AND instr(lastAccepted, 'pendingManualPeople') > 0
+                """)
+            let decoder = JSONDecoder()
+            var result: [UUID: [String: Int64]] = [:]
+            for row in rows {
+                guard let rawID: String = row["noteID"],
+                      let noteID = UUID(uuidString: rawID),
+                      let text: String = row["lastAccepted"],
+                      let accepted = try? decoder.decode(SyncLastAccepted.self, from: Data(text.utf8)),
+                      let pending = accepted.pendingManualPeople,
+                      !pending.isEmpty else {
+                    continue
+                }
+                result[noteID] = pending
+            }
+            return result
         }
     }
 
@@ -2082,6 +2110,20 @@ extension AppDatabase {
 
     func clearDirtyAndMarkSynced(_ noteID: UUID, now: Date = Date()) async throws {
         try await writer.write { db in
+            if let existing = try Self.syncMeeting(noteID, in: db),
+               var accepted = existing.lastAccepted,
+               accepted.pendingManualPeople != nil {
+                accepted.pendingManualPeople = nil
+                let encoder = JSONEncoder()
+                encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                let updatedJSON = String(decoding: try encoder.encode(accepted), as: UTF8.self)
+                try db.execute(sql: """
+                    UPDATE syncMeetings
+                    SET stage = 'synced', dirtyAt = NULL, lastAccepted = ?, updatedAt = ?
+                    WHERE noteID = ?
+                    """, arguments: [updatedJSON, Self.timestamp(now), noteID.uuidString])
+                return
+            }
             try db.execute(sql: """
                 UPDATE syncMeetings
                 SET stage = 'synced', dirtyAt = NULL, updatedAt = ?
