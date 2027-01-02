@@ -8187,6 +8187,103 @@ final class ItemSyncDatabaseTests: XCTestCase {
             }
         }
     }
+
+    func testMergeCompaniesDirectPersonScopeMovesForeignAutoEmployeeWithoutDanglingLink() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let serverA = MemoryItemServer()
+        let serverB = MemoryItemServer()
+
+        let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+        try store1A.activateAccount()
+
+        let fromA = try db1.createCompany(name: "MergeFrom A", domains: ["mergefrom.example"], at: t0)
+        let intoA = try db1.createCompany(name: "MergeInto A", at: t0)
+        let autoEmpA = try db1.savePerson(email: "auto@mergefrom.example", PersonChanges(name: "Auto Emp"), at: t0).person
+        XCTAssertEqual(autoEmpA.companyID, fromA.id)
+        XCTAssertFalse(autoEmpA.companyManual)
+        try serverA.push(from: store1A)
+
+        // Switch Mac 1 to Account B and merge Account A's `fromA` into `intoA`.
+        let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+        let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+        try store1B.activateAccount()
+        try store2B.activateAccount()
+
+        _ = try db1.mergeCompanies(into: intoA.id, from: fromA.id, at: t1)
+
+        // `autoEmpA` belongs to Account A; without `personIDs: mergeDirectPeople`, scoped
+        // reconciliation in Account B would skip `autoEmpA` and leave it pointing to deleted `fromA`.
+        let movedEmp = try XCTUnwrap(db1.person(autoEmpA.id))
+        XCTAssertEqual(movedEmp.companyID, intoA.id, "auto-linked foreign employee on merged source must move to target company")
+        XCTAssertFalse(movedEmp.companyManual)
+        XCTAssertNil(try db1.company(fromA.id))
+
+        try serverB.converge([store1B, store2B])
+        XCTAssertEqual(try db2B.person(autoEmpA.id)?.companyID, intoA.id)
+        XCTAssertEqual(try db2B.company(intoA.id)?.domains, ["mergefrom.example"])
+        XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+    }
+
+    func testSignedOutLocalActionUsesLastActiveAccountForSharedDomainAndUnlinkedPeople() throws {
+        let t0 = calendarDate("2026-11-18T14:00:00Z")
+        let t1 = calendarDate("2026-11-18T14:05:00Z")
+
+        let db1 = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let db2B = try AppDatabase(url: nil, syncClock: { t0 }, itemSyncEnabled: true)
+        let serverA = MemoryItemServer()
+        let serverB = MemoryItemServer()
+
+        // Account A creates `Alpha A` on `alpha.example` (holds `companyDomains` row on Mac 1).
+        let store1A = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-a", enabled: true)
+        try store1A.activateAccount()
+        let coA = try db1.createCompany(name: "Alpha A", domains: ["alpha.example"], at: t0)
+        let empA = try db1.savePerson(email: "ann@alpha.example", PersonChanges(name: "Ann A", about: "Secret A"), at: t0).person
+        try serverA.push(from: store1A)
+
+        // Account B on Mac 2 creates `Alpha B` on the same domain `alpha.example`, plus an unlinked
+        // person `unlinked@beta.example` (whose company was removed so companyID is nil).
+        let store2B = ItemSyncStore(database: db2B, writer: "mac-2b", accountHash: "acct-b", enabled: true)
+        try store2B.activateAccount()
+        let coB = try db2B.createCompany(name: "Alpha B", domains: ["alpha.example"], at: t0)
+        let tempBeta = try db2B.createCompany(name: "Temp Beta", domains: ["beta.example"], at: t0)
+        let unlinkedB = try db2B.savePerson(email: "unlinked@beta.example", PersonChanges(name: "Unlinked B"), at: t0).person
+        _ = try db2B.updateCompany(tempBeta.id, CompanyChanges(removeDomains: ["beta.example"]), at: t0)
+        XCTAssertNil(try db2B.person(unlinkedB.id)?.companyID)
+        try serverB.push(from: store2B)
+
+        // Mac 1 signs into Account B, pulls B's cards, then signs out (`lastAccount == "acct-b"`).
+        let store1B = ItemSyncStore(database: db1, writer: "mac-1", accountHash: "acct-b", enabled: true)
+        try store1B.activateAccount()
+        try serverB.converge([store1B, store2B])
+        try db1.setActiveItemSyncAccount(nil)
+
+        // 1. Adding a new contact on shared `alpha.example` while signed out must link to last
+        //    active account B's `coB` (not Account A's `coA` holding `companyDomains`).
+        let cid = try db1.savePerson(email: "cid@alpha.example", PersonChanges(name: "Cid SignedOut"), at: t1).person
+        XCTAssertEqual(cid.companyID, coB.id, "signed-out savePerson must prefer last active account's company over foreign companyDomains owner")
+        XCTAssertNotEqual(cid.companyID, coA.id)
+
+        // 2. Creating a company on `beta.example` while signed out must immediately link the
+        //    existing unlinked last-active-account person `unlinked@beta.example`.
+        let betaB = try db1.createCompany(name: "Beta B", domains: ["beta.example"], at: t1)
+        XCTAssertEqual(try db1.person(unlinkedB.id)?.companyID, betaB.id, "signed-out createCompany must link existing unlinked person of last active account")
+
+        // Account A's untouched cards must stay isolated.
+        XCTAssertEqual(try db1.person(empA.id)?.companyID, coA.id)
+        XCTAssertEqual(try db1.syncItemState(kind: ItemSyncKind.person, id: empA.id.uuidString)?.accountHash, "acct-a")
+
+        // Signing back into Account B converges cleanly with Mac 2B.
+        try store1B.activateAccount()
+        try serverB.converge([store1B, store2B])
+        XCTAssertEqual(try db2B.person(cid.id)?.companyID, coB.id)
+        XCTAssertEqual(try db2B.person(unlinkedB.id)?.companyID, betaB.id)
+        XCTAssertNil(try db2B.person(empA.id))
+        XCTAssertEqual(try serverB.converge([store1B, store2B]), 0)
+    }
 }
 
 private final class ClockBox: @unchecked Sendable {

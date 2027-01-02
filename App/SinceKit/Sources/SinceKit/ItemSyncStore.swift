@@ -3927,8 +3927,6 @@ public struct ItemSyncStore: Sendable {
         var missingShadowCompanyIDs: Set<String> = []
         var manualPeopleExistsCache: [String: Bool] = [:]
         var tombstonedCompanyCache: [String: Bool] = [:]
-        var nonManualPersonExistsByDomain: [String: Bool] = [:]
-        var nonManualWorkDomainsInAffectedPeople: Set<String> = []
         var manualPeopleCompanyIDs: Set<String> = []
         var allIndexedClaimantsByDomain: [String: [String]] = [:]
         var foreignActiveDomains: Set<String> = []
@@ -4105,10 +4103,8 @@ public struct ItemSyncStore: Sendable {
                 accountHash: row["accountHash"]
             )
             affectedPeopleByID[pid] = info
-            if info.companyManual {
-                if let cid = info.companyID { manualPeopleCompanyIDs.insert(cid) }
-            } else if let domain = Self.syncWorkDomain(email: info.email) {
-                nonManualWorkDomainsInAffectedPeople.insert(domain)
+            if info.companyManual, let cid = info.companyID {
+                manualPeopleCompanyIDs.insert(cid)
             }
         }
 
@@ -4285,68 +4281,6 @@ public struct ItemSyncStore: Sendable {
             }
         }
 
-        let nonManualEmailsOnCompanyStmt = try db.cachedStatement(sql: """
-            SELECT p.email FROM people p
-            LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
-            WHERE p.companyID = ? AND p.companyManual = 0
-              AND substr(p.email, instr(p.email, '@') + 1) IN (?, ?)
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
-            """)
-        let unlinkedNonManualEmailsStmt = try db.cachedStatement(sql: """
-            SELECT p.email FROM people p
-            LEFT JOIN syncItems s ON s.kind = 'person' AND s.id = p.id
-            WHERE p.companyID IS NULL AND p.companyManual = 0
-              AND substr(p.email, instr(p.email, '@') + 1) IN (?, ?)
-              AND (COALESCE(s.accountHash, '') = '' OR (? <> '' AND s.accountHash = ?))
-            """)
-        func anyEmailMatchesWorkDomain(_ stmt: Statement, arguments: StatementArguments, domain: String) throws -> Bool {
-            let cursor = try String.fetchCursor(stmt, arguments: arguments)
-            while let email = try cursor.next() {
-                if Self.syncWorkDomain(email: email) == domain { return true }
-            }
-            return false
-        }
-        func hasNonManualPerson(for domain: String, candidateCompanyIDs: [String]) throws -> Bool {
-            if allExistingPreloaded { return nonManualWorkDomainsInAffectedPeople.contains(domain) }
-            if let cached = nonManualPersonExistsByDomain[domain] { return cached }
-            if nonManualWorkDomainsInAffectedPeople.contains(domain) {
-                nonManualPersonExistsByDomain[domain] = true
-                return true
-            }
-            let wwwDomain = "www." + domain
-            var checkedCompanyIDs: Set<String> = []
-            if let oldID = oldOwnerByDomain[domain], checkedCompanyIDs.insert(oldID).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [oldID, domain, wwwDomain, scopeAccount, scopeAccount], domain: domain) {
-                    nonManualPersonExistsByDomain[domain] = true
-                    return true
-                }
-            }
-            for cid in candidateCompanyIDs where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, scopeAccount, scopeAccount], domain: domain) {
-                    nonManualPersonExistsByDomain[domain] = true
-                    return true
-                }
-            }
-            for cid in scope.companiesWithDroppedDomains where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, scopeAccount, scopeAccount], domain: domain) {
-                    nonManualPersonExistsByDomain[domain] = true
-                    return true
-                }
-            }
-            for cid in scope.companyIDs where checkedCompanyIDs.insert(cid).inserted {
-                if try anyEmailMatchesWorkDomain(nonManualEmailsOnCompanyStmt, arguments: [cid, domain, wwwDomain, scopeAccount, scopeAccount], domain: domain) {
-                    nonManualPersonExistsByDomain[domain] = true
-                    return true
-                }
-            }
-            if try anyEmailMatchesWorkDomain(unlinkedNonManualEmailsStmt, arguments: [domain, wwwDomain, scopeAccount, scopeAccount], domain: domain) {
-                nonManualPersonExistsByDomain[domain] = true
-                return true
-            }
-            nonManualPersonExistsByDomain[domain] = false
-            return false
-        }
-
         // 2. Resolve the single deterministic surviving owner for every domain in `resolvedDomains`
         //    using the O(log N) primary-key index `syncCompanyDomainClaims(domain, companyID)`.
         var domainOwner: [String: DomainOwnerCandidate] = [:]
@@ -4403,17 +4337,13 @@ public struct ItemSyncStore: Sendable {
             }
             claimantCompanyIDsByDomain[domain] = candidateLiveIDs
 
-            // Only a company that survives reconciliation may own `domain`: an automatic company
-            // without own content and without manual people survives only if `domain` has >= 1
-            // non-manual person.
+            // Record the deterministic winner for `domain`. Tier 0 (manual/own-content) and Tier 1
+            // (auto with manual people) always outrank Tier 2 (auto without manual people); if a
+            // Tier 2 winner ends up with zero referenced people, Step 6a skips materializing it
+            // (for shadows) and Step 6c prunes it (for live rows).
             if let resolved = winner {
-                if resolved.tier == .autoEmptyOfManualPeople,
-                   !(try hasNonManualPerson(for: domain, candidateCompanyIDs: candidateLiveIDs)) {
-                    domainOwner.removeValue(forKey: domain)
-                } else {
-                    domainOwner[domain] = resolved
-                    touchedCompanyIDs.insert(resolved.companyID)
-                }
+                domainOwner[domain] = resolved
+                touchedCompanyIDs.insert(resolved.companyID)
             } else {
                 domainOwner.removeValue(forKey: domain)
             }
@@ -4624,10 +4554,9 @@ public struct ItemSyncStore: Sendable {
         // 6. Apply all derived state changes inside the sync-apply guard so reconciliation never
         //    marks unchanged items dirty or triggers echo uploads.
         func applyDerivedChanges() throws {
-            // 6a. Materialize any needed eligible auto shadow company (either referenced by a person
-            //     or selected as the surviving owner of an affected domain).
+            // 6a. Materialize any needed eligible auto shadow company referenced by at least one
+            //     person (an auto company without own content must never exist with zero people).
             let shadowIDsToMaterialize = referencedCompanyIDs
-                .union(domainOwner.values.map(\.companyID))
                 .filter { liveCompanies[$0] == nil && shadowCompanies[$0] != nil }
             for cid in shadowIDsToMaterialize.sorted() {
                 guard let shadow = shadowCompanies[cid] else { continue }
