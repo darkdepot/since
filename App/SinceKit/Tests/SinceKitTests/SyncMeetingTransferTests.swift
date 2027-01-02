@@ -3974,4 +3974,75 @@ import SinceCore
         XCTAssertTrue(trimTranscriptB.contains("**Vera Local**"))
         XCTAssertFalse(trimTranscriptB.contains("**Vera Remote**"))
     }
+
+    func testTwoRevisionsWithPreExistingLocalPersonKeepStageSyncedAndUploadRealEdits() async throws {
+        let folderA = try await makeFolder("two-revs-pre-a")
+        let folderB = try await makeFolder("two-revs-pre-b")
+        defer { Task { try? await folderA.close(); try? await folderB.close() } }
+
+        let transferA = SyncMeetingTransfer(database: folderA.db, store: folderA.store, receivedMeetingEditsEnabled: true)
+        let transferB = SyncMeetingTransfer(database: folderB.db, store: folderB.store, receivedMeetingEditsEnabled: true)
+
+        let t0 = Date(timeIntervalSince1970: 1_798_500_000)
+        let t1 = t0.addingTimeInterval(60)
+        let t2 = t1.addingTimeInterval(60)
+        let t3 = t2.addingTimeInterval(60)
+
+        let claireEmail = "claire.transfer@example.com"
+        let claireB = try folderB.db.savePerson(email: claireEmail, PersonChanges(name: "Claire Old Calendar"), at: t0).person
+        let claireA = try folderA.db.savePerson(email: claireEmail, PersonChanges(name: "Claire Corrected"), at: t1).person
+        let bobA = try folderA.db.savePerson(email: "bob.transfer@example.com", PersonChanges(name: "Bob Initial"), at: t1).person
+
+        let (recID, noteID, key) = try await recordAndProcess(
+            in: folderA,
+            lines: [
+                (nil, 0, 2, "Start"),
+                (1, 3, 6, "Claire line"),
+                (2, 7, 10, "Bob line"),
+            ]
+        )
+        try await folderA.store.assign(.new(claireA.displayName), to: .group(1), in: key,
+                                       externalID: claireA.id.uuidString, editedAt: 100, writer: "mac-a")
+        try await folderA.store.assign(.new(bobA.displayName), to: .group(2), in: key,
+                                       externalID: bobA.id.uuidString, editedAt: 101, writer: "mac-a")
+        try await refreshTranscript(in: folderA, recordingID: recID)
+
+        // Rev 1 import: pre-existing local Claire is not recorded as an accepted baseline.
+        let rev1 = try await transferA.exportPackage(noteID: noteID, writer: "mac-a", revision: 1)
+        let import1 = try await transferB.importPackage(rev1, accountHash: "acct-pre", localWriter: "mac-b", now: t1)
+        XCTAssertEqual(import1, .applied(noteID: noteID))
+        let sync1 = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
+        XCTAssertEqual(sync1.stage, .synced)
+        XCTAssertNil(sync1.lastAccepted?.peopleNames?[claireB.id.uuidString])
+        XCTAssertEqual(
+            sync1.lastAccepted?.preservedPeopleNames?[claireB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Claire Old Calendar", incoming: "Claire Corrected")
+        )
+        XCTAssertEqual(sync1.lastAccepted?.peopleNames?[bobA.id.uuidString], "Bob Initial")
+
+        // Rev 2 import (Mac A updates title): stage stays synced and preserved pair keeps latest incoming name.
+        try folderA.db.rename(noteID, to: "Follow-up Revision 2")
+        let rev2 = try await transferA.exportPackage(noteID: noteID, writer: "mac-a", revision: 2,
+                                                     baseRevision: 1, baseWriter: "mac-a")
+        let import2 = try await transferB.importPackage(rev2, accountHash: "acct-pre", localWriter: "mac-b", now: t2)
+        XCTAssertEqual(import2, .applied(noteID: noteID))
+        let sync2 = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
+        XCTAssertEqual(sync2.stage, .synced, "Pre-existing calendar person must not mark received meeting pending on rev 2")
+        XCTAssertNil(sync2.lastAccepted?.peopleNames?[claireB.id.uuidString])
+        XCTAssertEqual(
+            sync2.lastAccepted?.preservedPeopleNames?[claireB.id.uuidString],
+            SyncLastAccepted.PreservedPersonName(local: "Claire Old Calendar", incoming: "Claire Corrected")
+        )
+
+        // Genuine local edit on accepted person Bob + incoming Rev 3 from Mac A DOES mark pending to upload Bob's rename.
+        _ = try folderB.db.updatePerson(bobA.id, PersonChanges(name: "Bob Renamed Locally"), at: t3)
+        try folderA.db.rename(noteID, to: "Follow-up Revision 3")
+        let rev3 = try await transferA.exportPackage(noteID: noteID, writer: "mac-a", revision: 3,
+                                                     baseRevision: 2, baseWriter: "mac-a")
+        let import3 = try await transferB.importPackage(rev3, accountHash: "acct-pre", localWriter: "mac-b", now: t3)
+        XCTAssertEqual(import3, .applied(noteID: noteID))
+        let sync3 = try XCTUnwrap(try folderB.db.syncMeeting(noteID))
+        XCTAssertEqual(sync3.stage, .pending, "Real local edit on an accepted person must still queue upload")
+        XCTAssertEqual(try folderB.db.person(bobA.id)?.name, "Bob Renamed Locally")
+    }
 }
