@@ -3836,4 +3836,543 @@ import SinceCore
         await serviceA.setEnabled(false)
         await serviceB.setEnabled(false)
     }
+
+    // MARK: - Foreign-Account Automatic-Write Isolation & Return-to-A
+
+    private func makeRecordingController(
+        for rig: ItemMacRig,
+        store: MeetingStore,
+        receivedEdits: Bool = true
+    ) async throws -> (controller: MeetingRecording, task: Task<Void, Never>) {
+        let settings = RecordingSettings(
+            root: rig.dir.appending(path: "Recordings"),
+            preferences: .init(defaults: UserDefaults(suiteName: UUID().uuidString)!),
+            models: SpeechModels(inspect: { [] }, prepare: { _ in })
+        )
+        let controller = MeetingRecording(
+            database: rig.db,
+            settings: settings,
+            receivedMeetingEditsEnabled: receivedEdits
+        )
+        let task = Task { await controller.run(store: store) }
+        for _ in 0..<200 where controller.store == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNotNil(controller.store)
+        return (controller, task)
+    }
+
+    private func recordTwoHalfMeeting(
+        in rig: ItemMacRig,
+        store: MeetingStore,
+        title: String,
+        accountHash: String,
+        at startedAt: Date
+    ) async throws -> (recordingID: UUID, noteID: UUID) {
+        let recordingID = UUID()
+        let durationUS: Int64 = 1_000_000
+        let totalFrames = Int(durationUS * 3 / 125)
+        let micSamples = (0..<totalFrames).map { i in Int16((sin(2.0 * .pi * 440.0 * Double(i) / 24_000.0) * 8_000.0).rounded()) }
+        let remoteSamples = (0..<totalFrames).map { i in Int16((sin(2.0 * .pi * 660.0 * Double(i) / 24_000.0) * 7_500.0).rounded()) }
+        let writer = try await store.createRecording(id: recordingID)
+        _ = try await writer.accept(micSamples, channel: .mic, startUS: 0)
+        _ = try await writer.accept(remoteSamples, channel: .remote, startUS: 0)
+        _ = try await writer.close(endUS: durationUS)
+
+        let micWords = [
+            TimedWord(text: "Alpha", span: Span(50_000, 180_000)!),
+            TimedWord(text: "opening", span: Span(200_000, 380_000)!)
+        ]
+        let remoteWords = [
+            TimedWord(text: "Deliver", span: Span(600_000, 720_000)!),
+            TimedWord(text: "roadmap", span: Span(730_000, 840_000)!),
+            TimedWord(text: "Friday", span: Span(850_000, 960_000)!)
+        ]
+        let activities = [Activity(group: 1, span: Span(580_000, 980_000)!)]
+        let queue = ProcessingQueue(
+            store: store,
+            transcribe: { track, _ in (track.channel == .mic ? micWords : remoteWords, 0) },
+            diarize: { _, _, _ in activities },
+            voiceNamingEnabled: false
+        )
+        try await queue.process(meeting: recordingID)
+        let run = try await store.analysisRun(for: recordingID)
+
+        try await rig.db.beginRecording(
+            recordingID,
+            for: nil,
+            at: startedAt,
+            callApp: "Zoom",
+            syncEligible: true,
+            syncAccountHash: accountHash
+        )
+        try await rig.db.attachRecording(recordingID)
+        let review = try await store.review(run.key)
+        let people = try await rig.db.writer.read { try AppDatabase.recordingPeople($0) }
+        let text = try await RecordingTranscript(review: review, names: people.names, showVoiceNames: true).text()
+        try await rig.db.updateRecording(recordingID, status: .ready, seconds: 1, text: text)
+        let noteID = RecordingNote.id(recordingID)
+        try rig.db.rename(noteID, to: title)
+        return (recordingID, noteID)
+    }
+
+    private enum ForeignAutomaticAction: String, CaseIterable {
+        case splitRecording
+        case trimRecording
+        case restoreCutPiece
+        case undoSplitMerge
+        case deleteRecording
+        case expireCutPieceCleanup
+        case migrateQuoteSources
+        case retranscribeUpdate
+        case speakerAssignAndCalendarReconcile
+        case incomingMeetingImport
+    }
+
+    func testForeignAccountItemsNeverLeakToNewAccountAcrossAutomaticOperations() async throws {
+        for action in ForeignAutomaticAction.allCases {
+            let clock = TestClock(baseTime)
+            let mac = try makeMac("foreign-auto-\(action.rawValue)", clock: clock)
+            let store = try await MeetingStore.open(in: EngineDirectory(root: mac.dir.appending(path: "Recordings")))
+            let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-\(action.rawValue)")
+            let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-\(action.rawValue)")
+            let serverA = FakeCloudServer()
+            let serverB = FakeCloudServer()
+            let transport = FakeCloudTransport(
+                server: serverA,
+                clientID: "mac-a",
+                accountState: .available(accountHash: acctA)
+            )
+            let service = makeService(
+                db: mac.db,
+                transport: transport,
+                clock: clock,
+                recordingStore: { store },
+                expectsRecordingStore: true,
+                receivedMeetingEditsEnabled: true,
+                itemSyncEnabled: true
+            )
+            await service.setEnabled(true, trigger: .startup)
+            await service.waitForIdle()
+
+            // Seed Account A recording, person, auto company, and promise with quote in the second half
+            // BEFORE starting the recording controller so its background scheduler never races with seeding.
+            let personA = try mac.db.savePerson(
+                email: "nina.\(action.rawValue)@trellis.example",
+                PersonChanges(name: "", role: "Director", about: "Account A private contact"),
+                at: clock.now
+            ).person
+            let companyAID = try XCTUnwrap(try mac.db.person(personA.id)?.companyID)
+            let (recID, noteID) = try await recordTwoHalfMeeting(
+                in: mac,
+                store: store,
+                title: "Account A Planning",
+                accountHash: acctA,
+                at: clock.now
+            )
+            let promiseA = try mac.db.createPromise(
+                PromiseDraft(
+                    title: "Account A confidential promise",
+                    description: "Secret A details",
+                    direction: .owe,
+                    personID: personA.id,
+                    cardID: noteID,
+                    quote: "Deliver roadmap Friday",
+                    quoteAt: 0
+                ),
+                at: clock.now
+            ).promise
+
+            // Pre-index quote sources under Account A except for `.migrateQuoteSources` (which specifically
+            // tests background indexing running under Account B on an unindexed Account A promise).
+            if action != .migrateQuoteSources {
+                try await mac.db.migratePromiseQuoteSources(using: store, recordingID: recID)
+            }
+
+            let (controller, controllerTask) = try await makeRecordingController(for: mac, store: store)
+            defer { controllerTask.cancel() }
+
+            // Prepare pre-existing states under Account A for restore / undoSplit / expire actions.
+            var cutPieceID: UUID?
+            if action == .restoreCutPiece || action == .expireCutPieceCleanup {
+                clock.advance(by: 5)
+                cutPieceID = try await controller.editRecording(recID, .trim(.after, at: 500_000))
+            } else if action == .undoSplitMerge {
+                clock.advance(by: 5)
+                _ = try await controller.editRecording(recID, .split(at: 500_000))
+            }
+
+            // Sync everything cleanly under Account A.
+            await service.localItemsChanged()
+            await service.syncNow(trigger: .localChange)
+            await service.waitForIdle()
+
+            let trackedKeys: [(kind: String, id: String)] = [
+                (ItemSyncKind.promise, promiseA.id.uuidString),
+                (ItemSyncKind.person, personA.id.uuidString),
+                (ItemSyncKind.company, companyAID.uuidString)
+            ]
+            for (kind, id) in trackedKeys {
+                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(action.rawValue)] missing state for \(kind)")
+                XCTAssertEqual(st.accountHash, acctA, "[\(action.rawValue)] pre-switch owner mismatch for \(kind)")
+                XCTAssertFalse(st.dirty, "[\(action.rawValue)] pre-switch dirty mismatch for \(kind)")
+            }
+
+            // Switch to Account B.
+            clock.advance(by: 10)
+            await transport.setAccountState(.available(accountHash: acctB), server: serverB)
+            await service.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+            await service.waitForIdle()
+
+            // Perform the automatic action under Account B without manually editing the promise/person/company.
+            clock.advance(by: 10)
+            switch action {
+            case .splitRecording:
+                let secondID = try await controller.editRecording(recID, .split(at: 500_000))
+                XCTAssertEqual(try mac.db.promise(promiseA.id)?.promise.cardID, RecordingNote.id(secondID))
+            case .trimRecording:
+                _ = try await controller.editRecording(recID, .trim(.after, at: 500_000))
+                XCTAssertEqual(try mac.db.promise(promiseA.id)?.promise.quote, "")
+            case .restoreCutPiece:
+                let piece = try XCTUnwrap(cutPieceID)
+                _ = try await controller.editRecording(recID, .restore(piece))
+                XCTAssertEqual(try mac.db.promise(promiseA.id)?.promise.quote, "Deliver roadmap Friday")
+            case .undoSplitMerge:
+                _ = try await controller.editRecording(recID, .undoSplit)
+                XCTAssertEqual(try mac.db.promise(promiseA.id)?.promise.cardID, noteID)
+            case .deleteRecording:
+                try await controller.delete(recID, at: clock.now)
+                XCTAssertNil(try mac.db.promise(promiseA.id)?.promise.cardID)
+            case .expireCutPieceCleanup:
+                try await mac.db.expireRecordingPieces(now: clock.now.addingTimeInterval(40 * 86_400), store: store)
+            case .migrateQuoteSources:
+                try await mac.db.migratePromiseQuoteSources(using: store, recordingID: recID)
+            case .retranscribeUpdate:
+                try await mac.db.updateRecording(recID, status: .ready, seconds: 1, text: "00:00 Me: Alpha opening\n00:01 Speaker 1: Deliver roadmap Friday")
+            case .speakerAssignAndCalendarReconcile:
+                let run = try await store.analysisRun(for: recID)
+                try await store.assign(.new("Nina Assigned"), to: .group(1), in: run.key, externalID: personA.id.uuidString)
+                try await mac.db.updateRecording(recID, status: .ready, seconds: 1, text: "00:00 Me: Alpha opening\n00:01 Nina Assigned: Deliver roadmap Friday")
+                let calEvent = CalendarEvent(
+                    calendarItemExternalID: "cal-auto-\(action.rawValue)",
+                    occurrenceStart: clock.now,
+                    calendarID: "cal-1",
+                    calendarTitle: "Work",
+                    title: "Sync",
+                    start: clock.now,
+                    end: clock.now.addingTimeInterval(1800),
+                    isAllDay: false,
+                    isDeclined: false,
+                    hasRecurrenceRules: false,
+                    isDetached: false,
+                    attendees: ["Nina Calendar"],
+                    participants: [
+                        CalendarParticipant(email: "nina.\(action.rawValue)@trellis.example", name: "Nina Calendar", declined: false, organizer: false)
+                    ],
+                    ownerEmails: []
+                )
+                try await mac.db.writer.write { db in
+                    _ = try AppDatabase.reconcilePeople([calEvent], enabledIDs: ["cal-1"], at: clock.now, in: db)
+                }
+            case .incomingMeetingImport:
+                let transfer = SyncMeetingTransfer(database: mac.db, store: store, receivedMeetingEditsEnabled: true)
+                let (_, incomingRecord) = try await makeIncomingMeetingRecord(
+                    plaudID: "plaud-b-incoming-\(UUID().uuidString)",
+                    title: "Account B Meeting",
+                    people: [(id: personA.id, email: "nina.\(action.rawValue)@trellis.example", name: "Nina From Meeting")],
+                    at: clock.now
+                )
+                _ = try await transfer.importPackage(
+                    SyncMeetingPackage(metadata: try XCTUnwrap(incomingRecord.metadata), compressedContent: incomingRecord.compressedContent),
+                    accountHash: acctB,
+                    localWriter: "mac-a",
+                    now: clock.now
+                )
+            }
+
+            // Full sync under Account B: zero Account A items or meetings may reach serverB,
+            // and owner + dirty flags for all Account A items must remain unchanged.
+            await service.localItemsChanged()
+            await service.syncNow(trigger: .poll)
+            await service.waitForIdle()
+
+            for (kind, id) in trackedKeys {
+                let st = try XCTUnwrap(try mac.db.syncItemState(kind: kind, id: id), "[\(action.rawValue)] missing post-action state for \(kind)")
+                XCTAssertEqual(st.accountHash, acctA, "[\(action.rawValue)] \(kind) must stay owned by Account A")
+                XCTAssertFalse(st.dirty, "[\(action.rawValue)] \(kind) must stay dirty == false under Account B")
+            }
+
+            let leakedItems = await serverB.itemRecords().filter { rec in
+                let kind = rec.item?.metadata.kind ?? ""
+                return kind != ItemSyncKind.namingKey && kind != ItemSyncKind.ownerEmails
+            }
+            XCTAssertTrue(leakedItems.isEmpty, "[\(action.rawValue)] Account A item leaked to Account B: \(leakedItems.map { $0.item?.metadata.kind ?? $0.recordName })")
+            let leakedMeetings = await serverB.fetch(since: 0).records.filter {
+                $0.recordType == CloudSyncSchema.meetingRecordType
+            }
+            XCTAssertTrue(leakedMeetings.isEmpty, "[\(action.rawValue)] Account A meeting leaked to Account B")
+
+            // Control check (run on splitRecording): explicit manual edit of the promise under Account B
+            // still rebinds to Account B and uploads to serverB as before.
+            if action == .splitRecording {
+                clock.advance(by: 10)
+                _ = try mac.db.updatePromise(promiseA.id, PromiseChanges(title: "Edited explicitly under B"), at: clock.now)
+                await service.localItemsChanged()
+                await service.waitForIdle()
+                let reboundState = try XCTUnwrap(try mac.db.syncItemState(kind: ItemSyncKind.promise, id: promiseA.id.uuidString))
+                XCTAssertEqual(reboundState.accountHash, acctB, "Explicit promise edit under B must rebind to B")
+                let uploadedPromisesB = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.promise }
+                XCTAssertEqual(uploadedPromisesB.count, 1, "Explicit promise edit under B must upload to server B")
+            }
+
+            controllerTask.cancel()
+            await controllerTask.value
+            await service.setEnabled(false)
+        }
+    }
+
+    func testReturnToAccountAUploadsMovedQuoteAfterSplitUnderAccountB() async throws {
+        let clock = TestClock(baseTime)
+        let macA1 = try makeMac("return-a-mac1", clock: clock)
+        let macA2 = try makeMac("return-a-mac2", clock: clock)
+        let storeA1 = try await MeetingStore.open(in: EngineDirectory(root: macA1.dir.appending(path: "Recordings")))
+        let storeA2 = try await MeetingStore.open(in: EngineDirectory(root: macA2.dir.appending(path: "Recordings")))
+        let acctA = CloudSyncAccountIdentity.hash(recordName: "_acct-a-return")
+        let acctB = CloudSyncAccountIdentity.hash(recordName: "_acct-b-return")
+        let serverA = FakeCloudServer()
+        let serverB = FakeCloudServer()
+        let transport1 = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-a1",
+            accountState: .available(accountHash: acctA)
+        )
+        let transport2 = FakeCloudTransport(
+            server: serverA,
+            clientID: "mac-a2",
+            accountState: .available(accountHash: acctA)
+        )
+        let service1 = makeService(
+            db: macA1.db,
+            transport: transport1,
+            clock: clock,
+            recordingStore: { storeA1 },
+            expectsRecordingStore: true,
+            receivedMeetingEditsEnabled: true,
+            itemSyncEnabled: true
+        )
+        let service2 = makeService(
+            db: macA2.db,
+            transport: transport2,
+            clock: clock,
+            recordingStore: { storeA2 },
+            expectsRecordingStore: true,
+            receivedMeetingEditsEnabled: true,
+            itemSyncEnabled: true
+        )
+        await service1.setEnabled(true, trigger: .startup)
+        await service1.waitForIdle()
+        await service2.setEnabled(true, trigger: .startup)
+        await service2.waitForIdle()
+
+        // 1. Under Account A: create recording + promise with quote in second half and sync to Server A and Mac A2
+        // BEFORE starting the recording controller so its background scheduler never races with seeding.
+        let (recID, note1ID) = try await recordTwoHalfMeeting(
+            in: macA1,
+            store: storeA1,
+            title: "Roadmap Call",
+            accountHash: acctA,
+            at: clock.now
+        )
+        let promise = try macA1.db.createPromise(
+            PromiseDraft(
+                title: "Ship roadmap",
+                direction: .owe,
+                personName: "Alex",
+                cardID: note1ID,
+                quote: "Deliver roadmap Friday",
+                quoteAt: 0
+            ),
+            at: clock.now
+        ).promise
+        try await macA1.db.migratePromiseQuoteSources(using: storeA1, recordingID: recID)
+
+        let (controller1, controllerTask) = try await makeRecordingController(for: macA1, store: storeA1)
+        defer { controllerTask.cancel() }
+
+        await service1.localItemsChanged()
+        await service1.syncNow(trigger: .localChange)
+        await service1.waitForIdle()
+        await service2.syncNow(trigger: .poll)
+        await service2.waitForIdle()
+
+        XCTAssertEqual(try macA2.db.promise(promise.id)?.promise.cardID, note1ID)
+        let revBeforeSplit = try XCTUnwrap(try macA1.db.syncItemState(kind: ItemSyncKind.promise, id: promise.id.uuidString)?.serverRevision)
+
+        // 2. Switch Mac 1 to Account B and split the recording at 500_000 µs (moving quote to Part 2).
+        clock.advance(by: 10)
+        await transport1.setAccountState(.available(accountHash: acctB), server: serverB)
+        await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctA, currentAccountHash: acctB))
+        await service1.waitForIdle()
+
+        clock.advance(by: 10)
+        let secondID = try await controller1.editRecording(recID, .split(at: 500_000))
+        let note2ID = RecordingNote.id(secondID)
+        XCTAssertEqual(try macA1.db.promise(promise.id)?.promise.cardID, note2ID)
+
+        // Sync under Account B: serverB gets nothing, promise remains owned by Account A with dirty == false.
+        await service1.localItemsChanged()
+        await service1.syncNow(trigger: .poll)
+        await service1.waitForIdle()
+
+        let stateUnderB = try XCTUnwrap(try macA1.db.syncItemState(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        XCTAssertEqual(stateUnderB.accountHash, acctA)
+        XCTAssertFalse(stateUnderB.dirty)
+        let serverBPromises = await serverB.itemRecords().filter { $0.item?.metadata.kind == ItemSyncKind.promise }
+        XCTAssertTrue(serverBPromises.isEmpty)
+
+        // 3. Switch Mac 1 BACK to Account A: the moved quote must upload to Server A and reach Mac A2!
+        clock.advance(by: 10)
+        await transport1.setAccountState(.available(accountHash: acctA), server: serverA)
+        await service1.handleAccountEvent(.switchAccounts(previousAccountHash: acctB, currentAccountHash: acctA))
+        await service1.waitForIdle()
+
+        let stateAfterReturnA = try XCTUnwrap(try macA1.db.syncItemState(kind: ItemSyncKind.promise, id: promise.id.uuidString))
+        XCTAssertEqual(stateAfterReturnA.accountHash, acctA)
+        XCTAssertFalse(stateAfterReturnA.dirty)
+        XCTAssertGreaterThan(stateAfterReturnA.serverRevision, revBeforeSplit, "Moved quote must upload to Account A after returning")
+
+        await service2.syncNow(trigger: .poll)
+        await service2.waitForIdle()
+
+        let syncedOnA2 = try XCTUnwrap(try macA2.db.promise(promise.id))
+        XCTAssertEqual(syncedOnA2.promise.cardID, note2ID, "Peer Mac on Account A must receive moved cardID")
+        let quoteSourceOnA2: String? = try await macA2.db.writer.read { db in
+            try String.fetchOne(db, sql: "SELECT recordingID FROM promiseQuoteSources WHERE ownerKind = 'promise' AND ownerID = ?", arguments: [promise.id.uuidString])
+        }
+        XCTAssertEqual(quoteSourceOnA2, secondID.uuidString, "Peer Mac on Account A must receive moved promiseQuoteSources recordingID")
+
+        controllerTask.cancel()
+        await controllerTask.value
+        await service1.setEnabled(false)
+        await service2.setEnabled(false)
+    }
+
+    func testDisabledItemSyncReconcilePeopleIssuesZeroSyncItemQueriesAndStaysFast() async throws {
+        let clock = TestClock(baseTime)
+        let mac = try makeMac("disabled-reconcile-perf", clock: clock, itemSyncEnabled: false)
+        XCTAssertFalse(mac.db.isItemSyncTrackingEnabled)
+
+        // Build 500 participants across calendar events (first empty-name insert, then non-empty fill).
+        let emptyParticipants = (0..<500).map { i in
+            CalendarParticipant(email: "guest.\(i)@example.test", name: "", declined: false, organizer: false)
+        }
+        let namedParticipants = (0..<500).map { i in
+            CalendarParticipant(email: "guest.\(i)@example.test", name: "Guest \(i)", declined: false, organizer: false)
+        }
+        let event1 = CalendarEvent(
+            calendarItemExternalID: "perf-evt-1",
+            occurrenceStart: clock.now,
+            calendarID: "cal-perf",
+            calendarTitle: "Work",
+            title: "All Hands 1",
+            start: clock.now,
+            end: clock.now.addingTimeInterval(3600),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: [],
+            participants: emptyParticipants,
+            ownerEmails: []
+        )
+        let event2 = CalendarEvent(
+            calendarItemExternalID: "perf-evt-2",
+            occurrenceStart: clock.now.addingTimeInterval(7200),
+            calendarID: "cal-perf",
+            calendarTitle: "Work",
+            title: "All Hands 2",
+            start: clock.now.addingTimeInterval(7200),
+            end: clock.now.addingTimeInterval(10_800),
+            isAllDay: false,
+            isDeclined: false,
+            hasRecurrenceRules: false,
+            isDetached: false,
+            attendees: [],
+            participants: namedParticipants,
+            ownerEmails: []
+        )
+
+        let window = DateInterval(start: clock.now.addingTimeInterval(-3600), end: clock.now.addingTimeInterval(86_400))
+        let firstDay = clock.now.addingTimeInterval(-86_400)
+        // Seed 500 unnamed people first so the measured pass exercises both INSERT OR IGNORE and UPDATE name.
+        try await mac.db.reconcile(ReconcileInput(
+            events: [event1],
+            lookups: [:],
+            availableIDs: ["cal-perf"],
+            enabledIDs: ["cal-perf"],
+            interval: window,
+            now: clock.now,
+            firstDay: firstDay
+        ))
+
+        // Measure clean wall-clock time without db.trace overhead first.
+        let cleanStart = ContinuousClock.now
+        try await mac.db.reconcile(ReconcileInput(
+            events: [event1, event2],
+            lookups: [:],
+            availableIDs: ["cal-perf"],
+            enabledIDs: ["cal-perf"],
+            interval: window,
+            now: clock.now,
+            firstDay: firstDay
+        ))
+        let cleanElapsed = ContinuousClock.now - cleanStart
+        let cleanMS = Double(cleanElapsed.components.seconds) * 1000.0 + Double(cleanElapsed.components.attoseconds) / 1e15
+
+        // Now trace a fresh disabled DB to verify the wrapper issues literally 0 SQL queries.
+        let macTraced = try makeMac("disabled-reconcile-trace", clock: clock, itemSyncEnabled: false)
+        try await macTraced.db.reconcile(ReconcileInput(
+            events: [event1],
+            lookups: [:],
+            availableIDs: ["cal-perf"],
+            enabledIDs: ["cal-perf"],
+            interval: window,
+            now: clock.now,
+            firstDay: firstDay
+        ))
+
+        final class QueryCounter: @unchecked Sendable {
+            private let lock = NSLock()
+            private var count = 0
+            func increment() { lock.withLock { count += 1 } }
+            var value: Int { lock.withLock { count } }
+        }
+        let syncWrapperQueries = QueryCounter()
+        try await macTraced.db.writer.write { db in
+            db.trace { event in
+                if case .statement(let stmt) = event {
+                    let sql = stmt.sql
+                    if sql.contains("sync_items_account") || sql.contains("FROM syncItems") || sql.contains("sync_items_applying") {
+                        syncWrapperQueries.increment()
+                    }
+                }
+            }
+        }
+
+        try await macTraced.db.reconcile(ReconcileInput(
+            events: [event1, event2],
+            lookups: [:],
+            availableIDs: ["cal-perf"],
+            enabledIDs: ["cal-perf"],
+            interval: window,
+            now: clock.now,
+            firstDay: firstDay
+        ))
+        print(String(format: "BENCH disabled-item-sync reconcile 500 participants: %.2f ms (no-trace), syncWrapperQueries=%d", cleanMS, syncWrapperQueries.value))
+
+        XCTAssertEqual(syncWrapperQueries.value, 0, "Disabled item sync wrapper must issue zero SQL queries")
+        let peopleCount = try await mac.db.writer.read { try AppDatabase.allPeople(in: $0).count }
+        XCTAssertEqual(peopleCount, 500)
+        XCTAssertEqual(try mac.db.person(AppDatabase.personID(for: "guest.499@example.test"))?.name, "Guest 499")
+    }
 }

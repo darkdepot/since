@@ -317,7 +317,7 @@ extension AppDatabase {
                     UPDATE notes SET transcriptStatus='ready', durationSeconds=?, transcript=?, transcriptSHA256=? WHERE id=?
                     """, arguments: [seconds, text, Self.hash(text), RecordingNote.id(recording).uuidString])
             }
-            try Self.applyQuoteEditPlan(quotePlan, in: db)
+            try Self.applyQuoteEditPlan(quotePlan, at: editNow, trackSync: self.isItemSyncTrackingEnabled, in: db)
             if try Self.markSyncMeetingDirty(card, at: editNow, includeReceived: receivedMeetingEditsEnabled, in: db) {
                 syncDirty.withLock { $0 = true }
             }

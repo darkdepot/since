@@ -387,6 +387,7 @@ extension AppDatabase {
                     ORDER BY id
                     """
             )
+            let activeAccount = try Self.activeItemSyncAccountForAutomaticWrites(in: db)
             for row in legacyRows {
                 let rowID: Int64 = row["id"]
                 let promiseID: String = row["promiseID"]
@@ -400,7 +401,12 @@ extension AppDatabase {
                     newValue: row["newValue"],
                     createdAt: row["createdAt"]
                 )
-                try Self.withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.promise, id: promiseID, in: db) {
+                try Self.withAutomaticSyncItemWritePreservingForeignAccount(
+                    kind: ItemSyncKind.promise,
+                    id: promiseID,
+                    activeAccount: activeAccount,
+                    in: db
+                ) {
                     try db.execute(
                         sql: "UPDATE promiseEvents SET eventID = ? WHERE id = ?",
                         arguments: [legacyID, rowID]
@@ -1085,9 +1091,17 @@ extension CardTextTable {
         let eventsByPromise = Dictionary(grouping: affectedEventRows, by: { $0["promiseID"] as String })
         let allPromiseIDs = Set(affectedPromises).union(eventsByPromise.keys).sorted()
         let promiseSet = Set(affectedPromises)
+        let activeAccount = try AppDatabase.activeItemSyncAccountForAutomaticWrites(trackSync: true, in: db)
         let now = Date()
         for promiseID in allPromiseIDs {
-            try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.promise, id: promiseID, in: db) {
+            try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
+                kind: ItemSyncKind.promise,
+                id: promiseID,
+                trackSync: true,
+                activeAccount: activeAccount,
+                at: now,
+                in: db
+            ) {
                 if promiseSet.contains(promiseID) {
                     try db.execute(sql: "UPDATE promises SET cardID = ? WHERE id = ? AND cardID = ?", arguments: [to?.uuidString, promiseID, from.uuidString])
                     try AppDatabase.recordSyncItemFieldStamps(kind: ItemSyncKind.promise, id: promiseID, fields: ["cardID"], at: now, in: db)

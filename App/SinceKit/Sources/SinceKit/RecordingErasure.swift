@@ -4,13 +4,13 @@ import SinceMeetings
 
 extension AppDatabase {
     // Keep a text-free receipt until the last standalone migration copy and WAL are clean.
-    static func eraseRecordingHistory(_ recording: String, piece: String = "", at date: Date = Date(), in db: Database) throws {
+    static func eraseRecordingHistory(_ recording: String, piece: String = "", at date: Date = Date(), trackSync: Bool? = nil, in db: Database) throws {
         if piece.isEmpty {
             try db.execute(sql: "DELETE FROM recordingPieces WHERE recordingID=?", arguments: [recording])
         } else {
             try db.execute(sql: "UPDATE recordingPieces SET state='erased' WHERE piece=?", arguments: [piece])
         }
-        try eraseCutQuotes(recording, piece: piece, at: date, in: db)
+        try eraseCutQuotes(recording, piece: piece, at: date, trackSync: trackSync, in: db)
         try eraseSavedSummaries(recording, in: db)
         try db.execute(sql: "INSERT OR IGNORE INTO recordingErasures VALUES (?,?)", arguments: [recording, piece])
     }
@@ -34,6 +34,7 @@ extension AppDatabase {
 
     func expireRecordingPieces(now: Date, store: MeetingStore? = nil, skipping: Set<UUID> = [],
                                showVoiceNames: Bool = false) async throws {
+        let trackSync = isItemSyncTrackingEnabled
         try await writer.write { db in
             let pieces = try Row.fetchAll(db, sql: """
                 SELECT * FROM recordingPieces WHERE state='hidden' AND expiresAt<=?
@@ -42,9 +43,9 @@ extension AppDatabase {
             for piece in pieces {
                 if let id = UUID(uuidString: piece["piece"]), skipping.contains(id) { continue }
                 if piece["speech"] as Bool {
-                    try Self.eraseRecordingHistory(piece["recordingID"], piece: piece["piece"], at: now, in: db)
+                    try Self.eraseRecordingHistory(piece["recordingID"], piece: piece["piece"], at: now, trackSync: trackSync, in: db)
                 } else {
-                    try Self.eraseCutQuotes(piece["recordingID"], piece: piece["piece"], at: now, in: db)
+                    try Self.eraseCutQuotes(piece["recordingID"], piece: piece["piece"], at: now, trackSync: trackSync, in: db)
                     try db.execute(sql: "UPDATE recordingPieces SET state='erased' WHERE piece=?", arguments: [piece["piece"] as String])
                 }
             }

@@ -383,7 +383,7 @@ extension AppDatabase {
             if trackSync {
                 try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, trackSync: trackSync)
             return try Self.company(id, in: db)!
         }
     }
@@ -433,7 +433,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.company, id: id.uuidString, fields: stampedFields, at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, trackSync: trackSync)
             return try Self.company(id, in: db)!
         }
     }
@@ -471,7 +471,7 @@ extension AppDatabase {
                     try Self.recordSyncItemFieldStamps(kind: ItemSyncKind.person, id: personID, fields: ["companyID"], at: date, in: db)
                 }
             }
-            try Self.linkCompanies(in: db)
+            try Self.linkCompanies(in: db, trackSync: trackSync)
             return try Self.company(into, in: db)!
         }
     }
@@ -564,7 +564,18 @@ extension AppDatabase {
     /// company of their work domain, creating an unnamed company when none has it.
     /// Automatic companies left without people are removed. Called wherever a
     /// person or a domain appears; never touches a manual link or removal.
-    static func linkCompanies(in db: Database, at date: Date = Date()) throws {
+    static func linkCompanies(
+        in db: Database,
+        at date: Date = Date(),
+        trackSync: Bool? = nil,
+        activeAccount preResolvedActiveAccount: String?? = nil
+    ) throws {
+        let activeAccount: String?
+        if let preResolvedActiveAccount {
+            activeAccount = preResolvedActiveAccount
+        } else {
+            activeAccount = try activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
+        }
         var created: [String: String] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT id, email FROM people WHERE companyID IS NULL AND companyManual = 0") {
             guard let domain = CompanyDomain.work(email: row["email"]) else { continue }
@@ -577,13 +588,27 @@ extension AppDatabase {
                 company = id; created[domain] = id
             }
             let personID: String = row["id"]
-            try withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.person, id: personID, in: db) {
+            try withAutomaticSyncItemWritePreservingForeignAccount(
+                kind: ItemSyncKind.person,
+                id: personID,
+                trackSync: trackSync,
+                activeAccount: activeAccount,
+                at: date,
+                in: db
+            ) {
                 try db.execute(sql: "UPDATE people SET companyID = ? WHERE id = ?", arguments: [company, personID])
             }
         }
         let orphanIDs = try String.fetchAll(db, sql: "SELECT id FROM companies c WHERE auto = 1 AND NOT EXISTS (SELECT 1 FROM people p WHERE p.companyID = c.id)")
         for orphanID in orphanIDs {
-            try withAutomaticSyncItemWritePreservingForeignAccount(kind: ItemSyncKind.company, id: orphanID, in: db) {
+            try withAutomaticSyncItemWritePreservingForeignAccount(
+                kind: ItemSyncKind.company,
+                id: orphanID,
+                trackSync: trackSync,
+                activeAccount: activeAccount,
+                at: date,
+                in: db
+            ) {
                 try db.execute(sql: "DELETE FROM companyDomains WHERE companyID = ?", arguments: [orphanID])
                 try db.execute(sql: "DELETE FROM companyLogos WHERE companyID = ?", arguments: [orphanID])
                 try db.execute(sql: "DELETE FROM companies WHERE id = ?", arguments: [orphanID])

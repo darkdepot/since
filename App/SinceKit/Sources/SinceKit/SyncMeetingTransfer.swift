@@ -1217,6 +1217,7 @@ public struct SyncMeetingTransfer: Sendable {
                 clearResetTombstone: isResetReimport,
                 seenRevisions: step2Seen,
                 profileColor: database.profileColor,
+                trackItemSync: database.isItemSyncTrackingEnabled,
                 now: now,
                 in: db
             )
@@ -1666,7 +1667,9 @@ public struct SyncMeetingTransfer: Sendable {
             try Self.computePersonIDRemap(parsed.people, in: db)
         }
         let stamp = AppDatabase.timestamp(now)
+        let trackSync = database.isItemSyncTrackingEnabled
         try await database.writer.write { db in
+            let activeAccount = try AppDatabase.activeItemSyncAccountForAutomaticWrites(trackSync: trackSync, in: db)
             var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
             for entry in parsed.people {
                 let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
@@ -1678,6 +1681,9 @@ public struct SyncMeetingTransfer: Sendable {
                         try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
                             kind: ItemSyncKind.person,
                             id: existingID,
+                            trackSync: trackSync,
+                            activeAccount: activeAccount,
+                            at: now,
                             in: db
                         ) {
                             try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
@@ -1689,6 +1695,9 @@ public struct SyncMeetingTransfer: Sendable {
                     try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
                         kind: ItemSyncKind.person,
                         id: targetID,
+                        trackSync: trackSync,
+                        activeAccount: activeAccount,
+                        at: now,
                         in: db
                     ) {
                         try db.execute(sql: """
@@ -2314,6 +2323,7 @@ public struct SyncMeetingTransfer: Sendable {
                                         clearResetTombstone: Bool,
                                         seenRevisions: [String: Int64],
                                         profileColor: @Sendable () -> NoteTileColor,
+                                        trackItemSync: Bool,
                                         now: Date,
                                         in db: Database) throws -> (changed: Bool, accepted: SyncLastAccepted, hasLocalAppDiff: Bool, retiredSplitRecordings: [UUID]) {
         let lastAccepted = existingSync?.lastAccepted
@@ -2365,6 +2375,7 @@ public struct SyncMeetingTransfer: Sendable {
             settledDirtyVersions = existingSync?.lastAccepted?.settledDirtyPeopleVersions ?? [:]
         }
         var externalNameChanges: [(personID: String, source: AppDatabase.PersonNameChangeSource)] = []
+        let activeItemSyncAccount = try AppDatabase.activeItemSyncAccountForAutomaticWrites(trackSync: trackItemSync, in: db)
         for entry in parsed.people {
             let targetID = personIDRemap[entry.incomingID] ?? AppDatabase.personID(for: entry.email).uuidString
             if let existing = try Row.fetchOne(db, sql: "SELECT id, email, name, createdAt, updatedAt FROM people WHERE id = ? OR email = ? LIMIT 1",
@@ -2396,6 +2407,8 @@ public struct SyncMeetingTransfer: Sendable {
                         try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
                             kind: ItemSyncKind.person,
                             id: existingID,
+                            activeAccount: activeItemSyncAccount,
+                            at: now,
                             in: db
                         ) {
                             try db.execute(sql: "UPDATE people SET name = ?, updatedAt = ? WHERE id = ?",
@@ -2483,6 +2496,8 @@ public struct SyncMeetingTransfer: Sendable {
                 try AppDatabase.withAutomaticSyncItemWritePreservingForeignAccount(
                     kind: ItemSyncKind.person,
                     id: targetID,
+                    activeAccount: activeItemSyncAccount,
+                    at: now,
                     in: db
                 ) {
                     try db.execute(sql: """
